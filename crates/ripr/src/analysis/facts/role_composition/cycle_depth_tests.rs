@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 
 fn temp_dir(name: &str) -> Result<PathBuf, String> {

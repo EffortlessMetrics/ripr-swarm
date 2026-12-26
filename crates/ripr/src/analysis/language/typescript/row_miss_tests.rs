@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Row-local related-test miss controls (#5495, RIPR-SPEC-0224).
 //!
 //! Each case writes a real owner module and test file under a temporary
@@ -9,6 +10,12 @@
 use super::tests::ts_unique_tempdir;
 use super::*;
 use crate::domain::{ExposureClass, RelatedTestMiss};
+
+mod witness_parity_tests;
+
+const BELOW_EXACT: &str = "test('below', () => {\n  expect(applyDiscount(50)).toBe(50);\n});\n";
+const AT_WEAK: &str =
+    "test('at boundary weak', () => {\n  expect(applyDiscount(100)).toBeTruthy();\n});\n";
 
 const OWNER_FILE: &str = "src/pricing.ts";
 const TEST_FILE: &str = "tests/pricing.test.ts";
@@ -295,6 +302,133 @@ fn support_of(finding: &Finding, test: &str) -> Option<String> {
         .map(|support| support.value.clone())
 }
 
+fn error_message_edit(new: &str, rows: &str) -> Result<Finding, String> {
+    error_message_edit_in_module(new, rows, "")
+}
+
+fn error_message_edit_in_module(new: &str, rows: &str, tail: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir("message-row")?;
+    let source = format!("export function price() {{\n  {new}\n}}\n{tail}");
+    let test_source = format!(
+        "import {{ test, expect }} from 'vitest';\nimport {{ price }} from '../src/pricing';\n{rows}"
+    );
+    tests::ts_write_file(&root.join(OWNER_FILE), &source)?;
+    tests::ts_write_file(&root.join(TEST_FILE), &test_source)?;
+    let owners = extract_owners(Path::new(OWNER_FILE), &source);
+    let tests = extract_tests(Path::new(TEST_FILE), &test_source);
+    let finding = classify_change_with_alias_state(
+        Path::new(OWNER_FILE),
+        2,
+        new,
+        Some("throw new TypeError('before');"),
+        &owners,
+        &tests,
+        Some(&root),
+        &ReExportIndex::empty(),
+        None,
+        None,
+    );
+    let _ = std::fs::remove_dir_all(root);
+    finding.ok_or_else(|| "message edit produced no finding".to_string())
+}
+
+#[test]
+fn class_only_check_owns_the_changed_message_beside_other_rows() -> Result<(), String> {
+    let class = "test('class', () => { expect(() => price()).toThrow(TypeError); });";
+    let broad = "test('broad', () => { expect(() => price()).toThrow(); });";
+    let wrong = "test('value', () => { expect(price()).toBe(5); });";
+    for rows in [[class, broad, wrong], [wrong, broad, class]] {
+        let finding = error_message_edit("throw new TypeError('a == b');", &rows.join("\n"))?;
+        weakly(&finding);
+        assert_eq!(finding.probe.family, ProbeFamily::ErrorPath);
+        assert_eq!(
+            miss_of(&finding, "class")?,
+            Some(RelatedTestMiss::MissingExactAssertion)
+        );
+        assert_eq!(
+            support_of(&finding, "class").as_deref(),
+            Some("throws TypeError matching 'a == b'")
+        );
+        assert_eq!(
+            miss_of(&finding, "broad")?,
+            Some(RelatedTestMiss::WeakAssertion)
+        );
+        assert_eq!(
+            miss_of(&finding, "value")?,
+            Some(RelatedTestMiss::ObservationUnconfirmed)
+        );
+        assert_eq!(support_of(&finding, "broad"), None);
+        assert_eq!(support_of(&finding, "value"), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_or_additional_observers_cannot_claim_an_exact_message_omission() -> Result<(), String>
+{
+    for (new, body) in [
+        (
+            "throw new TypeError('after');",
+            "expect(() => price()).toThrow(RangeError);",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(() => price()).toThrow(TypeError); checkMessage();",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(5).toBe(5); expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError('after');",
+            "expect(() => price(helper())).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError(message);",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new TypeError('before' + ' extension');",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+        (
+            "throw new RangeError('before');",
+            "expect(() => price()).toThrow(TypeError);",
+        ),
+    ] {
+        let source = format!("test('check', () => {{ {body} }});");
+        let finding = error_message_edit(new, &source)?;
+        assert_ne!(
+            miss_of(&finding, "check")?,
+            Some(RelatedTestMiss::MissingExactAssertion),
+            "{body}"
+        );
+        assert_eq!(support_of(&finding, "check"), None, "{body}");
+    }
+    let shadow = error_message_edit_in_module(
+        "throw new TypeError('after');",
+        "test('shadow', () => { expect(() => price()).toThrow(TypeError); });",
+        "const TypeError = RangeError;\n",
+    )?;
+    assert_ne!(
+        miss_of(&shadow, "shadow")?,
+        Some(RelatedTestMiss::MissingExactAssertion),
+    );
+    assert_eq!(support_of(&shadow, "shadow"), None);
+    let finding = error_message_edit(
+        "throw new TypeError('after');",
+        "test('class', () => { expect(() => price()).toThrow(TypeError); });\ntest('text', () => { expect(() => price()).toThrow('after'); });",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .all(|row| row.miss.is_none() && row.miss_support.is_none())
+    );
+    Ok(())
+}
+
 /// A strong assertion whose own closed-body input misses the boundary the
 /// owner pins carries `missing_input` (#10040), the row-owned fact the
 /// hedged TypeScript wording stands behind.
@@ -421,9 +555,7 @@ fn missing_input_is_withheld_for_every_unclosed_shape() -> Result<(), String> {
 /// keeps its reason beside a weak row that does supply the boundary.
 #[test]
 fn boundary_input_from_another_row_is_not_borrowed() -> Result<(), String> {
-    let source = format!(
-        "{IMPORT}test('below', () => {{\n  expect(applyDiscount(50)).toBe(50);\n}});\ntest('at boundary weak', () => {{\n  expect(applyDiscount(100)).toBeTruthy();\n}});\n"
-    );
+    let source = format!("{IMPORT}{BELOW_EXACT}{AT_WEAK}");
     let finding = classify(&PREDICATE_CHANGE, &source)?;
     weakly(&finding);
     assert_eq!(
@@ -561,11 +693,16 @@ fn class_gate_withholds_every_row_miss() -> Result<(), String> {
                     changed_field: None,
                     changed_fields: &[],
                     unchanged_shorthand: None,
+                    changed_return: None,
+                    key_change: None,
                 },
-                boundary_fact: None,
+                discriminator: None,
+                error_facts: &ErrorChangeFacts::default(),
             },
-            &candidates,
-            &[TypeScriptPredicateActivation::NotApplicable],
+            &[row_evidence::RowEvidence::new(
+                candidates[0],
+                Some(&shape.family),
+            )],
             &mut rows,
         );
         rows.into_iter().map(|row| row.miss).collect::<Vec<_>>()
@@ -609,31 +746,63 @@ fn missing_input_without_a_boundary_fact_carries_no_support() -> Result<(), Stri
     let pin_facts = PinFacts::default();
     let mut rows = related_tests_for_candidates(&candidates, Some(&shape.family));
     assign_row_misses(
-        &TsRowMissContext {
+        &TsRowMissContext::for_test(
+            &shape,
+            RETURN_CHANGE.text,
+            &owner,
+            &mock_facts,
+            &pin_facts,
+            &Default::default(),
+            &ErrorChangeFacts::default(),
+        ),
+        &[row_evidence::RowEvidence {
+            activation: TypeScriptPredicateActivation::MissedBoundary,
+            ..row_evidence::RowEvidence::new(candidates[0], Some(&shape.family))
+        }],
+        &mut rows,
+    );
+    let [row] = rows.as_slice() else {
+        return Err(format!("expected one related test, got {rows:?}"));
+    };
+    assert_eq!(row.miss, Some(RelatedTestMiss::MissingInput));
+    assert!(row.miss_support.is_none());
+    Ok(())
+}
+
+impl<'a> TsRowMissContext<'a> {
+    /// The mapper and the discriminator tests start with the same empty
+    /// observation inputs. Each caller supplies only its own changed facts.
+    pub(super) fn for_test(
+        probe_shape: &'a TypeScriptProbeShape,
+        line_text: &'a str,
+        owner: &'a TypeScriptOwner,
+        mock_facts: &'a MockCallFacts,
+        pin_facts: &'a PinFacts,
+        push_facts: &'a super::push_argument_guard::PushArgumentFacts,
+        error_facts: &'a ErrorChangeFacts,
+    ) -> Self {
+        Self {
             class: &ExposureClass::WeaklyExposed,
             static_limited: false,
-            probe_shape: &shape,
-            line_text: RETURN_CHANGE.text,
-            owner: &owner,
+            probe_shape,
+            line_text,
+            owner,
             alias_map: None,
             workspace_root: None,
             credits: CreditFacts {
-                mock_facts: &mock_facts,
-                pin_facts: &pin_facts,
-                push_facts: &Default::default(),
+                mock_facts,
+                pin_facts,
+                push_facts,
                 changed_field: None,
                 changed_fields: &[],
                 unchanged_shorthand: None,
+                changed_return: None,
+                key_change: None,
             },
-            boundary_fact: None,
-        },
-        &candidates,
-        &[TypeScriptPredicateActivation::MissedBoundary],
-        &mut rows,
-    );
-    assert_eq!(rows[0].miss, Some(RelatedTestMiss::MissingInput));
-    assert!(rows[0].miss_support.is_none());
-    Ok(())
+            discriminator: None,
+            error_facts,
+        }
+    }
 }
 
 fn rejected_source(body: &str) -> String {

@@ -1,0 +1,4 @@
+[package]
+name = "literal_row_subtraction_agreement"
+version = "0.1.0"
+edition = "2024"

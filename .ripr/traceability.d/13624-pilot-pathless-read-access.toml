@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0237"
+tests = ["crates/ripr/tests/hostile_repos.rs::pilot_guides_recovery_when_skipped_rust_paths_cannot_be_named"]

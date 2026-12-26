@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::domain::{
     DiagnosticConfidence, DiagnosticFixSite, DiagnosticWitness, DiagnosticWitnessLimitation,

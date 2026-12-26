@@ -272,7 +272,12 @@ Unrelated string literal:
 
 ## Test Mapping
 
-Follow-up implementation should include:
+- `crates/ripr/src/output/json/finding_alignment/tests.rs::visible_help_text_without_supported_observer_is_actionable`
+- `crates/ripr/src/output/json/finding_alignment/tests.rs::visible_report_text_with_golden_observer_is_already_observed`
+- `crates/ripr/src/output/json/finding_alignment/tests.rs::internal_only_label_is_no_action`
+- `crates/ripr/src/output/json/finding_alignment/tests.rs::help_named_text_without_supported_sink_stays_visibility_unknown`
+
+The original coverage plan called for the following checks.
 
 - benchmark validator coverage for presentation-text must-not-claim guards;
 - analyzer tests for string constant detection and non-detection;

@@ -112,6 +112,14 @@ pub(crate) fn last_commit_fallback_applies(
         return false;
     };
     crate::analysis::base_is_checked_out_head_with_parent(root, base, git_timeout)
+        && !ignored_source_left_out_of_note(root, git_timeout)
+}
+
+/// An ignored Rust file the note does not name still is local source
+/// (#17747). An unreadable status counts as one.
+fn ignored_source_left_out_of_note(root: &Path, git_timeout: Option<std::time::Duration>) -> bool {
+    crate::analysis::committed_source::ignored_source_left_out_of_note(root, git_timeout)
+        .unwrap_or(true)
 }
 
 /// The default check that decided the range for this request. Only its consumers
@@ -152,7 +160,10 @@ impl DefaultBranchCheck {
         let (untracked, ignored) =
             crate::analysis::committed_source::untracked_and_ignored_routed_paths(root, timeout)
                 .ok()?;
-        (untracked.is_empty() && ignored.is_empty()).then_some(*self.output)
+        (untracked.is_empty()
+            && ignored.is_empty()
+            && !ignored_source_left_out_of_note(root, timeout))
+        .then_some(*self.output)
     }
 }
 

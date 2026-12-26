@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::linguist_attributes_tests"))]
 use super::{LinguistMark, parse_check_attr_z};
 use std::path::PathBuf;
 

@@ -138,7 +138,6 @@ fn a_bound_or_computed_pin_never_grades_the_changed_bound_exposed() -> Result<()
 }
 
 #[test]
-#[ignore = "RIPR-SPEC-0370 producer not implemented: a changed range bound has no probe yet"]
 fn producer_credits_a_pin_that_walks_the_loop_with_differing_ranges() -> Result<(), String> {
     // `1..=5` sums to 15, `1..5` to 10: this pin notices the change.
     let findings = header_findings("assert_eq!(sum_to(5), 15);")?;
@@ -152,7 +151,6 @@ fn producer_credits_a_pin_that_walks_the_loop_with_differing_ranges() -> Result<
 }
 
 #[test]
-#[ignore = "RIPR-SPEC-0370 producer not implemented: a changed range bound has no probe yet"]
 fn producer_keeps_the_empty_range_pin_a_gap() -> Result<(), String> {
     let findings = header_findings("assert_eq!(sum_to(0), 0);")?;
     assert!(
@@ -161,6 +159,113 @@ fn producer_keeps_the_empty_range_pin_a_gap() -> Result<(), String> {
             .any(|found| found.class == ExposureClass::WeaklyExposed),
         "{findings:?}"
     );
+    none_exposed(&findings);
+    Ok(())
+}
+
+#[test]
+fn an_exclusive_inclusive_change_with_a_discriminating_pin_is_exposed() -> Result<(), String> {
+    let lib = "pub fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..n {
+        acc += i;
+    }
+    acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pinned() { assert_eq!(sum_to(2), 3); }
+}
+";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,1 +3,1 @@
+-    for i in 1..=n {
++    for i in 1..n {
+";
+    let repo = TempRepo::create(lib, diff)?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let findings: Vec<_> = output
+        .findings
+        .iter()
+        .filter(|f| f.probe.location.line == HEADER_LINE)
+        .cloned()
+        .collect();
+    assert!(
+        findings.iter().any(|f| f.class == ExposureClass::Exposed),
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn producer_does_not_credit_wrong_expected_on_both_folds() -> Result<(), String> {
+    none_exposed(&header_findings("assert_eq!(sum_to(5), 99);")?);
+    Ok(())
+}
+
+#[test]
+fn producer_does_not_credit_numeric_looking_binding_expectation() -> Result<(), String> {
+    none_exposed(&header_findings("assert_eq!(sum_to(5), _4);")?);
+    Ok(())
+}
+
+#[test]
+fn producer_declines_when_range_and_body_change_together() -> Result<(), String> {
+    let lib = "pub fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..n {
+        acc += 0;
+    }
+    acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pinned() { assert_eq!(sum_to(5), 0); }
+}
+";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,2 +3,2 @@
+-    for i in 1..=n {
+-        acc += i;
++    for i in 1..n {
++        acc += 0;
+";
+    let repo = TempRepo::create(lib, diff)?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let findings: Vec<_> = output
+        .findings
+        .iter()
+        .filter(|f| f.probe.location.line == HEADER_LINE)
+        .cloned()
+        .collect();
     none_exposed(&findings);
     Ok(())
 }

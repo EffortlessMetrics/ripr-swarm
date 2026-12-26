@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/typescript_truncated_discovery.rs::a_truncated_walk_withholds_no_static_path",
+  "crates/ripr/tests/typescript_truncated_discovery.rs::an_opaque_callee_does_not_establish_absent_reach_on_a_truncated_walk",
+  "crates/ripr-contract/src/analysis_outcome/tests.rs::workspace_discovery_and_diff_limits_have_distinct_labels",
+]

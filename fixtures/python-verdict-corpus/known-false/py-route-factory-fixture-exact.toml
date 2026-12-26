@@ -1,0 +1,4 @@
+case = "py-route-factory-fixture-exact"
+issue = 14149
+accepted_growth = 14144
+reason = "py-route-factory-fixture-exact is a known false actionable: after #14144 the factory-built client is identified, but route-response sink alignment for an inline `.json() == {...}` assertion is #14149, so the verdict reads gap instead of credited until that alignment lands."

@@ -45,11 +45,11 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related test(s) found for owner `buildConfig`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.", "local flow reaches constructed field: return { retries: 5, verbose: true, timeout: 30, enabled: true }; (line 9)", "related test tests/config.test.ts:3 keeps the default timeout uses strong exact value oracle: expect(...).toBe(...)", "related test tests/config.test.ts:7 stays enabled uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator retries == 5: changed TypeScript field/object value at line 9 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 2 related test(s) found for owner `buildConfig`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.", "local flow reaches constructed field: return { retries: 5, verbose: true, timeout: 30, enabled: true }; (line 9)", "related test tests/config.test.ts:3 keeps the default timeout uses strong exact value oracle: expect(...).toBe(...)", "related test tests/config.test.ts:7 stays enabled uses smoke only oracle: expect(...).toBe(...)", "missing discriminator retries == 5: changed TypeScript field/object value at line 9 lacks a concrete preview discriminator"],
       "flow_sinks": [
         {"kind":"struct_field","text":"return { retries: 5, verbose: true, timeout: 30, enabled: true };","line":9}
       ],
-      "evidence": ["owner: buildConfig", "missing_discriminator: retries == 5", "typescript_oracle_observed: !buildConfig().enabled", "typescript_oracle_expected: false", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/config.test.ts:8", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/config.ts;line=9;kind=typescript_preview_probe;source_id=probe:src_config.ts:typescript_preview:6e100598;owner=buildConfig", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "evidence": ["owner: buildConfig", "missing_discriminator: retries == 5", "typescript_oracle_observed: buildConfig()!.timeout", "typescript_oracle_expected: 30", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/config.test.ts:4", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/config.ts;line=9;kind=typescript_preview_probe;source_id=probe:src_config.ts:typescript_preview:6e100598;owner=buildConfig", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
       "missing": ["propagation_unknown: changed value sinks to the owner return value or constructed object (`5`); all strong assertions observe an unrelated expression, not the changed sink; propagation unknown", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
       "assertion_texts": {
       },
@@ -91,13 +91,13 @@
           "name": "stays enabled",
           "file": "tests/config.test.ts",
           "line": 7,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
           "oracle": "expect(...).toBe(...)",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
-          "miss": "assertion_not_observing",
-          "why": "asserts, but not on the changed value"
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
         }
       ],
       "typescript_preview_card": {
@@ -168,8 +168,8 @@
         "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
       },
       "stop_reasons": [],
-      "oracle_kind": "unknown",
-      "oracle_strength": "none",
+      "oracle_kind": "smoke_only",
+      "oracle_strength": "smoke",
       "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `retries == 5`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
       "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `retries == 5`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
       "language": "typescript",

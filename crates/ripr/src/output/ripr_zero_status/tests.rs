@@ -1,10 +1,11 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     MetadataState, ReviewMetadata, RiprZeroStatusInput, RiprZeroStatusReport,
     build_ripr_zero_status_report, classify_review, render_ripr_zero_status_json,
     render_ripr_zero_status_markdown, unix_ms_to_iso_day,
 };
 use crate::output::first_pr::{REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// 2026-10-05 12:00:00 UTC — noon so same-day ISO deadlines compare on the
 /// UTC calendar date, not on a midnight edge.
@@ -626,7 +627,7 @@ fn ripr_zero_status_prefers_evidence_record_repair_context() -> Result<(), Strin
                   "action": "write_targeted_test",
                   "reason": "extend the nearest related test",
                   "recommended_test": {
-                    "name": "discounted_total_boundary_discriminator",
+                    "name": "discounted_total_boundary_test",
                     "file": "tests/pricing.rs",
                     "reason": "nearest related test"
                   },
@@ -808,7 +809,7 @@ fn evidence_record_context_handles_invalid_and_fallback_shapes() -> Result<(), S
       "recommendation": {
         "recommended_test": {
           "file": "tests/pricing.rs",
-          "name": "discounted_total_boundary_discriminator"
+          "name": "discounted_total_boundary_test"
         },
         "verify_command": "ripr evidence-movement --before before.json --after after.json"
       },
@@ -830,12 +831,12 @@ fn evidence_record_context_handles_invalid_and_fallback_shapes() -> Result<(), S
     );
     assert_eq!(
         context.suggested_test.as_deref(),
-        Some("tests/pricing.rs::discounted_total_boundary_discriminator"),
+        Some("tests/pricing.rs::discounted_total_boundary_test"),
         "recommended_test should be assertion fallback: {context:?}"
     );
     assert_eq!(
         context.related_test.as_deref(),
-        Some("tests/pricing.rs::discounted_total_boundary_discriminator"),
+        Some("tests/pricing.rs::discounted_total_boundary_test"),
         "recommended_test should be related-test fallback: {context:?}"
     );
     assert_eq!(
@@ -2140,6 +2141,7 @@ fn ripr_zero_status_keeps_not_yet_for_debt_beside_an_excluded_language() {
 #[test]
 fn ripr_zero_status_refuses_a_malformed_excluded_language_list() {
     for excluded in [
+        "null",
         r#""go""#,
         r#"[{"status": "unsupported"}]"#,
         r#"[{"language": " "}]"#,
@@ -2156,4 +2158,47 @@ fn ripr_zero_status_refuses_a_malformed_excluded_language_list() {
             report.warnings
         );
     }
+}
+
+#[test]
+fn ripr_zero_refuses_inconsistent_diff_review_counts() -> Result<(), serde_json::Error> {
+    let mut delta: Value = serde_json::from_str(&delta_with_excluded(0, GO_EXCLUDED_ROW))?;
+    let counted =
+        json!({"go": {"reviewed_changed_production_files": 0, "unsupported_changed_files": 1}});
+    delta["analysis_scope"]["diff_review_file_counts"] = counted.clone();
+    let consistent = zero_report_for_delta(&delta.to_string());
+    assert_eq!(consistent.ripr_zero.state, "unknown");
+    assert!(
+        consistent
+            .warnings
+            .iter()
+            .any(|w| w.contains("excluded from analysis (go)"))
+    );
+
+    for (excluded, counts) in [
+        (None, counted.clone()),
+        (Some(json!([])), counted.clone()),
+        (Some(json!([{"language":"other"}])), counted),
+        (
+            Some(json!([{"language":"go"}])),
+            json!({"go": {"unsupported_changed_files": -1}}),
+        ),
+        (None, json!({})),
+    ] {
+        delta["analysis_scope"] = json!({"diff_review_file_counts": counts});
+        if let Some(rows) = excluded {
+            delta["analysis_scope"]["excluded_languages"] = rows;
+        }
+        let report = zero_report_for_delta(&delta.to_string());
+        assert_eq!(report.ripr_zero.state, "unknown", "{delta}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("analysis_scope.diff_review_file_counts")),
+            "{:?}",
+            report.warnings
+        );
+    }
+    Ok(())
 }

@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 728f752..b34fdd8 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -11,7 +11,7 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+ }
+ impl<T> Sender<T> {
+     pub fn send(&self, price: u32) -> Result<(), u32> {
+-        if price > 100 {
++        if price >= 100 {
+             Err(price + self.cap + self.items.len() as u32)
+         } else {
+             Ok(())

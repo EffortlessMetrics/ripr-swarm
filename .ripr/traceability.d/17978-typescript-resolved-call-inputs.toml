@@ -1,0 +1,17 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "fixtures/typescript_each_rows_leave_guard_unmet",
+  "fixtures/typescript_each_row_enters_guard",
+  "fixtures/typescript_inlined_helper_leaves_guard_unmet",
+  "fixtures/typescript_inlined_helper_enters_guard",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_each_rows_leave_guard_unmet",
+  "fixtures/typescript_each_row_enters_guard",
+  "fixtures/typescript_inlined_helper_leaves_guard_unmet",
+  "fixtures/typescript_inlined_helper_enters_guard",
+]

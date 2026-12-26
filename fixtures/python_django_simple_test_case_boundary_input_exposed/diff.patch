@@ -1,0 +1,7 @@
+diff --git a/app/orders.py b/app/orders.py
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -1,2 +1,2 @@
+ def is_bulk(quantity):
+-    return quantity > 10
++    return quantity >= 10

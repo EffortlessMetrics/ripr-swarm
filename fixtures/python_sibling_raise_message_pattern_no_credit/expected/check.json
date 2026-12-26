@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"raise ValueError(\"too few items (expected 2)\")","line":9}
       ],
-      "evidence": ["owner: one", "owner_kind: function", "missing_discriminator: message \"too few items (expected 2)\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_picks.py", "suggested_test_name: test_basic", "suggested_test_qualified_name: OneTests.test_basic", "suggested_verify_command: python -m unittest tests.test_picks.OneTests.test_basic", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_basic)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_basic (test_basic)", "related_test_relation: syntactic_call (test_basic)", "test_oracle_shape: no_error_path_relevant_assertion (test_basic)", "test_framework: unittest (test_too_long_message)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_too_long_message (test_too_long_message)", "related_test_relation: syntactic_call (test_too_long_message)", "test_oracle: exact_error_variant strong (test_too_long_message)", "test_oracle_shape: exception_assertion (test_too_long_message)", "test_framework: unittest (test_too_short)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_too_short (test_too_short)", "related_test_relation: syntactic_call (test_too_short)", "test_oracle: broad_error weak (test_too_short)", "test_oracle_shape: exception_assertion (test_too_short)"],
+      "evidence": ["owner: one", "owner_kind: function", "missing_discriminator: message \"too few items (expected 2)\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_picks.py", "suggested_test_name: test_too_short", "suggested_test_qualified_name: OneTests.test_too_short", "suggested_verify_command: python -m unittest tests.test_picks.OneTests.test_too_short", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_basic)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_basic (test_basic)", "related_test_relation: syntactic_call (test_basic)", "test_oracle_shape: no_error_path_relevant_assertion (test_basic)", "test_framework: unittest (test_too_long_message)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_too_long_message (test_too_long_message)", "related_test_relation: syntactic_call (test_too_long_message)", "test_oracle: exact_error_variant strong (test_too_long_message)", "test_oracle_shape: exception_assertion (test_too_long_message)", "test_framework: unittest (test_too_short)", "test_verify_command: python -m unittest tests.test_picks.OneTests.test_too_short (test_too_short)", "related_test_relation: syntactic_call (test_too_short)", "test_oracle: broad_error weak (test_too_short)", "test_oracle_shape: exception_assertion (test_too_short)"],
       "missing": ["A strong Python oracle reaches `one`, but no strong related error assertion pins this `ValueError` message: every literal message pattern (`got 0, 1, and more`) matches neither the old message \"too few items (expected 1)\" nor the new message \"too few items (expected 2)\", so it observes a different raise. Add a `match=` pattern that the old message does not satisfy."],
       "assertion_texts": {
       },
@@ -117,8 +117,8 @@
       ],
       "repair_placement": {
         "suggested_test_file": "tests/test_picks.py",
-        "suggested_test_name": "test_basic",
-        "verify_command": "python -m unittest tests.test_picks.OneTests.test_basic",
+        "suggested_test_name": "test_too_short",
+        "verify_command": "python -m unittest tests.test_picks.OneTests.test_too_short",
         "verify_command_confidence": "high"
        },
       "python_repair_card": {
@@ -131,16 +131,16 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "one",
         "changed_behavior": "exception_path changed at src/picks.py:9: `raise ValueError(\"too few items (expected 2)\")`",
-        "current_test_evidence": "tests/test_picks.py:7 test_basic currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_picks.py:10 test_too_short currently has oracle_strength=weak, oracle_kind=broad_error: self.assertRaises(ValueError, lambda: one(iter([])))",
         "missing_discriminator": "message \"too few items (expected 2)\"",
         "recommended_test_shape": "Strengthen the existing unittest exception assertion for `message \"too few items (expected 2)\"`.",
         "suggested_assertion": "with self.assertRaises(<expected exception>): ...",
         "suggested_location": {
           "test_file": "tests/test_picks.py",
-          "test_name": "test_basic"
+          "test_name": "test_too_short"
          },
         "verify": {
-          "command": "python -m unittest tests.test_picks.OneTests.test_basic",
+          "command": "python -m unittest tests.test_picks.OneTests.test_too_short",
           "confidence": "high"
          },
         "receipt": {

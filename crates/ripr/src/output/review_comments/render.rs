@@ -19,7 +19,7 @@ use crate::output::agent_seam_packets::missing_discriminator_records_for as miss
 use crate::output::evidence_record::{
     CROSS_LANGUAGE_TARGET_UNRESOLVED_CATEGORY, CROSS_LANGUAGE_TARGET_UNRESOLVED_REPAIR_ROUTE,
     NO_TEST_REACHES_OWNER_CATEGORY, canonical_receipt_command_for, canonical_repair_command_for,
-    cross_language_test_target_unresolved, static_limitations_for,
+    cross_language_test_target_unresolved, repair_start_configured_off, static_limitations_for,
 };
 use crate::output::gap_decision_ledger::{GapRecord, GapRepairRoute};
 use serde_json::{Value, json};
@@ -420,6 +420,7 @@ pub(super) fn review_recommendation_json(
                 && test
                     .relation_reason
                     .establishes_reach(test.assertion_targets_non_function != Some(true))
+                && crate::analysis::test_grip_evidence::related_test_is_example_to_follow(test)
         });
     let nearest =
         agent_seam_packets::first_strong_test_to_imitate(seam.kind(), oracle_candidates.clone());
@@ -610,7 +611,8 @@ pub(super) fn review_recommendation_json(
     // repair-packet flip. The evidence record owns the decision; the card
     // projects it.
     if let (Some(cmd), Some(guidance)) = (
-        canonical_repair_command_for(entry, gap_state, &root_display),
+        canonical_repair_command_for(entry, gap_state, &root_display)
+            .filter(|_| !repair_start_configured_off(entry, Some(config))),
         recommendation
             .get_mut("llm_guidance")
             .and_then(Value::as_object_mut),
@@ -722,9 +724,31 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
             scope
                 .excluded_languages
                 .iter()
-                .map(|row| row.to_json_value())
+                .map(|(row, _)| row.to_json_value())
                 .collect::<Vec<_>>()
         );
+        // Only the changed production files admitted to Rust seam extraction are
+        // reviewed here. Immediate callers and gap-ledger anchors are different scopes.
+        let mut counts = serde_json::Map::new();
+        if !scope.changed_production_files.is_empty() {
+            counts.insert(
+                "rust".into(),
+                json!({
+                    "reviewed_changed_production_files": scope.changed_production_files.len(),
+                    "unsupported_changed_files": 0,
+                }),
+            );
+        }
+        for (row, changed_files) in &scope.excluded_languages {
+            counts.insert(
+                row.label.clone(),
+                json!({
+                    "reviewed_changed_production_files": 0,
+                    "unsupported_changed_files": changed_files,
+                }),
+            );
+        }
+        value["diff_review_file_counts"] = Value::Object(counts);
     }
     if !scope.parser_declined_files.is_empty() {
         value["parser_declined_files"] = json!(scope.parser_declined_files);

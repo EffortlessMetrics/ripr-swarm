@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::call_identity"))]
 use super::super::{
     STD_ROOTS, bare_name_bound_only_by_std_globs, bare_name_renames_another_function,
 };

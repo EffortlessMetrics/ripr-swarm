@@ -116,6 +116,14 @@ pub(super) fn publish_classified_generation(
     if byte_ceiling == 0 {
         return Err("classified seam cache encoded shard ceiling must be positive".to_string());
     }
+    // #17514: a link committed at the layer directory (or below it) would
+    // carry the lock file, single entry or sharded generation outside the
+    // cache base.
+    for dir in [&cache.dir, &cache.sharded_dir] {
+        if let Some(reason) = super::cache_store_dir_escape_reason(&cache.base, dir) {
+            return Err(reason);
+        }
+    }
     crate::analysis::cancellation::checkpoint()?;
     let plan = plan_publication(
         key,
@@ -855,6 +863,9 @@ fn publish_sharded_generation(
     let shard_count = ranges.len();
     let started_at = std::time::SystemTime::now();
     let sharded_dir = cache.sharded_entry_dir(key);
+    if let Some(reason) = super::cache_store_dir_escape_reason(&cache.base, &sharded_dir) {
+        return Err(reason);
+    }
     std::fs::create_dir_all(&sharded_dir)
         .map_err(|err| format!("create sharded cache dir failed: {err}"))?;
     let previous = read_previous_manifest(cache, key);
@@ -1062,6 +1073,7 @@ fn write_shards_in_parallel(
     let results: Mutex<Vec<Option<Result<ShardedCacheShardRef, String>>>> =
         Mutex::new((0..shard_count).map(|_| None).collect());
     std::thread::scope(|scope| {
+        let mut started = Vec::with_capacity(workers);
         for _ in 0..workers {
             let spawned = if shard_spawn_blocked() {
                 Err(io::Error::other("injected shard writer spawn failure"))
@@ -1100,11 +1112,25 @@ fn write_shards_in_parallel(
                         });
                     })
             };
-            if spawned.is_err() {
+            let Ok(worker) = spawned else {
                 // Workers already started keep claiming; whatever they do not
                 // reach is written on the caller thread below.
                 break;
+            };
+            started.push(worker);
+        }
+        // The scope waits for the workers anyway. Joining also keeps their
+        // handles from being dropped, which would detach threads that may be
+        // exiting: glibc can crash there (#17818). A worker panic still
+        // reaches the caller, as it does from an unjoined scoped thread.
+        let mut panicked = None;
+        for worker in started {
+            if let Err(payload) = worker.join() {
+                panicked = Some(payload);
             }
+        }
+        if let Some(payload) = panicked {
+            std::panic::resume_unwind(payload);
         }
     });
     let slots = results
@@ -1157,7 +1183,7 @@ fn read_previous_manifest(
     cache: &RepoSeamFactCache,
     key: &RepoSeamCacheKey,
 ) -> Option<ShardedCacheManifest> {
-    let bytes = std::fs::read(cache.sharded_manifest_path(key)).ok()?;
+    let bytes = crate::bounded_input::read_cache_file(cache.sharded_manifest_path(key)).ok()?;
     let manifest = codec::decode_sharded_manifest(&bytes).ok()?;
     // The digest is keyless, so it catches corruption, not a hostile writer; deletes
     // are bounded by only ever touching files under `g*/`.
@@ -1179,7 +1205,7 @@ fn sweep_orphan_generations(
     now: std::time::SystemTime,
     grace: std::time::Duration,
 ) -> usize {
-    let Ok(bytes) = std::fs::read(sharded_dir.join("manifest.json")) else {
+    let Ok(bytes) = crate::bounded_input::read_cache_file(sharded_dir.join("manifest.json")) else {
         return 0;
     };
     let Ok(manifest) = codec::decode_sharded_manifest(&bytes) else {
@@ -1324,7 +1350,7 @@ impl ParkedSingleEntry {
         if !original.exists() {
             return Ok(None);
         }
-        let manifest_at_park = match std::fs::read(&manifest) {
+        let manifest_at_park = match crate::bounded_input::read_cache_file(&manifest) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => {
@@ -1353,7 +1379,7 @@ impl ParkedSingleEntry {
     }
 
     fn manifest_unchanged_since_park(&self) -> bool {
-        match std::fs::read(&self.manifest) {
+        match crate::bounded_input::read_cache_file(&self.manifest) {
             Ok(bytes) => self.manifest_at_park.as_deref() == Some(bytes.as_slice()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => self.manifest_at_park.is_none(),
             Err(_) => false,
@@ -1699,7 +1725,7 @@ impl RepoSeamFactCache {
         key: &RepoSeamCacheKey,
         index: usize,
     ) -> Result<PathBuf, String> {
-        let bytes = std::fs::read(self.sharded_manifest_path(key))
+        let bytes = crate::bounded_input::read_cache_file(self.sharded_manifest_path(key))
             .map_err(|err| format!("read sharded manifest for shard path: {err}"))?;
         let manifest = codec::decode_sharded_manifest(&bytes)?;
         let shard = manifest

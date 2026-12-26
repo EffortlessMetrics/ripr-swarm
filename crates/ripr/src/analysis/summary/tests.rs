@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::summary"))]
 use super::*;
 use crate::domain::ExposureClass;
 use crate::domain::{

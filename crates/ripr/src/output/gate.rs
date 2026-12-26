@@ -194,21 +194,33 @@ pub(crate) fn build_gate_decision_report(
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
     let mutation_calibration = read_mutation_calibration(input, &mut warnings, &mut consumed);
     let baseline = read_baseline(input, &mut warnings, &mut config_errors, &mut consumed);
-    let causal_delta = match CausalDeltaAuthority::load(&input.root) {
-        Ok(authority) => authority,
+    // #18061: the workspace canonical delta applies only to the run it
+    // describes. The PR guidance receipt names this run's resolved base and
+    // head; without one, the checkout's HEAD is the only identity in hand.
+    let causal_subject = causal_delta_subject(&input.root, &pr_guidance);
+    let causal_delta = match CausalDeltaAuthority::load(&input.root, causal_subject.as_ref()) {
+        Ok(load) => {
+            let (authority, ignored) = load.into_parts();
+            warnings.extend(ignored);
+            authority
+        }
         Err(error) => {
             config_errors.push(error);
             None
         }
     };
-    let causal_projection =
-        match crate::app::causal_projection::CausalDeltaArtifact::load(&input.root) {
-            Ok(projection) => projection,
-            Err(error) => {
-                config_errors.push(error);
-                None
-            }
-        };
+    let causal_projection = match crate::app::causal_projection::CausalDeltaArtifact::load(
+        &input.root,
+        causal_subject.as_ref(),
+    ) {
+        // The authority load above already disclosed an ignored artifact;
+        // both apply the same subject check to the same file.
+        Ok(load) => load.loaded(),
+        Err(error) => {
+            config_errors.push(error);
+            None
+        }
+    };
     if let Some(authority) = &causal_delta
         && !authority.is_complete()
     {
@@ -302,11 +314,15 @@ pub(crate) fn build_gate_decision_report(
                     &gap_ledger_refusal,
                     gap_ledger_owner_opt_outs.as_ref(),
                 );
-                // The ledger owns coverage; only review-comments knows which changed files
-                // its parser declined. Preserve malformed disclosures for the existing warning.
-                // #17231: the same holds for changed files absent from the
-                // working tree the review read; the ledger cannot see them either.
-                for key in ["parser_declined_files", "absent_changed_files"] {
+                // The ledger owns its coverage. The accompanying diff guidance owns
+                // its own changed-file measurements and exclusions. Preserve even
+                // malformed disclosures so downstream consumers can fail closed.
+                for key in [
+                    "parser_declined_files",
+                    "absent_changed_files",
+                    "excluded_languages",
+                    "diff_review_file_counts",
+                ] {
                     if let Some(disclosed) = pr_guidance
                         .get("analysis_scope")
                         .and_then(|scope| scope.get(key))
@@ -516,9 +532,10 @@ pub(crate) fn build_gate_decision_report(
 /// documented in the output contract.
 ///
 /// The auto-loaded causal artifacts are outside this block by boundary, not
-/// omission: they are workspace-durable files that self-identify (the
-/// canonical-delta artifact carries its own identity fields), not invocation
-/// inputs.
+/// omission: they are workspace-durable files, not invocation inputs. The
+/// canonical delta records the base and head commits it compared, and the
+/// gate applies it only when they match this run (#18061); a mismatched file
+/// is ignored with a warning.
 ///
 /// Hashing is best-effort: an unreadable input leaves `content_hash` absent
 /// while the read failure itself already surfaces as a `config_error` or a
@@ -572,7 +589,7 @@ fn build_gate_subject(
             // fresh read at subject-build time.
             _ => {
                 let resolved = resolve_root_path(&input.root, path);
-                crate::bounded_input::read(&resolved)
+                crate::bounded_input::read_regular_bytes(&resolved)
                     .ok()
                     .map(|bytes| format!("sha256:{:x}", Sha256::digest(bytes)))
             }
@@ -602,6 +619,22 @@ fn build_gate_subject(
         analyzer_version: crate::build_identity::cache_identity().to_string(),
         inputs,
         labels_sha256,
+    }
+}
+
+/// The subject the workspace canonical delta must describe (#18061): the PR
+/// guidance receipt's resolved base and head when it records both, otherwise
+/// the checkout's `HEAD` with no base claim.
+fn causal_delta_subject(
+    root: &Path,
+    pr_guidance: &Value,
+) -> Option<crate::app::causal_projection::CausalDeltaSubject> {
+    match producer_subject_from_pr_guidance(pr_guidance) {
+        Some(producer) => Some(crate::app::causal_projection::CausalDeltaSubject::new(
+            producer.head_sha,
+            Some(producer.base_sha),
+        )),
+        None => crate::app::causal_projection::CausalDeltaSubject::checkout_head(root),
     }
 }
 
@@ -1754,7 +1787,7 @@ fn read_json_value_and_bytes_with_display(
     display: &Path,
 ) -> Result<(Value, Vec<u8>), String> {
     let display = display_path(display);
-    let bytes = crate::bounded_input::read(path).map_err(|err| {
+    let bytes = crate::bounded_input::read_regular_bytes(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             format!("read {display} failed: not found")
         } else {
@@ -1773,7 +1806,7 @@ fn read_json_value_and_bytes_with_display(
 
 fn read_json_value_with_display(path: &Path, display: &Path) -> Result<Value, String> {
     let display = display_path(display);
-    let text = crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             format!("read {display} failed: not found")
         } else {
@@ -2274,9 +2307,6 @@ pub(crate) fn discloses_malformed_excluded_languages(value: &Value) -> bool {
     let Some(member) = value.pointer("/analysis_scope/excluded_languages") else {
         return false;
     };
-    if member.is_null() {
-        return false;
-    }
     let Some(rows) = member.as_array() else {
         return true;
     };

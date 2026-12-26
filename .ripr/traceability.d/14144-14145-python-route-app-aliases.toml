@@ -1,0 +1,22 @@
+# Registers the route factory and router-inclusion aliases under RIPR-SPEC-0028 (#14144, #14145).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_client_fixture_over_the_factory_is_identified",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_client_over_the_application_that_includes_the_router_is_identified",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_factory_in_another_module_returning_the_imported_app_is_identified",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_factory_the_reader_cannot_settle_leaves_the_client_unidentified",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_prefixed_inclusion_matches_only_the_prefixed_path",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_rebound_or_foreign_factory_is_not_identified",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::an_application_that_does_not_include_the_router_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::an_inclusion_the_reader_cannot_settle_fails_closed",
+  "crates/ripr/src/analysis/language/python/route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver",
+  "crates/ripr/src/analysis/language/python/route_client/tests.rs::a_fixture_over_a_factory_call_reads_the_factory_and_disagreeing_exits_do_not",
+  "crates/ripr/src/analysis/language/python/route_client/tests.rs::a_no_argument_factory_call_is_read_as_the_factory",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/route_apps.rs",
+]

@@ -1,0 +1,23 @@
+# An error payload must wrap a call of the owner the test names (#18869).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call/tests.rs::a_payload_wrapping_another_function_does_not_reach_the_owner",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call/tests.rs::a_test_that_never_names_the_owner_keeps_its_reading",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call/tests.rs::a_local_callback_is_read_through_its_one_line_binding",
+]
+fixtures = [
+  "fixtures/javascript_assert_throws_payload_other_function",
+  "fixtures/javascript_assert_throws_payload_owner_call_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_assert_throws_payload_other_function",
+  "fixtures/javascript_assert_throws_payload_owner_call_exposed",
+]

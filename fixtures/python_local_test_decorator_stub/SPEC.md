@@ -13,7 +13,7 @@ The return value in `src/lib.py` changes from `n * 3` to `n * 4`.
 
 ## Then
 
-The finding is `static_unknown` with `decorator_indirection`. Pytest runs the
+The finding is `static_unknown` with `test_activation_unresolved`. Pytest runs the
 replacement and passes on both revisions.
 
 ```expected-classes

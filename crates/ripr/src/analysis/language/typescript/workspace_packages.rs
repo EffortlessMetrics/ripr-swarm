@@ -88,7 +88,7 @@ impl WorkspacePackages {
             ..Self::default()
         };
         for dir in dirs {
-            let Ok(text) = read_config_capped(&root.join(&dir).join("package.json")) else {
+            let Ok(text) = read_config_capped(root, &root.join(&dir).join("package.json")) else {
                 continue;
             };
             let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -96,7 +96,13 @@ impl WorkspacePackages {
             };
             if let Some(main) = manifest.get("main").and_then(serde_json::Value::as_str)
                 && let Some(stem) = build_entry_stem(main)
-                && !packages.sources.contains(&normalize(&dir.join(main)))
+                && (!packages.sources.contains(&normalize(&dir.join(main)))
+                    // An emitted main the repository ignores and does not
+                    // track is build output, not a source (#17559).
+                    || super::ignored_emit::is_ignored_emitted_file(
+                        root,
+                        &normalize(&dir.join(main)),
+                    ))
             {
                 let source = packages.own_build_source(root, &dir, &manifest, stem);
                 packages.build_entries.insert(
@@ -467,7 +473,8 @@ fn export_targets(exports: &serde_json::Value, subpath: &str) -> Option<Vec<Stri
 }
 
 /// Every string target the `exports`/`imports` key matching `subpath` gives,
-/// its `*` capture substituted. `None` when no key matches.
+/// the capture substituted into every `*` of each target, as Node does.
+/// `None` when no key matches.
 fn pattern_targets(
     object: &serde_json::Map<String, serde_json::Value>,
     subpath: &str,
@@ -477,7 +484,7 @@ fn pattern_targets(
         string_leaves(value)
             .into_iter()
             .map(|target| match &captured {
-                Some(captured) => target.replacen('*', captured, 1),
+                Some(captured) => target.replace('*', captured),
                 None => target,
             })
             .collect(),

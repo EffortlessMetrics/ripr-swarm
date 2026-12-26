@@ -40,7 +40,9 @@ fn check_gap(root: &Path) -> TestResult<(Option<i32>, String)> {
     let output = spawn_command(
         env!("CARGO_BIN_EXE_ripr"),
         Some(root),
-        &["receipt", "check", "--gap", GAP],
+        // `--root .` pins the fixture: the temp directory sits under no
+        // project, and an implicit run would resolve an enclosing workspace.
+        &["receipt", "check", "--root", ".", "--gap", GAP],
         &[],
         None,
         Some(b""),

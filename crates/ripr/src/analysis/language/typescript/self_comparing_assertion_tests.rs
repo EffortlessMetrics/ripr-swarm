@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Self-comparing exact matchers are tautologies, not exact-value evidence
 //! (RIPR-SPEC-0243 rule 9, #8713).
 

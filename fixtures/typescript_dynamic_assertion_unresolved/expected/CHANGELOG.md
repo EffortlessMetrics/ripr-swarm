@@ -883,3 +883,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_dynamic_assertion_unresolved (49)
+
+Reason:
+RIPR-SPEC-0122: on a changed comparison the unresolved-expected-value advice names the boundary case (#17780)
+
+Command:
+`cargo xtask goldens bless typescript_dynamic_assertion_unresolved --reason "..."`
+
+Updated:
+- `expected/human.txt`

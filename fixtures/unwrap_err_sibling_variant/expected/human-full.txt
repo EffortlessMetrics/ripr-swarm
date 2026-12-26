@@ -1,0 +1,80 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/unwrap_err_sibling_variant/input
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 2 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach compute: negative_input_rejects_with_negative_error
+  E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E3 [findings 1, 2]: propagation yes: Complete propagation witness reaches error variant: Result::Err(CalcError::TooLarge)
+  E4 [findings 1, 2]: observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
+  E5 [findings 1, 2]: discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
+  E6 [findings 1, 2]: local flow reaches error variant: Result::Err(CalcError::TooLarge) (line 11)
+  E7 [findings 1, 2]: related test tests/errors.rs:5 negative_input_rejects_with_negative_error misses: asserts, but not on the changed value; checked `assert_eq!(err, CalcError::Negative)`
+  E8 [findings 1, 2]: source function argument value x = -1 at line 6
+  E9 [findings 1, 2]: source enum variant value CalcError::Negative at line 7
+  N1 [findings 1, 2]: Add a test input that reaches the changed error path and assert the exact error variant it returns
+
+Finding 1: WARNING ./src/lib.rs:11
+  id: probe:src_lib.rs:error_path:c566a7f6
+Changed
+  before: return Err(CalcError::Overflow);
+  after:  return Err(CalcError::TooLarge);
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::compute
+  gap id (for scripts): gap:rust:src/lib.rs:compute:error_variant:error_path:err_calcerror_toolarge
+Static exposure
+  reachable_unrevealed (warning, confidence 0.79)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9
+Weakness
+  - No detected assertion observes the changed value, error, field, or effect
+  - No exact error variant discriminator was detected
+  - No relevant oracle was detected
+  - missing discriminator CalcError::TooLarge: No exact error variant assertion for CalcError::TooLarge
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/unwrap_err_sibling_variant/input --diff <cwd>/fixtures/unwrap_err_sibling_variant/diff.patch --mode fast probe:src_lib.rs:error_path:c566a7f6
+  ripr context --root <cwd>/fixtures/unwrap_err_sibling_variant/input --diff <cwd>/fixtures/unwrap_err_sibling_variant/diff.patch --mode fast --at probe:src_lib.rs:error_path:c566a7f6
+
+Finding 2: WARNING ./src/lib.rs:11
+  id: probe:src_lib.rs:return_value:e88897cd
+Changed
+  before: return Err(CalcError::Overflow);
+  after:  return Err(CalcError::TooLarge);
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::compute
+  gap id (for scripts): gap:rust:src/lib.rs:compute:return_value:return_value:err_calcerror_toolarge
+Static exposure
+  reachable_unrevealed (warning, confidence 0.79)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9
+Weakness
+  - No detected assertion observes the changed value, error, field, or effect
+  - No relevant oracle was detected
+  - No strong discriminator was detected
+  - missing discriminator CalcError::TooLarge: No exact error variant assertion for CalcError::TooLarge
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/unwrap_err_sibling_variant/input --diff <cwd>/fixtures/unwrap_err_sibling_variant/diff.patch --mode fast probe:src_lib.rs:return_value:e88897cd
+  ripr context --root <cwd>/fixtures/unwrap_err_sibling_variant/input --diff <cwd>/fixtures/unwrap_err_sibling_variant/diff.patch --mode fast --at probe:src_lib.rs:return_value:e88897cd

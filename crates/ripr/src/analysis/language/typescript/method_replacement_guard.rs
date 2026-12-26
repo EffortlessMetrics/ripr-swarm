@@ -51,11 +51,9 @@ const REPLACEMENT_CALLS: [&str; 7] = [
 ///   argument is the literal name. The body is read directly because the
 ///   any-name marker hides the file's names.
 pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
-    if test
-        .member_replacements_in_file
-        .iter()
-        .any(|replaced| replaced == name)
-    {
+    if test.member_replacements_in_file.iter().any(|replaced| {
+        replaced == name || replaced == super::tests_extract::MEMBER_REPLACEMENT_PROTOTYPE
+    }) {
         return true;
     }
     // Read unmasked: `defineProperty(c, 'apply', ...)` names the member in a
@@ -63,6 +61,21 @@ pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool
     class_entries::assigns_member_named(&test.body_text, name)
         || bracket_assigns_member_named(&test.body_text, name)
         || replacement_call_names_member(&test.body_text, name)
+}
+
+/// An indirect same-class call keeps a call-through spy (#9942). Use the
+/// file's known substitutions, which include fabrications in setup hooks,
+/// instead of the broader list of every spied member. As with assignments
+/// in the body, the receiver may be the instance or its prototype.
+pub(super) fn class_entry_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
+    class_entries::assigns_member_named(&test.body_text, name)
+        || bracket_assigns_member_named(&test.body_text, name)
+        || test.function_replacements_in_file.iter().any(|entry| {
+            entry
+                .split_once('.')
+                .map_or(entry.as_str(), |(_, member)| member)
+                == name
+        })
 }
 
 /// `true` when `body` assigns through a literal bracket key naming the

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::propagation_witness"))]
 use super::*;
 use crate::analysis::classify::{OwnerPinSyntax, WithheldMacroBindings};
 use crate::analysis::facts::build_index;
@@ -21,7 +22,8 @@ fn field_argument_observer_retains_withheld_macro_authority() -> Result<(), Stri
         &index,
         test,
         assertion,
-        &OwnerPinSyntax::default()
+        &OwnerPinSyntax::default(),
+        None
     ));
     for name in ["assert_eq", "vec"] {
         let mut withheld = WithheldMacroBindings::default();
@@ -33,7 +35,9 @@ fn field_argument_observer_retains_withheld_macro_authority() -> Result<(), Stri
         );
         let syntax = OwnerPinSyntax::default().with_withheld(withheld);
         assert!(
-            !assertion_observes_collection_argument("v", owner, &index, test, assertion, &syntax),
+            !assertion_observes_collection_argument(
+                "v", owner, &index, test, assertion, &syntax, None
+            ),
             "a withheld {name} binding cannot be replaced by a fresh syntax authority"
         );
     }
@@ -107,7 +111,7 @@ fn assert_projection_case(
     );
     let before = COLLECTION_OWNER_PARSES.with(std::cell::Cell::get);
     assert_eq!(
-        assertion_observes_collection_argument("v", owner, &index, test, assertion, &syntax),
+        assertion_observes_collection_argument("v", owner, &index, test, assertion, &syntax, None),
         expected,
         "full observer: {assertion_text}"
     );
@@ -151,4 +155,22 @@ fn projection_shape_preserves_full_named_and_tuple_observers() -> Result<(), Str
 #[test]
 fn projection_shape_does_not_replace_full_binding_admission() -> Result<(), String> {
     assert_projection_case(false, "assert_eq!(other.0, vec![11]);", false, 1)
+}
+
+/// #18369: the `vec!` literal may come first; the projection is the other
+/// operand. Two literals, a binding, or another receiver still project
+/// nothing.
+#[test]
+fn projection_shape_reads_an_expected_first_vec_literal() -> Result<(), String> {
+    assert_projection_case(false, "assert_eq!(vec![11], b.0);", true, 1)?;
+    assert_projection_case(true, "assert_eq!(vec![11], b.items);", true, 1)?;
+    assert_projection_case(false, "assert_eq!(vec![11], other.0);", false, 1)?;
+    for assertion in [
+        "assert_eq!(vec![11], vec![11]);",
+        "assert_eq!(expected, b.0);",
+        "assert_eq!(vec![x], b.0);",
+    ] {
+        assert_projection_case(false, assertion, false, 0)?;
+    }
+    Ok(())
 }

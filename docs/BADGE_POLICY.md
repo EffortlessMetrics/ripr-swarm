@@ -74,8 +74,9 @@ A portable measured and candidate-bound producer is separate work; do not
 invent a supported command or reinterpret an incomplete result as pass.
 
 When a run fails on unreadable or malformed input, `ripr plus` first sets aside
-the previous receipt if it was a real result (any status other than
-`indeterminate`):
+the previous receipt if an earlier run composed it: any status other than
+`indeterminate`, or `indeterminate` with cause `quality_evidence_incomplete`
+(every composed receipt carries that pair):
 
 ```text
 target/ripr/reports/ripr-plus.last-good.json
@@ -91,8 +92,9 @@ the `.json`, so if the previous run wrote its `.json` and then failed to write
 its `.md`, the saved `.md` can predate that `.json`. Read the `.json` as the
 record. If
 only one file of the pair could be saved, the message says the receipt was kept
-only partly. An `indeterminate` receipt never becomes the last good one, so a
-second failed run does not overwrite the saved copy. Nothing reads the
+only partly. A failed run's error receipt (any other `indeterminate` cause)
+never becomes the last good one, so a second failed run does not overwrite the
+saved copy. Nothing reads the
 `last-good` files: gates and badges keep reading `ripr-plus.json`. They are a
 recovery copy of an earlier result, not a result for the current head.
 
@@ -437,14 +439,15 @@ The ordinary count thresholds are:
 | `0` | `pass` | `brightgreen` |
 | `1–3` | `warn` | `yellow` |
 | `4+` | `warn` | `orange` |
-| nonzero with `--fail-on-nonzero` | `fail` | `red` |
 
 Limited, stale, unknown, preview-skipped, or missing-input states override these
 count thresholds. A diff outcome with no analysis subject (`no_scope`,
 `no_changed_lines`, or `no_behavioral_candidates`) also renders a yellow
 `warn` badge naming that kind, even though the typed analysis outcome is
 complete. An analyzed `complete_no_findings` outcome can retain the green zero.
-Badge status and CI exit policy remain separate decisions.
+Badge status and CI exit policy remain separate decisions. The badge JSON
+carries `policy.fail_on_nonzero`, but no CLI flag sets it: it is always
+`false`, so a nonzero count never renders a red `fail` badge.
 
 ## CLI shape
 

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::*;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 use crate::analysis::facts::OwnedRustIndex;

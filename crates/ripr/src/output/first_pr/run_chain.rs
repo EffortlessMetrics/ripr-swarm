@@ -183,7 +183,7 @@ fn split_chain(command: &str) -> Result<Vec<String>, String> {
 }
 
 /// Split a printed `--run-chain` command into words. POSIX single-quoted tokens
-/// match [`tokenize_command_words`]; double-quoted tokens follow the Windows
+/// match [`crate::agent::command_words::tokenize_command_words`]; double-quoted tokens follow the Windows
 /// console rules the product emits on that host (`""` and trailing `\`).
 fn tokenize_run_chain_words(command: &str) -> Option<Vec<(String, bool)>> {
     let mut words: Vec<(String, bool)> = Vec::new();
@@ -577,7 +577,7 @@ fn output_problem(step: &ChainStep) -> Option<String> {
             step.expected.display()
         ));
     }
-    let bytes = match std::fs::read(&step.expected) {
+    let bytes = match crate::bounded_input::read_repository_file_bytes(&step.expected) {
         Ok(bytes) => bytes,
         Err(err) => {
             return Some(format!(

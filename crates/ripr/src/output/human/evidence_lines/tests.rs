@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{plain_internal_wording, plain_static_limit, strip_state_token_prefix};
 
 #[test]
@@ -48,6 +49,12 @@ fn a_static_limit_wire_token_reads_as_plain_words() {
     assert_eq!(
         plain_static_limit("rust_call_fact_budget"),
         "rust call fact budget"
+    );
+    // #20297 item 4: the Python caller-walk limit reads as what ripr could
+    // not do, not as its token with spaces.
+    assert_eq!(
+        plain_static_limit("python_transitive_reach_unresolved"),
+        "call chain from the tests not followed"
     );
 }
 

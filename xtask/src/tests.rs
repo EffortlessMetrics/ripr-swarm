@@ -7,7 +7,7 @@ mod build_feature_reuse;
 mod discarded_matcher_honesty;
 mod evidence_promotion_semantic_assertions;
 mod evidence_promotion_semantics;
-mod fixture_cache;
+pub(crate) mod fixture_cache;
 mod fixture_variants;
 mod operand_callee_honesty;
 mod packaged_repair_receipt;
@@ -44,7 +44,6 @@ use super::add_porcelain_bytes;
 use super::dispatch;
 use super::is_network_policy_candidate;
 use super::lane1_runtime_status_full;
-use super::next_pending_heading;
 use super::policy::droid_review::{
     active_yaml_lines, check_droid_action_refs, check_droid_common,
     check_droid_security_scan_config, forbids_active_line, has_active_line, strip_yaml_comment,
@@ -2968,6 +2967,7 @@ fn write_report_packet_index_corpus(
         "missing_assistant_proof",
         "missing_receipts",
         "coverage_grip_present",
+        "malformed_agent_receipt",
     ]
     .into_iter()
     .map(|id| {
@@ -6592,6 +6592,22 @@ fn should_scan_static_language_path_combines_candidate_check_and_allowlist() {
         &allowlist,
         "fixtures/boundary_gap/expected/output.bin"
     ));
+    // Bless records hold reviewer-written reasons, not product output: the
+    // legacy log and a per-bless entry (#20594) are both skipped, while a
+    // golden beside them is scanned.
+    for record in [
+        "fixtures/boundary_gap/expected/CHANGELOG.md",
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+    ] {
+        assert!(
+            !should_scan_static_language_path(&allowlist, record),
+            "{record}"
+        );
+    }
+    assert!(should_scan_static_language_path(
+        &allowlist,
+        "fixtures/boundary_gap/expected/human.txt"
+    ));
 
     // Editor-extension source is part of the static-language policy surface.
     assert!(should_scan_static_language_path(
@@ -6693,6 +6709,23 @@ fn non_rust_programming_policy_requires_retention_rule() {
             .is_some()
     );
     assert!(non_rust_programming_retention_reason("scripts/check.py").is_none());
+    for path in [
+        "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts",
+        "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path);
+        assert!(
+            reason.is_some_and(|reason| reason.contains("#10760")),
+            "{path}"
+        );
+    }
+    assert!(
+        non_rust_programming_retention_reason(
+            "crates/ripr/tests/fixtures/vitest_for_boundary/run.ts"
+        )
+        .is_none()
+    );
     for path in ["tools/ci/guide-help.py", "tools/ci/test_guide_help.py"] {
         assert!(is_non_rust_programming_candidate(path), "{path}");
         let reason = non_rust_programming_retention_reason(path);
@@ -6707,6 +6740,14 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(non_rust_programming_retention_reason("tools/activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/arbitrary.sh").is_none());
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/input/direct-exact/subject.go"
+        )
+        .is_some_and(|reason| reason.contains("#6545"))
+    );
+    assert!(non_rust_programming_retention_reason("fixtures/other/subject.go").is_none());
+    assert!(non_rust_programming_retention_reason("tools/go-judged-corpus/input/x.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust-extra.sh").is_none());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust-extra.sh").is_none());
     assert!(
@@ -6747,9 +6788,59 @@ fn non_rust_programming_policy_requires_retention_rule() {
         )
         .is_some()
     );
+    for file in ["replay_stryker.py", "test_replay_stryker.py"] {
+        let path = format!("benchmarks/mutation_spot_check/{file}");
+        assert!(non_rust_programming_retention_reason(&path).is_some());
+    }
     assert!(
         non_rust_programming_retention_reason("benchmarks/mutation_spot_check/other.py").is_none()
     );
+}
+
+#[test]
+fn effect_runtime_instrument_retention_is_exact_and_declared() -> Result<(), String> {
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../policy/non-rust-allowlist.toml");
+    let allowlist = super::read_file_policy_allowlist(&normalize_path(&policy))?;
+    for path in [
+        "fixtures/effect-corpus/runtime/replay.mjs",
+        "fixtures/effect-corpus/runtime/harness.test.mjs",
+        "fixtures/effect-corpus/runtime/static-contract.test.mjs",
+        "fixtures/effect-corpus/runtime/test-support.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        assert!(super::matches_any_glob(&allowlist, path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("Effect runtime instrument needs retention: {path}"))?;
+        assert!(
+            reason.contains("Effect") && reason.contains("Node"),
+            "{path}: {reason}"
+        );
+    }
+    // Any `.mjs` under `fixtures/` is retained as an analyzed fixture input
+    // by the general fixture rule. A neighbor of the four instrument modules
+    // may only get that reason, never the instrument's.
+    for path in [
+        "fixtures/effect-corpus/runtime/replay-extra.mjs",
+        "fixtures/effect-corpus/runtime/replay.mjs.extra.mjs",
+        "fixtures/effect-corpus/runtime/nested/replay.mjs",
+        "fixtures/effect-corpus/other/replay.mjs",
+        "fixtures/other-corpus/runtime/replay.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("fixture input needs the general retention: {path}"))?;
+        assert!(
+            reason.contains("analyzed inputs") && !reason.contains("Effect"),
+            "{path}: {reason}"
+        );
+    }
+    let outside = "tools/effect-corpus/replay.mjs";
+    assert!(is_non_rust_programming_candidate(outside), "{outside}");
+    assert!(
+        non_rust_programming_retention_reason(outside).is_none(),
+        "{outside}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -6882,7 +6973,17 @@ fn developer_provisioning_retention_and_side_effect_policy_are_scoped() -> Resul
     ] {
         assert!(non_rust_programming_retention_reason(path).is_none());
         assert!(!super::is_process_policy_candidate(path));
-        assert!(!is_network_policy_candidate(path));
+    }
+    // Network inventory is broader than the provisioning retention/process
+    // scope: an ordinary `.cjs` path is a network-policy candidate (#15786)
+    // even when it is outside the narrow provisioning policies above.
+    for path in [
+        "tools/provision-dev-extra.cjs",
+        "tools/provision-dev.test-extra.cjs",
+        "tools/provision-dev.cjs.extra.cjs",
+        "tools/ordinary.cjs",
+    ] {
+        assert!(is_network_policy_candidate(path), "{path}");
     }
     with_temp_cwd("provisioning-side-effect-policy", |root| {
         write(&root.join("policy/process_allowlist.txt"), "");
@@ -8387,6 +8488,26 @@ fn workflow_trigger_keys(workflow: &str) -> Option<Vec<&str>> {
 }
 
 #[test]
+fn first_run_install_covers_cargo_install_on_the_shipped_platform_matrix() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/first-run-install.yml"))
+        .map_err(|error| format!("failed to read first-run-install.yml: {error}"))?;
+    for needle in [
+        "os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]",
+        "runs-on: ${{ matrix.os }}",
+        "cargo xtask first-run --install-published",
+        "name: first-run-install-${{ matrix.os }}",
+    ] {
+        if !workflow.contains(needle) {
+            return Err(format!(
+                "first-run-install.yml must keep the Cargo-install first-run matrix cell `{needle}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let read = |name: &str| {
@@ -9414,11 +9535,13 @@ jobs:
   rust-github:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
@@ -9428,11 +9551,13 @@ jobs:
   rust-github-tests:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-test-shards.yml
   docs-gate:
     name: Ripr Docs Gate
@@ -10184,8 +10309,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&any_label_request)
     );
     let skippable_result = workflow.replace(
-        "    if: always()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
-        "    if: success()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (success())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
     );
     assert_ne!(
         skippable_result, workflow,
@@ -10194,7 +10319,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     assert!(
         routed_rust_ready_event_contract_violations(&skippable_result)
             .iter()
-            .any(|violation| violation.contains("job-level `if: always()`")),
+            .any(|violation| violation.contains("result job must keep the job-level")),
         "a skippable result reports success when skipped: {:?}",
         routed_rust_ready_event_contract_violations(&skippable_result)
     );
@@ -10225,7 +10350,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -10278,6 +10403,10 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         .replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')\n",
             "true)\n",
+        )
+        .replace(
+            "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))\n",
+            "true))\n",
         );
         assert_ne!(
             unguarded, workflow,
@@ -11761,7 +11890,72 @@ fn critic_flags_golden_changes_without_blessing_reason() {
     let missing = golden_changes_without_blessing(&changes);
 
     assert_eq!(missing.len(), 1);
-    assert!(missing[0].contains("fixtures/boundary_gap/expected/CHANGELOG.md"));
+    assert!(missing[0].contains("fixtures/boundary_gap/expected/bless-log/"));
+}
+
+// #20594: either record of the reason satisfies the check, and only for the
+// fixture whose golden changed.
+#[test]
+fn critic_accepts_a_bless_log_entry_or_the_legacy_log_as_the_reason() {
+    let golden = |fixture: &str| ChangedPath {
+        path: format!("fixtures/{fixture}/expected/check.json"),
+        statuses: BTreeSet::from(["M".to_string()]),
+    };
+    let record = |path: &str| ChangedPath {
+        path: path.to_string(),
+        statuses: BTreeSet::from(["A".to_string()]),
+    };
+    for path in [
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+        "fixtures/boundary_gap/expected/CHANGELOG.md",
+    ] {
+        let changes = vec![golden("boundary_gap"), record(path)];
+        assert_eq!(
+            golden_changes_without_blessing(&changes),
+            Vec::<String>::new(),
+            "{path}"
+        );
+    }
+    // Another fixture's entry, and an entry alone, record nothing for it.
+    let changes = vec![
+        golden("boundary_gap"),
+        record("fixtures/weak_error_oracle/expected/bless-log/0123456789abcdef.md"),
+    ];
+    assert_eq!(golden_changes_without_blessing(&changes).len(), 1);
+    // A deleted or edited older entry explains nothing; an untracked
+    // `bless-log/` directory (a fresh, unstaged bless) does.
+    for status in ["D", "M"] {
+        let changes = vec![
+            golden("boundary_gap"),
+            ChangedPath {
+                path: "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md".to_string(),
+                statuses: BTreeSet::from([status.to_string()]),
+            },
+        ];
+        assert_eq!(
+            golden_changes_without_blessing(&changes).len(),
+            1,
+            "{status}"
+        );
+    }
+    let changes = vec![
+        golden("boundary_gap"),
+        ChangedPath {
+            path: "fixtures/boundary_gap/expected/bless-log/".to_string(),
+            statuses: BTreeSet::from(["??".to_string()]),
+        },
+    ];
+    assert_eq!(
+        golden_changes_without_blessing(&changes),
+        Vec::<String>::new()
+    );
+    let changes = vec![record(
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+    )];
+    assert_eq!(
+        golden_changes_without_blessing(&changes),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -12225,16 +12419,22 @@ fn golden_drift_human_evidence_classification() {
     let before = include_str!("../../fixtures/manual_let_else_pairing/expected/human.txt");
     let classify =
         |after: &str| super::golden_drift_type(&golden_drift_semantics("human.txt", before, after));
-    let window = before.replace("    - propagation yes: Complete propagation witness reaches returned value: let Some(rhs) = rhs.next() else {", "    - infection unknown: No reachable tests were found, so infection cannot be established");
+    let detail =
+        "    - infection yes: Reachable tests can plausibly activate this changed behavior";
+    assert!(before.contains(detail) && before.contains(" · infection yes ·"));
+    let window = before.replace(
+        detail,
+        "    - infection unknown: No reachable tests were found, so infection cannot be established",
+    );
     assert_eq!(classify(&window), "detail_window_changed");
-    let semantic = window.replace(" · infection unknown ·", " · infection yes ·");
+    let semantic = window.replace(" · infection yes ·", " · infection unknown ·");
     assert_eq!(
         classify(&semantic),
-        "stage_states_changed [infection: unknown -> yes]"
+        "stage_states_changed [infection: yes -> unknown]"
     );
     for malformed in [" · infection nonsense ·", " · reach weak ·", " · "] {
         assert_eq!(
-            classify(&before.replace(" · infection unknown ·", malformed)),
+            classify(&before.replace(" · infection yes ·", malformed)),
             "stage_states_unavailable"
         );
     }
@@ -12360,44 +12560,6 @@ fn parse_reason_rejects_missing_or_malformed_spec_ids() {
             "reason without a well-formed spec id should fail: {reason}"
         );
     }
-}
-
-// XQFg: pending changelog headings must be unique so the accumulated blessing
-// log does not trip MD024 (no-duplicate-heading), including against legacy
-// plain `## Pending` headings left by earlier blesses.
-#[test]
-fn pending_changelog_headings_stay_unique_across_blesses() {
-    assert_eq!(
-        next_pending_heading("# Golden Output Changes\n", "my_fixture"),
-        "## Pending — my_fixture (1)"
-    );
-    let after_first = "# Golden Output Changes\n\n## Pending — my_fixture (1)\n\nReason:\nx\n";
-    assert_eq!(
-        next_pending_heading(after_first, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-    let legacy = "# Golden Output Changes\n\n## Pending\n\nReason:\ny\n";
-    assert_eq!(
-        next_pending_heading(legacy, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-}
-
-// XnB: a deleted or hand-edited entry must not cause a duplicate heading —
-// the first UNUSED number wins, not count+1.
-#[test]
-fn pending_changelog_headings_skip_used_numbers() {
-    let gapped = "# Golden Output Changes\n\n## Pending — a (1)\n\nx\n\n## Pending — b (3)\n\ny\n";
-    assert_eq!(
-        next_pending_heading(gapped, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-    let used_all =
-        "# Golden Output Changes\n\n## Pending — a (1)\n\nx\n\n## Pending — b (2)\n\ny\n";
-    assert_eq!(
-        next_pending_heading(used_all, "my_fixture"),
-        "## Pending — my_fixture (3)"
-    );
 }
 
 #[test]
@@ -20790,6 +20952,7 @@ fn dogfood_report_packet_index_scenarios_have_checked_receipts() -> Result<(), S
             ("missing_assistant_proof", "warn"),
             ("missing_receipts", "warn"),
             ("coverage_grip_present", "warn"),
+            ("malformed_agent_receipt", "warn"),
         ] {
             assert!(
                 scenarios.iter().any(|scenario| scenario.name == required.0
@@ -30183,6 +30346,11 @@ fn spec_numbering_detects_duplicate_spec_ids() -> Result<(), String> {
 
 #[test]
 fn report_commands_dispatch_through_report_facades() -> Result<(), String> {
+    // An instrument error must not count as an actionable report diagnostic.
+    let packed = crate::test_binary::packed_ripr_binary()?;
+    if let Some(binary) = &packed {
+        crate::run_output(binary, &["--version"])?;
+    }
     with_temp_cwd("report-dispatch", |_| {
         let commands = vec![
             XtaskCommand::PrSummary,
@@ -30222,6 +30390,16 @@ fn report_commands_dispatch_through_report_facades() -> Result<(), String> {
         ];
 
         for command in commands {
+            if packed.is_some() && matches!(command, XtaskCommand::AgentSeamPackets(_)) {
+                dispatch::execute(command)?;
+                let path = "target/ripr/reports/agent-seam-packets.json";
+                let bytes = fs::read(path).map_err(|e| e.to_string())?;
+                let report: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                assert_eq!(report["scope"], "repo");
+                assert_eq!(report["run_status"], "complete");
+                assert!(report["packets"].is_array());
+                continue;
+            }
             let label = format!("{command:?}");
             match dispatch::execute(command) {
                 Ok(()) => {}
@@ -30332,6 +30510,19 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     const CHILD_ENV: &str = "RIPR_XTASK_POLICY_FACADE_CHILD";
     const COMPLETED: &str = "policy facade child checks completed";
     const TEST: &str = "tests::policy_checker_facade_runs_current_repo_checks";
+    // The child's own progress lines, replayed live by the parent below. The
+    // child deadline was longer than the advisory step's outer one (30 minutes
+    // against 20; since #12668 it is 40 against 45), and an outer deadline
+    // discards the captured diagnostic those phases would otherwise arrive in:
+    // the run that hit it (#5044 lane, run
+    // 49071240050) retained only "has been running for over 60 seconds". The
+    // libtest rows stay captured — a second `test <TEST> ... ok` row in the
+    // retained log reads as two observations of this facade.
+    const FORWARDED_PHASES: &[&str] = &[
+        "policy facade phase: ",
+        "policy cargo child start: ",
+        "policy cargo child done after ",
+    ];
     match std::env::var_os(CHILD_ENV) {
         Some(value) if value == "1" => {
             #[cfg(target_os = "linux")]
@@ -30349,7 +30540,22 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let capture = crate::run::capture_isolated_test;
     #[cfg(not(target_os = "linux"))]
-    let capture = crate::run::capture_output_measured;
+    let capture = |program: &str,
+                   args: &[String],
+                   cwd: Option<&std::path::Path>,
+                   envs: &[(&str, &str)],
+                   timeout: std::time::Duration,
+                   error_context: &str| {
+        crate::run::capture_output_measured_forwarding(
+            program,
+            args,
+            cwd,
+            envs,
+            timeout,
+            error_context,
+            FORWARDED_PHASES,
+        )
+    };
     let output = capture(
         &exe.to_string_lossy(),
         &[
@@ -30706,6 +30912,69 @@ fn network_policy_rejects_python_network_and_accepts_parse_only() -> Result<(), 
         assert!(
             !failure.contains("src/clean.py"),
             "clean Python control must not be reported: {failure}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn network_policy_rejects_node_core_transports() -> Result<(), String> {
+    with_temp_cwd("network-policy-node-core", |root| {
+        write(&root.join("policy/network_allowlist.txt"), "");
+        write(
+            &root.join("src/socket.ts"),
+            concat!(
+                "import * as tls from \"node:tls\";\n",
+                "export const open = () => tls.",
+                "connect(443, \"example.invalid\");\n"
+            ),
+        );
+        write(
+            &root.join("src/request.cjs"),
+            concat!(
+                "const http = require(\"node:http\");\n",
+                "http.",
+                "request(\"http://127.0.0.1\");\n",
+                "const net = require(\"node:net\");\n",
+                "net.",
+                "connect(80, \"127.0.0.1\");\n"
+            ),
+        );
+        write(&root.join("src/clean.ts"), "export const value = 1;\n");
+
+        let init = run("git", &["init", "--quiet"])?;
+        if !init.success() {
+            return Err(format!("temporary git init failed with {init}"));
+        }
+        let add = run(
+            "git",
+            &[
+                "add",
+                "policy/network_allowlist.txt",
+                "src/socket.ts",
+                "src/request.cjs",
+                "src/clean.ts",
+            ],
+        )?;
+        if !add.success() {
+            return Err(format!("temporary git add failed with {add}"));
+        }
+
+        let failure = check_network_policy()
+            .expect_err("unallowlisted Node core transports must fail network policy");
+        for (path, pattern) in [
+            ("src/socket.ts", concat!("tls.", "connect(")),
+            ("src/request.cjs", concat!("http.", "request(")),
+            ("src/request.cjs", concat!("net.", "connect(")),
+        ] {
+            assert!(
+                failure.contains(&format!("{path} contains `{pattern}` 1 time(s), allowed 0")),
+                "unexpected network-policy failure: {failure}"
+            );
+        }
+        assert!(
+            !failure.contains("src/clean.ts"),
+            "clean control must not be reported: {failure}"
         );
         Ok(())
     })

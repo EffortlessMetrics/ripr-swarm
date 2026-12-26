@@ -1,0 +1,14 @@
+# A facade re-export of the owner's type and a test's own invoked closure
+# reaching a method (#17528 facade and closure forms).
+[[extend]]
+id = "RIPR-SPEC-0407"
+tests = [
+  "crates/ripr/tests/cross_crate_reach.rs::a_facade_reexport_of_the_owner_type_reaches_the_owner",
+  "crates/ripr/tests/cross_crate_reach.rs::a_facade_name_that_is_not_the_owner_type_stays_name_only",
+  "crates/ripr/tests/cross_crate_reach.rs::a_method_call_in_a_closure_the_test_invokes_reaches_the_owner",
+  "crates/ripr/tests/cross_crate_reach.rs::a_method_call_in_a_closure_the_test_never_invokes_or_cannot_type_stays_name_only",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/member_qualifier.rs",
+  "crates/ripr/src/analysis/classify/related_tests/invoked_closure.rs",
+]

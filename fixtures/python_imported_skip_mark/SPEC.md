@@ -12,7 +12,7 @@ The multiplier in `price` changes from three to four. Run `cargo xtask fixtures 
 
 ## Then
 
-Pytest skips the test on both revisions. The imported mark leaves activation unresolved with `decorator_indirection`. Rule 24 governs the result (#17963).
+Pytest skips the test on both revisions. The imported mark leaves activation unresolved with `test_activation_unresolved`. Rule 24 governs the result (#17963).
 
 ```expected-classes
 probe:src_lib.py:python_preview:b54b5c85 -> static_unknown

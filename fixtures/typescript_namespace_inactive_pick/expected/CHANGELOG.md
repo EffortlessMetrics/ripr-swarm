@@ -221,3 +221,27 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_namespace_inactive_pick (19)
+
+Reason:
+RIPR-SPEC-0027: the TypeScript unindexed-test limitation names its recovery as checking those tests, not a failure (#18347)
+
+Command:
+`cargo xtask goldens bless typescript_namespace_inactive_pick --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_namespace_inactive_pick (20)
+
+Reason:
+RIPR-SPEC-0122: no-static-path repair-start tail names inspection first
+
+Command:
+`cargo xtask goldens bless typescript_namespace_inactive_pick --reason "..."`
+
+Updated:
+- `expected/human.txt`

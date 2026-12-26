@@ -22,6 +22,7 @@ Linked issues:
 
 - #9097 (PATH-mismatch warning fires for every contributor running a Cargo-built binary)
 - #14539 (recognize Cargo 1.100 profile markers after the compiler upgrade)
+- #18877 (a FIFO at a launch config path hangs the doctor)
 
 Linked PRs:
 
@@ -86,10 +87,14 @@ the warning.
   entry still leaves that file dependent on PATH. Doctor prints the warning as a `~` line on the default screen (verbose keeps it, and
   repeats it in the binary section). With `ripr` on PATH, no such config, a path-qualified
   command, or malformed JSON, it stays quiet. The exit status is unchanged.
+- #18877: a launch config is read only from a regular file, through the
+  bounded repository-artifact reader. A FIFO, device, directory, or other
+  non-regular file at a config path is refused and counts as no dependent,
+  so the doctor returns instead of blocking on a read that never completes.
 
 ## Required Evidence
 
-- Red-then-green regression coverage in `doctor_binary.rs` tests:
+- Red-then-green regression coverage in `crates/ripr/src/output/doctor_binary/tests.rs` tests:
   `cargo_build_output_running_binary_suppresses_path_mismatch_warning`
   failed before the gate (warning present with
   `executable_is_cargo_build_output: true`) and passes after, asserting
@@ -103,6 +108,13 @@ the warning.
   marker shape. `cargo_1_100_build_output_requires_all_profile_markers` rejects
   every missing marker and every marker with the wrong file type. Existing
   legacy-layout and plain installed-directory controls remain required.
+- #18877: `a_fifo_at_a_launch_config_path_does_not_block_the_dependents_read`
+  reads the launch configs on its own thread with a deadline, so the
+  pre-fix blocking read fails the test with a named reason instead of
+  stalling the suite, and the FIFO is not a dependent afterwards. The
+  binary journey `fifo_mcp_configs_do_not_block_doctor` plants a FIFO at
+  each of the three config paths, runs the built `ripr doctor` under a
+  deadline, and requires the doctor to return without a panic.
 
 ## Required guards
 
@@ -136,7 +148,7 @@ No new metric; the behavior is pinned by the unit tests above.
 
 ## Test Mapping
 
-`crates/ripr/src/output/doctor_binary.rs` tests
+`crates/ripr/src/output/doctor_binary/tests.rs` tests
 `cargo_build_output_running_binary_suppresses_path_mismatch_warning` and
 `different_installed_ripr_on_path_warns_without_build_output_claim`.
 

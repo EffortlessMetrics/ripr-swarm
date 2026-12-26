@@ -8,21 +8,52 @@
 //! kept the verdict the guard exists to withdraw.
 //!
 //! One line is exempt, the way one `import` statement is: an unindented
-//! `const NAME = require('<literal>')` or
-//! `const { a, b: c } = require('<literal>')` whose every local is a
-//! binding the import reader recorded from that same module path. The
-//! callers then judge the recorded bindings exactly as they judge ES
-//! imports (owner module, test framework, or refuse). Any other spelling
-//! keeps the refusal: an indented or multi-line binding, `let`/`var`, a
-//! computed or template path, a member read off the call, a default in the
-//! pattern, a second statement on the line, and a file that rebinds
+//! `(const|let|var) NAME = require('<literal>')`,
+//! `(const|let|var) { a, b: c } = require('<literal>')` or
+//! `(const|let|var) NAME = require('<literal>').member` whose every local
+//! is a binding the import reader recorded from that same module path
+//! (#17972). The callers then judge the recorded bindings exactly as they
+//! judge ES imports (owner module, test framework, or refuse). A `let` or
+//! `var` the file writes again is no recorded binding, so it keeps the
+//! refusal without a second scan here. Any other spelling keeps the
+//! refusal: an indented or multi-line binding, a computed or template
+//! path, a computed member read or a call off the member, a default in
+//! the pattern, a second statement on the line, and a file that rebinds
 //! `require` (the import reader records nothing for it).
 
 use super::*;
 
-/// `true` when `line` is one whole file-level `const` binding of
-/// `require('<literal>')` and each name it binds is in `imports` with that
-/// module path.
+/// A leading strict directive does not feed an input to the owner (#17972).
+/// Check the original file, before removing test bodies or imports could
+/// turn a later expression into an apparent directive. Without a semicolon,
+/// require a following declaration that cannot continue the string expression.
+pub(super) fn after_strict_directive(source: &str) -> &str {
+    let Some((first, rest)) = source.trim_start().split_once('\n') else {
+        return source;
+    };
+    let line = first.trim_end();
+    let terminated = line.strip_suffix(';');
+    if !matches!(
+        terminated.unwrap_or(line).trim_end(),
+        "'use strict'" | "\"use strict\""
+    ) {
+        return source;
+    }
+    let next = rest.trim_start();
+    if terminated.is_some()
+        || ["const ", "let ", "var ", "import "]
+            .iter()
+            .any(|keyword| next.starts_with(keyword))
+    {
+        rest
+    } else {
+        source
+    }
+}
+
+/// `true` when `line` is one whole file-level `const`/`let`/`var` binding
+/// of `require('<literal>')` (or one member read off it) and each name it
+/// binds is in `imports` with that module path.
 pub(super) fn is_static_require_binding_line(line: &str, imports: &[TypeScriptImport]) -> bool {
     static_require_binding(line).is_some_and(|binding| {
         binding.locals.iter().all(|local| {
@@ -54,11 +85,18 @@ struct RequireLocal<'a> {
 
 fn static_require_binding(line: &str) -> Option<RequireBinding<'_>> {
     // File level only: an indented binding sits inside a block or callback.
-    let rest = line.trim_end().strip_prefix("const ")?;
+    let rest = ["const ", "let ", "var "]
+        .iter()
+        .find_map(|keyword| line.trim_end().strip_prefix(keyword))?;
     let statement = rest.strip_suffix(';').unwrap_or(rest);
     let (pattern, initializer) = statement.split_once('=')?;
-    let source = required_literal_path(initializer.trim())?;
+    let (source, member) = require_call_source(initializer.trim())?;
     let pattern = pattern.trim();
+    // A member read binds one name, never a pattern: the import reader
+    // records nothing for `const { a } = require('<literal>').member`.
+    if member.is_some() && pattern.starts_with('{') {
+        return None;
+    }
     let locals = match pattern
         .strip_prefix('{')
         .and_then(|inner| inner.strip_suffix('}'))
@@ -85,13 +123,29 @@ fn static_require_binding(line: &str) -> Option<RequireBinding<'_>> {
             locals
         }
         None if is_bare_identifier(pattern) => vec![RequireLocal {
-            imported: None,
+            imported: member,
             local: pattern,
         }],
         None => return None,
     };
     (!locals.is_empty() && locals.iter().all(|local| local.local != "require"))
         .then_some(RequireBinding { source, locals })
+}
+
+/// The path and optional member of `require('<literal>')` or
+/// `require('<literal>').member` when `text` is exactly that read. A
+/// computed member, a call off the member and a chained read stay unread.
+fn require_call_source(text: &str) -> Option<(&str, Option<&str>)> {
+    if let Some(source) = required_literal_path(text) {
+        return Some((source, None));
+    }
+    let (call, member) = text.rsplit_once('.')?;
+    // `.default` is no named export of a native CommonJS module, and the
+    // import reader records nothing for it (#9188).
+    if member == "default" || !is_bare_identifier(member) {
+        return None;
+    }
+    required_literal_path(call).map(|source| (source, Some(member)))
 }
 
 /// The path in `require('<path>')` / `require("<path>")` when `text` is

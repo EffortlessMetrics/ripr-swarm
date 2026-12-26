@@ -552,6 +552,43 @@ fn published_doctor_schema_rejects_documents_the_schema_forbids() -> Result<(), 
 /// #6986: a recovery state emits `canonical_next_action` through the real
 /// command, the document still conforms to the published schema, and the
 /// runnable-command root omits the member.
+/// #16387 review: a capped cache or Perl count walk adds `cache.size_partial`
+/// / `perl_preview.counts_partial`, present only when true. The published
+/// schema must admit both markers on a real emitted document and refuse a
+/// `false` (the producer omits a complete walk's marker) or a misplaced one.
+#[test]
+fn published_doctor_schema_admits_the_partial_walk_markers() -> Result<(), String> {
+    let schema = published_schema()?;
+    let root = fixture_root("partial-markers")?;
+    let base = doctor_json(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    let base = base?;
+    if base["perl_preview"].as_object().is_none() {
+        return Err(format!(
+            "the fixture root must exercise `perl_preview`: {base}"
+        ));
+    }
+
+    let mut partial = base.clone();
+    partial["cache"]["size_partial"] = Value::Bool(true);
+    partial["perl_preview"]["counts_partial"] = Value::Bool(true);
+    check(&partial, &schema, &schema, "doctor")
+        .map_err(|error| format!("a capped-walk document was rejected: {error}"))?;
+
+    let mut false_cache = base.clone();
+    false_cache["cache"]["size_partial"] = Value::Bool(false);
+    assert_rejected("cache.size_partial false", &false_cache, &schema)?;
+
+    let mut false_perl = base.clone();
+    false_perl["perl_preview"]["counts_partial"] = Value::Bool(false);
+    assert_rejected("perl_preview.counts_partial false", &false_perl, &schema)?;
+
+    let mut misplaced = base.clone();
+    misplaced["cache"]["counts_partial"] = Value::Bool(true);
+    assert_rejected("counts_partial on cache", &misplaced, &schema)?;
+    Ok(())
+}
+
 #[test]
 fn doctor_json_names_the_canonical_recovery_only_when_setup_needs_one() -> Result<(), String> {
     let schema = published_schema()?;
@@ -576,5 +613,61 @@ fn doctor_json_names_the_canonical_recovery_only_when_setup_needs_one() -> Resul
     if action["stop"]["kind"] != "doctor_recovery" || action["stop"]["check_name"] != "config" {
         return Err(format!("expected the config recovery stop: {action}"));
     }
+    Ok(())
+}
+
+/// #2615: with no `ripr.toml`, a detected language whose adapter this binary
+/// lacks is absent from the enabled set because it is not compiled, so its
+/// row reads `detected_not_compiled` and carries the build route `check` and
+/// `pilot` print. An explicit `[languages] enabled` that omits it stays an
+/// intentional opt-out with no install guidance.
+#[test]
+fn doctor_json_gives_an_uncompiled_language_its_build_route_without_a_config() -> Result<(), String>
+{
+    let root = fixture_root("uncompiled-language")?;
+    let perl_row = |document: &Value| -> Result<Value, String> {
+        document["detected_languages"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["language"] == "perl"))
+            .cloned()
+            .ok_or_else(|| format!("doctor detected no Perl row:\n{document:#}"))
+    };
+    let opted_out = perl_row(&doctor_json(&root)?)?;
+    if opted_out["adapter_available"] == Value::Bool(true) {
+        // A `lang-perl` build has no uncompiled row to report.
+        let _ = std::fs::remove_dir_all(&root);
+        return Ok(());
+    }
+    assert_eq!(
+        opted_out["availability_state"], "not_enabled",
+        "{opted_out:#}"
+    );
+    assert_eq!(
+        opted_out["remediation"],
+        Value::Array(Vec::new()),
+        "an explicit opt-out gets no install guidance: {opted_out:#}"
+    );
+
+    std::fs::remove_file(root.join("ripr.toml")).map_err(|error| error.to_string())?;
+    // The fixture sits under the checkout's `target/`; a `.git` entry bounds
+    // config discovery so this checkout's own `ripr.toml` is not picked up.
+    std::fs::create_dir(root.join(".git")).map_err(|error| error.to_string())?;
+    let defaulted = perl_row(&doctor_json(&root)?)?;
+    assert_eq!(
+        defaulted["availability_state"], "detected_not_compiled",
+        "{defaulted:#}"
+    );
+    assert_eq!(defaulted["enabled"], Value::Bool(false), "{defaulted:#}");
+    let steps = defaulted["remediation"]
+        .as_array()
+        .ok_or_else(|| format!("remediation is not an array: {defaulted:#}"))?;
+    assert!(
+        steps
+            .first()
+            .and_then(Value::as_str)
+            .is_some_and(|step| step.contains("lang-perl")),
+        "the first step names the build that carries the adapter: {defaulted:#}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

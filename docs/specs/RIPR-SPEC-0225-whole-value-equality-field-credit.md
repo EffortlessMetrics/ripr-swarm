@@ -21,6 +21,7 @@ Linked plan:
 Linked issues:
 
 - #7858 (fields of a returned array element; decision 9)
+- #18826 (exact `Display` rendering of the built value; decision 15)
 
 Linked PRs:
 
@@ -293,9 +294,22 @@ rejected alternative. Any can be reversed later without touching the rest.
    a `const` or `static`, a `macro_rules!` body or a same-named variant of
    another enum built. A production match
    arm or `if let` spelling the head also counts and refuses (fail-closed);
-   code the index never reads (`include!`, derive or build-script output)
-   and a macro that takes the variant name as a fragment (`$v { .. }`) are
-   outside this rule's evidence. A literal pattern compares by value
+   so does each rename of the variant name in the indexed source
+   (`use E::Name as Other;`, #17873), because `Other { .. }` then builds
+   the variant with no `Name {` head and a test that never reaches the
+   owner's literal can still match the pattern;
+   a macro that builds `Enum::$v { .. }` or `Enum::$v(..)` from an
+   identifier parameter counts one more head for each non-assertion macro call
+   that passes the bare variant name (`bad!(Name)`, #18242); the reading is
+   textual, so a macro building another enum's same-named variant also
+   refuses, and a macro never called with the name changes nothing;
+   the builder may be path-qualified (`Enum::$v`, whatever follows it) or
+   a whole `$v:path`/`$v:ty` fragment followed by its fields, whitespace
+   between the tokens does not matter, a call in a test body counts like a
+   test-side literal, and only the std assertion macros are excluded by
+   exact name; code the index never reads (`include!`, derive, proc-macro
+   or build-script output) and identifiers glued by `paste!` are outside
+   this rule's evidence. A literal pattern compares by value
    without `PartialEq`, so rules 3 and 4 do not apply. A wildcard
    (`f: _`), a binding (`f: p`), a range (`f: 0..5`), `..` without `f`, a
    guard, an alternative,
@@ -341,9 +355,11 @@ rejected alternative. Any can be reversed later without touching the rest.
    - separately, a `return_value` probe on the same owner shape demotes from
      `exposed` to `weakly_exposed` when any struct field initializer or
      non-record array element may exit during array construction (blocks,
-     calls, macros and similar exit-capable shapes). Ordinary arithmetic on
+     calls, macros and similar exit-capable shapes); where that exit always
+     runs, the owner is an exiting helper and the return value reads
+     `reachable_unrevealed` (#19595). Ordinary arithmetic on
      literals and paths does not demote (#8084,
-     `crates/ripr/src/analysis/classifier/evidence.rs::a_sibling_field_that_may_exit_keeps_return_value_weakly`);
+     `crates/ripr/src/analysis/classifier/evidence/tests.rs::a_sibling_field_that_may_exit_keeps_return_value_below_exposed`);
 
    - the owner's name is the name of no other indexed function, because the
      owner call is matched by name and a nested module's `super::rows` or a
@@ -542,6 +558,158 @@ rejected alternative. Any can be reversed later without touching the rest.
     at the test's input. Known limit: an owner whose initializer reads a
     local, or a test that reaches the owner through a helper, keeps the gap.
 
+13. **A positional read of an unchanged tuple-struct operand (2026-12-10,
+    #18866).** `impl Size { fn kb(n: u64) -> Size { Size(n * 1024, n + 1) } }`
+    (was `n`) read `return_value` `exposed` for
+    `assert_eq!(Size::kb(2).0, 2048)`: the type name `Size` in the
+    assertion's call path shared a token with the changed line. Operand `0`
+    holds the same value on both versions, so the test passes on both.
+    Adopted: for a `return_value` probe whose old and new lines are each one
+    call of the same constructor path, `Self` or the owner's impl type, with
+    the same two or more operands, the positions whose token text differs
+    are the changed operands
+    (`tuple_operand_read::changed_tuple_operands`). An assertion whose
+    compared operands call the owner at least once and read every such call
+    at once through `.K` for an unchanged `K`
+    (`tuple_operand_read::reads_only_unchanged_operands`) gives up its token
+    confirmation, and the finding keeps `weakly_exposed`. A read of a changed
+    operand, the result compared whole, a method or helper applied to it, a
+    bound result, a free-function owner and every other constructor shape
+    keep their earlier reading. Rejected: following a `let` binding of the
+    result here, which today reads `weakly_exposed` without this gate.
+    Known limit: a free function returning a tuple struct is not read.
+14. **The old initializer reads its `let`s from the old owner (2026-12-11,
+    #19190).** The closed-owner check that refuses a pinned literal neither
+    version computes (decision 6, #12394 item 5) read the changed field's
+    old initializer from the diff but the straight-line `let`s above it from
+    the new owner. When one diff also changed such a `let`, the old value was
+    a mixture of versions: `let k = 1; minor: k + 1` to `let k = 2; minor: k`
+    (2 on both sides) read old 3, so a pin of 3 neither version computes
+    looked like the old value and read `exposed`; `let k = 5; minor: k` to
+    `let k = 2; minor: k + 1` (5 then 3) read old 2, so the honest pin of 5
+    matched neither and was refused.
+
+    Adopted: the exact old reading only adds refusals; every refusal main's
+    mixed reading gives is kept. When the field line is not the owner's only
+    changed line, the old `let`s are also read from the old owner, rebuilt by
+    putting every changed line up to the field line back to the removed line
+    it replaces (the reader never reads past the field line), and a pin is
+    refused when either reading refuses it. When that old prefix is not
+    shown (an added or removed line in it with no positional replacement, a
+    paired old line outside the owner, a removed line in it left unpaired)
+    and the new field line reads in the closed subset, the pin is refused for
+    every pinned value; the same holds when the old owner is shown but does
+    not read where the mixed reading did, or its field line does not hold
+    the whole old initializer (a wrapped `minor: k` over `+ 4,`). These
+    refusals do not depend on the mixed reading existing (an old field line
+    naming a `let` only the old owner has reads nothing mixed). An exact old
+    owner that cannot run the test's call (a parameter count the call does
+    not fit, a step or a straight-line `let` above the field that leaves the
+    integer range) refuses a pin the new version provably misses. Diff
+    shapes read by meaning: a block that removes one line and whose first
+    added line is the field line (a comment added directly under the field)
+    pairs that line with the field, and an unpaired removal the diff places
+    at the owner's first line (a comment deleted over the signature) is not
+    counted.
+
+    Adopted (2026-12-19, #19572): crediting a pin main's mixed reading
+    refuses because only the changed field matches is allowed when the whole
+    old owner provably passes the test. The proof from rounds 8 to 11 is kept
+    (shorthand siblings pinned to the call's arguments, every old `let`
+    provably running, prefix lines equal to the new ones outside `let`s, the
+    returned literal holding the field, no owner line after the field changed),
+    and round-12 refusal shapes remain refusals (a chain of literal-only `let`s
+    that overflows `i32`, `MIN % -1`, a statement on the function or literal
+    opener line, plus every shape rounds 8 to 11 already refused). The honest
+    old-value pin in `fixtures/whole_value_earlier_let_old_pin` reads
+    `exposed`. An unshown old prefix still refuses every pin; so do an old
+    last field without a trailing comma and an old field line carrying a
+    comment when the proof cannot be formed.
+15. **An exact `Display` rendering of the built value (2026-12-10,
+    #18826).** `assert_eq!(format!("{}", T::new(1, 2, 3)), "1.2.3")` (or
+    the same through a plain non-`mut` `let name = T::new(..);` whose name
+    the test mentions only in the binding and in that one assertion) pins a changed integer field when all of
+    these hold, and otherwise the gap stays: the owner is already admitted by this spec's whole-value
+    gates (so `T` has derived `PartialEq`, one unwrapped struct-literal
+    tail); the diff changes the owner's one line and no other line of it
+    (the old constructor is then the new one with that line swapped back; an
+    earlier changed `let` would pair the new binding with the old field
+    line); the diff changes no line of any file holding `T`'s definition or its
+    `Display` impl other than that one constructor line (a changed
+    template, argument order, printed field or field type would make the
+    "before" rendering a mix of the old constructor and the new formatter;
+    any other changed line of those files, comments included, refuses, and
+    a diff whose per-file line counts were not computed credits nothing, and
+    the counts are computed only when the adapter sees every section of the
+    diff: a `--path`/`--exclude`/`scope` filter that dropped a section, a
+    ripr-artifact or Git LFS pointer file set aside, a generator-header skip,
+    a parser limitation, or a deleted, binary, submodule, symlink or truncated
+    section leaves the counts absent, since a file the adapter never saw would
+    read as unchanged; the constructor's own file must also be counted at
+    exactly one added and one removed line before any other file is trusted
+    to read as unchanged);
+    `T` has exactly one `Display` impl, the standard one,
+    uncfg-gated, in a parsed file (and no cfg may drop, as a whole, a file
+    holding the impl or `T`'s definition: a gated `mod display;` on the
+    chain that compiles it or an inner `#![cfg(..)]` refuses, since the impl
+    read is then not known to be the one the test's build compiles; every
+    such file must also compile into the one crate target the constructor's
+    file does, so an impl in a stray file of another target is not read as
+    the type's), whose
+    `fmt` is only
+    `write!(f, "<template>", ..)` with plain `{}` placeholders (`{{` and
+    `}}` are literal braces), every argument spelled exactly `self.<field>`
+    (or `&self.<field>`) and every such field a primitive integer; `T` is
+    declared once, has no competing `to_string`, and `write!` is not
+    rebound (a `#[macro_use]` or the nightly `decl_macro` feature name anywhere in
+    the workspace refuses, and so does
+    a `macro_rules` whose defined name is not a plain identifier, such as
+    `macro_rules! $name` inside another macro or a raw `r#write`, since either can define a
+    `write!` the rebinding scan does not see; both are read as raw text, so
+    a mention in a comment refuses too; a glob import from outside the
+    crate and the standard library in the formatter's file is refused by
+    the related-test glob checks and again here). The diff must also leave every ancestor module
+    file of those files alone (the crate root, `<dir>.rs` and `<dir>/mod.rs`
+    above them; the constructor's own file keeps its one changed line): a
+    `write!` definition or import removed there was the one the old
+    formatter ran. A printed field whose
+    current line names the changed field as a whole word is not read as
+    unchanged: that covers a sibling initialized on the replaced line, and
+    also withholds when a sibling's own line merely mentions the changed
+    field. The `.to_string()` spelling is not credited (2026-12-11
+    publication review): method resolution may pick a `to_string` other than
+    `ToString`'s, so the assertion passes on both versions. A trait in scope
+    with a by-value `to_string(self)` and a blanket impl wins over
+    `ToString::to_string(&self)` with no impl naming `T`, and an inherent
+    `to_string` may be written by a macro or sit in a file the index skips.
+    Four review rounds tried a per-type check, two workspace hazard scans
+    and a parser-backed allowlist of the test's file; each still credited a
+    test that could not notice the change (a re-export behind an attribute,
+    a dependency whose library is named `core`, a local `mod core;`, a
+    macro-written inherent method). Ruling these out needs the call
+    resolved, which this analysis does not do, while `format!("{}", ..)`
+    names `Display` itself. Crediting `.to_string()` stays open on #18826.
+    The text is then rendered exactly: every printed field is read
+    by the closed owner subset for the call's literal arguments on the old
+    and the new constructor (the changed field from the diff, the others
+    from their unchanged initializers, a shorthand `minor,` reading as
+    `minor: minor`; the shared initializer reader now reads the shorthand
+    for this spec's other closed-field rules too), each value is printed in decimal into the template, and
+    the expected operand, a plain string literal, must equal exactly one of
+    the two renderings while the renderings differ (the convention of
+    `ClosedChange::pin_discriminates`: the old or the new value, either
+    direction). An expected text equal to neither rendering, an empty one,
+    a printed field the closed reader cannot evaluate, a `Display` that
+    does not print the field, reads it conditionally, through an expression
+    or by delegation, a flagged or `{:?}` placeholder, `assert_ne!`,
+    `contains`, `starts_with`, a `{:?}`/derived-`Debug` rendering, a value
+    not built by the changed owner, a test that expects a panic and a call
+    whose arguments make the two versions agree stay `weakly_exposed`.
+    Derived `Debug` is not credited (its output is not modelled). The
+    repo-wide seam audit has no second version, so it credits nothing here.
+    Tests are read as they stand in the current tree: a test the same diff
+    adds or edits is the subject, with no separate "before" reading of it.
+
 ## Required Evidence
 
 - The reproduction above reads `exposed`.
@@ -651,7 +819,7 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
 - Decision 11: `a_field_read_is_foreign_only_on_a_value_the_test_built` and
   the #16551 rows of
   `a_field_overwritten_before_the_assertion_is_not_the_owner_field` in
-  `crates/ripr/src/analysis/classify/activation.rs`; fixtures
+  `crates/ripr/src/analysis/classify/activation/tests.rs`; fixtures
   `fixtures/rust_field_construction_long_field_name_loop_shadow`,
   `fixtures/rust_return_value_field_read_on_other_value` and the credited
   control `fixtures/rust_return_value_field_read_through_alias`, with their
@@ -664,6 +832,42 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   fixtures `fixtures/rust_err_variant_field_whole_equality` (credited) and
   `fixtures/rust_err_variant_field_whole_equality_other_variant` (control),
   with their honesty-corpus rows.
+- Decision 13: the unit tests in
+  `crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs`; fixture
+  `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
+  control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
+  their honesty-corpus cases.
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (nineteen
+  public-path tests: main's refusal of an old-value pin kept whatever the
+  siblings, old `let`s or literal shape, refused unpinned values, the
+  equal-valued rewrite's class, unshown old owners including an old-only
+  `let` and a pure deletion above the field, a wrapped old initializer (also
+  over a renamed `let`), an old signature the call does not fit and an old
+  version that panics on the call (also in a `let` the field does not
+  name), and lines inserted after the field, directly under it, or deleted
+  above the signature keeping the exact reading; disabling the kept mixed
+  refusal makes five of them fail, and each other mechanism was shown to fail
+  its own test when disabled in the review round that added it, before the
+  mixed refusal was kept, which may now also cover some of those cases),
+  `an_old_field_line_reads_through_the_old_let` in
+  `crates/ripr/src/analysis/classify/owner_value/tests.rs`, and fixtures
+  `fixtures/whole_value_earlier_let_mixed_pin`,
+  `fixtures/whole_value_earlier_let_unshown_old_pin`,
+  `fixtures/whole_value_earlier_let_old_only_let`,
+  `fixtures/whole_value_wrapped_old_renamed_let` and
+  `fixtures/whole_value_earlier_let_unshown_old_pin` and the other refusal
+  fixtures must not promote; `fixtures/whole_value_earlier_let_old_pin` reads
+  `exposed` (#19572), with its honesty-corpus row.
+- Decision 15: `crates/ripr/tests/display_field_pin.rs` (the exact
+  `format!("{}")`, reversed and `let`-bound renderings read
+  `exposed`, and so do escaped-brace templates and the new-side rendering;
+  an expected text equal to neither rendering, a template without the field,
+  an unevaluable printed field, a `should_panic` test, a second changed line
+  in the constructor, formatters that skip, condition, delegate, flag or
+  compute the field, weak assertion shapes, a `{:?}` rendering, agreeing
+  arguments, a literal-built value, another type, a second `Display`, a
+  `Display` file a cfg may drop and every `.to_string()` spelling keep the
+  gap).
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
@@ -688,10 +892,17 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   adds `expected_item_literal` in `expected_binding.rs`, covered by
   `an_expected_helper_or_default_base_reads_as_its_literal`.
 
+- `crates/ripr/src/analysis/classify/owner_pin/display_field.rs`: decision 15's
+  formatter reading and exact rendering (`display_pin`, `DisplayPin::pins_rendering`), consumed by
+  `establish_whole_value_field` and `admits_candidate` in `owner_pin.rs`.
+
 - `crates/ripr/src/analysis/classify/element_field_pin.rs`: decision 9
   (`observes_returned_element_field`), consumed in
   `crates/ripr/src/analysis/classifier/evidence.rs` where it clears the
   `FieldValue` missing discriminator next to reveal's owner-pin credit.
+- `crates/ripr/src/analysis/classify/reveal/tuple_operand_read.rs`: decision 13,
+  consumed by the token-confirmation narrowing in
+  `crates/ripr/src/analysis/classify/reveal.rs`.
 
 ## Metrics
 

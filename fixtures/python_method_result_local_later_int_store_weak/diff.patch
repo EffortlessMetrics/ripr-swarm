@@ -1,0 +1,12 @@
+diff --git a/app/view.py b/app/view.py
+index 1111111..2222222 100644
+--- a/app/view.py
++++ b/app/view.py
+@@ -1,6 +1,6 @@
+ class View:
+     def build(self):
+         r = {}
+-        r[16] = [8, 7]
++        r[16] = [7, 8]
+         r[16] = [9]
+         return r

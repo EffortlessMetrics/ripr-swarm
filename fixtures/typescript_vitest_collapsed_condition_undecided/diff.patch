@@ -1,0 +1,11 @@
+diff --git a/src/collect.ts b/src/collect.ts
+index 1111111..2222222 100644
+--- a/src/collect.ts
++++ b/src/collect.ts
+@@ -1,5 +1,5 @@
+ export function collect(values: unknown[], out: string[]): void {
+   for (const value of values) {
+-    out.push(typeof value === "string" ? String(value) : JSON.stringify(value));
++    out.push(true ? String(value) : JSON.stringify(value));
+   }
+ }

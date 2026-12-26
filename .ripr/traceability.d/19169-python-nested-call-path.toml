@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/nested_result.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::nested_call_in_an_untaken_parent_arm_needs_a_matching_input",
+  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::ignored_nested_results_include_predicates_and_local_edits",
+  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::discarded_calls_can_still_affect_the_enclosing_result",
+]

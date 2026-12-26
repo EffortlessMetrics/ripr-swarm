@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0038"
+spec_path = "docs/specs/RIPR-SPEC-0038-generated-pr-ci-review-workflow.md"
+content_digest = "sha256:79fd1da3b0e66345e2c4af47f87d22d72304174739276f40916a9225b4724699"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The CLI generated the workflow on disk and in dry-run mode. The mapped controls checked advisory defaults, grouped preview languages and summary commands. A generated workflow alone does not supply downstream runs for all the named missing-proof, blocked and movement cases."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:1963a79de40f52d98869807cd9f3e7d111b77503ecb801997d5bf3e61b3c9b40"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0228"
+fixtures = ["fixtures/rust_field_collection_method_arg_helper"]
+tests = ["crates/ripr/src/analysis/classify/reveal/tests.rs::a_helper_call_inline_in_a_twin_method_argument_is_judged"]

@@ -1349,13 +1349,9 @@ mod tests {
     }
 
     fn unique_temp_dir(label: &str) -> Result<PathBuf, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|err| format!("clock failed: {err}"))?
-            .as_nanos();
         Ok(std::env::temp_dir().join(format!(
-            "ripr-final-native-payload-{label}-{}-{nanos}",
-            std::process::id()
+            "ripr-final-native-payload-{label}-{}",
+            super::super::unique_dir_suffix()?
         )))
     }
 }

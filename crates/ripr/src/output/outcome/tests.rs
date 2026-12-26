@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 fn snapshot_with_head(head: Option<&str>) -> Value {
@@ -2542,6 +2543,12 @@ fn owner_opt_out_suffixed_owner_excludes_its_base_key_on_both_sides() -> Result<
         Some("src/lib.rs::gate")
     );
     assert_eq!(duplicate_owner_base("src/lib.rs::gate"), None);
+    assert_eq!(
+        duplicate_owner_base("src/lib.rs::gate#2"),
+        Some("src/lib.rs::gate")
+    );
+    assert_eq!(duplicate_owner_base("src/lib.rs::gate#"), None);
+    assert_eq!(duplicate_owner_base("src/lib.rs::r#match"), None);
     assert_eq!(duplicate_owner_base("src/lib.rs::gate#L"), None);
     assert_eq!(duplicate_owner_base("src/lib.rs::gate#Lx"), None);
     Ok(())

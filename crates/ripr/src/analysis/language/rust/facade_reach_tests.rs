@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! #9982: a workspace facade crate that re-exports the owner's crate and
 //! carries the tests names the unresolved re-export path instead of reading
 //! as a definite `no_static_path`. Production path: `analyze_diff` over real
@@ -225,6 +226,8 @@ fn finding_for(setup: &Setup) -> Result<Finding, String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -615,6 +618,8 @@ fn doctest_related_tests_for(
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,

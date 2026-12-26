@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::perl"))]
 //! Full finding-projection controls for the keyed packet index (#8878).
 //!
 //! Packets here are ingestion-valid at exactly 10,000 entries per capped array

@@ -1,0 +1,95 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_node_assert_message_object_class_swap/input
+config: <cwd>/fixtures/typescript_node_assert_message_object_class_swap/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: javascript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING index.js:5
+  id: probe:index.js:typescript_preview:db71f12c
+
+Changed
+  after:      throw new RangeError('invalid media type')
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  control (changes which code path runs)
+  owner:  javascript:index.js::parse
+
+Language
+  language: javascript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: incomplete_repair_packet
+  repair packet ready: false
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  raw evidence: index.js:5 (typescript_preview_probe) source=probe:index.js:typescript_preview:db71f12c owner=parse
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `parse`
+  - infection unknown: JavaScript preview adapter does not yet model infection
+  - propagation unknown: JavaScript preview adapter does not yet model propagation
+  - observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)
+  - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `throws RangeError matching 'invalid media type'`
+  - local flow reaches error variant: throw new RangeError('invalid media type') (line 5)
+  - related test test/index.test.js:6 parse rejects a header without a slash uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })
+
+Weakness
+  - Related test reaches `parse` with broad error evidence; keep it weak until JavaScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet
+  - missing discriminator throws RangeError matching 'invalid media type': changed JavaScript thrown or rejected error at line 5 lacks a concrete preview discriminator
+
+JavaScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (javascript/preview)
+  owner: parse
+  owner kind: function
+  changed behavior: error_path changed at index.js:5: `throw new RangeError('invalid media type')`
+  related test: test/index.test.js:6 parse rejects a header without a slash
+  oracle: exact_error_variant (strong)
+  missing discriminator: throws RangeError matching 'invalid media type'
+  suggested assertion shape: Exact error payload evidence is present; no repair packet is emitted without strict fields.
+  verify: node --test test/index.test.js
+  repair packet ready: false
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+JavaScript repair packet (advisory)
+  status: not actionable
+  limitation: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+
+Next step
+  JavaScript preview advisory: broad error evidence does not establish the missing check `throws RangeError matching 'invalid media type'`; pass the exact expected error as the second argument of `assert.throws` / `assert.rejects` (an object such as `{ name, message }` with literal values, or a built-in error such as `new TypeError('<message>')`) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_node_assert_message_object_class_swap/input --diff <cwd>/fixtures/typescript_node_assert_message_object_class_swap/diff.patch --mode fast probe:index.js:typescript_preview:db71f12c
+  ripr context --root <cwd>/fixtures/typescript_node_assert_message_object_class_swap/input --diff <cwd>/fixtures/typescript_node_assert_message_object_class_swap/diff.patch --mode fast --at probe:index.js:typescript_preview:db71f12c
+
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

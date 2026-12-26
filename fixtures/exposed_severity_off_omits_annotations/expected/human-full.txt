@@ -1,0 +1,170 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/exposed_severity_off_omits_annotations/input
+config: <cwd>/fixtures/exposed_severity_off_omits_annotations/input/ripr.toml
+
+Summary: 2 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 1 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+OFF src/load.ts:3
+  id: probe:src_load.ts:typescript_preview:fd09bc48
+
+Changed
+  after:      throw "TOKEN_REQUIRED";
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/load.ts::load
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: already_observed
+  category: strong_oracle_observed
+  repair packet ready: false
+  why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
+  evidence needed: none for a repair packet; retain strong related-test evidence as non-actionable context
+  raw evidence: src/load.ts:3 (typescript_preview_probe) source=probe:src_load.ts:typescript_preview:fd09bc48 owner=load
+
+Static exposure
+  exposed (off, confidence 0.60)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `load`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation yes: Strongest extracted oracle kind: `exact_error_variant` (rank 5)
+  - discriminator yes: Related test uses an `exact_error_variant` oracle; static evidence suggests the changed behavior is discriminated
+  - local flow reaches error variant: throw "TOKEN_REQUIRED"; (line 3)
+  - related test tests/load.test.ts:4 missing token rejects with the required literal uses strong exact error variant oracle: expect(...).rejects.toBe(...)
+
+Weakness
+  - Related test reaches `load` with an `exact_error_variant` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: load
+  owner kind: function
+  changed behavior: error_path changed at src/load.ts:3: `throw "TOKEN_REQUIRED";`
+  related test: tests/load.test.ts:4 missing token rejects with the required literal
+  oracle: exact_error_variant (strong)
+  suggested assertion shape: Exact error payload evidence is present; no repair packet is emitted without strict fields.
+  verify: npx --no-install vitest run tests/load.test.ts
+  repair packet ready: false
+  why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  next capability needed: none for a repair packet; retain strong related-test evidence as non-actionable context
+
+Next step
+  TypeScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/exposed_severity_off_omits_annotations/input --diff <cwd>/fixtures/exposed_severity_off_omits_annotations/diff.patch --mode fast probe:src_load.ts:typescript_preview:fd09bc48
+  ripr context --root <cwd>/fixtures/exposed_severity_off_omits_annotations/input --diff <cwd>/fixtures/exposed_severity_off_omits_annotations/diff.patch --mode fast --at probe:src_load.ts:typescript_preview:fd09bc48
+
+WARNING src/load.ts:5
+  id: probe:src_load.ts:typescript_preview:2209cfc8
+
+Changed
+  after:    return "ready";
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  typescript:src/load.ts::load
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/load.ts:5 (typescript_preview_probe) source=probe:src_load.ts:typescript_preview:2209cfc8 owner=load
+
+Static exposure
+  infection_unknown (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether the changed value alters behavior is not established. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `load`
+  - infection unknown: TypeScript preview adapter does not model infection for this `literal_return` edit: the edit changes a literal return value, and the adapter does not model whether any test input reaches this return
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation unknown: Strongest extracted oracle kind: `unknown` (rank 0)
+  - discriminator unknown: TypeScript preview adapter: infection is `unknown` for this `literal_return` edit, so whether an assertion discriminates the change is not asked (#10704)
+  - local flow reaches returned value: return "ready"; (line 5)
+  - related test tests/load.test.ts:4 missing token rejects with the required literal uses no oracle
+
+Weakness
+  - The change to `load` is a `literal_return` edit: the edit changes a literal return value, and the adapter does not model whether any test input reaches this return. No assertion is requested until a test input is shown to change the behavior
+
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: load
+  owner kind: function
+  changed behavior: return_value changed at src/load.ts:5: `return "ready";`
+  related test: tests/load.test.ts:4 missing token rejects with the required literal
+  oracle: unknown (unknown)
+  suggested assertion shape: Add an exact return-value assertion for the changed output.
+  verify: npx --no-install vitest run tests/load.test.ts
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/exposed_severity_off_omits_annotations/input --diff <cwd>/fixtures/exposed_severity_off_omits_annotations/diff.patch --mode fast probe:src_load.ts:typescript_preview:2209cfc8
+  ripr context --root <cwd>/fixtures/exposed_severity_off_omits_annotations/input --diff <cwd>/fixtures/exposed_severity_off_omits_annotations/diff.patch --mode fast --at probe:src_load.ts:typescript_preview:2209cfc8
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

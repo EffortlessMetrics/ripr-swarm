@@ -30,7 +30,13 @@ pub(super) fn limitation_entries(limitations: &[AnalysisLimitation]) -> Vec<Stri
 }
 
 /// Pilot's packet artifact: [`super::render_agent_seam_packets_json_for_root`]
-/// plus the inventory's evidence limitations.
+/// plus the inventory's evidence limitations and the run's configuration,
+/// which withholds a record's repair start it keeps out of agent results
+/// (#19062).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent pilot render input passed through to the shared packet renderer; bundling them would hide which authority supplies each"
+)]
 pub(crate) fn render_agent_seam_packets_json_for_root_with_limitations(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
@@ -39,6 +45,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root_with_limitations(
     declined: &[crate::analysis::DeclinedRustFile],
     bound: Option<PacketBound>,
     evidence_limitations: &[AnalysisLimitation],
+    repair_start_config: Option<&crate::config::RiprConfig>,
 ) -> String {
     render_agent_seam_packets_json_with_root(
         classified,
@@ -50,5 +57,6 @@ pub(crate) fn render_agent_seam_packets_json_for_root_with_limitations(
         declined,
         bound,
         evidence_limitations,
+        repair_start_config,
     )
 }

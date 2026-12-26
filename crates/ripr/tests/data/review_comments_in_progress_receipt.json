@@ -1,0 +1,48 @@
+{
+  "active_phase": "language_facts",
+  "active_step": "owner_attribution",
+  "atomic_write_status": "committed",
+  "base_sha": "<base>",
+  "completed_artifacts": [],
+  "configured_timeout_ms": 30000,
+  "head_sha": "<head>",
+  "last_completed_phase": "input_validation",
+  "limitations": [],
+  "missing_artifacts": [
+    "comments.json"
+  ],
+  "non_claims": [
+    "static review guidance is advisory evidence only",
+    "no complete route inventory is claimed until status is complete"
+  ],
+  "phase_timings": [
+    {
+      "completed": true,
+      "elapsed_ms": 0,
+      "phase": "input_validation",
+      "steps": []
+    },
+    {
+      "completed": false,
+      "elapsed_ms": 0,
+      "phase": "language_facts",
+      "steps": [
+        {
+          "completed": true,
+          "elapsed_ms": 0,
+          "step": "corpus_admission"
+        },
+        {
+          "completed": false,
+          "elapsed_ms": 0,
+          "step": "owner_attribution"
+        }
+      ]
+    }
+  ],
+  "phase_timings_measured_through_unix_ms": 0,
+  "reusable_cache_identity": "<cache>",
+  "root_identity": "<root>",
+  "schema_version": "0.1",
+  "status": "in_progress"
+}

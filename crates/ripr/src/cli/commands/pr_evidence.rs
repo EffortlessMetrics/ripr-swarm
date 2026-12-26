@@ -11,7 +11,7 @@ pub(crate) fn pr_evidence(args: &[String]) -> Result<(), String> {
         print_help();
         return Ok(());
     }
-    execute_pr_evidence(parse_options(args)?)
+    execute_pr_evidence(parse_options(args)?, super::pilot::write_canonical_snapshot)
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String> {
@@ -49,10 +49,14 @@ pub(crate) fn parse_options(args: &[String]) -> Result<PrEvidenceOptions, String
                     non_empty_arg("pr-evidence", args, i, "--head", NonEmptyPlaceholder::Value)?
                         .to_string();
             }
+            "--canonical-delta" => options.canonical_delta = true,
             "--check" => options.check = true,
             other => return Err(unknown_argument("pr-evidence", other)),
         }
         i += 1;
+    }
+    if options.check && options.canonical_delta {
+        return Err("choose either --check to verify the packet or --canonical-delta to regenerate the comparison".into());
     }
     Ok(options)
 }

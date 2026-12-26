@@ -1,0 +1,231 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_record_literal_argument_field_overwritten_by_owner/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:72b8a05135f1c1a12d4169e32579de851d6e33f64943ccb520b56999ff6c19c1","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:b4ba1947",
+      "canonical_gap_id": "gap:rust:src/lib.rs:adult:predicate_boundary:predicate:p.age==18",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:adult:predicate_boundary:predicate:p.age==18",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "adult",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "p.age==18"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:b4ba1947",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 6,
+        "expression": "p.age >= 18"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach adult: the_owner_overwrites_the_boundary_field"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: p.age >= 18"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach adult: the_owner_overwrites_the_boundary_field", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: p.age >= 18", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "local flow reaches returned value: p.age >= 18 (line 6)", "related test tests/check.rs:4 the_owner_overwrites_the_boundary_field uses strong relational check oracle: assert!(adult(&mut P { age: 18, score: 7 }));", "source function argument value p = 18 at line 5", "source function argument value p = 7 at line 5", "source function argument value p.age == 18 at line 5"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"p.age >= 18","line":6}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: p.age >= 18", "Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "Detected related test input at the changed boundary", "Related tests appear to reach adult: the_owner_overwrites_the_boundary_field"],
+      "missing": ["Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing"],
+      "assertion_texts": {
+        "5": "assert!(adult(&mut P { age: 18, score: 7 }));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "p = 18",
+            "context": "function_argument"
+          },
+          {
+            "line": 5,
+            "value": "p = 7",
+            "context": "function_argument"
+          },
+          {
+            "line": 5,
+            "value": "p.age == 18",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "p = 18",
+          "context": "function_argument"
+        },
+        {
+          "line": 5,
+          "value": "p = 7",
+          "context": "function_argument"
+        },
+        {
+          "line": 5,
+          "value": "p.age == 18",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "the_owner_overwrites_the_boundary_field",
+          "file": "tests/check.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "relational_check",
+          "oracle": "assert!(adult(&mut P { age: 18, score: 7 }));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "relational_check",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "suggested_next_action": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:1fc9e053",
+      "canonical_gap_id": "gap:rust:src/lib.rs:adult:return_value:return_value:p.age>=18",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:adult:return_value:return_value:p.age>=18",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "adult",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "p.age>=18"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:1fc9e053",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 6,
+        "expression": "p.age >= 18"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach adult: the_owner_overwrites_the_boundary_field"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: p.age >= 18"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach adult: the_owner_overwrites_the_boundary_field", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: p.age >= 18", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "local flow reaches returned value: p.age >= 18 (line 6)", "related test tests/check.rs:4 the_owner_overwrites_the_boundary_field uses strong relational check oracle: assert!(adult(&mut P { age: 18, score: 7 }));", "source function argument value p = 18 at line 5", "source function argument value p = 7 at line 5", "source function argument value p.age == 18 at line 5"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"p.age >= 18","line":6}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "Complete propagation witness reaches returned value: p.age >= 18", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach adult: the_owner_overwrites_the_boundary_field"],
+      "missing": ["Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing"],
+      "assertion_texts": {
+        "5": "assert!(adult(&mut P { age: 18, score: 7 }));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "p = 18",
+            "context": "function_argument"
+          },
+          {
+            "line": 5,
+            "value": "p = 7",
+            "context": "function_argument"
+          },
+          {
+            "line": 5,
+            "value": "p.age == 18",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "p = 18",
+          "context": "function_argument"
+        },
+        {
+          "line": 5,
+          "value": "p = 7",
+          "context": "function_argument"
+        },
+        {
+          "line": 5,
+          "value": "p.age == 18",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "the_owner_overwrites_the_boundary_field",
+          "file": "tests/check.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "relational_check",
+          "oracle": "assert!(adult(&mut P { age: 18, score: 7 }));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "relational_check",
+      "oracle_strength": "strong",
+      "recommended_next_step": "The related tests already assert the exact boolean result of `adult`, so rewriting them with exact equality would check the same values. Add a test with an input whose boolean result differs between the old and new code, and assert that result.",
+      "suggested_next_action": "The related tests already assert the exact boolean result of `adult`, so rewriting them with exact equality would check the same values. Add a test with an input whose boolean result differs between the old and new code, and assert that result.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

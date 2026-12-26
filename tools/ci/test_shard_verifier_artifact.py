@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -140,6 +141,47 @@ else:
         provenance = json.loads((self.checkout/'target/nextest/ci/verifier-artifact.json').read_text())
         self.assertEqual((provenance['artifact_id'], provenance['producer_attempt'], provenance['run_attempt']), (100,2,2))
         self.assertIn('/artifacts/100/zip', (self.root/'requests').read_text())
+
+    def test_sparse_verifier_checkout_runs_only_the_group_launcher(self):
+        workflow = (ROOT / '.github/workflows/rust-test-shards.yml').read_text()
+        job = workflow.split('\n  rust-test-shards-verify:\n', 1)[1]
+        checkout = job.split('      - uses:', 2)[1]
+        inputs = dict(re.findall(r'^          ([a-z-]+): ([^\n]+)$', checkout, re.MULTILINE))
+        self.assertEqual(inputs['sparse-checkout-cone-mode'], 'false')
+        self.assertEqual(inputs['persist-credentials'], 'false')
+        (self.bin / 'git').unlink()  # Exercise the workflow's real HEAD lookup.
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.checkout, text=True).strip()
+
+        git('init', '--quiet')
+        (self.checkout / 'Cargo.lock').write_text('source head\n')
+        (self.checkout / 'tools/ci/other.py').write_text('# unrelated tool\n')
+        git('add', '.')
+        commit = ('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                  'commit', '--quiet', '--no-gpg-sign', '-m')
+        git(*commit, 'source')
+        source = git('rev-parse', 'HEAD')
+        (self.checkout / 'Cargo.lock').write_text('queue composition\n')
+        git('add', 'Cargo.lock')
+        git(*commit, 'group')
+        group = git('rev-parse', 'HEAD')
+        git('sparse-checkout', 'set', '--no-cone', '--', inputs['sparse-checkout'])
+        materialized = [p for p in git('ls-files').splitlines() if (self.checkout / p).exists()]
+        self.assertEqual(materialized, ['tools/ci/shard-verifier-artifact.py'])
+        self.assertNotEqual(git('ls-tree', group, 'Cargo.lock'), git('ls-tree', source, 'Cargo.lock'))
+
+        self.run['head_sha'] = group
+        self.expected['checkout_sha'] = source
+        self.artifact()
+        self.refused('executable producer identity mismatch')
+        self.artifacts.clear()
+        self.expected['checkout_sha'] = group
+        self.artifact()
+        result = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        provenance = json.loads((self.checkout / 'target/nextest/ci/verifier-artifact.json').read_text())
+        self.assertEqual(provenance['checkout_sha'], group)
 
     def test_earlier_reuse_and_numeric_attempt_order(self):
         self.expected['run_attempt'] = self.run['run_attempt'] = 11
@@ -326,6 +368,70 @@ else:
         for pages in [[dict(total_count=2,artifacts=[artifact])],
                       [dict(total_count=2,artifacts=[artifact,artifact])]]:
             with self.assertRaises(ValueError): MODULE.select(pages,self.expected,'proof',self.run)
+
+
+class PackedLink(unittest.TestCase):
+    def test_real_build_script_limits_link_arg_to_opted_in_linux_tests(self):
+        # Compile just the Cargo build script. No workspace or CLI build.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            driver = root / "build-script"
+            subprocess.run(["rustc", "--edition=2024", ROOT / "crates/ripr/build.rs", "-o", driver],
+                           check=True, timeout=30)
+            env = dict(PATH=os.environ["PATH"], CARGO_MANIFEST_DIR=str(root),
+                       TARGET="x86_64-unknown-linux-gnu", PROFILE="debug", RIPR_PACKED_TESTS_ROOT=str(root))
+
+            def flags(**changes):
+                out = subprocess.check_output([driver], cwd=root, text=True, env={**env, **changes}, timeout=5)
+                self.assertIn("cargo:rerun-if-env-changed=RIPR_PACKED_TESTS_ROOT", out.splitlines())
+                return [line for line in out.splitlines() if "rustc-link-arg" in line]
+
+            self.assertEqual(flags(), [])  # package without test targets
+            (root / "tests").mkdir()
+            self.assertEqual(flags(), [])
+            (root / "tests/.ignored.rs").touch()
+            self.assertEqual(flags(), [])
+            (root / "tests/integration.rs").write_text("#[test] fn present() {}")
+            self.assertEqual(flags(), ["cargo:rustc-link-arg-tests=-Wl,-s"])
+            self.assertEqual(flags(RIPR_PACKED_TESTS_ROOT=""), [])
+            self.assertEqual(flags(RIPR_PACKED_TESTS_ROOT=str(root / "nested")), [])
+            self.assertEqual(flags(TARGET="aarch64-apple-darwin"), [])
+            self.assertEqual(flags(PROFILE="release"), [])
+
+    def test_shard_link_setting_yields_to_the_test_profile_and_debug_overrides(self):
+        import textwrap
+        source = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        before, marker, rest = source.partition("      - name: Select link settings for the integration tests\n")
+        self.assertTrue(marker)
+        self.assertIn("      - uses: actions/checkout@", before)
+        self.assertIn("      - name: Restore landed dependency seed", rest)
+        self.assertEqual(source.count("RIPR_PACKED_TESTS_ROOT"), 1)
+        start = "        run: |\n          python3 -I - <<'PY'\n"
+        self.assertTrue(rest.startswith(start))
+        script = textwrap.dedent(rest[len(start):].split("\n          PY\n", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            out = root / "env"
+
+            def setting(profile="debug=0", **overrides):
+                (root / "Cargo.toml").write_text("[profile.test]\n" + profile + "\n")
+                out.write_text("existing=1\n")
+                env = {k: v for k, v in os.environ.items() if not k.startswith("CARGO_PROFILE_") and k != "RIPR_PACKED_TESTS_ROOT"}
+                subprocess.run([sys.executable, "-I", "-"], input=script, cwd=root, text=True, check=True,
+                               env={**env, **overrides, "GITHUB_ENV": str(out)}, timeout=10)
+                return out.read_text().splitlines()
+
+            self.assertEqual(setting(), ["existing=1", f"RIPR_PACKED_TESTS_ROOT={root / 'crates/ripr'}"])
+            for profile in ("", 'debug="line-tables-only"', 'debug=0\nstrip="symbols"', 'debug=0\nstrip="none"'):
+                self.assertEqual(setting(profile), ["existing=1"])
+            self.assertEqual(setting(CARGO_PROFILE_TEST_DEBUG="line-tables-only"), ["existing=1"])
+            self.assertEqual(setting(CARGO_PROFILE_TEST_STRIP="none"), ["existing=1"])
+            inherited = str(root / "crates/ripr")
+            for key in ("CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_TEST_STRIP"):
+                lines = setting(RIPR_PACKED_TESTS_ROOT=inherited, **{key: ""})
+                effective = {"RIPR_PACKED_TESTS_ROOT": inherited}
+                effective.update(line.split("=", 1) for line in lines)
+                self.assertEqual(effective, {"existing": "1", "RIPR_PACKED_TESTS_ROOT": ""})
 
 
 if __name__ == '__main__':

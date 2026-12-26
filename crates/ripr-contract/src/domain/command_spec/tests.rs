@@ -1,9 +1,14 @@
 use super::*;
+use crate::domain::CommandId;
+
+fn fixture_command_id(value: &str) -> CommandId {
+    CommandId::parse(value).unwrap_or_else(|_| CommandId::from_stored(value.to_string()))
+}
 
 fn verify_spec() -> CommandSpec {
     CommandSpec {
         schema_version: "1".to_string(),
-        command_id: "cmd:verify:pricing".to_string(),
+        command_id: fixture_command_id("cmd:verify:pricing"),
         role: CommandRole::Verify,
         execution_mode: CommandExecutionMode::Direct,
         program: "cargo".to_string(),
@@ -33,6 +38,26 @@ fn verify_spec() -> CommandSpec {
         display: "cargo test -p 'pricing crate' -- --exact".to_string(),
         authority_boundary: CommandAuthorityBoundary::VerificationRouteOnly,
     }
+}
+
+#[test]
+fn display_only_changes_leave_command_id_unchanged() {
+    let first = verify_spec();
+    let mut second = verify_spec();
+    second.display =
+        "cargo test -p 'pricing crate' -- --exact # /abs/checkout/with spaces".to_string();
+    assert_eq!(first.command_id, second.command_id);
+    assert!(first.same_route(&second));
+}
+
+#[test]
+fn verify_and_receipt_specs_use_distinct_command_ids() {
+    let mut receipt = verify_spec();
+    receipt.role = CommandRole::Receipt;
+    receipt.command_id = fixture_command_id("ripr:agent:receipt");
+    receipt.authority_boundary = CommandAuthorityBoundary::ReceiptRouteOnly;
+    assert_ne!(verify_spec().command_id, receipt.command_id);
+    assert!(!verify_spec().same_route(&receipt));
 }
 
 #[test]
@@ -139,7 +164,7 @@ fn only_the_current_schema_version_is_a_route() {
 #[test]
 fn a_blank_identity_program_or_display_is_refused_by_name() {
     assert_eq!(
-        validated(|spec| spec.command_id = "\t".to_string()),
+        validated(|spec| spec.command_id = CommandId::from_stored("\t".to_string())),
         Err(Refusal::EmptyField("command_id"))
     );
     assert_eq!(
@@ -158,7 +183,7 @@ fn a_blank_identity_program_or_display_is_refused_by_name() {
 fn a_nul_is_refused_in_every_text_field_that_reaches_a_process() {
     let nul = |text: &str| format!("{text}\0tail");
     assert_eq!(
-        validated(|spec| spec.command_id = nul("cmd")),
+        validated(|spec| spec.command_id = CommandId::from_stored(nul("cmd"))),
         Err(Refusal::EmbeddedNul("command_id"))
     );
     assert_eq!(

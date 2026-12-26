@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::EmbedMacroShadows;
 use super::RustEmbedResourceMacro;
 use super::rust_embed_file_scan;

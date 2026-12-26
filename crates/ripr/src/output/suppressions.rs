@@ -656,7 +656,8 @@ fn validate_optional_date(
         Some((value, line)) => {
             if !is_iso_date(&value) {
                 violations.push(format!(
-                    "{SUPPRESSIONS_PATH}:{line} `{field}` `{value}` is not in YYYY-MM-DD format"
+                    "{SUPPRESSIONS_PATH}:{line} `{field}` `{value}` {}",
+                    iso_date_problem(&value)
                 ));
                 None
             } else {
@@ -693,21 +694,79 @@ fn is_absolute_path(value: &str) -> bool {
     bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()
 }
 
-/// True iff `value` is exactly `YYYY-MM-DD` with valid component ranges.
-pub fn is_iso_date(value: &str) -> bool {
+/// The year, month and day of a value shaped exactly `YYYY-MM-DD`, with no
+/// range check.
+fn iso_date_parts(value: &str) -> Option<(u32, u32, u32)> {
     let bytes = value.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
+        return None;
     }
-    if !bytes[..4].iter().all(|b| b.is_ascii_digit())
-        || !bytes[5..7].iter().all(|b| b.is_ascii_digit())
-        || !bytes[8..10].iter().all(|b| b.is_ascii_digit())
-    {
-        return false;
+    let number = |digits: &[u8]| -> Option<u32> {
+        digits.iter().try_fold(0u32, |acc, byte| {
+            byte.is_ascii_digit()
+                .then(|| acc * 10 + u32::from(byte - b'0'))
+        })
+    };
+    Some((
+        number(&bytes[..4])?,
+        number(&bytes[5..7])?,
+        number(&bytes[8..10])?,
+    ))
+}
+
+/// Days in `month` (1 to 12) of `year` in the Gregorian calendar.
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => 31,
     }
-    let m: u32 = (bytes[5] - b'0') as u32 * 10 + (bytes[6] - b'0') as u32;
-    let d: u32 = (bytes[8] - b'0') as u32 * 10 + (bytes[9] - b'0') as u32;
-    (1..=12).contains(&m) && (1..=31).contains(&d)
+}
+
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// True iff `value` is exactly `YYYY-MM-DD` and names a day the calendar has
+/// (#20604): `2027-02-30` is refused, where a day of 1 to 31 used to pass in
+/// any month.
+pub fn is_iso_date(value: &str) -> bool {
+    iso_date_parts(value).is_some_and(|(year, month, day)| {
+        (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day)
+    })
+}
+
+/// Why [`is_iso_date`] refuses `value`, as the tail of a message that has
+/// already named the field and the value: the wrong shape, or the right
+/// shape for a day its month does not have. The text is built from numbers
+/// and fixed month names only.
+pub(crate) fn iso_date_problem(value: &str) -> String {
+    match iso_date_parts(value) {
+        Some((year, month, day))
+            if (1..=12).contains(&month) && day <= 31 && day > days_in_month(year, month) =>
+        {
+            format!(
+                "is not a calendar date: {} {year:04} has {} days",
+                MONTH_NAMES[(month - 1) as usize],
+                days_in_month(year, month)
+            )
+        }
+        _ => "is not in YYYY-MM-DD format".to_string(),
+    }
 }
 
 /// Read a root-relative suppressions manifest that the checkout itself
@@ -1122,7 +1181,7 @@ impl CheckSuppressionCandidate {
 /// own location may be root-joined as `./src/retry.rs`). The function identity
 /// is what follows `<file>::`, whichever of the root-relative path or the
 /// location's own path text the owner starts with. Fails closed: a missing owner, an owner that does
-/// not start with its own file, an empty remainder, or a `#L<line>` suffix
+/// not start with its own file, an empty remainder, or a `#<n>` suffix
 /// (the producer's marker for two same-named owners) yields `None`, which
 /// matches no `function` selector.
 pub(crate) fn owner_function_of(
@@ -1145,12 +1204,11 @@ pub(crate) fn owner_function_of(
     Some(function.to_string())
 }
 
-/// True when `function` ends in the `#L<digits>` suffix the syntax producer
-/// appends to disambiguate duplicate owner symbols.
+/// True when `function` ends in the `#<ordinal>` suffix the syntax producer
+/// appends to disambiguate duplicate owner symbols (or the `#L<line>` suffix
+/// artifacts from before #18075 carry).
 fn is_ambiguous_owner_function(function: &str) -> bool {
-    function.rsplit_once("#L").is_some_and(|(_, digits)| {
-        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-    })
+    crate::output::outcome::duplicate_owner_base(function).is_some()
 }
 
 /// One check finding suppressed by an explicit `--suppression-policy` file.
@@ -1373,7 +1431,7 @@ fn load_check_suppression_policy_on(
     windows: bool,
 ) -> Result<Vec<SuppressionEntry>, String> {
     let display = crate::output::path::human_path_text(&path.to_string_lossy(), windows);
-    let text = crate::bounded_input::read_to_string(path)
+    let text = crate::bounded_input::read_regular_input(path)
         .map_err(|err| format!("failed to read suppression policy `{display}`: {}; pass an existing TOML file as `--suppression-policy`", crate::bounded_input::read_failure_detail(&err)))?;
     let (entries, violations) = parse_suppressions_manifest(&text);
     if violations.is_empty() {

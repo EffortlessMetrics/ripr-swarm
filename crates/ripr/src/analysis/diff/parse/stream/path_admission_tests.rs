@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::{parse_bounded_lines, parse_unbounded};
 use std::path::Path;
 

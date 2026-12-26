@@ -1,0 +1,11 @@
+diff --git a/ordinals/convert.py b/ordinals/convert.py
+--- a/ordinals/convert.py
++++ b/ordinals/convert.py
+@@ -12,6 +12,6 @@
+ 
+ def era(year):
+     """Name the era a year belongs to by its century."""
+-    if year // 100 in (19, 20, 21):
++    if year // 100 in (19, 20):
+         return "modern"
+     return "earlier"

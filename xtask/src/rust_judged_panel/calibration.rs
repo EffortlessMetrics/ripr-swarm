@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use super::release_judgments::{self, ReleaseJudgments};
 use super::{RELEASE_SELECTION_PATH, RustJudgedPanelItem, RustJudgedPanelManifest};
+pub(super) use crate::corpus_identity::sha256_bytes as digest_pref;
 
 mod classify;
 mod eligibility;
@@ -410,13 +411,6 @@ pub(super) fn static_direction_from_terminal(terminal: &str) -> Option<&'static 
         "confirmed_should_limit" => Some("should_limit"),
         _ => None,
     }
-}
-
-pub(super) fn digest_pref(bytes: &[u8]) -> String {
-    format!(
-        "sha256:{}",
-        crate::python_judged_panel_replay::sha256_hex(bytes)
-    )
 }
 
 fn take_value(args: &[String], index: &mut usize, what: &str) -> Result<String, String> {

@@ -259,7 +259,14 @@ a `cfg` or `cfg_attr` may compile the function out or swap it for a twin. A
 claim that sees that gate does not credit the function, so a test that runs a
 twin, or a function that no build compiles, never reads `exposed`,
 `weakly_exposed` or `reachable_unrevealed` with propagation credited from the
-changed body. The identity reports a gate when any of these holds:
+changed body. Throughout, a `cfg_attr` counts only when it may change code:
+one whose conditional attributes are all plain lint levels (`allow`, `warn`,
+`deny`, `forbid`, `expect`), `doc`, `no_std`, `deprecated`, `must_use`,
+`inline` or `cold` is no gate, so a crate root's
+`#![cfg_attr(not(feature = "std"), no_std)]` keeps its functions comparable
+(#15274). A `cfg`, `derive`, `path`, nested `cfg_attr`, path-qualified or
+unlisted attribute, or a raw `r#cfg_attr` still gates. The
+identity reports a gate when any of these holds:
 
 - a `cfg`/`cfg_attr` on the function, an enclosing item or the owner file, or
   an inner attribute of the function's own body (`fn f() { #![cfg(..)] .. }`),
@@ -333,23 +340,40 @@ names, and a touched module-emitting macro does not refuse a crate-root owner
 owners than the exact chain would, except for these name-coincidence limits:
 a module of the same name in another directory satisfies the declaration
 check for a file reached only through a renamed `include!`, or only through a
-`mod` inside a macro call the reading cannot expand (`cfg_if::cfg_if!`); and
-a package scope is read from the path layout (a non-exported macro reaches
-every target of its package, no other). Not read: a module or
-re-export emitted by a procedural macro; a private `use` gated only through
-its enclosing module; a gated `use` a macro's tokens emit (a
-`cfg_if::cfg_if!` block, a `macro_rules!` emitting a gated `pub use`, an
-import a macro emits in the test module); and a
-gated alias of a module that only re-exports the owner (`#[cfg(not(test))]
-use api as imp;`), since only the owner's own chain is matched (#15037);
-a gated glob of such a re-export facade module (#15037); an `include!` whose
-path a forwarding macro passes through its arguments (a macro-emitted item);
-and an `include!` through a renamed macro (`use core::include as inc;`),
-whose owner file is still gated when no `mod` declares it. These limits can
-credit on either tail path: the unary-tail reading's own refusals catch some
-(a `cfg_if!` block beside a stand-in) but not, for example, a
-`macro_rules!`-emitted gated `pub use` beside a stand-in that is not a
-function.
+`mod` inside a macro call the reading cannot expand; and a package scope is
+read from the path layout (a non-exported macro reaches every target of its
+package, no other).
+
+Gates outside an attribute on the item itself are read too (#15037). In a
+`cfg_if!` call, matched by its last path segment, each branch gates the `use`
+and out-of-line `mod` items in it, as the branch's attribute on the item
+would. In a `macro_rules!` or `macro` definition, a gated `use` in a
+transcriber gates the names it spells. The definition is read, not its
+invocations, so a macro nothing invokes gates those names too. A gated alias of
+an inline module also gates what that module re-exports with `pub use`, named
+or through a glob. When a mode indexes only part of a package, its other files
+are read for these gates alone, from the same committed or worktree content as
+the indexed ones. They can only add gates. A run records the bytes it read, so a
+later change to one makes the findings stale, but such a file is not an analyzed
+source: the editor never takes it for a file the snapshot covers. Past 64 such
+files with a possible gate, or when one cannot be read, no owner is credited.
+
+Not read: a module or re-export emitted by a procedural macro; a private `use`
+gated only through its enclosing module; a gated `use` whose name reaches a
+macro as an argument; a plain `use` emitted by a macro call that itself carries
+the `cfg`; a gated alias of a module in another file that only re-exports the
+owner; an `include!` whose path a forwarding macro passes through its arguments
+(a macro-emitted item); and an `include!` through a renamed macro (`use
+core::include as inc;`), whose owner file is still gated when no `mod` declares
+it. These limits can credit on either tail path.
+
+When a test calls a changed trait default through a `const` or `static`,
+a single-name block, literal array index, or numbered tuple field can select
+the overriding receiver (#17315). The reader binds the name to a visible declaration and uses the selected
+value's concrete nominal type declared beside that constant. The other
+field of a heterogeneous tuple can keep the default. A local binding, an
+imported alias, an erased type, or a user-defined indexing operation
+supplies no such proof.
 
 ## Required Evidence
 
@@ -725,6 +749,39 @@ invalidated direct field assignment must stop as
 `field_assignment_value_unresolved` instead of receiving a repair
 recommendation that the analyzer cannot credit.
 
+Parameter-field assignment against a named constant (#6671):
+
+```rust
+pub const CURRENT: u32 = 7;
+pub fn is_stale(manifest: &Manifest) -> bool {
+    CURRENT > manifest.version
+}
+
+// related test
+let mut manifest = Manifest::default();
+manifest.version = 7;
+is_stale(&manifest);
+```
+
+When the changed comparison reads a parameter field against a same-file
+boundary, RIPR credits a direct field assignment in a related test only
+under these conditions:
+
+- **Admission:** the assignment is on the same local object expression
+  passed in the parameter slot of a resolved owner call, so
+  `is_stale(&manifest)` may read `manifest.version` assigned on that
+  `manifest`.
+- **Invalidation:** the owner writes to that field, or shadows or
+  reassigns the base parameter, on or before the predicate line; the
+  caller's field value no longer reaches the comparison.
+- **Identity:** a right-hand side that names the boundary constant counts
+  only when the constant is declared once in the owner file and the test
+  file does not declare a same-named constant; a spelled literal is
+  judged on its own value, without naming the constant.
+- **Operand order:** reversed comparisons (`CURRENT > manifest.version`
+  and `manifest.version < CURRENT`) orient the owner-bound field as the
+  tested input and credit the same assignments.
+
 Boundary-literal infection example:
 
 ```rust
@@ -762,6 +819,14 @@ whose return is actually observed. It does not borrow an inner call from a call
 argument, arithmetic, a message or an unsupported wrapper/operator. A readable
 inner input remains evidence; a missing observer association is not a missing
 boundary input. An independently observed direct boundary call retains credit.
+A record literal passed to an owner that reads its parameter only as
+`param.field` feeds the owner only the fields it reads (#17961). In
+`adult(&P { age: 40, score: 18 })` with owner `p.age > 18`, the `18` sits on
+`score`, which `adult` never reads, so it is no boundary input and the value
+finding reads at most `weakly_exposed`. A boundary literal on the read field
+(`P { age: 18, .. }`) keeps its credit. An owner that uses the parameter any
+other way (passes it on, or names it inside a macro) keeps the whole literal as
+its input, the existing reading.
 
 An edit that adds or removes a `&&` or `||` operand (`other > 0 && 100 <=
 points` to `100 < points`, in an `if` or a match guard) changes more than the
@@ -837,7 +902,8 @@ unresolved, so a stray test literal such as an array length never reads as a
 weak gap. A comparison
 operand that computes its value (`CURRENT - 2 > version`, `s.len() < 2 + 2`)
 contributes no boundary literal, so `CURRENT - 2` is never read as the
-boundary `2`. A compound condition
+boundary `2`. Nor does the index of a tuple field: `n > pair.1` is not a
+comparison with `1` (#20424). A compound condition
 (`&&`, `||`) is read one top-level comparison at a time, so a literal inside a
 computed operand of one comparison is not the boundary of the whole condition.
 
@@ -1080,7 +1146,41 @@ below. Then:
   with `express = true`, a row neither version tells apart;
 - when a conjunction includes an unreadable guard such as `ready()`,
   the caller's arguments cannot establish activation;
-- other compound shapes such as `||` and two comparisons retain their existing reading.
+- a condition joined by top-level `||` only (`member || price >= 100`,
+  #20206) keeps the reading it had, with one withholding rule on top. The
+  comparison decides the result only when every other operand is false, so
+  a boundary call that makes another operand true takes the branch on both
+  versions. When some call passes the boundary value and no call of the owner
+  makes the comparison decide, the boundary is unresolved
+  (`infection unknown`) with the guards named. When the related tests
+  lack the boundary value, the missing boundary test is reported as before,
+  whatever a comment or production code passes. The
+  rule acts only on what it reads in full: the changed line is
+  `if <operands> {`, the owner's first decision, in a function without
+  `self`; every other operand is a plain parameter or its negation that the
+  body does not mention earlier; the comparison is between a parameter and a
+  plain decimal number; the edit moved only the operator between the strict
+  and the inclusive form of one direction; and every mention of the owner's
+  name in the workspace is its one definition, a plain `use`, or a call that
+  spells each guard as `true` or `false` and the compared argument as a
+  plain decimal number, with nothing in the argument list but names,
+  numbers and commas, and the compared literal fitting the parameter's
+  integer type. The rule runs only on a complete workspace index, and an
+  indexed file that spells `include`, carries a `path` attribute, declares
+  a `mod` whose file is not indexed beside it, or defines a macro beside a
+  mention of the owner also stops it, because a call may sit where the
+  index does not reach. Any other shape, a single call it cannot read, or a
+  call that does hold every guard on the boundary leaves the reading as it
+  was, so the rule never adds credit and never touches a call it has not
+  read. Like every reading, it sees only indexed files: a test target in a
+  file the workspace walk leaves out (a generated file, a configured
+  exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
+  path outside the packages) is not seen, nor is a macro defined in another
+  file that rewrites the arguments of a call spelled inside its invocation,
+  and a second hunk that changes the same function is judged by its own
+  finding;
+- other compound shapes, such as `&&` mixed with `||` and two comparisons,
+  retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing

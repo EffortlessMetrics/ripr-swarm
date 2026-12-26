@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 //! Discriminators for optional `[[overrides]]` rows (#2671).
 
 use super::*;
@@ -407,6 +408,114 @@ fn oracle_only_row_does_not_shadow_a_less_specific_severity_row() -> Result<(), 
             "severity_for ({}) and the compiled overlay path ({}) must agree",
             direct.as_str(),
             compiled.as_str()
+        ));
+    }
+    Ok(())
+}
+
+/// #17602: `exposed` is positive evidence, so it alone accepts `off`, at the
+/// top level and in a path override; every other finding class still refuses
+/// `off` in both places.
+#[test]
+fn only_exposed_findings_accept_off() -> Result<(), String> {
+    let config = tests_only_parse("[severity.findings]\nexposed = \"off\"\n")?;
+    if config.severity().for_exposure(&ExposureClass::Exposed) != ConfigSeverity::Off {
+        return Err("top-level exposed = off did not load as off".to_string());
+    }
+    let overridden = tests_only_parse(
+        "[[overrides]]\npath = \"crates/alpha/**\"\nseverity.findings.exposed = \"off\"\n",
+    )?;
+    let alpha = overridden
+        .severity_for(None, "crates/alpha/src/lib.rs")
+        .for_exposure(&ExposureClass::Exposed);
+    let other = overridden
+        .severity_for(None, "crates/beta/src/lib.rs")
+        .for_exposure(&ExposureClass::Exposed);
+    if alpha != ConfigSeverity::Off || other != ConfigSeverity::Info {
+        return Err(format!(
+            "override expected off/info, got {}/{}",
+            alpha.as_str(),
+            other.as_str()
+        ));
+    }
+    for class in [
+        "weakly_exposed",
+        "reachable_unrevealed",
+        "no_static_path",
+        "infection_unknown",
+        "propagation_unknown",
+        "static_unknown",
+    ] {
+        for text in [
+            format!("[severity.findings]\n{class} = \"off\"\n"),
+            format!(
+                "[[overrides]]\npath = \"crates/alpha/**\"\nseverity.findings.{class} = \"off\"\n"
+            ),
+        ] {
+            match tests_only_parse(&text) {
+                Ok(_) => return Err(format!("{class} = off must be refused: {text}")),
+                Err(error) if error.contains("cannot be `off`") => {}
+                Err(error) => return Err(format!("{class}: unexpected refusal {error}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rows_match_finding_files_under_an_absolute_analysis_root() -> Result<(), String> {
+    // #20659: finding files are `root.join(path)`, so with an absolute root
+    // (`--root "$PWD"`, a run from a subdirectory, an editor) they carry
+    // the root. The rows still select by the repository-relative path.
+    let relative = two_crate_workspace("absolute-root")?;
+    let cwd = std::env::current_dir().map_err(|err| format!("current dir failed: {err}"))?;
+    let root = cwd.join(&relative);
+    write_file(
+        &root.join("ripr.toml"),
+        "[severity.findings]\nweakly_exposed = \"warning\"\n\n\
+         [[overrides]]\npath = \"crates/alpha/**\"\nseverity.findings.weakly_exposed = \"info\"\n\n\
+         [[overrides]]\ncrate = \"beta\"\nseverity.findings.weakly_exposed = \"note\"\n",
+    )?;
+    let config = load_for_root(&root)?;
+    let canonical = fs::canonicalize(&root).map_err(|err| format!("canonicalize failed: {err}"));
+    let _ = fs::remove_dir_all(&root);
+    let canonical = canonical?;
+    let weak = ExposureClass::WeaklyExposed;
+    for base in [root.as_path(), canonical.as_path()] {
+        let alpha = config
+            .severity()
+            .for_exposure_in(&weak, &base.join("crates/alpha/src/lib.rs"));
+        if alpha != ConfigSeverity::Info {
+            return Err(format!(
+                "path row must match an absolute file under {}, got {}",
+                base.display(),
+                alpha.as_str()
+            ));
+        }
+        let beta = config
+            .severity_for_file(&base.join("crates/beta/src/lib.rs"))
+            .for_exposure(&weak);
+        if beta != ConfigSeverity::Note {
+            return Err(format!(
+                "crate row must match an absolute file under {}, got {}",
+                base.display(),
+                beta.as_str()
+            ));
+        }
+    }
+    // The relative spelling keeps matching, and a file under another root
+    // keeps the repo-wide severity.
+    let relative_alpha = config
+        .severity_for_file(Path::new("crates/alpha/src/lib.rs"))
+        .for_exposure(&weak);
+    let elsewhere = config
+        .severity_for_file(&cwd.join("elsewhere/crates/alpha/src/lib.rs"))
+        .for_exposure(&weak);
+    if relative_alpha != ConfigSeverity::Info || elsewhere != ConfigSeverity::Warning {
+        return Err(format!(
+            "relative file must keep the row (got {}) and a file outside the root must not (got {})",
+            relative_alpha.as_str(),
+            elsewhere.as_str()
         ));
     }
     Ok(())

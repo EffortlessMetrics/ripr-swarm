@@ -29,6 +29,8 @@ fn record_state(label: &str, receipt: &str) -> Result<String, String> {
             "gaps.json",
             "--agent-receipt",
             "receipt.json",
+            "--root",
+            ".",
             "--out",
             "out.json",
         ])

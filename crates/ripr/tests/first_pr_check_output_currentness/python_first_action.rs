@@ -839,20 +839,34 @@ fn nested_python_verify_keeps_its_project_directory() -> Result<(), Box<dyn std:
     git(&root, &["commit", "-qm", "move equality boundary"])?;
     let ledger = generate(&root)?;
     let row = &ledger["records"][0];
-    assert_eq!(row["verify_cwd"], "py package", "{ledger}");
     let action = first(&root)?;
     assert_eq!(action["status"], "actionable", "{action}");
     let verify = action["commands"]["verify"]
         .as_str()
         .ok_or("nested verify")?;
-    assert!(verify.starts_with("(cd -P -- "), "{verify}");
-    assert!(verify.contains("py package"), "{verify}");
-    assert!(
-        action["why"]
-            .as_str()
-            .is_some_and(|why| why.contains("Git Bash on Windows"))
-    );
-    assert_ne!(Some(verify), row["verification_commands"][0].as_str());
+    if cfg!(windows) {
+        // Windows keeps the root-relative route by design: the rooted
+        // `(cd -P -- <dir> && ...)` form is POSIX shell syntax, so the
+        // nested project's directory is not named (#14230, #16425).
+        assert!(row["verify_cwd"].is_null(), "{ledger}");
+        assert!(!verify.starts_with("(cd -P -- "), "{verify}");
+        assert_eq!(Some(verify), row["verification_commands"][0].as_str());
+        assert!(
+            action["why"]
+                .as_str()
+                .is_none_or(|why| !why.contains("Git Bash on Windows"))
+        );
+    } else {
+        assert_eq!(row["verify_cwd"], "py package", "{ledger}");
+        assert!(verify.starts_with("(cd -P -- "), "{verify}");
+        assert!(verify.contains("py package"), "{verify}");
+        assert!(
+            action["why"]
+                .as_str()
+                .is_some_and(|why| why.contains("Git Bash on Windows"))
+        );
+        assert_ne!(Some(verify), row["verification_commands"][0].as_str());
+    }
     let mut invalid = ledger.clone();
     invalid["records"][0]["verify_cwd"] = json!("..");
     fs::write(root.join(LEDGER), serde_json::to_vec(&invalid)?)?;
