@@ -319,6 +319,11 @@ It also keeps it when the arm changes calls that never enter it:
   reads it. The name is local once the arm exists, so the other line no longer
   finds the global.
 
+Known limit: only calls the reader ties to a strong assertion count. When one
+test keeps out of the arm and another enters it through a helper, a wrapper
+function, `map`, `partial` or `assert not f("")`, the header reads
+`weakly_exposed` like its body although that test would notice the edit.
+
 ## Unreached `match` arms and `.get` defaults (#9429)
 
 The same all-rows-excluded rule covers two more branch shapes, in

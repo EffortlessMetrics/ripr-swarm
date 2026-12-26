@@ -14,7 +14,7 @@
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
-use super::guard_activation::{GuardedArmGap, line_rebinds_parameter, python_inserted_arm_gap};
+use super::guard_activation::{GuardedArmGap, python_inserted_arm_gap};
 use super::module_constants::mentions_identifier;
 use super::related_tests::PythonRelatedCandidate;
 use crate::analysis::diff::ChangedLine;
@@ -80,10 +80,17 @@ pub(super) fn inserted_arm_body(
         first.get_or_insert(index + 1);
         arm.push(text);
     }
-    let outside: Vec<&str> = (owner.start_line - 1..owner.end_line.min(lines.len()))
-        .filter(|index| !(header.line - 1..end).contains(index))
-        .filter_map(|index| lines.line(index))
-        .collect();
+    // The owner without the arm. A `pass` stands in for an `if`, which may be
+    // all its block holds; an `elif` follows a block that stays.
+    let mut outside: Vec<String> = Vec::new();
+    for index in owner.start_line - 1..owner.end_line.min(lines.len()) {
+        if index + 1 == header.line && opens_chain {
+            outside.push(format!("{}pass", " ".repeat(indent)));
+        }
+        if !(header.line - 1..end).contains(&index) {
+            outside.push(lines.line(index)?.to_string());
+        }
+    }
     if changes_owner_scope(owner, &arm, &outside) {
         return None;
     }
@@ -94,7 +101,7 @@ pub(super) fn inserted_arm_body(
 /// makes the owner a generator, and a name bound only in the arm is local
 /// everywhere, so another line that reads it no longer finds the global. An
 /// arm this cannot read counts as one that does.
-fn changes_owner_scope(owner: &PythonOwner, arm: &[&str], outside: &[&str]) -> bool {
+fn changes_owner_scope(owner: &PythonOwner, arm: &[&str], outside: &[String]) -> bool {
     let Some((header, body)) = arm.split_first() else {
         return true;
     };
@@ -117,19 +124,45 @@ fn changes_owner_scope(owner: &PythonOwner, arm: &[&str], outside: &[&str]) -> b
                 ))
         )
     });
-    let Ok(statements) = ast::Suite::parse(&text, "<inserted-arm>") else {
+    let Ok(arm) = ast::Suite::parse(&text, "<inserted-arm>") else {
         return true;
     };
     let mut names = BTreeSet::new();
-    super::admission::bound_names(&statements, &mut names);
-    unread
-        || names.iter().any(|name| {
-            !owner.parameters.iter().any(|known| known.name == *name)
-                && outside.iter().any(|line| mentions_identifier(line, name))
-                && !outside
-                    .iter()
-                    .any(|line| line_rebinds_parameter(line, name))
-        })
+    super::admission::bound_names(&arm, &mut names);
+    names.retain(|name| {
+        !owner.parameters.iter().any(|known| known.name == *name)
+            && outside.iter().any(|line| mentions_identifier(line, name))
+    });
+    if unread || names.is_empty() {
+        return unread;
+    }
+    // A keyword argument, a slice bound or a nested function's own local
+    // looks like a binding in the text, so the owner's locals are parsed.
+    owner_locals(outside).is_none_or(|locals| !names.is_subset(&locals))
+}
+
+/// The names the statements of the function spelled by `lines` bind.
+fn owner_locals(lines: &[String]) -> Option<BTreeSet<String>> {
+    let text = lines.join("\n") + "\n";
+    // A method keeps its indentation under a block of its own.
+    let nested = text.starts_with([' ', '\t']);
+    let text = if nested {
+        format!("if True:\n{text}")
+    } else {
+        text
+    };
+    let mut statements = ast::Suite::parse(&text, "<owner>").ok()?;
+    if nested && let Some(ast::Stmt::If(block)) = statements.pop() {
+        statements = block.body;
+    }
+    let body = match statements.pop()? {
+        ast::Stmt::FunctionDef(function) => function.body,
+        ast::Stmt::AsyncFunctionDef(function) => function.body,
+        _ => return None,
+    };
+    let mut names = BTreeSet::new();
+    super::admission::bound_names(&body, &mut names);
+    Some(names)
 }
 
 /// The guarded-arm gap of the inserted arm's body, told about its header on

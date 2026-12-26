@@ -105,6 +105,21 @@ fn an_arm_that_changes_the_owner_by_being_there_is_not_read() -> Result<(), Stri
             "    return y + q\n",
         ),
         ("        global y\n", "    return y\n"),
+        // Each `t` below looks like a binding and binds nothing in `f`.
+        ("        t = 2\n", "    return dict(t=y) and t\n"),
+        ("        t = 2\n", "    return val[t:]\n"),
+        (
+            "        t = 2\n",
+            "    k = lambda t: t\n    return k(y) + t\n",
+        ),
+        (
+            "        t = 2\n",
+            "    k = {}\n    k[t] = 5\n    return k\n",
+        ),
+        (
+            "        t = 2\n",
+            "    def k():\n        t = 3\n        return t\n    return k() + t\n",
+        ),
     ] {
         let source = format!("def f(val):\n    y = 1\n    if not val:\n{arm}{tail}");
         let lines: Vec<usize> = (3..=3 + arm.lines().count()).collect();
@@ -115,6 +130,11 @@ fn an_arm_that_changes_the_owner_by_being_there_is_not_read() -> Result<(), Stri
         let source = format!("def f(val):\n    y = 1\n    if not val:\n{arm}    return y\n");
         assert_eq!(body(&source, 3, &[3, 4], &[])?, Some(4), "{arm}");
     }
+    // The same holds in a method, and when the arm is all its block holds.
+    let method = "class C:\n    def f(self, val):\n        y = 1\n        if not val:\n            y = 2\n        return y\n";
+    assert_eq!(body(method, 4, &[4, 5], &[])?, Some(5));
+    let sole = "def f(val):\n    y = 1\n    for x in val:\n        if not x:\n            y = 2\n    return y\n";
+    assert_eq!(body(sole, 4, &[4, 5], &[])?, Some(5));
     Ok(())
 }
 
