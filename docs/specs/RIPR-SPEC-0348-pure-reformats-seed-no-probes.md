@@ -248,6 +248,54 @@ and reads both files with the syntax parser:
 `MAX_REWRAP_LINES` does not bound this rule: a longer statement whose tokens
 all match is a pure re-wrap.
 
+### Rule 7: a TypeScript or JavaScript line that was only re-indented has no finding (#21326)
+
+Wrapping code in a block re-indents its lines, and git reports each of them as
+removed and added again. The wrapper is the change, so a line inside it whose
+text is otherwise unchanged gets no finding, neither on the new side nor on the
+old side. Unwrapping code is the same change in reverse.
+
+The adapter drops such a finding only when all of these hold:
+
+- within its replaced block the line pairs with an old line of the same trimmed
+  text, and the pairs keep their order (a longest common subsequence);
+- every bracket that encloses it on one side only was opened by a changed line
+  that has a finding of its own. A header wrapped over several lines counts as
+  one: a finding on any of its lines answers for its body;
+- such blocks are on one side only: the line was wrapped or unwrapped. A line
+  that left one block and entered another (`.catch((e) => {` rewritten as
+  `.then(ok, (e) => {`) sits in new behavior and keeps its finding;
+- the line before it is the same on both sides, or does not decide whether the
+  next line runs (an `if (ready)` without braces does), or has a finding of
+  its own;
+- neither line sits in a template literal, block comment or string that crosses
+  a line break, where indentation is content. JSX text does not count, because
+  JSX drops its leading whitespace;
+- both files parse, and the old file can be rebuilt from the diff.
+
+A line that moved into a block ripr reports nothing about, or across a closing
+brace, therefore keeps its finding.
+
+### Rule 8: a Python line that was only re-indented has no finding (#21333)
+
+The same reading for Python, where the indentation is the block, so unchanged
+text alone never shows that a line still runs under the same conditions. The
+adapter drops the finding on a re-indented line only when all of these hold:
+
+- the line pairs with an old line as in Rule 7;
+- the diff purely wrapped or purely unwrapped it: the line did not leave one
+  block and enter another;
+- every block and bracket it entered or left belongs to a statement this diff
+  added or removed that has a finding of its own. A finding on any line of any
+  header the diff added to a compound statement answers for all of it, so the
+  `except` line answers for the body of a new `try:`;
+- the line does not sit inside a string that crosses a line break and does not
+  follow a backslash;
+- both files can be read, and the old file can be rebuilt from the diff.
+
+A line that leaves an `if` that stays, that moves from one branch to another,
+or that enters a block ripr reports nothing about keeps its finding.
+
 ## Required Evidence
 
 - Unit: `is_behavior_neutral_rewrap` accepts `["let a = b;"]` against
@@ -335,7 +383,13 @@ all match is a pure re-wrap.
   `a_spelling_the_files_do_not_prove_equivalent_stays_probed`,
   `a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed` and
   `a_bare_value_path_needs_the_struct_that_owns_the_name` (example 9).
-
+- `crates/ripr/tests/typescript_reindented_lines.rs` (Rule 7): the wrapped and
+  unwrapped body, a wrapped header, an edited line inside the body, and the
+  controls that keep their finding.
+- `crates/ripr/src/analysis/language/python/reindented_lines/tests.rs` and
+  `crates/ripr/tests/python_reindented_lines.rs` (Rule 8): wrapped and
+  unwrapped bodies, `try:` and nested blocks, and the controls that keep their
+  finding.
 - `crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs` (Rule 6):
   `a_call_added_to_a_rewrapped_chain_keeps_only_its_line` and
   `neighbouring_statements_are_compared_one_by_one` (example 10),
@@ -364,6 +418,13 @@ all match is a pure re-wrap.
 - `crates/ripr/src/analysis/probes/self_type_respelling.rs`:
   `self_type_respelled_lines` (Rule 5), applied in
   `probes_for_file_with_relations` after the rename filter.
+- `crates/ripr/src/analysis/language/typescript/reindented_lines.rs`:
+  `drop_reindented_line_findings` (Rule 7), applied after a changed file's
+  new-side and old-side findings are known.
+- `crates/ripr/src/analysis/language/python/reindented_lines.rs`:
+  `drop_reindented_line_findings` (Rule 8), applied at the same point.
+- `crates/ripr/src/analysis/diff/unchanged_lines.rs`: `unchanged_lines`, the
+  pairing Rules 7 and 8 share.
 
 - `crates/ripr/src/analysis/probes/rewrapped_statement.rs`:
   `unchanged_statement_lines` (Rule 6), applied in
