@@ -407,5 +407,11 @@ fn a_literal_head_is_the_whole_name_before_a_brace_or_generics() {
     assert_eq!(count("BadDigits { pos: 0 }"), 0);
     assert_eq!(count("BadDigit(0)"), 0);
     assert_eq!(count("BadDigit => 0"), 0);
+    // #20616: a match arm reads the value, whatever its pattern sits in; the
+    // arm's result still builds one.
+    assert_eq!(count("BadDigit { pos } => 0,"), 0);
+    assert_eq!(count("Err(BadDigit { pos: P { x }, .. }) => 0,"), 0);
+    assert_eq!(count("_ => BadDigit { pos: 0 },"), 1);
+    assert_eq!(count("BadDigit { pos } => BadDigit { pos: 1 },"), 1);
     assert_eq!(count("BadDigit::new()"), 0);
 }

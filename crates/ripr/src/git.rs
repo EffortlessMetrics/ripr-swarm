@@ -531,12 +531,13 @@ fn subcommand_index(args: &[&str]) -> usize {
     index
 }
 
-/// Repository-scope keys that name a program git may run during a read-only
-/// ripr call: filter drivers (#14242), and the programs a partial clone's lazy
-/// fetch of a missing object runs (#17489): `core.sshCommand`, `core.askPass`
-/// and credential helpers. Git lowercases section and variable names in the
-/// listing, so the pattern is lowercase.
-const FILTER_CONFIG_PATTERN: &str = r"^(filter\..*\.(clean|smudge|process|required)|core\.(sshcommand|askpass)|credential\.(.*\.)?helper)$";
+/// Keys that name a program git may run during a read-only ripr call: filter
+/// drivers (#14242), the programs a partial clone's lazy fetch of a missing
+/// object runs (#17489): `core.sshCommand`, `core.askPass` and credential
+/// helpers, and hooks defined in configuration (`hook.<name>.*`, Git 2.54),
+/// which `core.hooksPath` does not cover. Git lowercases section and variable
+/// names in the listing, so the pattern is lowercase.
+const FILTER_CONFIG_PATTERN: &str = r"^(filter\..*\.(clean|smudge|process|required)|core\.(sshcommand|askpass)|credential\.(.*\.)?helper|hook\..*\.(command|event|enabled))$";
 
 /// Transports ripr's git calls may use when a partial clone fetches a missing
 /// object on demand (#17489). `file`, `ext` and `git` are left out: a
@@ -695,6 +696,9 @@ fn filter_pins_from_listing_with(
     // entries are kept in listing order to be added back after a reset.
     let mut trusted_credential_helpers: Vec<(String, String)> = Vec::new();
     let mut repository_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Named hooks from every scope: `core.hooksPath` already turns off the
+    // user's own hook files, so their configured hooks do not run either.
+    let mut hook_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut fields = stdout.split(|byte| *byte == 0);
     loop {
         let scope = if with_scope {
@@ -731,6 +735,15 @@ fn filter_pins_from_listing_with(
             Some(Err(_)) => return RepositoryFilterPins::Refused,
             None => None,
         };
+        if let Some(name) = configured_hook_name(key) {
+            // `git -c <key>=<value>` splits at the first `=`, so a hook name
+            // containing one cannot be turned off.
+            if name.contains('=') {
+                return RepositoryFilterPins::Refused;
+            }
+            hook_names.insert(name.to_string());
+            continue;
+        }
         if matches!(scope, b"system" | b"global" | b"command") {
             if let Some(value) = value.as_ref().filter(|_| is_credential_helper_key(key)) {
                 trusted_credential_helpers.push((key.to_string(), value.clone()));
@@ -781,7 +794,20 @@ fn filter_pins_from_listing_with(
             overrides.push(format!("{key}={value}"));
         }
     }
+    overrides.extend(
+        hook_names
+            .into_iter()
+            .map(|name| format!("hook.{name}.enabled=false")),
+    );
     RepositoryFilterPins::Overrides(overrides)
+}
+
+/// The `<name>` of a `hook.<name>.<variable>` key. The name keeps its own
+/// dots and letter case.
+fn configured_hook_name(key: &str) -> Option<&str> {
+    key.strip_prefix("hook.")?
+        .rsplit_once('.')
+        .map(|(name, _)| name)
 }
 
 /// `credential.helper` or `credential.<url>.helper`, as git lists them.
@@ -1019,31 +1045,35 @@ fn rev_parse_in_own_repository(
     collect_output_with_deadline(command, remaining, &describe)
 }
 
-/// The enclosing index entry for this checkout, even when its own
-/// administrative directory belongs to another repository. Git reports stage
-/// entries relative to the parent, so a descendant gitlink does not count.
+/// Test the exact checkout path in the enclosing index and HEAD. An
+/// independent clone can live inside another checkout, and a gitlink below
+/// the clone says nothing about ownership of the clone itself.
 #[cfg(feature = "lang-typescript")]
-pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -> Option<bool> {
+pub(crate) fn enclosing_gitlink(checkout: &Path, known_repository: bool) -> Option<bool> {
     let parent = checkout.parent()?;
     let name = checkout.file_name()?.to_str()?;
-    let args = ["ls-files", "--stage", "-z", "--", name];
-    let (mut command, timeout) = git_command_within(parent, &args, Some(Duration::from_secs(2)));
-    clear_repository_selectors(&mut command);
-    command
-        .env_remove("GIT_CEILING_DIRECTORIES")
-        .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
-        .env_remove("GIT_GLOB_PATHSPECS")
-        .env_remove("GIT_NOGLOB_PATHSPECS")
-        .env_remove("GIT_ICASE_PATHSPECS")
-        .env("GIT_LITERAL_PATHSPECS", "1");
-    let describe = format!("git submodule index probe in {}", parent.display());
-    let output = collect_output_with_deadline_and_limit(
-        command,
-        timeout.unwrap_or(Duration::ZERO),
-        64 * 1024,
-        &describe,
-    )
-    .ok()?;
+    let started = Instant::now();
+    let probe = |args: &[&str]| {
+        let budget = Duration::from_secs(2).checked_sub(started.elapsed())?;
+        let (mut command, timeout) = git_command_within(parent, args, Some(budget));
+        clear_repository_selectors(&mut command);
+        command
+            .env_remove("GIT_CEILING_DIRECTORIES")
+            .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
+            .env_remove("GIT_GLOB_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS")
+            .env_remove("GIT_ICASE_PATHSPECS")
+            .env("GIT_LITERAL_PATHSPECS", "1");
+        let describe = format!("git submodule ownership probe in {}", parent.display());
+        collect_output_with_deadline_and_limit(
+            command,
+            timeout.unwrap_or(Duration::ZERO),
+            64 * 1024,
+            &describe,
+        )
+        .ok()
+    };
+    let output = probe(&["ls-files", "--stage", "-z", "--", name])?;
     if !output.status.success() {
         // In a deep path there may be no repository above the checkout.
         // A marked enclosing repository that fails to answer stays unknown.
@@ -1053,13 +1083,42 @@ pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -
                 .starts_with(b"fatal: not a git repository (or any of the parent directories)"))
         .then_some(false);
     }
-    Some(output.stdout.split(|byte| *byte == 0).any(|record| {
+    if output.stdout.split(|byte| *byte == 0).any(|record| {
         record.starts_with(b"160000 ")
             && record
                 .splitn(2, |byte| *byte == b'\t')
                 .nth(1)
                 .is_some_and(|path| !path.contains(&b'/'))
-    }))
+    }) {
+        return Some(true);
+    }
+    // A staged removal or type change can hide the gitlink recorded by HEAD.
+    // A cached diff works even before the enclosing repository's first commit.
+    // Without rename detection each raw record has one NUL-delimited path.
+    let staged = probe(&[
+        "diff",
+        "--cached",
+        SUBMODULE_POINTERS_ONLY,
+        "--raw",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--relative",
+        "-z",
+        "--",
+        name,
+    ])?;
+    if !staged.status.success() {
+        return None;
+    }
+    let mut records = staged.stdout.split(|byte| *byte == 0);
+    while let Some(header) = records.next().filter(|field| !field.is_empty()) {
+        let path = records.next()?;
+        if header.starts_with(b":160000 ") && !path.contains(&b'/') {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn clear_repository_selectors(command: &mut Command) {

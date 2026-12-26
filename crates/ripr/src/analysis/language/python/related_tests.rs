@@ -58,7 +58,9 @@ pub(super) use route_response::{
     withdraw_dict_annotated_routes, workspace_registers_routes_indirectly,
     workspace_reshapes_responses,
 };
-pub(super) use route_response_bindings::identified_route_response_names;
+pub(super) use route_response_bindings::{
+    identified_inline_route_call, identified_route_response_names,
+};
 use test_local_shadow::test_local_module_shadows;
 pub(super) use test_local_shadow::{
     TestLocalShadow, TestLocalShadowIndex, apply_test_local_shadows,
@@ -2685,7 +2687,8 @@ fn imports_owner_name(imported: &str, owner_name: &str) -> bool {
 ///
 /// Only affirmative evidence withholds the relation: the import's source must
 /// be exactly the module path of another workspace file that defines the same
-/// name ([`apply_rival_definition_modules`]). A facade or package that
+/// name ([`apply_rival_definition_modules`]), or name such a file from a
+/// directory above the test ([`own_directory_binds_rival`]). A facade or package that
 /// re-exports the name, an unresolved or third-party source, a source the
 /// owner's path could also be spelled as under an unknown import root
 /// (`pricing.discounts` for `app/pricing/discounts.py`), an ambiguous src-layout
@@ -2715,9 +2718,10 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
     };
     let imports_name_from_rival = test.imports.iter().any(|import| {
         import.imported == owner.name
-            && ((owner
+            && (((owner
                 .rival_definition_modules
                 .contains(&import.source_module)
+                || own_directory_binds_rival(owner, &import.source_module, &test.file))
                 && !may_be_owners_module(&import.source_module))
                 || project_name_binds_rival_definition(owner, &import.source_module, &test.file))
     });
@@ -2742,6 +2746,35 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
                     .any(|receiver| calls_through(receiver))
         })
 }
+
+/// Whether `module` names, from a directory above `test_file`, another file
+/// that defines a function of the owner's name (#20822): the test
+/// `projects/orders/tests/test_charges.py` importing `charges` loads
+/// `projects/orders/charges.py` (or `projects/orders/src/charges.py`), never
+/// the same-named function of a sibling project.
+fn own_directory_binds_rival(owner: &PythonOwner, module: &str, test_file: &Path) -> bool {
+    if module.is_empty() || module.starts_with('.') {
+        return false;
+    }
+    let test_file = normalized_path(test_file);
+    owner.rival_definition_modules.iter().any(|rival| {
+        rival
+            .strip_suffix(module)
+            .and_then(|dir| dir.strip_suffix('.'))
+            .map(|dir| dir.strip_suffix(".src").unwrap_or(dir))
+            .is_some_and(|dir| path_is_below_dotted_dir(&test_file, dir))
+    })
+}
+
+/// Whether the normalized `file` lies below the directory whose segments the
+/// dotted `dir` spells.
+fn path_is_below_dotted_dir(file: &str, dir: &str) -> bool {
+    let mut segments = file.split('/');
+    dir.split('.')
+        .all(|part| segments.next().is_some_and(|segment| segment == part))
+        && segments.next().is_some()
+}
+
 /// Records on each free-function owner the module paths of other workspace
 /// files defining a free function of the same name (#8759), the affirmative
 /// evidence [`bare_name_bound_to_other_module`] needs.
@@ -5570,6 +5603,55 @@ pub(super) fn owner_class_locals(
         if let Some(receiver) = class_reexport_receiver(import, owner, class, &test.file) {
             let qualified = format!("{receiver}.{class}");
             if !test_rebinds_import_alias(test, &import.alias) && !locals.contains(&qualified) {
+                locals.push(qualified);
+            }
+        }
+    }
+    locals
+}
+
+/// Spellings with which `test` calls the module-level function `name` of the
+/// method owner's own file (#18216), by the same module identity as
+/// [`owner_class_locals`]: `from <owner module> import name [as alias]`, or
+/// `receiver.name` for a receiver that reaches the owner's module. Package
+/// re-exports are not followed. A spelling the test or its module rebinds, or
+/// whose attribute the file assigns, is not a spelling.
+pub(super) fn owner_module_function_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    name: &str,
+) -> Vec<String> {
+    let rebinding = &test.constant_rebinding;
+    if rebinding.opaque || rebinding.assigns_attribute(name) {
+        return Vec::new();
+    }
+    let mut locals: Vec<String> = Vec::new();
+    for import in &test.imports {
+        if import.alias.is_empty()
+            || import.imported == "*"
+            || test_rebinds_import_alias(test, &import.alias)
+            || rebinding.rebinds(&import.alias)
+            // A second import of the same name rebinds it at module level.
+            || test
+                .imports
+                .iter()
+                .filter(|other| other.alias == import.alias)
+                .count()
+                != 1
+        {
+            continue;
+        }
+        if import.imported == name
+            && !import.source_module.is_empty()
+            && import_module_may_be_owners(import, owner, &test.file)
+            && import_source_module_matches_owner(import, owner, &test.file)
+            && !locals.contains(&import.alias)
+        {
+            locals.push(import.alias.clone());
+        }
+        for receiver in submodule_receivers(import, owner, &test.file) {
+            let qualified = format!("{receiver}.{name}");
+            if !locals.contains(&qualified) {
                 locals.push(qualified);
             }
         }
