@@ -255,6 +255,8 @@ impl<'p> Machine<'p> {
                     self.apply(closure, Vec::new())
                 }
             }
+            ("or_else", []) if variant == "Ok" => Some(unchanged()),
+            ("or_else", []) if variant == "Err" => self.apply(closure, vec![payload()?]),
             ("ok_or_else", []) if of_an_option => {
                 if holds {
                     wrapped("Ok", payload()?)

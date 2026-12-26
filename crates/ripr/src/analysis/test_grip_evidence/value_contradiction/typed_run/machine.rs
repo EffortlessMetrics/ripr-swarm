@@ -41,7 +41,7 @@ pub(super) struct Machine<'p> {
     functions: &'p [Function],
     /// Every live local of the running function, the innermost last.
     locals: Vec<(String, Data)>,
-    /// The functions running below the test.
+    /// The functions of the program that are running.
     calls: usize,
     nesting: usize,
     steps: usize,
@@ -101,9 +101,7 @@ impl<'p> Machine<'p> {
             locals.push((name, typed(ty, argument)?));
         }
         let callers = std::mem::replace(&mut self.locals, locals);
-        self.calls += 1;
         let outcome = self.block(&function.body);
-        self.calls -= 1;
         let left = std::mem::replace(&mut self.locals, callers);
         let value = match outcome? {
             Outcome::Value(value) | Outcome::Return(value) => typed(&function.returns, value)?,
@@ -129,8 +127,13 @@ impl<'p> Machine<'p> {
             Some(function) => function,
             None => self.functions.get(place.checked_sub(own.len())?)?,
         };
+        // A helper beside the test calls for it.
         let from_the_test = self.calls == 0;
-        let (value, written) = self.call(function, arguments)?;
+        let of_the_program = usize::from(place < own.len());
+        self.calls += of_the_program;
+        let called = self.call(function, arguments);
+        self.calls -= of_the_program;
+        let (value, written) = called?;
         if place == 0 && from_the_test {
             self.returned.push(result(value.clone(), written.clone()));
         }

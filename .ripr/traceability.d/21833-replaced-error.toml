@@ -1,0 +1,7 @@
+# A test that replaces the returned error before it checks it (#21833).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/replaced_error_21833.rs::a_replaced_error_is_not_credited_and_a_kept_one_is",
+  "crates/ripr/tests/replaced_error_21833.rs::a_helper_that_checks_the_replaced_error_lends_no_credit",
+]

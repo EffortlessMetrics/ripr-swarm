@@ -3958,14 +3958,14 @@ impl ClassifiedProbeEvidence {
             && !assertion_rebinding.after_module_resolution
             && classified.classify(context.probe) == ExposureClass::Exposed
             && let Some(owner) = context.owner_fn
-            && only_tests_call_owner(context.index, owner, &test_summaries)
+            && let Some(helpers) = test_helpers_of_owner(context.index, owner, &test_summaries)
             && let Some(change) = replaced_text(context, owner)
             && let Some(file) = context.index.files().get(&owner.file)
             && let Some(changed_lines) = lines_changed_beside(owner, &file.data().source, context)
             && let Some(reason) = crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
                 owner,
                 (&change.0, &change.1),
-                &reached_tests,
+                (&reached_tests, &helpers),
                 &file.data().source,
                 &changed_lines,
                 context.index,
@@ -4891,17 +4891,42 @@ fn functions_holding_owner<'a>(
     })
 }
 
-/// #21597: whether no function but the related tests, and no macro, calls or
-/// names `owner`. Another type's method of the same name has the name where it
-/// is declared, which calls nothing.
-fn only_tests_call_owner(
-    index: &RustIndex,
-    owner: &FunctionSummary,
-    test_summaries: &[&TestSummary],
-) -> bool {
-    functions_holding_owner(index, owner, test_summaries).all(|function| {
-        function.name == owner.name && identifier_count(function.body.as_str(), &owner.name) <= 1
-    }) && !code_outside_functions_names_owner(index, owner)
+/// #21597: the functions beside the related tests that call `owner`, when no
+/// other function and no macro calls or names it (#21833). Only related tests
+/// may call such a helper, so that each test it lends a check to is known.
+fn test_helpers_of_owner<'a>(
+    index: &'a RustIndex,
+    owner: &'a FunctionSummary,
+    test_summaries: &'a [&TestSummary],
+) -> Option<Vec<&'a FunctionSummary>> {
+    // The first function that is no such helper ends the search.
+    let helpers = other_callers(index, owner, test_summaries)
+        .map(|caller| {
+            let beside_a_test = caller.name != owner.name
+                && test_summaries.iter().any(|test| test.file == caller.file);
+            (beside_a_test
+                && other_callers(index, caller, test_summaries)
+                    .next()
+                    .is_none())
+            .then_some(caller)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut called = std::iter::once(owner).chain(helpers.iter().copied());
+    let outside = called.any(|function| code_outside_functions_names_owner(index, function));
+    (!outside).then_some(helpers)
+}
+
+/// The functions that call or name `owner` and are no related test. Another
+/// type's method of the same name has the name where it is declared, which
+/// calls nothing.
+fn other_callers<'a>(
+    index: &'a RustIndex,
+    owner: &'a FunctionSummary,
+    test_summaries: &'a [&TestSummary],
+) -> impl Iterator<Item = &'a FunctionSummary> {
+    functions_holding_owner(index, owner, test_summaries).filter(|function| {
+        function.name != owner.name || identifier_count(function.body.as_str(), &owner.name) > 1
+    })
 }
 
 /// Whether a `macro_rules!` body of the workspace or an item that is no
