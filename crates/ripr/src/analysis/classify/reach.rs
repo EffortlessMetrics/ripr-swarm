@@ -358,7 +358,10 @@ fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
 /// file named an owner outside its own definition; the defining files are
 /// therefore the only indexed files a link could repeat with the name in
 /// them, and they stand in for the index. Without them a link to the
-/// defining file would reject the stored result on every load.
+/// defining file would reject the stored result on every load. Every other
+/// indexed file behind a link is read as skipped text here, which is
+/// harmless until it carries the walk past its bounds: then the doubt
+/// rejects the stored result on each load.
 pub(in crate::analysis) fn skipped_source_names_any(
     owners: &[(&str, &std::path::Path)],
     root: &std::path::Path,
@@ -387,7 +390,15 @@ pub(in crate::analysis) fn skipped_source_names_any(
         .collect();
     owners.iter().any(|(owner, _)| {
         let name = owner.rsplit("::").next().unwrap_or(owner);
-        words.contains(name.strip_prefix("r#").unwrap_or(name))
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        // A Rust identifier may hold a character the split takes for a
+        // separator (a combining mark, U+00B7); such a name is never one
+        // of the words, so it is searched for the way the claim was made.
+        if name.chars().all(is_ident) {
+            words.contains(name)
+        } else {
+            any_source_names(&sources, name)
+        }
     })
 }
 

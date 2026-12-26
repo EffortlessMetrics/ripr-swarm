@@ -969,14 +969,18 @@ directories) are not entered; a link under another name that points below
 either is walked. A linked directory or file is read only when it resolves
 inside the workspace root. A file reached by several names is read and
 counted once. A tree past 500,000 entries, more than 16 MiB of skipped text,
-or an unreadable configuration, directory or file withholds the label. The few-file view of the route lookup defers to the finding's own
-reading, as in the #20755 amendment.
+or an unreadable configuration, directory or file withholds the label. The
+few-file view of the route lookup defers to the finding's own reading, as in
+the #20755 amendment.
 
 No cache key covers the skipped files, so a stored repo-wide result that calls
 a function uncalled is read against them again before it is served. A skipped
 file that now names the function makes the stored result a miss. The files
 that define those functions stand in for the index in that reading, so a link
-that only renames one of them does not reject the stored result. The other way
+that only renames one of them does not reject the stored result. A link to a
+whole source tree makes the other indexed files count as skipped text in that
+reading; past the bounds above the stored result is computed again on each
+load, which costs time and changes no answer. The other way
 round is a known limit: when the last such file stops naming the function, the
 stored refusal stays until an indexed file or the configuration changes.
 
