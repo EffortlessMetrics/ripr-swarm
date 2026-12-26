@@ -342,6 +342,31 @@ fn discover_config_entry(root: &Path) -> Option<(PathBuf, bool)> {
     None
 }
 
+/// The directories above `root` whose `ripr.toml` discovery reads or, had the
+/// file been there, would read for `root`: nearest first, through the selected
+/// one or the repository boundary. Empty when `root` has its own file.
+pub(crate) fn enclosing_config_directories(root: &Path) -> Vec<PathBuf> {
+    if config_present_at_root(root) {
+        return Vec::new();
+    }
+    let Ok(search_root) = std::fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    let mut directories = Vec::new();
+    for directory in search_root.ancestors() {
+        if directory != search_root {
+            directories.push(directory.to_path_buf());
+            if config_present_at_root(directory) {
+                break;
+            }
+        }
+        if is_repository_boundary(directory) || is_unit_test_temp_root(directory) {
+            break;
+        }
+    }
+    directories
+}
+
 /// Unit tests stage their roots under the process temp dir, which
 /// `.cargo/config.toml` places inside the checkout. The checkout's own
 /// `ripr.toml` is this repository's policy, not a fixture's, so in unit tests
