@@ -253,7 +253,7 @@ struct StdRootedCalls {
 /// `debug_` twin. `assert_ne!` and the `debug_` spellings run the same
 /// argument-evaluating, early-diverging expansion as `assert_eq!`/`assert!`,
 /// so a context that never runs one never runs the others.
-const ADMITTED_ASSERTION_MACROS: [&str; 6] = [
+pub(super) const ADMITTED_ASSERTION_MACROS: [&str; 6] = [
     "assert_eq",
     "assert_ne",
     "debug_assert_eq",
@@ -1772,13 +1772,7 @@ impl OwnerPinSyntax {
         related_tests: &[&TestSummary],
     ) -> super::infection::InputAssertionRebinding {
         // The invisible-change reading also reads nested literal `matches!` (#15414).
-        let names = [
-            "assert",
-            "debug_assert",
-            "assert_eq",
-            "assert_ne",
-            "matches",
-        ];
+        let names = super::activation::INPUT_ASSERTION_MACROS;
         let reaches = |resolve| {
             super::activation::names_rebound_sites(index, &names, resolve)
                 .reach_any(index, related_tests.iter().copied())
@@ -5676,10 +5670,18 @@ pub(super) fn rebound_scan_through_modules(
     index: &RustIndex,
     names: &[&str],
 ) -> super::activation::ReboundSites {
+    super::activation::rebound_scan(index, names, &module_resolver(index))
+}
+
+/// Reads each out-of-line module declaration the composition resolved in its
+/// own indexed file (#17911), for the rebound scans.
+pub(super) fn module_resolver(
+    index: &RustIndex,
+) -> impl Fn(&Path, usize, &str) -> bool + Sync + '_ {
     let resolved = resolved_module_edges(index);
-    super::activation::rebound_scan(index, names, &|path, line, declaration| {
+    move |path, line, declaration| {
         module_declaration_resolved(&resolved, index, path, line, declaration)
-    })
+    }
 }
 
 /// Every out-of-line `mod name;` the module composition resolved to an
@@ -5852,7 +5854,10 @@ thread_local! {
 /// [`nested_parallelism_allowed`]. Every production scan that can be reached
 /// from classification goes through here, so that guard has one seam (the
 /// `#[cfg(test)]` oracle `workspace_macro_binding_site` keeps its own copy).
-fn map_scans<T: Sync, R: Send>(items: &[T], scan: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+pub(super) fn map_scans<T: Sync, R: Send>(
+    items: &[T],
+    scan: impl Fn(&T) -> R + Sync + Send,
+) -> Vec<R> {
     if scan_fans_out() {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(true)));

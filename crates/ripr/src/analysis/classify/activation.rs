@@ -7924,7 +7924,7 @@ pub(in crate::analysis) fn unread_expansion_looked_past(
     index: &crate::analysis::rust_index::RustIndex,
     tests: &[&TestSummary],
 ) -> bool {
-    let sites = names_rebound_sites(index, &["assert", "assert_eq", "assert_ne"], true);
+    let sites = names_rebound_sites(index, &ASSERTION_MACROS, true);
     !sites.is_empty() && !sites.reach_any(index, tests.iter().copied())
 }
 
@@ -7946,16 +7946,15 @@ pub(super) fn names_rebound_sites(
     names: &[&str],
     resolve: bool,
 ) -> std::sync::Arc<ReboundSites> {
-    let mut key: Vec<String> = names.iter().map(ToString::to_string).collect();
-    key.sort();
-    key.dedup();
-    index.call_identity_memos.macro_rebound((resolve, key), || {
-        if resolve {
-            super::owner_pin::rebound_scan_through_modules(index, names)
-        } else {
-            rebound_scan(index, names, &|_, _, _| false)
-        }
-    })
+    index
+        .call_identity_memos
+        .macro_rebound(rebound_key(names, resolve), || {
+            if resolve {
+                super::owner_pin::rebound_scan_through_modules(index, names)
+            } else {
+                rebound_scan(index, names, &|_, _, _| false)
+            }
+        })
 }
 
 /// The indexed sites that bind a requested macro name to something other
@@ -7992,40 +7991,158 @@ impl ReboundSites {
     }
 }
 
-/// The unmemoized whole-index rebound scan [`macro_names_rebound`]
-/// caches.
-pub(super) fn rebound_scan(
+/// Resolves an out-of-line module declaration (file, line, declaration text)
+/// to its indexed file, for [`rebound_scan`].
+pub(super) type ModuleResolved<'a> = &'a (dyn Fn(&std::path::Path, usize, &str) -> bool + Sync);
+
+/// The sites in one indexed file that bind one of `names`, or `None` for a
+/// file whose macro candidates can bind none of them (no parse). A pure
+/// reading of that file, so [`rebound_scan`] and [`prime_rebound_scans`] may
+/// read files in any order and on any thread.
+fn file_rebound_sites(
     index: &crate::analysis::rust_index::RustIndex,
+    path: &std::path::Path,
+    file: &crate::analysis::rust_index::FileFactsView<'_>,
     names: &[&str],
-    module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
-) -> ReboundSites {
-    let mut found = ReboundSites::default();
-    for (path, file) in index.files().iter() {
-        if file
-            .macro_candidates
-            .as_deref()
-            .is_some_and(|candidates| names.iter().all(|name| !candidates.may_bind(name)))
-        {
-            continue;
-        }
-        for (_, site) in crate::analysis::syntax::trusted_macro_binding_sites(
+    module_resolved: ModuleResolved<'_>,
+) -> Option<Vec<crate::analysis::syntax::MacroBindingSite>> {
+    if file
+        .macro_candidates
+        .as_deref()
+        .is_some_and(|candidates| names.iter().all(|name| !candidates.may_bind(name)))
+    {
+        return None;
+    }
+    Some(
+        crate::analysis::syntax::trusted_macro_binding_sites(
             &file.source,
             index.macro_scope_crates(),
             names,
             &|line, declaration| module_resolved(path, line, declaration),
             &|krate| index.drop_in_manifests.verified_root(path, krate),
-        ) {
-            if !super::owner_pin::binds_through_expansion(&site) {
-                found.anywhere = true;
-                return found;
+        )
+        .into_iter()
+        .map(|(_, site)| site)
+        .collect(),
+    )
+}
+
+impl ReboundSites {
+    /// Adds one file's sites, in source order. `true` once a site may rebind
+    /// the name anywhere: the scan's answer is settled and it reads no
+    /// further file.
+    fn absorb(
+        &mut self,
+        path: &std::path::Path,
+        sites: &[crate::analysis::syntax::MacroBindingSite],
+    ) -> bool {
+        for site in sites {
+            if !super::owner_pin::binds_through_expansion(site) {
+                self.anywhere = true;
+                return true;
             }
-            found.expansion.insert((
-                path.clone(),
-                super::owner_pin::expansion_reaches_own_file(&site),
+            self.expansion.insert((
+                path.to_path_buf(),
+                super::owner_pin::expansion_reaches_own_file(site),
             ));
+        }
+        false
+    }
+}
+
+/// The unmemoized whole-index rebound scan [`macro_names_rebound`]
+/// caches. Files are read in index order and the scan stops at the first
+/// site that rebinds a name anywhere.
+pub(super) fn rebound_scan(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+    module_resolved: ModuleResolved<'_>,
+) -> ReboundSites {
+    let mut found = ReboundSites::default();
+    for (path, file) in index.files().iter() {
+        if let Some(sites) = file_rebound_sites(index, path, &file, names, module_resolved)
+            && found.absorb(path, &sites)
+        {
+            return found;
         }
     }
     found
+}
+
+/// The assertion macros whose rebinding the input-assertion reading asks
+/// about ([`super::owner_pin::OwnerPinSyntax::input_assertion_rebinding`]).
+pub(super) const INPUT_ASSERTION_MACROS: [&str; 5] = [
+    "assert",
+    "debug_assert",
+    "assert_eq",
+    "assert_ne",
+    "matches",
+];
+
+/// The three assertion macros most readings ask about.
+pub(super) const ASSERTION_MACROS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
+
+/// The rebound scans nearly every classified probe asks for first: the
+/// input-assertion reading, the looked-past expansion check and the two
+/// assertion-family refusals.
+const PRIMED_REBOUND_SCANS: [(bool, &[&str]); 4] = [
+    (false, &INPUT_ASSERTION_MACROS),
+    (true, &ASSERTION_MACROS),
+    (false, &ASSERTION_MACROS),
+    (false, &super::owner_pin::ADMITTED_ASSERTION_MACROS),
+];
+
+/// Fills the [`names_rebound_sites`] memo for [`PRIMED_REBOUND_SCANS`]
+/// before any probe is queued (#21592).
+///
+/// Each of those scans otherwise ran in line on the classify worker that
+/// asked first, and workers that miss the memo together each run it, so a
+/// four-worker run walked the corpus four times per name set. Here every
+/// file is read once for all the name sets (its parse is shared between
+/// them) and the files are read over the pool, as
+/// [`super::owner_pin::OwnerPinSyntax::prime_workspace_macro_scan`] reads
+/// its scan. Each memo entry is the ordered fold [`rebound_scan`] computes,
+/// so no answer changes.
+pub(in crate::analysis) fn prime_rebound_scans(index: &crate::analysis::rust_index::RustIndex) {
+    super::owner_pin::with_primed_scan_fan_out(|| {
+        let through_modules = super::owner_pin::module_resolver(index);
+        let unresolved: ModuleResolved<'_> = &|_, _, _| false;
+        let resolver = |resolve: bool| -> ModuleResolved<'_> {
+            if resolve {
+                &through_modules
+            } else {
+                unresolved
+            }
+        };
+        let files: Vec<_> = index.files().iter().collect();
+        let per_file = super::owner_pin::map_scans(&files, |(path, file)| {
+            PRIMED_REBOUND_SCANS.map(|(resolve, names)| {
+                file_rebound_sites(index, path, file, names, resolver(resolve))
+            })
+        });
+        for (slot, (resolve, names)) in PRIMED_REBOUND_SCANS.into_iter().enumerate() {
+            let mut found = ReboundSites::default();
+            for ((path, _), scans) in files.iter().zip(&per_file) {
+                if let Some(sites) = &scans[slot]
+                    && found.absorb(path, sites)
+                {
+                    break;
+                }
+            }
+            index
+                .call_identity_memos
+                .macro_rebound(rebound_key(names, resolve), || found);
+        }
+    });
+}
+
+/// The [`names_rebound_sites`] memo key: the module-edge reading and the
+/// sorted requested name set.
+fn rebound_key(names: &[&str], resolve: bool) -> (bool, Vec<String>) {
+    let mut key: Vec<String> = names.iter().map(ToString::to_string).collect();
+    key.sort();
+    key.dedup();
+    (resolve, key)
 }
 
 /// Whether `body` invokes a macro other than [`READ_MACROS`], whose
