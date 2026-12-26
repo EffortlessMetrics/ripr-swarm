@@ -346,6 +346,20 @@ projection (`.length`), truthiness check, discarded result or non-literal
 expected value stays `weakly_exposed`. The old and new results are not
 evaluated, so this is static exposure evidence, not a runtime outcome.
 
+For an `infection_unknown` literal fallback edit (#10705), the same bounded
+reader can name an object to try without upgrading the classification. If the
+strong whole-result calls it reads all supply a non-nullish property, the
+infection summary describes only those calls. Other calls can exercise the
+fallback. The missing input and preview card name the owner, the object
+parameter, the property to omit and the new fallback literal. The check
+digest and repair refusal use the same input guidance. The packet stays
+closed. An input with a missing or unreadable property, a parameter object
+that escapes or can be mutated, a property inherited from Object.prototype,
+or equal old and new literal values with different spellings cannot establish
+this guidance. Neither can an owner with a `return` or `throw` above the changed
+line, such as `if (options.max === undefined) return 0;`: that exit can take
+the omitted case before it reaches the fallback.
+
 **Rule 6. A `catch` arm no related test can reach needs a throwing call.**
 (Added 2026-10-22, #9437.) When the changed line is located exactly in the
 owner's source and sits inside a `catch` clause or the body of a function

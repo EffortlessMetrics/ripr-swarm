@@ -432,7 +432,9 @@ fn changed_default_names_the_call_that_omits_the_option() -> Result<(), String> 
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(
         omission_facts(&finding),
-        vec!["call `slugify` without `lowercase` and assert the result of the `true` default"]
+        vec![
+            "call `slugify` with an object that omits `lowercase` for `options` and check the `true` fallback"
+        ]
     );
     Ok(())
 }
@@ -477,6 +479,36 @@ fn changed_default_names_nothing_when_a_call_may_reach_it() -> Result<(), String
     Ok(())
 }
 
+// Review of 95df1b989e: a call that omits the option leaves through the guard.
+#[test]
+fn changed_default_names_nothing_behind_an_earlier_exit() -> Result<(), String> {
+    for (label, before, named) in [
+        (
+            "exit-return",
+            "if (options.lowercase === undefined) return text;",
+            0,
+        ),
+        (
+            "exit-nullish",
+            "if (options.lowercase == null) return text;",
+            0,
+        ),
+        (
+            "exit-throw",
+            "if (!(\"lowercase\" in options)) throw new Error();",
+            0,
+        ),
+        ("exit-comment", "// return early? no", 1),
+        ("exit-word", "const returned = 1;", 1),
+    ] {
+        let owner = SLUG_OWNER.replacen("{\n", &format!("{{ {before}\n"), 1);
+        let body = "expect(slugify(\"a\", { lowercase: true })).toBe(\"a\");";
+        let finding = slug_finding(label, &owner, SLUG_LINE, body)?;
+        assert_eq!(omission_facts(&finding).len(), named, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn changed_default_reader_is_closed() {
     let params = vec!["options".to_string()];
@@ -517,6 +549,24 @@ fn changed_default_reader_is_closed() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn an_omitted_property_must_distinguish_the_fallback_literals() {
+    let params = vec!["options".to_string()];
+    let omitted = |key: &str, old: &str, new: &str| {
+        NullishChainChange::read(
+            &format!("return options.{key} ?? {old};"),
+            &format!("return options.{key} ?? {new};"),
+            &params,
+        )
+        .map(|change| change.input("{}"))
+    };
+    assert_eq!(omitted("max", "10", "20"), Some(ChainInput::Differs));
+    assert_eq!(omitted("max", "1", "1.0"), Some(ChainInput::Unreached));
+    for key in ["toString", "__lookupGetter__", "__defineSetter__"] {
+        assert_eq!(omitted(key, "10", "20"), Some(ChainInput::Unknown), "{key}");
+    }
 }
 
 // #15357 review: with `p = {}`, an explicit `undefined` binds `{}`, whose

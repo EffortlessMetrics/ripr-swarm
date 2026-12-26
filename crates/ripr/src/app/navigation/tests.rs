@@ -450,7 +450,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // A TypeScript/JavaScript preview finding names its packet state, not
     // a Rust seam it can never have.
     let preview = RepairRouteRefusal::PreviewPacketNotComplete {
-        missed_input: false,
+        input_step: None,
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
         production_side_limit: false,
@@ -468,23 +468,24 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // #17693: a production-side TypeScript limit is not cleared by a test, so
     // the line must not send the reader to add one.
     let production = RepairRouteRefusal::PreviewPacketNotComplete {
-        missed_input: false,
         language: "TypeScript".to_string(),
         reason: "static limit `dynamic_dispatch`".to_string(),
         production_side_limit: true,
+        input_step: Some("try the input described in the Next step above"),
         exposure_not_established: false,
         inspect_first: false,
     }
     .advisory(gate);
     assert!(
         production.contains("a test change cannot clear that limit")
-            && !production.contains("add or strengthen the test"),
+            && !production.contains("add or strengthen the test")
+            && !production.contains("try the input"),
         "production-side limit must not ask for a test: {production}"
     );
     // #19440: when the finding reads `static_unknown`, the Next step asks for
     // a hand check, so the line must not ask for a new or stronger assertion.
     let unknown = RepairRouteRefusal::PreviewPacketNotComplete {
-        missed_input: false,
+        input_step: None,
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
         production_side_limit: false,
@@ -501,7 +502,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     );
     // A named missing input is the more specific recovery, so it wins.
     let unknown_missed_input = RepairRouteRefusal::PreviewPacketNotComplete {
-        missed_input: true,
+        input_step: Some("add the missing input described in the Next step above"),
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
         production_side_limit: false,
@@ -520,7 +521,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     );
     // A production-side limit wins over the unknown class: no test clears it.
     let production_unknown = RepairRouteRefusal::PreviewPacketNotComplete {
-        missed_input: false,
+        input_step: None,
         language: "TypeScript".to_string(),
         reason: "static limit `dynamic_dispatch`".to_string(),
         production_side_limit: true,
@@ -533,7 +534,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // test calls first and a new test only when none observes the change, the
     // tail must not summarise it as "add or strengthen the test".
     let inspect_first = RepairRouteRefusal::PreviewPacketNotComplete {
-        missed_input: false,
+        input_step: None,
         language: "TypeScript".to_string(),
         reason:
             "no trusted related test or observer is available for a bounded TypeScript repair route"
@@ -553,7 +554,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // and points at Safe next action (what Python check prints), not Next step
     // or "no gap ID" (#17046).
     let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
-        missed_input: false,
+        input_step: None,
         language: "Python".to_string(),
         reason: "analysis limit: code generated at run time".to_string(),
         production_side_limit: false,
