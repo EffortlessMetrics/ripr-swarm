@@ -1,0 +1,2 @@
+crates/ripr/tests/selector_miss_editor_fixture.rs|Command::new|2|cli-tests|#20417: integration test builds an isolated temporary git workspace and runs the built ripr binary (`context`) on it to pin the selector-miss wording the VS Code extension reads. No shell, network, or user-repository mutation.
+crates/ripr/tests/selector_miss_editor_fixture.rs|use std::process::Command|1|cli-tests|#20417: import for the git setup and built-binary invocation described above.

@@ -45,6 +45,8 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod function_members;
+
 /// Maximum call edges followed from an exported entry to the owner. Matches
 /// the Rust helper-owner graph bound (`HELPER_OWNER_CALL_GRAPH_MAX_HOPS`).
 pub(crate) const MODULE_ENTRY_MAX_HOPS: usize = 3;
@@ -114,6 +116,14 @@ pub(crate) struct TypeScriptModuleEntry {
     /// named function is the whole export.
     #[serde(default)]
     pub(crate) commonjs_whole: bool,
+    /// `Some(property)` when the entry is an arrow/function value stored as
+    /// `property` of the exported `const` object literal `name` (#18333):
+    /// `export const util = { dbl: (n) => twice(n) }` gives `twice` the entry
+    /// `util` with property `dbl`. A test reaches it only by calling
+    /// `util.dbl(...)` on a named import of `util` whose object its file
+    /// never writes or lets escape; `name` itself is no callable entry.
+    #[serde(default)]
+    pub(crate) object_property: Option<String>,
     /// `Some` when the entry is a constructor, plain method or getter of an
     /// exported class whose code reaches the owner (#17560). `name` is the
     /// member name (`constructor` for a constructor); a test reaches it
@@ -124,10 +134,14 @@ pub(crate) struct TypeScriptModuleEntry {
 
 impl TypeScriptModuleEntry {
     /// The entry as finding text names it: `Class.member` for a member of an
-    /// exported class, the exported name otherwise.
+    /// exported class, `object.property` for an object property entry
+    /// (#18333), the exported name otherwise.
     pub(crate) fn display_name(&self) -> String {
-        match self.exported_class.as_ref() {
-            Some(member) => format!("{}.{}", member.class_name, self.name),
+        if let Some(member) = self.exported_class.as_ref() {
+            return format!("{}.{}", member.class_name, self.name);
+        }
+        match self.object_property.as_deref() {
+            Some(property) => format!("{}.{property}", self.name),
             None => self.name.clone(),
         }
     }
@@ -282,8 +296,30 @@ struct ModuleValues<'s> {
     built: BTreeMap<&'s str, BuiltValue<'s>>,
     /// Top-level class declarations whose methods may be nodes (#15928).
     classes: Vec<ModuleClass<'s>>,
+    /// Exported `const` object literals whose function-valued properties may
+    /// be entries (#18333).
+    objects: Vec<ObjectExport<'s>>,
     /// Exported class declarations whose members may be entries (#17560).
     exported_classes: Vec<ExportedClass<'s>>,
+}
+
+/// `export const NAME = { key: (..) => .., other() { .. } }` (#18333): an
+/// exported `const` object literal made only of plain, uniquely keyed
+/// `key: value` and method entries, with its function-valued properties.
+struct ObjectExport<'s> {
+    name: &'s str,
+    /// Parsed offset of the binding identifier.
+    decl_start: usize,
+    /// The whole initializer, for the `this` refusal.
+    span: oxc_span::Span,
+    properties: Vec<(&'s str, PropertyFunction<'s>)>,
+}
+
+/// The function stored as one property of an [`ObjectExport`].
+#[derive(Clone, Copy)]
+enum PropertyFunction<'s> {
+    Arrow(&'s ArrowFunctionExpression<'s>),
+    Function(&'s Function<'s>),
 }
 
 /// `const X = (function () { ... })()`: the function that builds the value.
@@ -341,11 +377,16 @@ pub(crate) fn module_entries_and_outbound<'a>(
         &mut exports,
         &mut exported_values,
     );
+    // `fn.member = (...) => ...` on a function of this module (#20609).
+    let reassigned = reassigned_names(statements);
+    let function_members =
+        function_members::collect_function_members(statements, source, &reassigned, &mut nodes);
     let ModuleValues {
         names: mut values,
         decl_starts,
         built,
         classes,
+        mut objects,
         exported_classes,
     } = module_values;
     // A value is followable only while nothing in the file writes it; a name
@@ -398,15 +439,34 @@ pub(crate) fn module_entries_and_outbound<'a>(
     });
     // The whole-module mask is built only when a value or class needs it.
     let mut method_nodes_of_classes = Vec::new();
-    if !values.is_empty() || !classes.is_empty() {
+    if !values.is_empty() || !classes.is_empty() || !objects.is_empty() {
         let masked_source = byte_preserving_mask(source, &ts_mask_literals_and_comments(source));
         // Dynamic code (`eval`, `Function(...)`) or an identifier spelled with
         // a unicode escape can write any value or class under a spelling the
         // text scan cannot see, so the module follows none of them.
         if runs_dynamic_or_escaped_code(&masked_source) {
             values.clear();
+            objects.clear();
             referenced_values.retain(|name| exported_values.contains(name));
         }
+        // The object checks read parsed offsets in the mask.
+        if masked_source.len() != source.len() {
+            objects.clear();
+        }
+        // An exported object's properties are entries only while nothing in
+        // the module can replace one (#18333): every mention of the name past
+        // its declaration is a read (no `util.dbl = ...`, no
+        // `Object.assign(util, ...)`, no alias or argument), and no property
+        // code reaches the object through `this`.
+        objects.retain(|object| {
+            never_mutated_in_module(
+                source,
+                &masked_source,
+                object.name,
+                Some(object.decl_start),
+                None,
+            ) && !mentions_this(&masked_source, object.span)
+        });
         values.retain(|name| {
             never_mutated_in_module(
                 source,
@@ -438,7 +498,6 @@ pub(crate) fn module_entries_and_outbound<'a>(
     let method_nodes_of_classes = method_nodes_of_classes;
     // Members of exported classes as entries (#17560). A name the module
     // reassigns may hold another class.
-    let reassigned = reassigned_names(statements);
     let exported_members: Vec<ExportedClassMember<'a>> = if exported_classes.is_empty() {
         Vec::new()
     } else {
@@ -472,6 +531,34 @@ pub(crate) fn module_entries_and_outbound<'a>(
     // other value: a reference to it (`keys.sort(compare)`) is no call edge,
     // and no closure edge targets it.
     let built_names: BTreeSet<&str> = built.keys().copied().collect();
+    // One node per function-valued property of a qualifying exported object
+    // (#18333), keyed `object#property`: no identifier, class method key
+    // (`Class.method`) or bare call can spell it, so only the entry walk
+    // below starts from it.
+    let property_nodes: Vec<(String, &str, &str, ModuleNode<'_>)> = objects
+        .iter()
+        .flat_map(|object| {
+            object.properties.iter().filter_map(|(property, function)| {
+                let mut node = BTreeMap::new();
+                let built = match function {
+                    PropertyFunction::Arrow(arrow) => {
+                        collect_arrow_as(arrow, object.name, source, &mut node);
+                        true
+                    }
+                    PropertyFunction::Function(func) => {
+                        collect_function_as(func, object.name, source, &mut node)
+                    }
+                };
+                let node = node.remove(object.name).filter(|_| built)?;
+                Some((
+                    format!("{}#{property}", object.name),
+                    object.name,
+                    *property,
+                    node,
+                ))
+            })
+        })
+        .collect();
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut import_callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (name, node) in &nodes {
@@ -479,6 +566,12 @@ pub(crate) fn module_entries_and_outbound<'a>(
             node_callees(node, &nodes, &names, &values, &reassigned, &built_names)
                 .into_iter()
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
+        let mut top_level = top_level;
+        top_level.extend(function_members::member_calls(
+            node,
+            &nodes,
+            &function_members,
+        ));
         callees.insert(*name, top_level);
         if !imported.is_empty() {
             // A local function declaration can look like a bare call in the
@@ -624,6 +717,17 @@ pub(crate) fn module_entries_and_outbound<'a>(
             (*name, targets)
         })
         .collect();
+    // A property node calls what its function bare-calls, like any function
+    // node; the walk from it never leaves the module and takes no closure
+    // edge (#18333).
+    for (key, _, _, node) in &property_nodes {
+        let edges: BTreeSet<&str> =
+            node_callees(node, &nodes, &names, &values, &reassigned, &built_names)
+                .into_iter()
+                .filter(|callee| nodes.contains_key(callee) || values.contains(callee))
+                .collect();
+        callees.insert(key.as_str(), edges);
+    }
     let mut entries: BTreeMap<String, Vec<TypeScriptModuleEntry>> = BTreeMap::new();
     // (import local) -> exports of this module that reach a call of it.
     let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
@@ -681,6 +785,24 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 closure: true,
                 ..entry.clone()
             }));
+        }
+    }
+    // Owners a function-valued property of an exported object reaches by
+    // bare calls (#18333): the entry is the object with that property.
+    for (key, object, property, _) in &property_nodes {
+        for (reached, hops) in reachable_within_hops(key.as_str(), &callees) {
+            if reached == key.as_str() {
+                continue;
+            }
+            let entry = TypeScriptModuleEntry {
+                hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                object_property: Some((*property).to_string()),
+                ..export_entry(object)
+            };
+            let owner_entries = entries.entry(reached.to_string()).or_default();
+            if !owner_entries.contains(&entry) {
+                owner_entries.push(entry);
+            }
         }
     }
     // Owners a plain call chain reaches only past `MODULE_ENTRY_MAX_HOPS`
@@ -779,6 +901,11 @@ fn collect_statement<'a>(
                 Some(Declaration::VariableDeclaration(decl)) => {
                     for name in collect_variables(decl, source, nodes, values) {
                         record_export(exports, name, name);
+                    }
+                    if decl.kind == oxc_ast::ast::VariableDeclarationKind::Const {
+                        values
+                            .objects
+                            .extend(decl.declarations.iter().filter_map(exported_object));
                     }
                     // An exported value may be imported and mutated by another
                     // module, which this file cannot see: never followed.
@@ -959,6 +1086,7 @@ pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         cross_module: None,
         closure: false,
         commonjs_whole: false,
+        object_property: None,
         exported_class: None,
     }
 }
@@ -1134,6 +1262,66 @@ fn collect_variables<'a>(
         }
     }
     names
+}
+
+/// An exported `const` object literal whose function-valued properties may be
+/// entries (#18333). Fail-closed: a spread, computed key, getter, setter,
+/// `__proto__` key or repeated key can replace or hide a property, so any of
+/// them disqualifies the whole object. A generator property runs none of its
+/// body when called and is no entry; a non-function property is no entry.
+fn exported_object<'a>(declarator: &'a VariableDeclarator<'a>) -> Option<ObjectExport<'a>> {
+    use oxc_ast::ast::PropertyKind;
+    let BindingPattern::BindingIdentifier(identifier) = &declarator.id else {
+        return None;
+    };
+    let init = declarator.init.as_ref()?;
+    let Expression::ObjectExpression(object) = unwrap_type_wrappers(init) else {
+        return None;
+    };
+    let mut keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut properties = Vec::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        if property.kind != PropertyKind::Init || property.computed {
+            return None;
+        }
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(key) => key.name.as_str(),
+            PropertyKey::StringLiteral(key) => key.value.as_str(),
+            _ => return None,
+        };
+        if key == "__proto__" || !keys.insert(key) {
+            return None;
+        }
+        match unwrap_type_wrappers(&property.value) {
+            Expression::ArrowFunctionExpression(arrow) => {
+                properties.push((key, PropertyFunction::Arrow(arrow)));
+            }
+            Expression::FunctionExpression(func) if !func.generator => {
+                properties.push((key, PropertyFunction::Function(func)));
+            }
+            _ => {}
+        }
+    }
+    (!properties.is_empty()).then(|| ObjectExport {
+        name: identifier.name.as_str(),
+        decl_start: identifier.span.start as usize,
+        span: init.span(),
+        properties,
+    })
+}
+
+/// `true` when the masked text of `span` mentions `this`: a method of the
+/// object can then rebind a sibling property (`this.dbl = stub`).
+fn mentions_this(masked: &str, span: oxc_span::Span) -> bool {
+    masked
+        .get(span.start as usize..span.end as usize)
+        .is_none_or(|text| {
+            text.split(|ch: char| !is_javascript_identifier_char(ch))
+                .any(|token| token == "this")
+        })
 }
 
 /// Identifier references and bindings of one declaration's code (#13592).
@@ -1805,7 +1993,7 @@ fn node_callees<'n, 'a>(
 /// #15928), which calls it before returning. An imported binding passed by
 /// reference is no edge: cross-module reach stays bare calls only.
 /// Fail-closed: every mention of `name` in the scope must be one of those two
-/// forms. Any other mention (a parameter, including destructured and
+/// forms or name a property of it (`name.member`). Any other mention (a parameter, including destructured and
 /// nested-callback parameters, an assignment, a `function name` declaration, a
 /// value stored or passed to anything else, such as `setTimeout(name)` or
 /// `promise.then(name)`) may bind, alias or defer it, so no edge is recorded.
@@ -1826,8 +2014,17 @@ fn text_calls_top_level(
         return false;
     }
     let masks = scope_masks.get_or_insert_with(|| ScopeMasks::of(text.scope));
-    every_mention_is_a_bare_call(&masks.regex_aware, name)
-        && every_mention_is_a_bare_call(&masks.division_only, name)
+    every_mention_calls_or_names_a_property(&masks.regex_aware, name)
+        && every_mention_calls_or_names_a_property(&masks.division_only, name)
+}
+
+/// Like [`every_mention_is_a_bare_call`], and a mention that only names a
+/// property of `name` (`parse.fastpaths(input)`) is no rebinding either
+/// (#20609).
+fn every_mention_calls_or_names_a_property(scope: &str, name: &str) -> bool {
+    every_mention(scope, name, |after| {
+        after.starts_with('.') && !after.starts_with("..")
+    })
 }
 
 /// A function scope with comments and literal bodies blanked, once with
@@ -1868,6 +2065,12 @@ fn is_sync_callback_reference(before: &str, after: &str) -> bool {
 }
 
 pub(super) fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
+    every_mention(scope, name, |_| false)
+}
+
+/// Every mention of `name` is a bare call, a reference a synchronous array
+/// callback method runs, or is `allowed` by the text after it.
+fn every_mention(scope: &str, name: &str, allowed: impl Fn(&str) -> bool) -> bool {
     scope.match_indices(name).all(|(idx, _)| {
         let before = &scope[..idx];
         let after = &scope[idx + name.len()..];
@@ -1895,7 +2098,10 @@ pub(super) fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
         let rest = after.trim_start();
         let called = rest.starts_with('(') || rest.starts_with("?.(");
         // `x.name(...)` is a member call, which is another binding entirely.
-        member || (called && !declared) || is_sync_callback_reference(before, after)
+        member
+            || (called && !declared)
+            || is_sync_callback_reference(before, after)
+            || (!declared && allowed(rest))
     })
 }
 

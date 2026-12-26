@@ -281,6 +281,45 @@ pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<Str
     names
 }
 
+/// Callback names in `setattr(obj, "field", callback)` that still have one
+/// module binding (#19110). For value-reference disclosure only, treat a
+/// literal store as `obj.field = callback`. The ordinary credit checks still
+/// see `setattr` as a dynamic writer.
+pub(super) fn literal_setattr_callbacks(source: &str, statements: &[Stmt]) -> BTreeSet<String> {
+    let mut callbacks = BTreeSet::new();
+    if !source.contains("setattr") {
+        return callbacks;
+    }
+    let mut scanned = source.as_bytes().to_vec();
+    let mut attributes = Vec::new();
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(func) = call.func.as_ref()
+            && func.id.as_str() == "setattr"
+            && call.keywords.is_empty()
+            && let [Expr::Name(_), field, Expr::Name(callback)] = call.args.as_slice()
+            && let Some(attribute) = string_constant(field)
+            && !attribute.starts_with("__")
+            && let Some(bytes) = scanned.get_mut(usize::from(func.start())..usize::from(func.end()))
+        {
+            // Mask only this parsed callee. Every other writer, including
+            // setattr with an unknown attribute, still makes the scan opaque.
+            bytes.fill(b'_');
+            attributes.push(attribute);
+            callbacks.insert(callback.id.to_string());
+        }
+    });
+    if !callbacks.is_empty() {
+        let Ok(scanned) = std::str::from_utf8(&scanned) else {
+            return BTreeSet::new();
+        };
+        let mut facts = ModuleBindingFacts::of(scanned, statements);
+        facts.attributes.extend(attributes);
+        callbacks.retain(|name| facts.unbound("setattr") && facts.bound_once(name));
+    }
+    callbacks
+}
+
 /// A module-scope `NAME = <value>` binding nothing in the module rebinds,
 /// with the byte offset where its statement starts.
 #[derive(Clone, Copy, Debug)]
@@ -823,6 +862,10 @@ pub(super) struct PythonTestRebinding {
     /// #20401). Filled by the workspace pass.
     #[serde(default)]
     pub(super) attribute_stores: Vec<(PathBuf, super::attribute_store::AttributeStore)>,
+    /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) builtin_monkeypatch: bool,
     /// The test module's own scalar-literal constants: bound once at module
     /// scope, never `global`-rebound or attribute-assigned (#10707). Shared by
     /// every test of the module.
@@ -952,6 +995,7 @@ pub(super) fn python_test_rebinding(
         plain_test_module: false,
         fixture_substitution: false,
         attribute_stores: Vec::new(),
+        builtin_monkeypatch: false,
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
@@ -1313,7 +1357,13 @@ fn imported_module_path(import: &PythonImport) -> String {
 }
 
 pub(super) fn visit_exprs_in_statements(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
-    visit_statements(statements, &mut |stmt| match stmt {
+    visit_statements(statements, &mut |stmt| visit_statement_exprs(stmt, visit));
+}
+
+/// Visit the expressions `stmt` itself holds: a compound statement's header,
+/// not the statements of its nested blocks.
+pub(super) fn visit_statement_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
+    match stmt {
         Stmt::FunctionDef(function) => {
             for decorator in &function.decorator_list {
                 walk_expr(decorator, visit);
@@ -1413,7 +1463,7 @@ pub(super) fn visit_exprs_in_statements(statements: &[Stmt], visit: &mut impl Fn
         }
         Stmt::Match(stmt) => walk_expr(&stmt.subject, visit),
         _ => {}
-    });
+    }
 }
 
 pub(super) fn walk_arguments(args: &ast::Arguments, visit: &mut impl FnMut(&Expr)) {
@@ -2439,7 +2489,7 @@ fn collect_target_names(target: &Expr, out: &mut ScopeBindings) {
 }
 
 /// Every name any function or class body in the module declares global.
-fn collect_global_declarations(statements: &[Stmt], out: &mut Vec<String>) {
+pub(super) fn collect_global_declarations(statements: &[Stmt], out: &mut Vec<String>) {
     visit_statements(statements, &mut |stmt| {
         if let Stmt::Global(global) = stmt {
             out.extend(global.names.iter().map(ToString::to_string));

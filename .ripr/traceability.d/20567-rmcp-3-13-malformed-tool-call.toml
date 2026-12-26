@@ -1,0 +1,6 @@
+# Malformed `tools/call` keeps the server's refusal under rmcp 3.13 (#20567).
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/tests/support/mcp_renamed_tool_call.rs::a_client_sent_private_malformed_call_method_is_an_unknown_method",
+]
