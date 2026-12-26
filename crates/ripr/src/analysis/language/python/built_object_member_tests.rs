@@ -94,3 +94,42 @@ fn a_member_that_may_read_the_argument_keeps_the_credit() -> Result<(), String> 
     }
     Ok(())
 }
+
+/// Whether the read parses anything for one changed line of `source`'s function.
+fn parses_for(source: &str, line: &str, old: &str) -> Result<bool, String> {
+    let at = source
+        .lines()
+        .position(|text| text == line)
+        .ok_or("the source needs the changed line")?;
+    let owners = extract_owners(Path::new("src/users.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.owner_kind == Some(OwnerKind::Function))
+        .ok_or("the source needs a function")?;
+    let before = module_parse::uncached_module_parses();
+    built_object_member::members_without_changed_argument(owner, source, at + 1, (Some(old), line));
+    Ok(module_parse::uncached_module_parses() > before)
+}
+
+#[test]
+fn only_a_function_that_names_a_class_of_its_module_parses_the_old_file() -> Result<(), String> {
+    let plain = "def is_adult(age):\n    return age >= 18\n";
+    assert!(!parses_for(
+        plain,
+        "    return age >= 18",
+        "    return age > 18"
+    )?);
+    let beside = format!("{PLAIN}\n\n{plain}");
+    assert!(!parses_for(
+        &beside,
+        "    return age >= 18",
+        "    return age > 18"
+    )?);
+    let builds = format!("{PLAIN}\n\ndef build(name):\n    return User(name, 'user')\n");
+    assert!(parses_for(
+        &builds,
+        "    return User(name, 'user')",
+        "    return User(name, 'admin')"
+    )?);
+    Ok(())
+}

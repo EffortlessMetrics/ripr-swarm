@@ -51,6 +51,7 @@ fn changed_argument_members(
         || !owner.decorators.is_empty()
         || !source.is_ascii()
         || !new_line.contains(['=', '(', ','])
+        || !names_a_module_class(owner, source)
     {
         return None;
     }
@@ -91,6 +92,22 @@ fn changed_argument_members(
     let build = class_build(&module.body, class)?;
     let attributes = stored_attributes(class, build, &slot, new_value)?;
     Some(unread_members(class, &attributes))
+}
+
+/// Whether the owner's text calls a class its module defines. It keeps the two
+/// file parses away from every other changed line.
+fn names_a_module_class(owner: &PythonOwner, source: &str) -> bool {
+    source
+        .lines()
+        .filter_map(|text| text.strip_prefix("class "))
+        .filter_map(|text| text.trim_start().split([':', '(', '[', ' ', '\t']).next())
+        .any(|class| {
+            source
+                .lines()
+                .take(owner.end_line)
+                .skip(owner.start_line.saturating_sub(1))
+                .any(|text| text.contains(class))
+        })
 }
 
 /// The one `return <Class>(..)` call of the owner that spans `line`.
