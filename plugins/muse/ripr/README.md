@@ -169,12 +169,17 @@ attempts have stricter identity and authorization requirements. See the
 [repair-attempt contract](../../../docs/REPAIR_ATTEMPT.md)
 for those conditions and recovery.
 
-`ripr_prepare_repair` is an in-memory MCP transaction, not that durable CLI
-before phase. Restarted sessions in the same repository can discover the
-default durable store through `ripr_list_repair_attempts`, then read the
-selected `attempt_id` with `ripr_get_repair_attempt` and the returned
-`receipt_id` with `ripr_get_receipt_status`. Follow the returned continuation
-and receipt routes; do not assume an arbitrary custom store is discoverable.
+`ripr_prepare_repair` keeps its state in memory. To resume a durable CLI
+attempt after restarting Muse in the same repository, use the default store.
+
+1. Call `ripr_list_repair_attempts` and select the matching `attempt_id`.
+2. Pass it to `ripr_get_repair_attempt` as `attempt_id`. Check the attempt's
+   currentness before following a continuation.
+3. Pass **the same ID** to `ripr_get_receipt_status` as `receipt_id`, or read
+   the resource named by `links.receipt`. A link can exist before the receipt
+   is written.
+
+MCP discovery does not search arbitrary custom stores.
 
 The final report keeps three observations separate:
 
@@ -203,13 +208,14 @@ test execution. Keep captured command output outside the repair repository.
 {"source": "worktree", "base": "origin/main"}
 ```
 
-Use a base that exists in the target repository; `origin/main` is an example.
-Retain the same explicit base on the before and after refreshes and inspect
-the actual captured identity. Omitting `base` returns to the default branch;
-omitting `source` returns to `committed`. Neither option is sticky.
+Replace `origin/main` with a base that exists in the target repository.
+Repeat the same explicit `base` and `source` before and after the edit.
+If you omit `base`, ripr resolves the default base again. If you omit
+`source`, ripr checks for saved changes to tracked files on this call.
 
 | Input | Included |
 | --- | --- |
+| Omitted `source` | `worktree` when ripr detects a staged or unstaged tracked edit, otherwise `committed`. |
 | `committed` | The committed diff against the selected base. |
 | `worktree` | That scope plus saved staged and unstaged tracked edits. |
 | New, wholly untracked test file | Excluded until exact-path `git add -N -- <path>` is authorized and performed, or the file is otherwise tracked. Never stage unrelated work. |
