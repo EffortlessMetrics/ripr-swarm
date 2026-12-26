@@ -1086,10 +1086,10 @@ pub(crate) const REPO_EXPOSURE_CONSUMED_CONFIG_FIELDS: [&str; 8] = [
 
 /// Canonical config identity for the repo-exposure artifact input identity
 /// (#2823): exactly the producer-consumed fields
-/// ([`REPO_EXPOSURE_CONSUMED_CONFIG_FIELDS`]), canonically serialized through
+/// (`REPO_EXPOSURE_CONSUMED_CONFIG_FIELDS`), canonically serialized through
 /// the same SPEC-0140 field enumerator (field name, normalized value,
 /// defaults materialized), sorted, and hashed. This is deliberately narrower
-/// than [`check_artifact_config_identity_hash`], which serves the diff-check
+/// than `check_artifact_config_identity_hash`, which serves the diff-check
 /// pipeline and legitimately includes typescript/perl inputs the seam
 /// inventory never reads.
 pub fn repo_exposure_config_identity_hash(config: &RiprConfig) -> String {

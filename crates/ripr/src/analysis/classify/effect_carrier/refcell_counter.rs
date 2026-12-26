@@ -1,4 +1,4 @@
-//! Assertion-local receipt for a fresh standard RefCell<u32> unit counter.
+//! Assertion-local receipt for a fresh standard `RefCell<u32>` unit counter.
 //! This does not weaken the opaque-state refusal of EffectStateCarrier.
 use super::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::classify::builder_override::{
