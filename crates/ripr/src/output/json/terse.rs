@@ -750,6 +750,212 @@ fn stage_rows_restate_ripr(rows: &Value, ripr: Option<&Value>) -> bool {
         })
 }
 
+/// Rewrites a parsed `json-terse` document into the `json` form it encodes, so
+/// a command that reads a saved check file sees the same strings and rows in
+/// either form. A document without the terse marker is left as it is.
+///
+/// This is the one production decoder. It refuses a reference it cannot
+/// resolve: a table index with no row, and a legend code with no entry in a
+/// field that holds only ripr's own sentences or repair instructions. In fields
+/// that quote source text (`assertion_texts`, a related test's `oracle`,
+/// `flow_sinks[].text`) a code-shaped string may be the original literal, so it
+/// stays verbatim there.
+pub(crate) fn restore_terse_document(document: &mut Value) -> Result<(), String> {
+    if document.get(RENDERING_MODE_KEY).and_then(Value::as_str) != Some(RENDERING_MODE_VALUE) {
+        return Ok(());
+    }
+    let mut findings = match document.get_mut("findings") {
+        Some(findings) if findings.is_array() => findings.take(),
+        // The caller owns the refusal of a document without findings.
+        _ => return Ok(()),
+    };
+    restore_related_rows_in(&mut findings, document).map_err(|err| unresolved_reference(&err))?;
+    for kind in [IndexedRowKind::ObservedValue, IndexedRowKind::FlowSink] {
+        restore_indexed_rows_in(&mut findings, document, kind)
+            .map_err(|err| unresolved_reference(&err))?;
+    }
+    let Some(root) = document.as_object_mut() else {
+        return Ok(());
+    };
+    let legend = match root.remove(LEGEND_KEY) {
+        Some(Value::Object(legend)) => legend,
+        _ => serde_json::Map::new(),
+    };
+    let dropped = root.remove(DROPPED_ALIASES_KEY).unwrap_or(Value::Null);
+    if let Some(findings) = findings.as_array_mut() {
+        for finding in findings.iter_mut().filter_map(Value::as_object_mut) {
+            expand_finding(finding, &legend).map_err(|err| unresolved_reference(&err))?;
+            restore_dropped_aliases(finding, &dropped);
+        }
+    }
+    for key in [
+        RENDERING_MODE_KEY,
+        RELATED_TEST_TABLE_KEY,
+        OBSERVED_VALUE_TABLE_KEY,
+        FLOW_SINK_TABLE_KEY,
+    ] {
+        root.remove(key);
+    }
+    root.insert("findings".to_string(), findings);
+    Ok(())
+}
+
+fn unresolved_reference(detail: &str) -> String {
+    format!(
+        "json-terse check document cannot be restored: {detail}; regenerate the input with the command that wrote it, then rerun"
+    )
+}
+
+/// Whether a coded field can hold a code-shaped string of its own.
+#[derive(Clone, Copy)]
+enum CodedField {
+    /// ripr's own sentences and repair instructions: never a bare code.
+    Prose,
+    /// Text quoted from the analyzed source.
+    SourceText,
+}
+
+/// The shape `LegendCoder::select_legend` assigns: `E` and four or more digits.
+fn is_legend_code(text: &str) -> bool {
+    text.strip_prefix('E')
+        .is_some_and(|digits| digits.len() >= 4 && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn expand_value(
+    value: &mut Value,
+    legend: &serde_json::Map<String, Value>,
+    field: CodedField,
+    name: &str,
+) -> Result<(), String> {
+    let Some(text) = value.as_str() else {
+        return Ok(());
+    };
+    match legend.get(text) {
+        Some(template) if template.is_string() => *value = template.clone(),
+        None if matches!(field, CodedField::SourceText) || !is_legend_code(text) => {}
+        _ => {
+            return Err(format!(
+                "`{name}` holds the code `{text}`, which has no text in `{LEGEND_KEY}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Expands every surface [`compact_finding`] and the tables code.
+fn expand_finding(
+    finding: &mut serde_json::Map<String, Value>,
+    legend: &serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    use CodedField::{Prose, SourceText};
+    for key in PROSE_ARRAYS {
+        if let Some(Value::Array(entries)) = finding.get_mut(key) {
+            for entry in entries {
+                expand_value(entry, legend, Prose, key)?;
+            }
+        }
+    }
+    if let Some(Value::Object(assertions)) = finding.get_mut(ASSERTION_TEXTS) {
+        for value in assertions.values_mut() {
+            expand_value(value, legend, SourceText, ASSERTION_TEXTS)?;
+        }
+    }
+    if let Some(Value::Object(ripr)) = finding.get_mut("ripr") {
+        for stage in STAGE_ORDER {
+            if let Some(summary) = ripr
+                .get_mut(stage)
+                .and_then(|stage| stage.get_mut(RIPR_SUMMARY_KEY))
+            {
+                expand_value(summary, legend, Prose, RIPR_SUMMARY_KEY)?;
+            }
+        }
+    }
+    if let Some(Value::Array(rows)) = finding.get_mut(RELATED_TESTS) {
+        for row in rows {
+            for (key, field) in RELATED_TEST_PROSE.into_iter().zip([SourceText, Prose]) {
+                if let Some(value) = row.get_mut(key) {
+                    expand_value(value, legend, field, key)?;
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(rows)) = finding.get_mut(FLOW_SINKS) {
+        for row in rows {
+            if let Some(text) = row.get_mut(FLOW_SINK_TEXT) {
+                expand_value(text, legend, SourceText, FLOW_SINKS)?;
+            }
+        }
+    }
+    for card_key in REPAIR_CARDS {
+        let Some(card) = finding.get_mut(card_key) else {
+            continue;
+        };
+        for key in REPAIR_CARD_TEXT_FIELDS {
+            if let Some(value) = card.get_mut(key) {
+                expand_value(value, legend, Prose, &format!("{card_key}.{key}"))?;
+            }
+        }
+        for key in REPAIR_CARD_TEXT_ARRAYS {
+            if let Some(Value::Array(items)) = card.get_mut(key) {
+                for item in items {
+                    expand_value(item, legend, Prose, &format!("{card_key}.{key}"))?;
+                }
+            }
+        }
+        if let Some(guidance) = card
+            .get_mut("receipt")
+            .and_then(|receipt| receipt.get_mut("guidance"))
+        {
+            let name = format!("{card_key}.receipt.guidance");
+            expand_value(guidance, legend, Prose, &name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Puts back each declared alias a finding omits, from the owner
+/// [`drop_same_value_aliases`] compared it with. A finding without that owner
+/// never had the alias dropped, so nothing is invented for it.
+fn restore_dropped_aliases(finding: &mut serde_json::Map<String, Value>, dropped: &Value) {
+    let declared = dropped.as_array().map(Vec::as_slice).unwrap_or_default();
+    for alias in KNOWN_ALIASES {
+        if finding.contains_key(alias) || !declared.iter().any(|name| name == alias) {
+            continue;
+        }
+        let owner = match alias {
+            "suggested_next_action" => finding.get("recommended_next_step").cloned(),
+            "canonical_gap_id" => finding
+                .get("canonical_gap")
+                .and_then(|gap| gap.get("id"))
+                .cloned(),
+            "evidence_stages" => finding.get("ripr").and_then(stage_rows_from_ripr),
+            _ => finding
+                .get(ACTIVATION)
+                .and_then(|activation| activation.get(alias))
+                .cloned(),
+        };
+        if let Some(owner) = owner {
+            finding.insert(alias.to_string(), owner);
+        }
+    }
+}
+
+/// The five rows [`stage_rows_restate_ripr`] accepts, rebuilt from `ripr`.
+fn stage_rows_from_ripr(ripr: &Value) -> Option<Value> {
+    STAGE_ORDER
+        .iter()
+        .map(|stage| {
+            let owner = ripr.get(*stage)?;
+            Some(serde_json::json!({
+                "stage": stage,
+                "state": owner.get("state")?,
+                "confidence": owner.get("confidence")?,
+            }))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Value::Array)
+}
+
 /// Test-only: expands every terse-coded string back to its full template, so
 /// contract tests can assert round-trip equivalence against the `json`
 /// document without re-deriving the coding rules.
@@ -781,7 +987,6 @@ pub(crate) fn restore_terse_row_tables(terse: &Value) -> Result<Value, String> {
     Ok(findings)
 }
 
-#[cfg(test)]
 fn restore_related_rows_in(findings: &mut Value, terse: &Value) -> Result<(), String> {
     // `table_row` is a reference only when the table is present.
     let Some(table) = terse.get(RELATED_TEST_TABLE_KEY).and_then(Value::as_array) else {
@@ -811,22 +1016,21 @@ fn restore_related_rows_in(findings: &mut Value, terse: &Value) -> Result<(), St
     Ok(())
 }
 
-#[cfg(test)]
 fn restore_indexed_rows_in(
     findings: &mut Value,
     terse: &Value,
     kind: IndexedRowKind,
 ) -> Result<(), String> {
-    let Some(table) = terse.get(kind.table_key()).and_then(Value::as_array) else {
-        return Ok(());
-    };
+    let table = terse.get(kind.table_key()).and_then(Value::as_array);
     fn restore_slice(
         rows: &mut [Value],
-        table: &[Value],
+        table: Option<&Vec<Value>>,
         kind: IndexedRowKind,
     ) -> Result<(), String> {
         for row in rows.iter_mut() {
-            if row.is_object() {
+            // Without a table the surface was left unindexed, so only an integer
+            // row, which no producer writes, shows that the table was lost.
+            if row.is_object() || (table.is_none() && !row.is_u64()) {
                 continue;
             }
             let index = row.as_u64().ok_or_else(|| {
@@ -834,7 +1038,7 @@ fn restore_indexed_rows_in(
             })?;
             let replacement = usize::try_from(index)
                 .ok()
-                .and_then(|index| table.get(index))
+                .and_then(|index| table?.get(index))
                 .ok_or_else(|| format!("{} row index is outside its table", kind.table_key()))?;
             *row = replacement.clone();
         }

@@ -374,6 +374,13 @@ Guarantees and limits, stated precisely:
   property tests, not the schema, hold that guarantee. Tying their omission
   to the alias declaration in the schema needs a narrowing change and a
   schema version bump, which is deferred.
+- `ripr reports gap-ledger`, `ripr first-pr`, `ripr reports ts-limitations`
+  (each through `--check-output`) and `ripr outcome` restore a terse file by
+  these rules before reading it, so they report the same text as for `json`.
+  They refuse a table index without a row, and a code without a legend entry in
+  ripr's own prose or repair-card fields. In `assertion_texts`,
+  `related_tests[].oracle` and `flow_sinks[].text`, which quote source, such a
+  string may be the original literal and stays as written.
 - What terse does *not* rewrite: findings, verdicts and structured values
   outside the documented coded or indexed surfaces stay inline. In repair
   cards in particular, identifiers, routes, file names, enum-like states and

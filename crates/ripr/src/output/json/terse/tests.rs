@@ -1009,12 +1009,24 @@ fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -
         "verify": {"command": command},
         "suggested_location": {"test_file": "tests/test_boundary.py"}
     });
+    // A real `typescript_repair_packet` carries its commands at the top level
+    // and has no `verify` object (`output/json/report.rs`).
+    let typescript_verify = "npx jest tests/pricing.test.ts --runInBand";
+    let receipt_command = "ripr receipt write --gap-id gap:typescript:pricing --out receipt.json";
+    let mut packet = card.clone();
+    let fields = packet.as_object_mut().ok_or("packet")?;
+    fields.remove("verify");
+    fields.insert("verify_command".to_string(), typescript_verify.into());
+    fields.insert("receipt_command".to_string(), receipt_command.into());
     let flow = serde_json::json!({"kind": "return_value", "line": 4, "text": guidance});
     let literal_code = serde_json::json!({"kind": "return_value", "line": 8, "text": "E0001"});
     let full = serde_json::json!({"findings": [
         {"id": "probe:a", "python_repair_card": card.clone(), "flow_sinks": [flow.clone()]},
-        {"id": "probe:b", "typescript_repair_packet": card, "flow_sinks": [flow.clone()]},
-        {"id": "probe:c", "flow_sinks": [literal_code]}
+        {"id": "probe:b", "typescript_repair_packet": packet.clone(), "flow_sinks": [flow.clone()]},
+        {"id": "probe:c", "flow_sinks": [literal_code]},
+        {"id": "probe:d", "python_repair_card": card, "flow_sinks": []},
+        {"id": "probe:e", "typescript_repair_packet": packet.clone(), "flow_sinks": []},
+        {"id": "probe:f", "typescript_repair_packet": packet, "flow_sinks": []}
     ]});
     let input = serde_json::to_string(&full).map_err(|error| error.to_string())?;
     let terse: Value =
@@ -1022,7 +1034,9 @@ fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -
     let legend = legend_of(&terse);
     assert!(legend.values().any(|text| text == guidance), "{terse}");
     assert!(
-        !legend.values().any(|text| text == command),
+        !legend
+            .values()
+            .any(|text| [command, typescript_verify, receipt_command].contains(&text.as_str())),
         "verification commands are routes, not prose: {terse}"
     );
 
@@ -1045,7 +1059,8 @@ fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -
     assert_eq!(terse["findings"][1]["flow_sinks"][0], 0);
     assert_eq!(terse["findings"][2]["flow_sinks"][0]["text"], "E0001");
     assert_eq!(python_card["verify"]["command"], command);
-    assert_eq!(typescript_card["verify"]["command"], command);
+    assert_eq!(typescript_card["verify_command"], typescript_verify);
+    assert_eq!(typescript_card["receipt_command"], receipt_command);
     assert_eq!(
         python_card["suggested_location"]["test_file"],
         "tests/test_boundary.py"
@@ -1067,5 +1082,22 @@ fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -
         }
     }
     assert_eq!(restored, full["findings"]);
+
+    // The production decoder gives the same document. The literal `E0001` is
+    // source text without a legend entry and stays as written; the same shape
+    // in a repair instruction is an unresolved reference and is refused.
+    let mut document = terse.clone();
+    restore_terse_document(&mut document)?;
+    assert_eq!(document, full);
+    let mut dangling = terse;
+    dangling[LEGEND_KEY]
+        .as_object_mut()
+        .ok_or("legend")?
+        .remove(code);
+    let refusal = restore_terse_document(&mut dangling);
+    assert!(
+        refusal.as_ref().is_err_and(|error| error.contains(code)),
+        "{refusal:?}"
+    );
     Ok(())
 }
