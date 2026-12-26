@@ -1613,13 +1613,38 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
     git(&["init", "-q", "-b", "main"])?;
     let untyped = CoreError::message("git diff failed: transient");
 
-    // Control: healthy, full-history repository keeps the retry route.
-    let healthy = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
+    // With no commit yet the same call fails the same way, typed or not
+    // (#20434): the untyped failure names the staged route, not a retry.
+    let unborn_untyped = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
     assert!(
-        healthy.recovery.starts_with("retry ripr_refresh"),
+        unborn_untyped.recovery.contains("no commit yet")
+            && !unborn_untyped.recovery.starts_with("retry ripr_refresh"),
         "{}",
-        healthy.recovery
+        unborn_untyped.recovery
     );
+    // A typed base failure with no commit asks for no other `base`.
+    let unborn = check_failure(
+        &CoreError::base_unresolvable("no such base"),
+        &dir,
+        Some("gone"),
+        RefreshSource::Committed,
+    );
+    assert!(
+        unborn.recovery.contains("no commit yet"),
+        "{}",
+        unborn.recovery
+    );
+    git(&[
+        "-c",
+        "user.name=ripr fixture",
+        "-c",
+        "user.email=fixture@ripr.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "first",
+    ])?;
 
     // Shallow clone: the fetch comes first and the retry is conditional.
     std::fs::write(dir.join(".git").join("shallow"), "0".repeat(40) + "\n")
@@ -1721,32 +1746,20 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
         "{}",
         failure.recovery
     );
-    // A typed kind wins over the shallow clone. With no commit yet no `base`
-    // can resolve, so none is asked for (#20434).
+    // A typed kind wins over the shallow clone.
     let unresolved = CoreError::base_unresolvable("no such base");
-    let unborn = check_failure(&unresolved, &dir, Some("gone"), RefreshSource::Committed);
-    assert!(
-        unborn.recovery.contains("no commit yet"),
-        "{}",
-        unborn.recovery
-    );
-    std::fs::remove_file(dir.join(".git").join("shallow")).map_err(|error| error.to_string())?;
-    git(&[
-        "-c",
-        "user.name=ripr fixture",
-        "-c",
-        "user.email=fixture@ripr.invalid",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "first",
-    ])?;
     let typed = check_failure(&unresolved, &dir, Some("gone"), RefreshSource::Committed);
     assert!(
         typed.recovery.contains("different `base`"),
         "{}",
         typed.recovery
+    );
+    // Control: a healthy repository with history keeps the retry route.
+    let healthy = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
+    assert!(
+        healthy.recovery.starts_with("retry ripr_refresh"),
+        "{}",
+        healthy.recovery
     );
     // The oversized guard matches through a Context wrapper too.
     let wrapped_big = oversized.with_context("loading diff");
