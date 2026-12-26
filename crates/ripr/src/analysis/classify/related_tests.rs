@@ -8318,16 +8318,16 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             });
         }
         index.is_some_and(|index| {
+            if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
+                return !test_module_rebinds_free_function(index, test, name)
+                    && free_fn_returns_tuple_element(index, name, impl_type, element);
+            }
             // `Ty::ctor(..).unwrap()`: the declared `Option<Self>` or
             // `Result<Self, _>` types the receiver, when the test file binds
             // `Ty` to nothing else.
             if let Some(ty) = ty.strip_prefix(unwrapped_constructor::REQUEST_PREFIX) {
                 return !root_rebinding::file_respells_type(index, &test.file, ty, test)
                     && unwrapped_constructor::returns_wrapped_own_type(index, ty, name);
-            }
-            if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
-                return !test_module_rebinds_free_function(index, test, name)
-                    && free_fn_returns_tuple_element(index, name, impl_type, element);
             }
             if ty.is_empty() {
                 let head = name;
