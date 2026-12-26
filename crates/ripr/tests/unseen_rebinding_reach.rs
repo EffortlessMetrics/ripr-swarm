@@ -474,6 +474,48 @@ fn a_library_name_bound_to_something_else_is_not_the_library() -> Result<(), Str
             "src/lib.rs",
         )?,
     )?;
+    // A forward under a `cfg` shadows the look-alike's glob where it is kept.
+    for attribute in [
+        "#[cfg_attr(unix, allow(unused_imports))]",
+        "#[cfg(any(unix, windows))]",
+        "#[cfg(not(feature = \"mock\"))]",
+    ] {
+        let gated_forward = format!(
+            "pub mod twins {{ {TWIN}}}\npub mod fx {{ pub use super::twins::*; {attribute} pub use ::fx::scale; }}\n"
+        );
+        confirm(
+            attribute,
+            true,
+            reading(
+                &[
+                    ("tests/t.rs", &shared),
+                    ("tests/common/mod.rs", &gated_forward),
+                ],
+                "src/lib.rs",
+            )?,
+        )?;
+    }
+    let gated_module = format!(
+        "pub mod twins {{ pub mod math {{ {TWIN}}} }}\npub mod fx {{ pub use super::twins::*; #[cfg(any(unix, windows))] pub mod math {{ pub use ::fx::math::scale; }} }}\n"
+    );
+    confirm(
+        "module under a cfg on the path over a glob's look-alike",
+        true,
+        reading(
+            &[
+                (
+                    "src/lib.rs",
+                    "pub mod math { pub fn scale(n: u32) -> u32 { n * 3 } }\n",
+                ),
+                (
+                    "tests/t.rs",
+                    &with_test("mod common;\nuse common::fx;\nuse fx::math::scale;\n"),
+                ),
+                ("tests/common/mod.rs", &gated_module),
+            ],
+            "src/lib.rs",
+        )?,
+    )?;
     // The whole path decides, not the module at its head.
     let nested_lib = "pub mod math { pub fn scale(n: u32) -> u32 { n * 3 } }\n";
     let nested_use = with_test("mod common;\nuse common::fx;\nuse fx::math::scale;\n");

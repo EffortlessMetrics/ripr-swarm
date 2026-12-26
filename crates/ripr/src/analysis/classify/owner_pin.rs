@@ -606,6 +606,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     bare_call_memo: SyncMemo<BTreeMap<BareCallKey, bool>>,
     /// #21514: what a library name is bound to, per scope, name and owner.
     rebound_memo: SyncMemo<unseen_rebinding::ReboundMemo>,
+    /// #21514: whether the module such a name leads to hands out another
+    /// item of the owner's name.
+    twin_memo: SyncMemo<unseen_rebinding::TwinMemo>,
     /// #21514: every `mod` declaration that mounts a file, per (parent
     /// file, name), with its line; unlike `mod_children` it keeps a file
     /// that is mounted more than once.

@@ -870,7 +870,9 @@ wrong credits.
      of steps), the `use` refuses when that module hands out another
      item of the owner's name: a constant, static, tuple struct or unit
      struct declared there, or a re-export or glob that leads to one in
-     this workspace (an explicit re-export shadows a glob; a function
+     this workspace (an explicit re-export, a function of the name, or
+     anything that binds the name under a `cfg` or `cfg_attr` shadows a
+     glob beside it; a function
      counts only under another name). For a longer path
      (`use fx::math::scale;`) the module it ends in is the one asked,
      and a path this reading cannot follow keeps the library. A module that holds no such item

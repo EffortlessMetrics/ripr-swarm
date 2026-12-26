@@ -62,8 +62,15 @@ fn mounts<'s>(index: &RustIndex, syntax: &'s OwnerPinSyntax) -> &'s Mounts {
     })
 }
 
-/// What each scope makes of a library name, per file of the owner.
-pub(super) type ReboundMemo = BTreeMap<(PathBuf, Vec<String>, String, PathBuf), Rebound>;
+/// What a scope makes of a library name, per file of the owner. The
+/// third part is the name, then the imports of a test body when those
+/// are what was read.
+pub(super) type ReboundMemo = BTreeMap<(PathBuf, Vec<String>, Vec<String>, PathBuf), Rebound>;
+
+/// Whether the module a path ends in hands out a look-alike: the module
+/// the path starts from and who reads it, then the library's name, the
+/// owner's and the rest of the path, and the owner's file.
+pub(super) type TwinMemo = BTreeMap<(OwnedPlace, OwnedPlace, Vec<String>, PathBuf), bool>;
 
 /// The (parent, child) pairs of the `mod` declarations above a file.
 pub(super) type Ancestry = std::sync::Arc<Vec<(PathBuf, PathBuf)>>;
@@ -248,7 +255,7 @@ pub(super) fn crate_name_rebound(
     let key = (
         scope.file.to_path_buf(),
         scope.stack.to_vec(),
-        first.to_string(),
+        vec![first.to_string()],
         owner_file.to_path_buf(),
     );
     let known = syntax.rebound_memo.borrow().get(&key).cloned();
@@ -311,7 +318,7 @@ fn scope_rebinding(
         // A glob may bring a module of the name (`use super::*;`).
         // An import of the name under a `cfg` takes it from the glob in
         // the builds that keep it; which build this is stays unread.
-        Rebound::No if walk.gated_use_binds(scope.file, scope.stack) => Rebound::No,
+        Rebound::No if walk.gated_use_binds(scope.file, scope.stack, first) => Rebound::No,
         Rebound::No if uses.iter().any(|use_path| use_path.path.ends_with("::*")) => walk
             .module_named(scope.file, scope.stack, first, None)
             .map_or(Rebound::No, |(file, stack)| Rebound::Module(file, stack)),
@@ -348,9 +355,32 @@ pub(super) fn body_head(
         return BodyHead::Free;
     }
     let (uses, extern_crate, binds) = body_block_uses(body, first);
-    let walk = Walk::new(first, owner, owner_file, index, syntax);
     let here = (scope.file, scope.stack);
-    match walk.uses_rebind(&uses, scope.file, scope.stack) {
+    let mut read = vec![first.to_string()];
+    for use_path in &uses {
+        read.push(use_path.path.clone());
+        read.push(use_path.alias.clone().unwrap_or_default());
+    }
+    let key = (
+        scope.file.to_path_buf(),
+        scope.stack.to_vec(),
+        read,
+        owner_file.to_path_buf(),
+    );
+    let known = syntax.rebound_memo.borrow().get(&key).cloned();
+    let rebound = known.unwrap_or_else(|| {
+        let rebound = Walk::new(first, owner, owner_file, index, syntax).uses_rebind(
+            &uses,
+            scope.file,
+            scope.stack,
+        );
+        syntax
+            .rebound_memo
+            .borrow_mut()
+            .insert(key, rebound.clone());
+        rebound
+    });
+    match rebound {
         Rebound::No if extern_crate == Some(true) => BodyHead::Twin,
         // Whatever else binds the name there, this reading does not
         // follow it; it shadows the module scope all the same.
@@ -358,7 +388,11 @@ pub(super) fn body_head(
         Rebound::No => BodyHead::Free,
         Rebound::Foreign => BodyHead::Twin,
         Rebound::Module(file, stack) => {
-            if walk.leads_to_twin((&file, &stack), middle, here) {
+            if Walk::new(first, owner, owner_file, index, syntax).leads_to_twin(
+                (&file, &stack),
+                middle,
+                here,
+            ) {
                 BodyHead::Twin
             } else {
                 BodyHead::Bound
@@ -718,7 +752,31 @@ impl<'a> Walk<'a> {
     /// [`Walk::holds_twin`] for the owner's name in the module that
     /// `middle` names from `target`: `use fx::math::scale;` reads
     /// `fx::math`. A path this reading cannot follow holds none.
+    /// The answer is kept for the run: every test of a scope asks it.
     fn leads_to_twin(&self, target: Place<'_>, middle: &[&str], viewer: Place<'_>) -> bool {
+        let owned = |place: Place<'_>| (place.0.to_path_buf(), place.1.to_vec());
+        let mut names = vec![self.first.to_string(), self.owner.to_string()];
+        names.extend(middle.iter().map(|segment| segment.to_string()));
+        let key = (
+            owned(target),
+            owned(viewer),
+            names,
+            self.owner_file.to_path_buf(),
+        );
+        if let Some(known) = self.syntax.twin_memo.borrow().get(&key) {
+            return *known;
+        }
+        let twin = self.leads_to_twin_uncached(target, middle, viewer);
+        self.syntax.twin_memo.borrow_mut().insert(key, twin);
+        twin
+    }
+
+    fn leads_to_twin_uncached(
+        &self,
+        target: Place<'_>,
+        middle: &[&str],
+        viewer: Place<'_>,
+    ) -> bool {
         let mut at = (target.0.to_path_buf(), target.1.to_vec());
         for segment in middle {
             let seen = self.seen_from((&at.0, &at.1), viewer);
@@ -805,6 +863,22 @@ impl<'a> Walk<'a> {
             return self
                 .module_at(prefix, target.0, target.1)
                 .is_some_and(|(file, stack)| self.holds_twin((&file, &stack), terminal, target));
+        }
+        // So does a function of the name, and an item or import of it
+        // under a `cfg`, in the builds that keep it.
+        if self.gated_use_binds(target.0, target.1, name)
+            || items.iter().any(|item| match item {
+                ast::Item::Fn(item) => named(item.name()),
+                ast::Item::Static(item) => named(item.name()),
+                ast::Item::Const(item) => named(item.name()),
+                ast::Item::Struct(item) => {
+                    named(item.name())
+                        && !matches!(item.field_list(), Some(ast::FieldList::RecordFieldList(_)))
+                }
+                _ => false,
+            })
+        {
+            return false;
         }
         globs.into_iter().any(|use_path| {
             let (segments, _) = path_segments(use_path);
@@ -896,9 +970,23 @@ impl<'a> Walk<'a> {
             .collect()
     }
 
+    /// Whether module `stack` of `file` declares `mod name` under a
+    /// `cfg`.
+    fn gated_module(&self, file: &Path, stack: &[String], name: &str) -> bool {
+        self.items(file, stack).iter().any(|item| match item {
+            ast::Item::Module(module) => {
+                gated(module, false)
+                    && module
+                        .name()
+                        .is_some_and(|found| strip_raw(found.text()) == name)
+            }
+            _ => false,
+        })
+    }
+
     /// Whether a `use` under a `cfg` in module `stack` of `file` binds
-    /// the library's name.
-    fn gated_use_binds(&self, file: &Path, stack: &[String]) -> bool {
+    /// `name`.
+    fn gated_use_binds(&self, file: &Path, stack: &[String], name: &str) -> bool {
         self.items(file, stack).iter().any(|item| match item {
             ast::Item::Use(item) if gated(item, false) => {
                 flattened_use_paths(&item.syntax().text().to_string())
@@ -906,8 +994,8 @@ impl<'a> Walk<'a> {
                     .any(|use_path| {
                         let (segments, _) = path_segments(use_path);
                         match use_path.alias.as_deref() {
-                            Some(alias) => strip_raw(alias) == self.first,
-                            None => segments.last() == Some(&self.first),
+                            Some(alias) => strip_raw(alias) == name,
+                            None => segments.last() == Some(&name),
                         }
                     })
             }
@@ -1071,8 +1159,12 @@ impl<'a> Walk<'a> {
                 return Some(found);
             }
         }
-        if explicit {
-            // The name is taken by an import this reading does not enter.
+        if explicit
+            || self.gated_use_binds(file, stack, name)
+            || self.gated_module(file, stack, name)
+        {
+            // The name is taken by an import or a module this reading
+            // does not enter, or that some build drops.
             return None;
         }
         // An explicit import shadows a glob.
