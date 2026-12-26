@@ -6119,7 +6119,9 @@ a pattern and in `matches!` too, and `Box`, `Rc` and `Arc` as the value they
 hold (#21660). `println!` and the macros of `log` and `tracing` count for the
 values they take, `panic!` gives no answer where it is reached, and a cut
 `[a..b]` and `std::time::Duration` are read (#21662). So are the `from` of a `From`, unless
-a test uses `into` on the type, a type with lifetimes, a constant of the body,
+some file of the crate or its tests may call it without its name (`into`, a
+bound such as `T: From<i32>`, or a `?` where the returned error may be of the
+type), a type with lifetimes, a constant of the body,
 `let .. else` and a `Cow` text (#21671), and `mut self`, a constant of the
 type's own `impl`, an `into()` inside `Ok`, `Err` or `Some`, and an
 integer's `try_from` (#21675), `cmp` and `Ordering`, `try_into`, `splitn`,

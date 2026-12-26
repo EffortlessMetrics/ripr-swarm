@@ -98,14 +98,11 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     }
     let baseline = current.replacen(after, before, 1);
     let context = Context::of(owner, source, changed_lines)?;
-    // A test may check the conversion through `into`, which is not followed.
-    let mut others = index.tests().into_iter();
+    // Other code may convert without the owner's name, which is not followed.
     if context.converts()
-        && let Some(ty) = context.self_type()
-        && others.any(|test| {
-            let used = |name| code_name_tokens(test.body.as_str(), name) > 0;
-            (used("into") || used("Into")) && used(ty)
-        })
+        && context
+            .self_type()
+            .is_none_or(|ty| callers::converts_unnamed(ty, index))
     {
         return None;
     }
