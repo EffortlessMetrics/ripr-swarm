@@ -2925,8 +2925,13 @@ fn super_glob_reaches_own_declaration(scopes: &NameScopes, name: &str) -> bool {
 }
 
 /// Whether some `macro_rules!` in `source` has `from_str` among its tokens.
+/// The search runs for every entry over the whole workspace, so a file without
+/// both words is not parsed.
 fn a_macro_writes_from_str(source: &str) -> bool {
     use ra_ap_syntax::{AstNode, ast};
+    if !source.contains("macro_rules!") || !source.contains("from_str") {
+        return false;
+    }
     crate::analysis::syntax::parse_clean_source_file(source).is_none_or(|parse| {
         parse.tree().syntax().descendants().any(|node| {
             ast::MacroRules::can_cast(node.kind()) && node.text().to_string().contains("from_str")
@@ -3044,9 +3049,10 @@ pub(super) fn from_str_entry_type_identity(
     // The impl's module name needs no check of its own: the call spells the
     // type, not that module.
     if source_may_splice_items(&index.files().get(&entry.file)?.source, true)
-        || index.files().values().any(|facts| {
-            facts.source.contains("macro_rules!") && a_macro_writes_from_str(&facts.source)
-        })
+        || index
+            .files()
+            .values()
+            .any(|facts| a_macro_writes_from_str(&facts.source))
     {
         return None;
     }

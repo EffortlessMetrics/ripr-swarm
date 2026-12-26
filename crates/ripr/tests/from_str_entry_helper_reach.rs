@@ -395,6 +395,52 @@ fn a_gated_or_generated_impl_refuses() -> Result<(), String> {
     Ok(())
 }
 
+/// Only a `macro_rules!` file that holds the word `from_str` is parsed for one.
+/// A file that does not parse, such as a compile-fail input, refuses with or
+/// without the word.
+#[test]
+fn a_macro_in_another_file_refuses_only_when_it_may_write_from_str() -> Result<(), String> {
+    let lib = format!("mod own;\n{}", size_lib(""));
+    let test = api(IMPORTS, CALL);
+    let with = |path: &str, text: &str| {
+        check(
+            "src/lib.rs",
+            &[
+                ("src/lib.rs", &lib),
+                ("src/own.rs", ""),
+                (path, text),
+                ("tests/api.rs", &test),
+            ],
+        )
+    };
+    let own = |name: &str| {
+        format!(
+            "use crate::Size;
+
+macro_rules! own {{
+    ($ty:ident) => {{
+        impl $ty {{
+            pub fn {name}(_s: &str) -> Result<$ty, String> {{
+                Ok($ty(225))
+            }}
+        }}
+    }};
+}}
+own!(Size);
+"
+        )
+    };
+    let broken = |name: &str| {
+        format!("macro_rules! own {{\n    () => {{ fn {name}() {{}} }};\n}}\n\nfn broken( {{\n")
+    };
+    assert_reached(&with("src/own.rs", &own("read"))?, "macro without the word");
+    assert_not_reached(&with("src/own.rs", &own("from_str"))?, "macro with it");
+    let input = "tests/ui/broken.rs";
+    assert_not_reached(&with(input, &broken("read"))?, "unparsed without the word");
+    assert_not_reached(&with(input, &broken("from_str"))?, "unparsed with it");
+    Ok(())
+}
+
 /// The existing multi-caller rule: a second caller that tests also reach
 /// leaves the chain undecided.
 #[test]
