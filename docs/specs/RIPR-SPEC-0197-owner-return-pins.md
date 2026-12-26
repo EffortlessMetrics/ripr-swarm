@@ -6132,6 +6132,16 @@ field through a verified setter before reading it does not. Any other shape
 a non-literal) keeps today's reading. The rule only downgrades and is not a
 runtime claim.
 
+When the one changed field (#21142) is written `value.unwrap_or(K)` and only the literal
+`K` changed, an `assert_eq!` that reads that field and expects a literal equal
+to neither `K` does not confirm the change. The field held the expected value on
+the old version, so the default was not used and both versions return it. This
+holds however the input was built, and also when the changed field is on a line
+of its own. An assertion that expects the old or the new default keeps the
+credit.
+
+The tests are `crates/ripr/tests/untaken_field_default.rs`.
+
 ### A returned bare comparison is read at its boundary (#9094)
 
 A `return_value` probe whose changed expression is one bare relational
@@ -6536,3 +6546,55 @@ so it reads as an always-failing statement (#19186) and is not credited.
 This rule only withholds credit. Reading a guard ripr could decide on
 literals (`if over(5)`, where both versions answer `false`) is not part of
 it. The tests are `crates/ripr/tests/predicate_assert_run_context.rs`.
+
+### Constant and static receivers (#20378)
+
+`CROCKFORD.encode(4)` calls `Encoding::encode` when `CROCKFORD` is a `const`
+or `static` whose written type is `Encoding`. ripr reads that type from the
+item, the same way it reads a `let` with a written type, for both questions
+it asks: does the test call the owner, and does the assertion compare the
+owner's own result.
+
+The item must be in the test's own file. The test may name it directly
+(through `use super::*` or `use super::CROCKFORD`), by a `self::`, `super::`
+or `crate::` path, or through `let e = CROCKFORD;`. The reading is refused,
+and the finding stays as it was, when:
+
+- the test binds the name itself, has its own `use` or glob, or calls a macro
+  ripr does not know, since each can put another item behind the name;
+- the module has the name twice, or has an item macro call that could define
+  it, or the item carries an attribute such as `#[cfg]`;
+- the written type is generic or a path, or the type's name means something
+  else in the test module than in the item's module.
+
+The receiver's fields are inputs, so an item can hide a change. With
+`shift: 0`, `data + self.shift` and `data - self.shift` agree, and the test
+passes on both. ripr evaluates the old and new owner with the item's value
+and gives no credit when they agree. When it cannot read the value and the
+changed owner reads `self`, it gives no credit either. The same holds when it
+cannot evaluate the owner, as with `format!("{}", data + self.shift)`. A test
+that contains `mut` is treated as an unread value, because the copy may be
+changed first, and so is a local the test binds more than once.
+
+The tests are `crates/ripr/tests/item_receiver_pin.rs`.
+
+### Receivers another method returns (#20824)
+
+`let arg = raw.first(); arg.is_stdio()` calls `Arg::is_stdio` when `first` is
+declared to return `Arg`. ripr reads the receiver's type from the declared
+return type of `first`, for a bound value and for `raw.first().is_stdio()`. A
+returned `&Arg` counts, because a method call sees through the borrow, and so
+does the payload of a declared `Option<Arg>` or `Result<Arg, _>` under
+`.unwrap()` or `.expect(..)`.
+
+The type is matched by name, so the reading is refused when the workspace
+declares that name more than once or as an alias, when the returning method's
+`impl` takes the name as a parameter, when its file imports the name from
+another crate, or when the workspace declares its own `Option` or `Result`.
+
+This answers only whether the test calls the owner. ripr does not read the
+returned value's fields, which may hide the change (`n: 0` under `d + self.n`
+to `d - self.n`), so the reading adds no credit: an exact pin reads
+`weakly_exposed`.
+
+The tests are `crates/ripr/tests/method_return_receiver_reach.rs`.
