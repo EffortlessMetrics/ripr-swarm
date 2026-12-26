@@ -253,7 +253,7 @@ pub(in crate::analysis) use owner_pin::{
     offset_core_is_primitive_integer, owner_builds_declared_error_variant,
     owner_file_keeps_integer_names, owner_uses_rebound_integer_name, pin_scope_needs,
     returned_closure_pin_required, targeted_free_call_reaches_owner, targeted_name_is_alias,
-    targeted_type_name_is_unresolved, trait_impl_self_type_names,
+    targeted_type_name_is_unresolved, trait_impl_self_type_names, withheld_macro_scan_store,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,

@@ -1,7 +1,10 @@
 //! Cross-run reuse of one file's workspace macro-site scan (#11613).
 //!
 //! [`scan_macro_sites`](super::scan_macro_sites) asks
-//! [`trusted_macro_binding_site_sets`] for each candidate file on every run.
+//! [`trusted_macro_binding_site_sets`] for each candidate file on every run,
+//! and the narrowed run's withheld-file fold
+//! ([`WithheldMacroBindings::absorb_with_stored_scans`](super::WithheldMacroBindings::absorb_with_stored_scans))
+//! asks it for every file it withholds (#13754), under its own name inputs.
 //! That parse and walk is a pure function of the file text, the name inputs
 //! and the answers of its two context callbacks. This wrapper records every
 //! distinct callback question with its answer, stores the result once per
