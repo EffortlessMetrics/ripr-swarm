@@ -7004,7 +7004,7 @@ fn cap_omitted_scope_warning_follows_the_disclosed_count() -> Result<(), String>
         );
         assert!(
             capped["warnings"][0].as_str().is_some_and(|w| {
-                w.contains("cap_omitted_seams: 4 seam(s)") && w.contains("`ripr check`")
+                w.contains("cap_omitted_seams: 4 seam(s)") && w.contains("split the change")
             }),
             "{statement:?}: {capped}"
         );

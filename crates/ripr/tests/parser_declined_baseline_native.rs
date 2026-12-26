@@ -873,7 +873,7 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
     );
     let stderr = String::from_utf8_lossy(&capped.stderr);
     assert!(
-        stderr.contains(&expected) && stderr.contains("`ripr check`"),
+        stderr.contains(&expected) && stderr.contains("split the change"),
         "{stderr}"
     );
     let markdown = std::fs::read_to_string(root.join("gate.md")).map_err(|e| e.to_string())?;

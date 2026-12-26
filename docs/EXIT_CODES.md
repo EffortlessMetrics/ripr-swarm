@@ -27,11 +27,14 @@ cannot complete, gate check exits `2` (config_error); it never passes. In `calib
 its output, or run the gate.
 
 The review behind the gate lists at most ten seams, and the gate judges only
-those. When the cap left out seams on changed lines or in changed functions,
-`calibrated-gate` blocks (exit `3`) by the same rule as an unparsed file, and
-an acknowledgement label does not lift that block. The other modes exit `0`
-with a warning, in the report and on stderr, that names how many seams got no
-decision; a gap among them is not judged, so split the change (#21204).
+those. When the cap may have left out seams on changed lines or in changed
+functions, `calibrated-gate` blocks (exit `3`) by the same rule as an unparsed
+file, and an acknowledgement label does not lift that block. The other modes
+exit `0` with a warning, in the report and on stderr, that names how many
+seams got no decision; a gap among them is not judged. Splitting the change
+across functions brings each diff under the cap. One changed function with
+more seams than the cap cannot be judged in full yet, so it stays blocked in
+`calibrated-gate` (#21204).
 
 ## Why codes 2 and 3?
 
