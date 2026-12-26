@@ -1,0 +1,44 @@
+{
+  "case_id": "real-list-difference-repeated-value",
+  "subject_id": "authored-ts-real-list-difference",
+  "diff": "cases/real-list-difference-repeated-value.diff",
+  "anchor": {
+    "file": "src/inOneListWith.ts",
+    "line": 31
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "return_value",
+  "test_shape": "vitest_exact_array",
+  "hard_case": "Reduced from es-toolkit pull request 2290 (`xorBy` and `xorWith`), one of the changes on 30 real pull requests (#21212) that no test in the project catches. The diff keeps the shape of the pull request.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "npx vitest run",
+    "toolchain": "Node.js v22.24.0, vitest 5.1.2, x86_64-linux; edit and mutant applied to the whole package",
+    "mutants": [
+      {
+        "replacement": "`uniqueWith(result, same)` becomes `result`",
+        "mutated_line": "return result;",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: inOneListWith([{ x: 1 }, { x: 1 }], [{ x: 2 }], sameX) holds { x: 1 } twice; a scratch toEqual test of that call fails on the mutant"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The tests compare the exact returned array, but no list holds the same value twice when there are two or more lists, so skipping the last call passes. ripr reads the exact comparison as proof and reports `exposed` (#21242).",
+  "labeling_observation": {
+    "ripr_commit": "7746df14",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
