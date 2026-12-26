@@ -108,10 +108,15 @@ impl Repo {
 /// The reason the whole-condition reading gives.
 const SAME_TRUTH: &str = "the same truth value";
 
+/// The same finding in the words of a rule that is asked first: the operand
+/// the edit touches is never evaluated, or both comparisons agree.
+const EARLIER_RULES: [&str; 2] = ["is never evaluated", "the same answer"];
+
 /// Replaces the one `old_header` in `old` with `new_header` and reads the
 /// finding on that line. The fixture must read as intended: a strong related
 /// test is present, so the class comes from the credit gate, and a
-/// `weakly_exposed` class carries this rule's reason while `exposed` does not.
+/// `weakly_exposed` class says why no input tells the two conditions apart
+/// while `exposed` does not.
 fn reads_as(
     old: &str,
     (old_header, new_header): (&str, &str),
@@ -148,17 +153,20 @@ fn reads_as(
     {
         return Err(format!("expected {classification}: {finding}"));
     }
-    let names_rule = finding
+    let says_why = finding
         .get("missing")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|rows| {
             rows.iter()
                 .filter_map(serde_json::Value::as_str)
-                .any(|text| text.contains(SAME_TRUTH))
+                .any(|text| {
+                    text.contains(SAME_TRUTH)
+                        || EARLIER_RULES.iter().any(|reason| text.contains(reason))
+                })
         });
-    if names_rule != (classification == "weakly_exposed") {
+    if says_why != (classification == "weakly_exposed") {
         return Err(format!(
-            "the same-truth reason goes with weakly_exposed only: {finding}"
+            "the reason goes with weakly_exposed only: {finding}"
         ));
     }
     Ok(())
