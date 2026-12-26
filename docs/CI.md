@@ -1665,6 +1665,10 @@ cargo test -p ripr --features lang-perl --lib analysis::language::perl
 cargo test -p xtask --features perl-identity reports::sarif::identity_tests
 ```
 
+That job and the `msrv` job add the test shards' 8 GiB swap file before they
+build. Both compile the `ripr` lib-test unit, and both have lost the 16 GiB
+hosted runner while doing it (exit 143, no compiler error).
+
 A validated callable selection also runs the release-surface package checks
 below. Plain manual dispatch runs the Perl proof but does not select these
 package steps: their retained predicates require callable subject inputs or
