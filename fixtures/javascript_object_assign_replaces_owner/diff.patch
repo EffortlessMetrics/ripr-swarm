@@ -1,0 +1,9 @@
+diff --git a/lib/calc.js b/lib/calc.js
+--- a/lib/calc.js
++++ b/lib/calc.js
+@@ -1,4 +1,4 @@
+ function price(q) {
+-  return q * 3;
++  return q * 4;
+ }
+ module.exports = { price };

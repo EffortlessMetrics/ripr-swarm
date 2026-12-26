@@ -1,6 +1,8 @@
 use super::omission_tests::{document_report, drained_parity_backend, result_id, workspace_report};
 use super::*;
-use crate::lsp::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE;
+use crate::lsp::diagnostic_catalog::{
+    DIAGNOSTIC_ANALYSIS_FAILED_CODE, DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+};
 use tower_lsp_server::ls_types::PreviousResultId;
 
 const ANALYSIS_PENDING_RESULT_ID: &str = "ripr:analysis-pending:save_or_refresh";
@@ -169,7 +171,8 @@ fn analysis_pending_marker_names_the_recorded_failure_after_a_failed_attempt() -
         .as_array()
         .and_then(|items| items.first())
         .ok_or_else(|| format!("marker missing: {report}"))?;
-    if marker["code"] != DIAGNOSTIC_ANALYSIS_PENDING_CODE
+    // #17006: a failed attempt has its own code, distinct from pending.
+    if marker["code"] != DIAGNOSTIC_ANALYSIS_FAILED_CODE
         || marker["data"]["state"] != "no_snapshot"
         || marker["data"]["recovery"] != "fix_failure_then_refresh"
         || marker["data"]["failure_kind"] != "analysis_error"
@@ -689,7 +692,7 @@ fn unresolvable_base_failure_withdraws_the_retained_snapshot_and_other_failures_
     let [marker] = items.as_slice() else {
         return Err(format!("exactly one withdrawal marker expected: {items:?}"));
     };
-    if marker["code"] != DIAGNOSTIC_ANALYSIS_PENDING_CODE
+    if marker["code"] != DIAGNOSTIC_ANALYSIS_FAILED_CODE
         || marker["severity"] != 3
         || marker["data"]["kind"] != "delivery_limitation"
         || marker["data"]["state"] != "withdrawn_analysis_failure"

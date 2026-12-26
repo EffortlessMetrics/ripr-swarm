@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
@@ -95,6 +96,7 @@ fn make_finding(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -192,6 +194,7 @@ fn make_snapshot_with_findings(root: &str, findings: Vec<Finding>) -> AnalysisSn
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     }

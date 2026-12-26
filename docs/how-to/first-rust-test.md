@@ -140,6 +140,8 @@ git commit -m "Baseline before equality change"
 If Git asks for an author identity, configure your name and email for this
 local example and retry the commit. Confirm the commit succeeds before moving
 on: `HEAD` is the baseline used below. No remote or `origin/main` is needed.
+`cargo test` also wrote a `Cargo.lock`; it stays untracked in this example,
+and `git status` showing it is expected.
 
 ## 2. Make a behavior change the existing tests miss
 

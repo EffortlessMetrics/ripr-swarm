@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{render, render_with_config_anchored};
 use crate::app::{CheckOutput, Mode};
 use crate::config::RiprConfig;
@@ -54,6 +55,7 @@ fn render_reports_empty_findings_as_notice() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -136,7 +138,7 @@ fn render_leads_with_analyzed_base_and_head_notice() {
     let rendered = render(&output);
     assert!(
         rendered.starts_with(
-            "::notice title=ripr analyzed::base origin/main 1a2b3c4 (diff from merge base 9f8e7d6); head working tree (uncommitted changes on HEAD 5d6e7f8)\n"
+            "::notice title=ripr analyzed::base origin/main 1a2b3c4 (diff from merge base 9f8e7d6); head working tree (HEAD 5d6e7f8 plus any uncommitted changes)\n"
         ),
         "{rendered}"
     );
@@ -382,7 +384,8 @@ fn render_scopes_findings_of_an_incomplete_analysis() -> Result<(), String> {
         "{rendered}"
     );
     assert!(
-        rendered.contains("title=ripr static_unknown::"),
+        rendered
+            .contains("title=Static analysis could not judge this change (ripr static_unknown)::"),
         "{rendered}"
     );
     Ok(())
@@ -392,7 +395,7 @@ fn render_scopes_findings_of_an_incomplete_analysis() -> Result<(), String> {
 fn render_escapes_annotations_and_includes_effective_stop_reason_for_unknowns() {
     let rendered = render(&output_with_unknown_finding());
 
-    assert!(rendered.contains("::notice file=src/lib.rs,line=13,title=ripr static_unknown::"));
+    assert!(rendered.contains("::notice file=src/lib.rs,line=13,title=Static analysis could not judge this change (ripr static_unknown)::"));
     // Message (data) encoding: comma/colon stay literal, percent/CR/LF
     // escaped. The previous assertions pinned %3A/%2C in the message,
     // which the workflow-command parser does not decode in data —
@@ -439,7 +442,7 @@ fn github_annotations_omit_line_property_for_line_zero_probe() {
     );
     let properties = annotation_properties(commands[0]);
     assert!(
-        commands[0].starts_with("::notice file=src/lib.rs,title=ripr static_unknown::"),
+        commands[0].starts_with("::notice file=src/lib.rs,title=Static analysis could not judge this change (ripr static_unknown)::"),
         "line-0 probe must omit `,line=` from the command: {rendered}"
     );
     assert!(
@@ -447,7 +450,8 @@ fn github_annotations_omit_line_property_for_line_zero_probe() {
         "line-0 command properties must not contain `line=` (neither `line=0` nor `,line=1`): {rendered}"
     );
     assert_eq!(
-        properties, "file=src/lib.rs,title=ripr static_unknown",
+        properties,
+        "file=src/lib.rs,title=Static analysis could not judge this change (ripr static_unknown)",
         "file and title stay; line is absent: {rendered}"
     );
 }
@@ -458,7 +462,7 @@ fn github_annotations_include_line_property_for_located_probe() {
     let commands = finding_annotation_commands(&rendered);
     assert_eq!(commands.len(), 1, "{rendered}");
     assert!(
-        commands[0].starts_with("::notice file=src/lib.rs,line=13,title=ripr static_unknown::"),
+        commands[0].starts_with("::notice file=src/lib.rs,line=13,title=Static analysis could not judge this change (ripr static_unknown)::"),
         "located probe must keep `,line=13`: {rendered}"
     );
     assert!(
@@ -619,7 +623,7 @@ fn render_omits_file_placement_for_control_character_paths() {
         "an unplaceable path must not claim a placement: {rendered}"
     );
     assert!(
-        rendered.contains("title=ripr static_unknown::Location (file name has control characters, so not placed): src/a\\u{1b}[2J\\u{202e}b.rs:13. "),
+        rendered.contains("title=Static analysis could not judge this change (ripr static_unknown)::Location (file name has control characters, so not placed): src/a\\u{1b}[2J\\u{202e}b.rs:13. "),
         "the escaped location must lead the message: {rendered}"
     );
     assert!(
@@ -768,6 +772,7 @@ fn render_uses_notice_for_exposed_and_default_message_without_stop_reason() {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
         }],
@@ -778,6 +783,7 @@ fn render_uses_notice_for_exposed_and_default_message_without_stop_reason() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -791,15 +797,14 @@ fn render_uses_notice_for_exposed_and_default_message_without_stop_reason() {
 
     // An exposed finding is already discriminated; it annotates as a
     // notice, not a warning, by default.
-    assert!(rendered.contains("::notice file=src/lib.rs,line=21,title=ripr exposed::"));
+    assert!(rendered.contains("::notice file=src/lib.rs,line=21,title=Changed behavior appears covered by a strong test oracle (ripr exposed)::"));
     assert!(!rendered.contains("::warning "));
     assert!(rendered.contains("Static RIPR exposure finding"));
     assert!(!rendered.contains("Stop reason"));
 }
 
-#[test]
-fn render_uses_warning_annotation_for_warning_severity_findings() {
-    let output = CheckOutput {
+fn weak_signal_output() -> CheckOutput {
+    CheckOutput {
         value_origins: Default::default(),
         harness_projections: Vec::new(),
         schema_version: "0.1".to_string(),
@@ -853,6 +858,7 @@ fn render_uses_warning_annotation_for_warning_severity_findings() {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
         }],
@@ -863,6 +869,7 @@ fn render_uses_warning_annotation_for_warning_severity_findings() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -870,12 +877,65 @@ fn render_uses_warning_annotation_for_warning_severity_findings() {
         file_fact_cache: None,
 
         analyzed_revisions: None,
-    };
+    }
+}
+
+#[test]
+fn render_uses_warning_annotation_for_warning_severity_findings() {
+    let output = weak_signal_output();
 
     let rendered = render(&output);
 
-    assert!(rendered.contains("::warning file=src/lib.rs,line=34,title=ripr weakly_exposed::"));
+    assert!(rendered.contains("::warning file=src/lib.rs,line=34,title=Changed behavior may not be caught by the current tests (ripr weakly_exposed)::"));
     assert!(rendered.contains("Add discriminator assertion"));
+}
+
+/// #17756: a reached-class finding whose reach is not established is a
+/// `notice`, the level the human report prints as `note`, not a configured
+/// `warning`. A callee-only reach reads the same way; reach `yes` keeps the
+/// `warning` above, and a configured `off` still drops the annotation.
+#[test]
+fn unconfirmed_reach_finding_annotates_as_notice_like_the_human_note() {
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        for reach in [
+            stage(StageState::Weak, "tests share only a name token"),
+            stage(StageState::Unknown, "reach not established"),
+            stage(
+                StageState::Yes,
+                &format!(
+                    "{}: observes_callee_outcome",
+                    crate::domain::CALLEE_ONLY_REACH_PREFIX
+                ),
+            ),
+        ] {
+            let mut output = weak_signal_output();
+            output.findings[0].class = class.clone();
+            output.findings[0].ripr.reach = reach;
+            let rendered = render(&output);
+            let commands = finding_annotation_commands(&rendered);
+            assert_eq!(commands.len(), 1, "{class:?}: {rendered}");
+            assert!(
+                commands[0].starts_with("::notice file=src/lib.rs,line=34,"),
+                "{class:?}: {rendered}"
+            );
+            assert!(
+                !rendered.contains("::warning file="),
+                "{class:?}: {rendered}"
+            );
+
+            let mut config = RiprConfig::default();
+            config.severity.findings.weakly_exposed = crate::config::ConfigSeverity::Off;
+            config.severity.findings.reachable_unrevealed = crate::config::ConfigSeverity::Off;
+            let off = super::render_with_config(&output, &config);
+            assert!(
+                finding_annotation_commands(&off).is_empty(),
+                "{class:?}: {off}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1117,6 +1177,7 @@ fn render_discloses_not_analyzed_preview_advisory_instead_of_clean_notice() {
         language: "cobol".to_string(),
         file_count: 2,
         sample_paths: vec!["src/a.cobol".to_string(), "src/b.cobol".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: false,
         nested_packages: Vec::new(),
@@ -1144,6 +1205,7 @@ fn render_discloses_not_analyzed_preview_advisory_instead_of_clean_notice() {
         language: "typescript".to_string(),
         file_count: 2,
         sample_paths: vec!["src/a.ts".to_string(), "src/b.ts".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: false,
         nested_packages: Vec::new(),
@@ -1172,6 +1234,7 @@ fn render_discloses_not_analyzed_preview_advisory_instead_of_clean_notice() {
         language: "typescript".to_string(),
         file_count: 1,
         sample_paths: vec!["src/a.js".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 1,
         enabled: false,
         nested_packages: Vec::new(),
@@ -1601,7 +1664,7 @@ fn same_line_same_class_findings_fold_into_one_annotation() -> Result<(), String
     assert_eq!(located.len(), 3, "{rendered}");
     let line_13_unknown = located
         .iter()
-        .filter(|line| line.contains(",line=13,title=ripr static_unknown::"))
+        .filter(|line| line.contains(",line=13,title=Static analysis could not judge this change (ripr static_unknown)::"))
         .collect::<Vec<_>>();
     assert_eq!(line_13_unknown.len(), 1, "{rendered}");
     assert!(
@@ -1609,16 +1672,15 @@ fn same_line_same_class_findings_fold_into_one_annotation() -> Result<(), String
         "{rendered}"
     );
     assert!(
-        located
-            .iter()
-            .any(|line| line.contains(",line=14,title=ripr static_unknown::")
-                && !line.contains("Also covers")),
+        located.iter().any(|line| line.contains(
+            ",line=14,title=Static analysis could not judge this change (ripr static_unknown)::"
+        ) && !line.contains("Also covers")),
         "{rendered}"
     );
     assert!(
         located
             .iter()
-            .any(|line| line.contains(",line=13,title=ripr weakly_exposed::")
+            .any(|line| line.contains(",line=13,title=Changed behavior may not be caught by the current tests (ripr weakly_exposed)::")
                 && !line.contains("Also covers")),
         "{rendered}"
     );
@@ -1751,7 +1813,7 @@ fn card_findings_on_one_line_never_fold() {
     let mut output = output_with_perl_preview_card();
     let first = output.findings[0].clone();
     assert!(
-        super::perl_preview_card(&first).is_some(),
+        crate::output::perl_gap_record_projection::perl_preview_projection_for(&first).is_some(),
         "fixture carries a card"
     );
     let mut second = first.clone();
@@ -1826,6 +1888,7 @@ fn output_with_unknown_finding() -> CheckOutput {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
         }],
@@ -1836,6 +1899,7 @@ fn output_with_unknown_finding() -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2197,6 +2261,7 @@ fn render_normalizes_backslash_location_path_to_forward_slash() {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
             source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
             base_line: None,
         }],
@@ -2207,6 +2272,7 @@ fn render_normalizes_backslash_location_path_to_forward_slash() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2268,4 +2334,35 @@ fn base_deleted_findings_emit_no_github_annotations() -> Result<(), String> {
         "candidate-current twin keeps its annotation"
     );
     Ok(())
+}
+
+#[test]
+fn infection_unknown_without_established_reach_annotates_as_notice() {
+    // #18971: the class premise is "a test reaches the change"; without reach
+    // the configured warning is shown as a notice, like the human report.
+    for reach in [
+        stage(StageState::Weak, "tests share only a name token"),
+        stage(StageState::Unknown, "reach not established"),
+    ] {
+        let mut output = weak_signal_output();
+        output.findings[0].class = ExposureClass::InfectionUnknown;
+        output.findings[0].ripr.reach = reach;
+        let rendered = render(&output);
+        let commands = finding_annotation_commands(&rendered);
+        assert_eq!(commands.len(), 1, "{rendered}");
+        assert!(
+            commands[0].starts_with("::notice file=src/lib.rs,line=34,"),
+            "{rendered}"
+        );
+    }
+    // Control: established reach keeps the configured warning.
+    let mut reached = weak_signal_output();
+    reached.findings[0].class = ExposureClass::InfectionUnknown;
+    let rendered = render(&reached);
+    let commands = finding_annotation_commands(&rendered);
+    assert_eq!(commands.len(), 1, "{rendered}");
+    assert!(
+        commands[0].starts_with("::warning file=src/lib.rs,line=34,"),
+        "{rendered}"
+    );
 }

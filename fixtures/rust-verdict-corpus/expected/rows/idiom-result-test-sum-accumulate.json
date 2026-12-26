@@ -14,6 +14,9 @@
   "observed_classifications": [
     "static_unknown"
   ],
+  "stop_reasons": [
+    "fixture_opaque"
+  ],
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 1,

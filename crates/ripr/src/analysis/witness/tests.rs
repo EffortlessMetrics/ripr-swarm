@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::witness"))]
 use std::path::PathBuf;
 
 use crate::analysis::seam_classification::ClassifiedSeam;
@@ -12,6 +13,7 @@ use crate::domain::{
     RiprEvidence, SourceCurrentness, SourceLocation, StageEvidence, StageState, StaticLimitKind,
     StopReason, SymbolId,
 };
+use std::collections::BTreeMap;
 
 use super::{
     AdapterInput, InputCurrentness, ParityDisposition, ParityReport, SubjectSet, TargetState,
@@ -182,6 +184,7 @@ impl FindingSpec {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
             source_currentness: self.source_currentness,
             base_line: None,
         }
@@ -299,6 +302,7 @@ impl SeamSpec {
                     .collect(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: self.class,
         }

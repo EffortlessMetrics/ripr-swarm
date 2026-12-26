@@ -13,6 +13,7 @@ use super::{LanguageAggregate, LanguageOutcomeStatus, OutcomeMode};
 use crate::domain::{Finding, LanguageId};
 
 /// The existing top-level reconciliation inputs, projected without policy.
+#[derive(Debug)]
 pub struct OutcomeReconciliationInput<'a> {
     /// The top-level count of findings retained for the run.
     pub finding_count: u64,

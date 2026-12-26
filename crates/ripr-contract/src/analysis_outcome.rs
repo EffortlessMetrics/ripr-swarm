@@ -35,6 +35,15 @@ pub const RUST_NOT_UTF8_RECOVERY: &str = "Save the file as UTF-8, then re-run th
 /// Recovery text for a Python source file that could not be parsed.
 pub const PYTHON_PARSE_FAILURE_RECOVERY: &str =
     "Fix the file so it parses as Python, then re-run the analysis.";
+/// Recovery attached to the TypeScript workspace-discovery limit. Its wire kind
+/// is shared with oversized diffs, which have a different human explanation.
+pub const TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY: &str =
+    "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.";
+/// Recovery text for a Python source file whose syntax error sits on a
+/// Python 3.14 `except A, B:` clause without parentheses (PEP 758): valid
+/// Python the preview parser does not read yet, so "fix the file" would be
+/// wrong advice (#17648). The editor marks the file with this text too.
+pub const PYTHON_PEP758_EXCEPT_RECOVERY: &str = "The file uses Python 3.14 `except A, B:` without parentheses (PEP 758), which the preview parser does not read yet, so the file was not analyzed. `except (A, B):` is equivalent and is read; re-run the analysis after changing it, or treat this file as unanalyzed.";
 /// The TypeScript/JavaScript producer reports a parse failure as a
 /// `language_scope_unsupported` limitation (not a `producer_failure`), so the
 /// editor keys on this text together with that kind (#13371).
@@ -196,7 +205,10 @@ impl AnalysisLimitationKind {
     pub const fn is_advisory_disclosure(self) -> bool {
         matches!(
             self,
-            Self::EolOnlyChurn | Self::VerificationOnlyChange | Self::RequestedScopeExcluded
+            Self::EolOnlyChurn
+                | Self::VerificationOnlyChange
+                | Self::EvidenceOnlyChange
+                | Self::RequestedScopeExcluded
         )
     }
 
@@ -223,6 +235,7 @@ impl AnalysisLimitationKind {
             Self::ProducerFailure => "producer_failure",
             Self::EolOnlyChurn => "eol_only_churn",
             Self::VerificationOnlyChange => "verification_only_change",
+            Self::EvidenceOnlyChange => "evidence_only_change",
             Self::UnevaluatedCondition => "unevaluated_condition",
             Self::RequestedScopeExcluded => "requested_scope_excluded",
         }
@@ -243,6 +256,9 @@ impl AnalysisLimitationKind {
             Self::EolOnlyChurn => "some files changed only in line endings",
             Self::VerificationOnlyChange => {
                 "verifier-only contract or proof text changed; ripr does not evaluate it"
+            }
+            Self::EvidenceOnlyChange => {
+                "every changed source file in scope is test code (test, bench or example files, inline test code, or files outside a source layout)"
             }
             Self::UnevaluatedCondition => {
                 "a test or credited assertion sits under a condition static analysis cannot evaluate"
@@ -292,6 +308,9 @@ impl AnalysisRecoveryKind {
             Self::DeclareHandwrittenFiles => "declare_handwritten_files",
             Self::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
             Self::RenameGeneratedMarkedSource => "rename_generated_marked_source",
+            Self::VerifySeparately => "verify_separately",
+            Self::EditSource => "edit_source",
+            Self::InspectUnindexedTests => "inspect_unindexed_tests",
         }
     }
 
@@ -308,6 +327,9 @@ impl AnalysisRecoveryKind {
             Self::DeclareHandwrittenFiles => "declare hand-written files",
             Self::DeclarePreviewExcludedPatterns => "declare preview exclusion patterns",
             Self::RenameGeneratedMarkedSource => "rename the generated-marked source",
+            Self::VerifySeparately => "check these changes another way",
+            Self::EditSource => "edit the file or diff as described",
+            Self::InspectUnindexedTests => "check the tests ripr could not index",
         }
     }
 }
@@ -382,6 +404,13 @@ pub enum AnalysisLimitationKind {
     /// non-configurable skips and unsupported or failed files keep their own
     /// incomplete kinds.
     RequestedScopeExcluded,
+    /// #18038: every changed Rust file that could seed a probe is test, bench
+    /// or example code, or a loose file outside any `src` layout. ripr reads
+    /// those as test evidence for production code, not as behavior to check,
+    /// so the run seeded no candidate line. Like `VerificationOnlyChange` this
+    /// names why nothing was checked; the full changed scope was read, so it
+    /// may ride on a complete outcome.
+    EvidenceOnlyChange,
 }
 
 /// The next action associated with a producer-owned limitation.
@@ -411,6 +440,21 @@ pub enum AnalysisRecoveryKind {
     /// A file name that marks generated code stays excluded even when its
     /// exact path is declared; the only route is renaming the file.
     RenameGeneratedMarkedSource,
+    /// Nothing failed: ripr does not analyze this scope by design (a language
+    /// it does not read, verifier-only text, a condition static analysis
+    /// cannot evaluate), so the changes need another check, such as their
+    /// own tests or the verifier the detail names (#17623).
+    VerifySeparately,
+    /// Nothing failed: the changed file is out of reach until the repository
+    /// or the diff input changes (a module no Cargo target compiles, an
+    /// unresolvable `#[path]`, a non-UTF-8 file name, a binary or Git LFS
+    /// pointer source). The recovery detail names the edit (#17623).
+    EditSource,
+    /// Some test files register tests in shapes the language's extractor does
+    /// not index (#18347). Nothing failed and a re-run cannot change it: the
+    /// reader checks whether those tests exercise the change, or rewrites
+    /// them in an indexed shape.
+    InspectUnindexedTests,
 }
 
 /// Portable identities of the exact inputs an outcome describes.
@@ -566,6 +610,13 @@ impl AnalysisLimitation {
         if self.is_non_text_only() {
             return NON_TEXT_ONLY_LABEL;
         }
+        if self.kind == AnalysisLimitationKind::DiffScopeOversized
+            && self.producer_stage == AnalysisStage::LanguageAdapter
+            && self.recovery.kind == AnalysisRecoveryKind::IncreaseConfiguredLimit
+            && self.recovery.detail == TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY
+        {
+            return "TypeScript workspace discovery reached its scan limit";
+        }
         self.kind.plain_label()
     }
 
@@ -647,11 +698,14 @@ pub struct AnalysisOutcome {
 /// counts come from, so a consumer never re-derives it from Git. A file the
 /// diff only removed lines from is present with no lines. It also names the
 /// changed files the operator's own configuration left out of analysis, with
-/// the setting that matched (#16250).
+/// the setting that matched (#16250), and the files the diff deleted, which
+/// seed no probe and are never changed files.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ChangedLineIndex {
     files: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
     configured_exclusions: std::collections::BTreeMap<String, String>,
+    deleted_files: std::collections::BTreeSet<String>,
+    other_file_sections: bool,
 }
 
 impl ChangedLineIndex {
@@ -676,6 +730,32 @@ impl ChangedLineIndex {
     /// analysis, or `None` when no configured exclusion matched it.
     pub fn configured_exclusion_of(&self, path: &str) -> Option<&str> {
         self.configured_exclusions.get(path).map(String::as_str)
+    }
+
+    /// Record that the analyzed diff deleted the file at `path` (stable
+    /// root-relative path text). A deleted file has no new-side code, so it
+    /// seeds no probe and is not a changed file.
+    pub fn record_deleted(&mut self, path: String) {
+        self.deleted_files.insert(path);
+    }
+
+    /// The files the analyzed diff deleted, in path order.
+    pub fn deleted_files(&self) -> impl Iterator<Item = &str> {
+        self.deleted_files.iter().map(String::as_str)
+    }
+
+    /// Record that the analyzed diff also held a file section that was not a
+    /// deletion (an edit, an addition, including an empty file with no hunk,
+    /// a rename, mode, submodule or symlink section), whether or not ripr
+    /// reads that file.
+    pub fn record_other_file_sections(&mut self) {
+        self.other_file_sections = true;
+    }
+
+    /// Whether the analyzed diff deleted at least one file and held no other
+    /// file section of any kind.
+    pub fn is_deletion_only(&self) -> bool {
+        !self.deleted_files.is_empty() && !self.other_file_sections
     }
 }
 
@@ -804,7 +884,7 @@ impl AnalysisOutcome {
                 limitation.producer_stage.plain_label()
             ));
             if let Some(path) = &limitation.path {
-                sentence.push_str(&format!("; file: {path}"));
+                sentence.push_str(&format!("; file: {}", prose_path_text(path)));
             }
             if let Some(count) = limitation.affected_items {
                 sentence.push_str(&format!("; affected items: {count}"));
@@ -984,6 +1064,19 @@ fn validate_outcome(
         | AnalysisOutcomeKind::AnalysisFailed => {}
     }
     Ok(())
+}
+
+/// Spell a path for one line of human prose (#16494): a line break or tab in
+/// a tracked file name renders as `\r`, `\n` or `\t`, so the name's tail
+/// cannot print as its own line. Mirrors `ripr`'s `terminal_text::prose_path_text`,
+/// which this crate cannot import; machine formats keep the raw value.
+fn prose_path_text(path: &str) -> String {
+    if !path.contains(['\r', '\n', '\t']) {
+        return path.to_string();
+    }
+    path.replace('\r', "\\r")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
 }
 
 #[cfg(test)]

@@ -1,0 +1,2 @@
+crates/ripr/tests/python_repair_route_format_parity.rs|Command::new|1|ripr-integration-tests|#17795: runs the built `ripr` binary (CARGO_BIN_EXE_ripr) on checked-in fixtures to compare check/explain formats; read-only, no network.
+crates/ripr/tests/python_repair_route_format_parity.rs|use std::process::Command|1|ripr-integration-tests|#17795: imports Command to run the built `ripr` binary on checked-in fixtures for the cross-format parity test.

@@ -39,7 +39,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: false"},
         "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
-        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion found on related tests"}
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"weak","confidence":"low"},
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling is_some; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: false", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches returned value: false (line 9)", "related test src/lib.rs:26 prelude_some_is_some uses smoke only oracle: assert!(Some(crate::Inner { cap: 1 }).is_some());", "source enum variant value crate::Inner at line 27"],
+      "evidence_path": ["reach weak: No test is seen calling is_some; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: false", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: false (line 9)", "related test src/lib.rs:26 prelude_some_is_some uses smoke only oracle: assert!(Some(crate::Inner { cap: 1 }).is_some());", "source enum variant value crate::Inner at line 27"],
       "flow_sinks": [
         {"kind":"return_value","text":"false","line":9}
       ],
-      "evidence": ["Complete propagation witness reaches returned value: false", "No assertion found on related tests", "No test is seen calling is_some; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "evidence": ["Complete propagation witness reaches returned value: false", "No test is seen calling is_some; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
       "missing": ["No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
       "assertion_texts": {
         "27": "assert!(Some(crate::Inner { cap: 1 }).is_some());"
@@ -93,8 +93,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "smoke_only",
-      "oracle_strength": "smoke",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
       "suggested_next_action": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
       "language": "rust",

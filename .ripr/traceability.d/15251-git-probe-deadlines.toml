@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0084"
+tests = [
+  "crates/ripr/src/git_helper_pin_tests.rs::root_probes_and_the_object_session_start_no_filter_listing",
+]

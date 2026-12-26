@@ -4,7 +4,7 @@
 use super::capture::{CaptureArgs, GitFacts, capture, split_refs};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 fn git(root: &Path, values: &[&str]) -> Result<String, String> {
     let args = values
@@ -46,11 +46,8 @@ pub(super) fn commit(
 }
 
 pub(super) fn new_repo(label: &str) -> Result<PathBuf, String> {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-ledger-{label}-{nonce}"));
+    let suffix = crate::tests::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-ledger-{label}-{suffix}"));
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     git(&root, &["init", "--quiet"])?;
     git(&root, &["config", "user.name", "test"])?;

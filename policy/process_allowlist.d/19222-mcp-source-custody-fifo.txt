@@ -1,0 +1,1 @@
+crates/ripr/src/mcp/repair_card/tests.rs|Command::new|1|mcp-source-custody-fifo-19222|#19222: unit test runs `mkfifo` (Unix-only) in a unique temp dir to prove the repair-card custody read refuses a FIFO without opening it. No shell or network.

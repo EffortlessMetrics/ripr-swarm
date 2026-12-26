@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 //! RIPR-SPEC-0005: numeric generations are wire namespaces, not sufficient
 //! semantic identities. Model two repair builds and a feature-only sibling at
 //! the SAME generation. These are synthesized predecessors, not historical
@@ -109,84 +110,76 @@ fn same_generation_file_facts_refuse_other_builds_even_at_current_path() -> Resu
 
 #[test]
 fn same_generation_classified_builds_coexist_without_replaying_each_other() -> Result<(), String> {
-    for compact in [false, true] {
-        for sharded in [false, true] {
-            let scratch = Scratch::new("same-generation-classified")?;
-            let (family, schema) = if compact {
-                (
-                    ClassifiedCacheFamily::CompactClassifiedSeams,
-                    COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION,
-                )
-            } else {
-                (ClassifiedCacheFamily::SeamFacts, CACHE_SCHEMA_VERSION)
+    for sharded in [false, true] {
+        let scratch = Scratch::new("same-generation-classified")?;
+        let cache = RepoSeamFactCache::at_base(
+            &scratch.0,
+            ClassifiedCacheFamily::SeamFacts,
+            CACHE_SCHEMA_VERSION,
+        );
+        let key = super::tests::empty_state().cache_key();
+        let mut corrected = super::tests::sample_classified();
+        corrected.class = SeamGripClass::ReachableUnrevealed;
+        let count = if sharded { 2 } else { 1 };
+        let corrected = vec![corrected; count];
+        let mut previous_rows = Vec::new();
+        for (analyzer_version, class) in other_semantic_builds().into_iter().zip([
+            SeamGripClass::StronglyGripped,
+            SeamGripClass::WeaklyGripped,
+            SeamGripClass::Ungripped,
+        ]) {
+            let previous_key = RepoSeamCacheKey {
+                analyzer_version,
+                ..key.clone()
             };
-            let cache = RepoSeamFactCache::at_base(&scratch.0, family, schema);
-            // The compact directory has its own wire generation, but the
-            // production workspace key still carries the full outer schema.
-            let key = super::tests::empty_state().cache_key();
-            let mut corrected = super::tests::sample_classified();
-            corrected.class = SeamGripClass::ReachableUnrevealed;
-            let count = if sharded { 2 } else { 1 };
-            let corrected = vec![corrected; count];
-            let mut previous_rows = Vec::new();
-            for (analyzer_version, class) in other_semantic_builds().into_iter().zip([
-                SeamGripClass::StronglyGripped,
-                SeamGripClass::WeaklyGripped,
-                SeamGripClass::Ungripped,
-            ]) {
-                let previous_key = RepoSeamCacheKey {
-                    analyzer_version,
-                    ..key.clone()
-                };
-                assert_eq!(previous_key.schema_version, key.schema_version);
-                assert_ne!(previous_key.filename(), key.filename());
-                let mut previous = super::tests::sample_classified();
-                previous.class = class;
-                let previous = vec![previous; count];
-                store(&cache, &previous_key, &previous, compact, sharded)?;
-                assert_warm(&cache, &previous_key, &previous)?;
-                // Seed the complete old entry at the current key's location.
-                // Valid old bytes must miss because of identity, not because
-                // a file is absent or its payload digest is invalid.
-                copy_entry(&cache, &previous_key, &key, sharded)?;
-                assert!(matches!(
-                    cache.load_classified_seams_with_fallback(&key),
-                    CacheLoad::Miss
-                ));
-                previous_rows.push((previous_key, previous));
-            }
-            store(&cache, &key, &corrected, compact, sharded)?;
+            assert_eq!(previous_key.schema_version, key.schema_version);
+            assert_ne!(previous_key.filename(), key.filename());
+            let mut previous = super::tests::sample_classified();
+            previous.class = class;
+            let previous = vec![previous; count];
+            store(&cache, &previous_key, &previous, sharded)?;
+            assert_warm(&cache, &previous_key, &previous)?;
+            // Seed the complete old entry at the current key's location.
+            // Valid old bytes must miss because of identity, not because
+            // a file is absent or its payload digest is invalid.
+            copy_entry(&cache, &previous_key, &key, sharded)?;
+            assert!(matches!(
+                cache.load_classified_seams_with_fallback(&key)?,
+                CacheLoad::Miss
+            ));
+            previous_rows.push((previous_key, previous));
+        }
+        store(&cache, &key, &corrected, sharded)?;
+        assert_warm(&cache, &key, &corrected)?;
+        for (previous_key, previous) in &previous_rows {
+            assert_warm(&cache, previous_key, previous)?;
+        }
+        if sharded {
+            // Hold the current manifest fixed and transplant a prior
+            // build's valid shard: the shard has its own admission guard.
+            let current_manifest = read_manifest(&cache, &key)?;
+            let previous_key = &previous_rows.first().ok_or("missing seeded predecessor")?.0;
+            let previous_manifest = read_manifest(&cache, previous_key)?;
+            let current_shard = current_manifest
+                .shards
+                .first()
+                .ok_or("missing current shard")?;
+            let previous_shard = previous_manifest
+                .shards
+                .first()
+                .ok_or("missing previous shard")?;
+            std::fs::copy(
+                cache
+                    .sharded_entry_dir(previous_key)
+                    .join(&previous_shard.file),
+                cache.sharded_entry_dir(&key).join(&current_shard.file),
+            )
+            .map_err(|error| error.to_string())?;
+            assert!(
+                matches!(cache.load_classified_seams_with_fallback(&key)?, CacheLoad::CorruptIgnored { reason } if reason.contains("sharded cache key mismatch"))
+            );
+            store(&cache, &key, &corrected, sharded)?;
             assert_warm(&cache, &key, &corrected)?;
-            for (previous_key, previous) in &previous_rows {
-                assert_warm(&cache, previous_key, previous)?;
-            }
-            if sharded {
-                // Hold the current manifest fixed and transplant a prior
-                // build's valid shard: the shard has its own admission guard.
-                let current_manifest = read_manifest(&cache, &key)?;
-                let previous_key = &previous_rows.first().ok_or("missing seeded predecessor")?.0;
-                let previous_manifest = read_manifest(&cache, previous_key)?;
-                let current_shard = current_manifest
-                    .shards
-                    .first()
-                    .ok_or("missing current shard")?;
-                let previous_shard = previous_manifest
-                    .shards
-                    .first()
-                    .ok_or("missing previous shard")?;
-                std::fs::copy(
-                    cache
-                        .sharded_entry_dir(previous_key)
-                        .join(&previous_shard.file),
-                    cache.sharded_entry_dir(&key).join(&current_shard.file),
-                )
-                .map_err(|error| error.to_string())?;
-                assert!(
-                    matches!(cache.load_classified_seams_with_fallback(&key), CacheLoad::CorruptIgnored { reason } if reason.contains("sharded cache key mismatch"))
-                );
-                store(&cache, &key, &corrected, compact, sharded)?;
-                assert_warm(&cache, &key, &corrected)?;
-            }
         }
     }
     Ok(())
@@ -196,15 +189,10 @@ fn store(
     cache: &RepoSeamFactCache,
     key: &RepoSeamCacheKey,
     rows: &[ClassifiedSeam],
-    compact: bool,
     sharded: bool,
 ) -> Result<(), String> {
     let limit = if sharded { 1 } else { 10 };
-    if compact {
-        cache.store_compact_classified_seams_with_limit(key, rows, limit)?;
-    } else {
-        cache.store_classified_seams_with_limit(key, rows, None, limit)?;
-    }
+    cache.store_classified_seams_with_limit(key, rows, None, limit)?;
     assert_eq!(cache.sharded_manifest_path(key).exists(), sharded);
     assert_eq!(cache.entry_path(key).exists(), !sharded);
     Ok(())
@@ -215,7 +203,7 @@ fn assert_warm(
     key: &RepoSeamCacheKey,
     expected: &[ClassifiedSeam],
 ) -> Result<(), String> {
-    let CacheLoad::Hit((actual, _, _)) = cache.load_classified_seams_with_fallback(key) else {
+    let CacheLoad::Hit((actual, _, _)) = cache.load_classified_seams_with_fallback(key)? else {
         return Err("expected nonempty warm hit".to_owned());
     };
     assert!(!actual.is_empty());

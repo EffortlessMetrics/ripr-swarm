@@ -76,9 +76,16 @@ verification step.
    sentinel when the gap is not actionable or the packet is incomplete.
    Never emits a partial packet.
 6. When neither artifact holds a packet (#13636), emits the same sentinel
-   with a `reason` that names both artifact paths and the per-change route:
-   `ripr check --root .` to list the gaps, then the repair start `check`
-   prints for one (`ripr repair <id> --root .` for Rust). It does not point
+   with a `reason` that names both artifact paths, says that `ripr check`
+   writes neither (so the route below does not make this command answer,
+   #16984), and names the per-change CLI route instead:
+   `ripr check --root <workspace>` to list the gaps, then the repair start
+   `check` prints for one (`ripr repair <id> --root <workspace>` for Rust).
+   Both commands name the server's workspace root as a shell-quoted absolute
+   path, never the portable `--root .`, because an editor terminal need not
+   be open there (#18179). A root the editor could not copy (one carrying a
+   quote, backslash or control character) is not printed; the reason says to
+   run the same commands from the workspace root instead. It does not point
    at the whole-repo `ripr pilot` or gap-ledger recipes.
 
 ### Actionable verification provenance
@@ -122,6 +129,24 @@ stdout split. Quoted operators in identities or destinations are data. The
 redirect still requires one final `shell_arg` token under the selected root's
 `target/ripr/`; active operators, append/stderr/joined/multiple redirects, extra
 tail arguments and escaping paths refuse.
+
+### Portable-root binding decision (#17999)
+
+The binder reads the same unquoted top-level tokens as the payload check and
+decides each `--root` spelling fail-closed:
+
+| Spelling | Decision |
+| --- | --- |
+| `--root .`, `--root ./` (also quoted) | bound to the selected workspace root |
+| the selected workspace root itself | kept as written (idempotent re-bind) |
+| `--root ./sub`, `--root sub`, another absolute root inside the workspace | withheld |
+| a root outside the workspace, `../x`, or `--root` with no value | not payload-safe: left unbound here and refused at gap-artifact ingestion |
+| `--root=<path>` (any path, including `.`) | withheld; never rewritten |
+| no `--root` | unchanged; producer commands without it (test runners, `ripr outcome`) are workspace-relative, so the binder does not insert one |
+
+A withheld route is not shown: a pasted command with another root would
+analyze a different directory than the one the editor display names. `--root`
+text inside a quoted argument is data and does not decide anything.
 
 Exactly the ledger producer's operational `python_preview` and
 `python_repair_card_unavailable` markers join the existing closed analyzer-kind
@@ -197,8 +222,8 @@ Not-actionable / incomplete sentinel:
 3. Well-formed actionable-gaps.json → full packet with real integer
    `line`, non-empty `allowed_edit_surface`, non-empty
    `must_not_change`, non-empty `raw_evidence_refs`.
-4. Capabilities list contains exactly 5 commands including
-   `ripr.collectRepairPacket`.
+4. The server advertises `ripr.collectRepairPacket` in the initialize
+   response. RIPR-SPEC-0069 covers the complete command list.
 5. `{"gap_id": 42}` → InvalidParams naming `gap_id`, even when a complete
    top packet exists; `{"gap_id": ""}` and `{"gap_id": null}` → the top
    packet.
@@ -218,7 +243,8 @@ Not-actionable / incomplete sentinel:
 
 - `crates/ripr/src/lsp.rs` — `COLLECT_REPAIR_PACKET_COMMAND` constant.
 - `crates/ripr/src/lsp/capabilities.rs` — command registered.
-- `crates/ripr/src/lsp/backend.rs` — `collect_repair_packet`,
+- `crates/ripr/src/lsp/backend.rs` — `collect_repair_packet` selects a current snapshot.
+- `crates/ripr/src/lsp/backend/command_handler.rs` —
   `collect_repair_packet_from_actionable_gaps`,
   `validate_and_render_actionable_gap_packet`,
   `collect_repair_packet_from_ledger`, `repair_packet_sentinel`.
@@ -230,11 +256,12 @@ Not-actionable / incomplete sentinel:
 ## CI Proof
 
 - `cargo build -p ripr` clean.
-- `cargo test -p ripr lsp` (incl. new tests + 5-command capabilities).
+- `cargo test -p ripr --lib execute_command_collect_repair_packet` checks
+  capability registration, packet selection and refusal paths.
 
 ## Metrics
 
-- Gate: all four acceptance tests pass.
+- Gate: all mapped repair-packet tests pass.
 - Promote to accepted when the command ships in a tagged release and the
   VS Code extension exercises it end-to-end.
 

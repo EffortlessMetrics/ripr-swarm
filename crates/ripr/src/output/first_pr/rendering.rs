@@ -85,7 +85,13 @@ pub(super) fn start_here_cli_summary(
     let state = string_path(selected, &["state"]).unwrap_or_else(|| "unknown".to_string());
     let mut out = String::new();
     out.push_str(&format!("Start here: {}\n", display_path(markdown_path)));
-    out.push_str(&format!("State: {}\n", cli_state_label(&state)));
+    let manual_review = selected["reason_code"] == "changed_gaps_without_repair_start";
+    let label = if manual_review {
+        "manual review needed"
+    } else {
+        cli_state_label(&state)
+    };
+    out.push_str(&format!("State: {label}\n"));
     // The snake_case `output_state` token stays in the JSON and Markdown packet
     // (#10696); the `State:` line above already says the same in words.
     if let Some(limit) = cli_evidence_limit(selected) {
@@ -124,6 +130,7 @@ pub(super) fn start_here_cli_summary(
             // runs verify and writes the receipt.
             let labels = proof_path_labels(selected);
             if let Some(command) = string_path(selected, &["repair_command"]) {
+                let command = crate::output::evidence_record::displayed_repair_start(&command);
                 out.push_str(&format!("Start repair: `{command}`\n"));
                 out.push_str(&format!(
                     "{REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n"
@@ -251,7 +258,15 @@ fn cli_safe_next_action(state: &str, selected: &Value, preflight_needs_attention
                 Some(command) => format!(
                     "repair one named gap `{identity}`: {intent} Recommended: start the repair with `{command}` (commit any uncommitted production change first; the start refuses otherwise); alternative, by hand: add the test yourself and use the verify and receipt commands below."
                 ),
-                None => format!("repair one named gap `{identity}`: {intent}"),
+                None => match string_path(selected, &["repair_start_withheld"]) {
+                    // #15488: name why no start is printed instead of
+                    // silently dropping the recommendation.
+                    Some(reason) => format!(
+                        "repair one named gap `{identity}`: {intent} {}.",
+                        capitalize_first(&reason)
+                    ),
+                    None => format!("repair one named gap `{identity}`: {intent}"),
+                },
             }
         }
         "missing_artifact" => "regenerate the missing artifact before repair work".to_string(),
@@ -278,6 +293,7 @@ fn cli_safe_next_action(state: &str, selected: &Value, preflight_needs_attention
             "no repair action selected; inspect supporting evidence or rerun after relevant changes"
                 .to_string()
         }
+        "blocked_artifact" if selected["reason_code"] == "changed_gaps_without_repair_start" => "inspect the changed behavior and its tests with the diff check below".to_string(),
         _ => string_path(selected, &["message"]).unwrap_or_else(|| {
             "resolve the blocked start-here state before repair work".to_string()
         }),
@@ -417,6 +433,8 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
         out.push_str(
             "- Alternative, by hand: add the test yourself and use the verify and receipt commands below.\n",
         );
+    } else if let Some(reason) = string_path(selected, &["repair_start_withheld"]) {
+        out.push_str(&format!("- {}.\n", capitalize_first(&reason)));
     }
     let kind = selected
         .get("kind")
@@ -424,7 +442,10 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
         .unwrap_or("gap");
     out.push_str(&format!("- Top actionable gap: {}\n", sentence_case(kind)));
     if let Some(changed) = selected.get("changed_behavior").and_then(Value::as_str) {
-        out.push_str(&format!("- Changed behavior: `{}`\n", changed.trim()));
+        out.push_str(&format!(
+            "- Changed behavior: {}\n",
+            code_span(changed.trim())
+        ));
     }
     if let Some(why) = selected.get("why").and_then(Value::as_str) {
         out.push_str(&format!("- Why this matters: {why}\n"));
@@ -447,6 +468,7 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
     }
     let labels = proof_path_labels(selected);
     if let Some(command) = string_path(selected, &["repair_command"]) {
+        let command = crate::output::evidence_record::displayed_repair_start(&command);
         out.push_str(&format!("- Start repair: `{command}`\n"));
         out.push_str(&format!(
             "- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n"
@@ -497,9 +519,9 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
     out.push_str(&format!("- Boundary: {STATIC_EVIDENCE_BOUNDARY}\n\n"));
     out.push_str("Evidence boundary:\n");
     if let Some(gap_id) = selected.get("canonical_gap_id").and_then(Value::as_str) {
-        out.push_str(&format!("- Canonical gap: `{gap_id}`\n"));
+        out.push_str(&format!("- Canonical gap: {}\n", code_span(gap_id)));
     } else if let Some(gap_id) = selected.get("gap_id").and_then(Value::as_str) {
-        out.push_str(&format!("- Gap: `{gap_id}`\n"));
+        out.push_str(&format!("- Gap: {}\n", code_span(gap_id)));
     }
     let language = selected
         .get("language")
@@ -535,12 +557,16 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
             out.push_str(&format!("- Target: `{target}`\n"));
         }
         if let Some(assertion) = repair.get("suggested_assertion").and_then(Value::as_str) {
-            out.push_str(&format!("- Assertion: `{assertion}`\n"));
+            out.push_str(&format!(
+                "- Assertion: {}\n",
+                crate::output::markdown::code_span(assertion)
+            ));
             crate::output::placeholder_assertion::push_fill_in_note(out, "  ", assertion);
         }
         out.push('\n');
     }
     if let Some(command) = string_path(selected, &["repair_command"]) {
+        let command = crate::output::evidence_record::displayed_repair_start(&command);
         push_shell_command_pair(out, "Start repair", &command, true);
         out.push_str(&format!(
             "{REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n\n"
@@ -699,13 +725,14 @@ fn push_compound_powershell_variant(out: &mut String, label: &str, command: &str
     out.push_str(&format!("{label} (PowerShell 2/2): `{second}`\n"));
 }
 
-fn top_gap_language_label(selected: &Value) -> &'static str {
+pub(super) fn top_gap_language_label(selected: &Value) -> &'static str {
     match (
         string_path(selected, &["language"]).as_deref(),
         string_path(selected, &["language_status"]).as_deref(),
     ) {
         (Some("python"), Some("preview")) => "preview Python gap",
         (Some("typescript"), Some("preview")) => "preview TypeScript gap",
+        (Some("javascript"), Some("preview")) => "preview JavaScript gap",
         (Some("rust"), Some("stable")) => "stable Rust gap",
         _ => "gap",
     }
@@ -820,6 +847,17 @@ fn render_blocked_markdown(selected: &Value, out: &mut String) {
         } else {
             out.push_str("- Safe next action: establish a checkout at the selected head and inspect its intended analysis; do not infer no action while corpus currentness is unavailable.\n");
         }
+    } else if selected.get("reason_code").and_then(Value::as_str)
+        == Some("check_output_relative_root")
+        && selected
+            .get("next_command")
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        // #17618: the next command is the JSON route first-pr will bind.
+        out.push_str("- Safe next action: run the next command; it writes a check JSON with an absolute root and reruns first-pr on it.\n");
+    } else if selected["reason_code"] == "changed_gaps_without_repair_start" {
+        out.push_str("- Safe next action: inspect the changed behavior and its tests with the diff check below.\n");
     } else {
         out.push_str(
             "- Safe next action: resolve this fail-closed state before assigning repair work.\n",
@@ -832,6 +870,15 @@ fn render_blocked_markdown(selected: &Value, out: &mut String) {
     out.push_str(&format!("- Reason: {message}\n"));
     if let Some(command) = selected.get("next_command").and_then(Value::as_str) {
         push_recovery_command(out, "- Next command", command);
+    }
+}
+
+/// `value` with its first character upper-cased, the rest unchanged.
+fn capitalize_first(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::tests::{args, unique_command_test_dir};
 use super::first_action;
 use crate::output;
@@ -15,6 +16,8 @@ fn first_action_parses_option_surface() {
             "target/ripr/reports/test-oracle-assistant-proof.json",
             "--gap-ledger",
             "target/ripr/reports/gap-decision-ledger.json",
+            "--gap-base",
+            "origin/main",
             "--ledger",
             "target/ripr/reports/pr-evidence-ledger.json",
             "--baseline-delta",
@@ -33,6 +36,7 @@ fn first_action_parses_option_surface() {
             "target/ripr/reports/first-useful-action.md",
         ])),
         Ok(super::FirstActionOptions {
+            gap_base: Some("origin/main".to_string()),
             root: ".".to_string(),
             pr_guidance: Some(PathBuf::from("target/ripr/review/comments.json")),
             assistant_proof: Some(PathBuf::from(
@@ -84,6 +88,7 @@ fn first_action_cli_writes_gap_record_report() -> Result<(), String> {
     std::fs::write(
         &gap_ledger,
         r#"{
+  "schema_version": "0.1",
   "kind": "gap_decision_ledger",
   "records": [
     {

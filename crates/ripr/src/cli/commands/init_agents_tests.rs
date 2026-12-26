@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -42,12 +43,67 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
     for needle in [
         "DONE",
         "STOP and report",
-        "Analyzer limit",
-        "verify is refused and the top finding says \"Analyzer limit\"",
+        "verify is refused with no gap row: only `limits=` remain",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        // #17745: listed unconfirmed rows are gaps, the existing suite runs
+        // once, and `unanalyzed=` never means force-adding ignored files.
+        "`unconfirmed_gaps=` rows are gaps too (advisory)",
+        "`unanalyzed=`: `git add -N` a file only if your change needs it",
+        "Never force-add ignored generated files.",
+        "the change may be unintended",
         "exits 2 or 3",
         "ripr repair",
     ] {
         assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
+    }
+    assert!(
+        !AGENT_BLOCK.contains("with `gaps=0`") && !AGENT_BLOCK.contains("Analyzer limit"),
+        "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
+    );
+}
+
+/// #20247: the block asks for the value the change is meant to produce and
+/// says to stop when the code returns something else. "What the changed code
+/// does now" had an agent copy a wrong boundary into a passing test, and the
+/// only guard was another test failing, which is unlikely on the lines ripr
+/// reports: no test appears to check them.
+#[test]
+fn block_asks_for_the_intended_value_and_stops_on_a_mismatch() {
+    for needle in [
+        "pinning what the change is meant to do",
+        "not copied from a run",
+        "does not intend, or another test fails, STOP and report it",
+        "STOP and report it",
+        "do not pin it",
+    ] {
+        assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
+    }
+    assert!(
+        !AGENT_BLOCK.contains("does now"),
+        "the block asks for whatever the changed code returns again"
+    );
+    for languages in [
+        AgentLanguages {
+            rust: false,
+            python: true,
+            ..AgentLanguages::RUST
+        },
+        AgentLanguages {
+            rust: false,
+            typescript: true,
+            ..AgentLanguages::RUST
+        },
+    ] {
+        let block = languages.block();
+        for needle in [
+            "Pin what the change is meant to do",
+            "not copied from a run",
+            "returns a value the change does not intend",
+            "STOP and report it, do not pin it",
+        ] {
+            assert!(block.contains(needle), "preview block lost {needle:?}");
+        }
+        assert!(!block.contains("does now"), "{block}");
     }
 }
 
@@ -180,6 +236,7 @@ const PYTHON: AgentLanguages = AgentLanguages {
     python: true,
     typescript: false,
     python_not_enabled: false,
+    detection_partial: false,
     typescript_not_enabled: false,
 };
 const TYPESCRIPT: AgentLanguages = AgentLanguages {
@@ -187,6 +244,7 @@ const TYPESCRIPT: AgentLanguages = AgentLanguages {
     python: false,
     typescript: true,
     python_not_enabled: false,
+    detection_partial: false,
     typescript_not_enabled: false,
 };
 const ALL_ENABLED: [LanguageId; 3] = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
@@ -248,7 +306,7 @@ fn preview_blocks_verify_from_the_same_compact_report() {
             "{block}"
         );
         assert!(
-            block.contains("commit it, or pass `--worktree` to both FIND and VERIFY"),
+            block.contains("same root, `--base` and `--worktree` on the saved source"),
             "{block}"
         );
         assert!(
@@ -320,17 +378,27 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         !block.contains("gaps=0` with no"),
         "weak DONE rule came back"
     );
+    assert!(
+        !block.contains("with `gaps=0`") && !block.contains("Analyzer limit"),
+        "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
+    );
     for needle in [
         "last line `verify=complete|...`",
         "`verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`)",
         "`verify=refused`",
         "a missing `verify=` line",
         "empty scope, no changed behavior, partial analysis",
-        "Analyzer limit",
-        "verify is refused and the top finding says \"Analyzer limit\"",
+        "verify is refused with no gap row: only `limits=` remain",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        // #17745: listed unconfirmed rows are gaps, the existing suite runs
+        // once, and `unanalyzed=` never means force-adding ignored files.
+        "`unconfirmed_gaps=` rows are gaps too (advisory)",
+        "`unanalyzed=`: `git add -N` a file only if your change needs it",
+        "Never force-add ignored generated files.",
+        "the change may be unintended",
         "after 3 exact-assert tests",
         "exits 2 or 3",
-        "commit it, or pass `--worktree` to both FIND and VERIFY",
+        "same root, `--base` and `--worktree` on the saved source",
     ] {
         assert!(block.contains(needle), "python block lost {needle:?}");
         assert!(
@@ -430,6 +498,7 @@ fn detected_but_not_enabled_languages_are_not_promised() {
         rust_only,
         AgentLanguages {
             python_not_enabled: true,
+            detection_partial: false,
             typescript_not_enabled: true,
             ..AgentLanguages::RUST
         }
@@ -462,6 +531,7 @@ fn detected_but_not_enabled_languages_are_not_promised() {
     assert_eq!(
         python_only,
         AgentLanguages {
+            detection_partial: false,
             typescript_not_enabled: true,
             ..PYTHON
         }

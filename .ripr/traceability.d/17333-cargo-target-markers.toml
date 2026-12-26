@@ -1,0 +1,9 @@
+# Cargo build output under a target/ that ripr's cache created first (#17333).
+[[extend]]
+id = "RIPR-SPEC-0116"
+tests = [
+  "crates/ripr/src/analysis/committed_source/tests.rs::cargo_markers_without_cachedir_tag_mark_target_as_build_output",
+]
+code = [
+  "crates/ripr/src/analysis/committed_source.rs",
+]

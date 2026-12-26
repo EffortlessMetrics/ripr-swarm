@@ -1,0 +1,88 @@
+#7567  |  Python 3.12.14, stdlib unittest, x86_64 Linux
+Subject: authored-py-unittest-almost. Each diff was applied to a fresh subject copy.
+Command: python -B -m unittest discover -s tests -v
+Each original run passed all ten tests. The baseline listing below is common to all three runs.
+Only the temporary project directory was replaced by <subject>.
+
+test_instance_named_cls (test_fee_receivers.TestFeeReceivers.test_instance_named_cls) ... ok
+test_super (test_fee_receivers.TestFeeReceivers.test_super) ... ok
+test_unbound (test_fee_receivers.TestFeeReceivers.test_unbound) ... ok
+test_default_fee (test_fees.TestFees.test_default_fee) ... ok
+test_delta_fee (test_fees.TestFees.test_delta_fee) ... ok
+test_helper_fee (test_fees.TestFees.test_helper_fee) ... ok
+test_none_fee (test_fees.TestFees.test_none_fee) ... ok
+test_places_fee (test_fees.TestFees.test_places_fee) ... ok
+test_pos_fee (test_fees.TestFees.test_pos_fee) ... ok
+test_spread_fee (test_fees.TestFees.test_spread_fee) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.000s
+
+OK
+
+py-almost-instance-cls after its +1 mutant
+test_instance_named_cls (test_fee_receivers.TestFeeReceivers.test_instance_named_cls) ... FAIL
+test_super (test_fee_receivers.TestFeeReceivers.test_super) ... ok
+test_unbound (test_fee_receivers.TestFeeReceivers.test_unbound) ... ok
+test_default_fee (test_fees.TestFees.test_default_fee) ... ok
+test_delta_fee (test_fees.TestFees.test_delta_fee) ... ok
+test_helper_fee (test_fees.TestFees.test_helper_fee) ... ok
+test_none_fee (test_fees.TestFees.test_none_fee) ... ok
+test_places_fee (test_fees.TestFees.test_places_fee) ... ok
+test_pos_fee (test_fees.TestFees.test_pos_fee) ... ok
+test_spread_fee (test_fees.TestFees.test_spread_fee) ... ok
+
+======================================================================
+FAIL: test_instance_named_cls (test_fee_receivers.TestFeeReceivers.test_instance_named_cls)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<subject>/tests/test_fee_receivers.py", line 8, in test_instance_named_cls
+    cls.assertAlmostEqual(instance_fee(10), 30)
+AssertionError: 31 != 30 within 7 places (1 difference)
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.001s
+
+FAILED (failures=1)
+
+py-almost-instance-super after its +1 mutant
+test_instance_named_cls (test_fee_receivers.TestFeeReceivers.test_instance_named_cls) ... ok
+test_super (test_fee_receivers.TestFeeReceivers.test_super) ... FAIL
+test_unbound (test_fee_receivers.TestFeeReceivers.test_unbound) ... ok
+test_default_fee (test_fees.TestFees.test_default_fee) ... ok
+test_delta_fee (test_fees.TestFees.test_delta_fee) ... ok
+test_helper_fee (test_fees.TestFees.test_helper_fee) ... ok
+test_none_fee (test_fees.TestFees.test_none_fee) ... ok
+test_places_fee (test_fees.TestFees.test_places_fee) ... ok
+test_pos_fee (test_fees.TestFees.test_pos_fee) ... ok
+test_spread_fee (test_fees.TestFees.test_spread_fee) ... ok
+
+======================================================================
+FAIL: test_super (test_fee_receivers.TestFeeReceivers.test_super)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<subject>/tests/test_fee_receivers.py", line 11, in test_super
+    super().assertAlmostEqual(super_fee(10), 30)
+AssertionError: 31 != 30 within 7 places (1 difference)
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.002s
+
+FAILED (failures=1)
+
+py-almost-unbound-class after its +1 mutant
+test_instance_named_cls (test_fee_receivers.TestFeeReceivers.test_instance_named_cls) ... ok
+test_super (test_fee_receivers.TestFeeReceivers.test_super) ... ok
+test_unbound (test_fee_receivers.TestFeeReceivers.test_unbound) ... ok
+test_default_fee (test_fees.TestFees.test_default_fee) ... ok
+test_delta_fee (test_fees.TestFees.test_delta_fee) ... ok
+test_helper_fee (test_fees.TestFees.test_helper_fee) ... ok
+test_none_fee (test_fees.TestFees.test_none_fee) ... ok
+test_places_fee (test_fees.TestFees.test_places_fee) ... ok
+test_pos_fee (test_fees.TestFees.test_pos_fee) ... ok
+test_spread_fee (test_fees.TestFees.test_spread_fee) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.001s
+
+OK

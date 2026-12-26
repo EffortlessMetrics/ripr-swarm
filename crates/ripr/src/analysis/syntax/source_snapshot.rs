@@ -13,6 +13,7 @@ use super::{
     ra::LineIndex,
 };
 use crate::analysis::facts::MacroGeneratedOrigin;
+use crate::analysis::facts::cfg_predicates::attribute_build_availability;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, AstPtr, Parse, SourceFile, SyntaxKind, TextRange,
@@ -264,6 +265,7 @@ pub(crate) struct SourceSnapshot {
     masked: OnceLock<String>,
     root_impl_lines: OnceLock<Vec<(usize, usize)>>,
     pattern_binders: OnceLock<Option<PatternBinders>>,
+    local_macro_calls: OnceLock<Vec<super::LocalMacroCall>>,
     #[cfg(test)]
     shadow_computations: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -273,6 +275,16 @@ pub(crate) struct SourceSnapshot {
 impl SourceSnapshot {
     pub(crate) fn tree(&self) -> Option<SourceFile> {
         self.parse.as_ref().map(Parse::tree)
+    }
+
+    /// The scope-resolved calls in this file. Several findings may name
+    /// different no-assertion rows from the same test file.
+    pub(crate) fn local_macro_calls(&self) -> &[super::LocalMacroCall] {
+        self.local_macro_calls.get_or_init(|| {
+            self.tree().map_or_else(Vec::new, |tree| {
+                super::local_assertion_macros::local_macro_calls_in(&tree, &self.lines)
+            })
+        })
     }
 
     /// The 1-based line of `offset` in this snapshot's source.
@@ -294,6 +306,7 @@ impl SourceSnapshot {
             masked: OnceLock::new(),
             root_impl_lines: OnceLock::new(),
             pattern_binders: OnceLock::new(),
+            local_macro_calls: OnceLock::new(),
             #[cfg(test)]
             shadow_computations: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -539,8 +552,10 @@ impl SourceSnapshot {
     /// Whether `function` is a directly callable inherent associated fn of
     /// `ty`: its parent is the item list of an inherent `impl` that sits at
     /// module level (not inside a block or const), neither it nor its impl or
-    /// enclosing modules carries a `cfg` other than `cfg(test)` (availability is
-    /// unestablished), and no generic parameter of the fn or the impl is spelled
+    /// enclosing modules carries a `cfg` other than `cfg(test)`, or a `cfg_attr`
+    /// that may introduce one (availability is unestablished; a `cfg_attr`
+    /// introducing only ordinary attributes removes nothing), and no generic
+    /// parameter of the fn or the impl is spelled
     /// `ty` (that name would then be a type variable, not the owner). `None`
     /// when the declaration is ambiguous or the file does not parse.
     pub(crate) fn inherent_factory_declaration_is_authoritative(
@@ -576,8 +591,18 @@ impl SourceSnapshot {
                     .filter(|token| !token.kind().is_trivia())
                     .map(|token| unraw(token.text()))
                     .collect();
-                (text.starts_with("#[cfg(") || text.starts_with("#[cfg_attr("))
-                    && text != "#[cfg(test)]"
+                if text.starts_with("#[cfg_attr(") {
+                    // `cfg_attr` never removes the item by itself: only a
+                    // `cfg` it introduces can. The cfg authority answers
+                    // whether the item stays in both the test build and the
+                    // plain build that integration tests link (#17827).
+                    // Anything it cannot read stays unestablished.
+                    let source = attr.syntax().text().to_string();
+                    return [true, false]
+                        .into_iter()
+                        .any(|test| attribute_build_availability(&source, test) != Some(true));
+                }
+                text.starts_with("#[cfg(") && text != "#[cfg(test)]"
             })
         };
         let Some(list) = item.syntax().parent().and_then(ast::AssocItemList::cast) else {
@@ -598,6 +623,62 @@ impl SourceSnapshot {
         for ancestor in imp.syntax().ancestors().skip(1) {
             if let Some(module) = ast::Module::cast(ancestor.clone()) {
                 if unestablished_cfg(&module) {
+                    return Some(false);
+                }
+            } else if !(ast::ItemList::can_cast(ancestor.kind())
+                || ast::SourceFile::can_cast(ancestor.kind()))
+            {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// RIPR-SPEC-0197 early-return literal guards: whether `function` is a plain
+    /// module-level free `fn` whose body the declaration cannot rewrite or
+    /// reinterpret. It carries no `async`/`const`/`unsafe`/`default`/ABI
+    /// qualifier, generic parameter, `where` clause or `self` receiver and no
+    /// attribute beyond `#[inline]`, `#[inline(always)]` and `#[must_use]`;
+    /// it sits directly in a source file or an inline module (not a block,
+    /// `impl`, `trait` or macro), and no enclosing module carries a `cfg`
+    /// other than `cfg(test)` or any `cfg_attr`. `None` when the declaration is
+    /// ambiguous or the file does not parse.
+    pub(crate) fn plain_free_fn_declaration(&self, function: &FunctionSummary) -> Option<bool> {
+        let item = self.declaration(function)?;
+        let attribute_text = |attr: &ast::Attr| -> String {
+            attr.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .map(|token| token.text().to_string())
+                .collect()
+        };
+        if item.async_token().is_some()
+            || item.const_token().is_some()
+            || item.unsafe_token().is_some()
+            || item.default_token().is_some()
+            || item.abi().is_some()
+            || item.generic_param_list().is_some()
+            || item.where_clause().is_some()
+            || item
+                .param_list()
+                .is_none_or(|list| list.self_param().is_some())
+            || item.attrs().any(|attr| {
+                !matches!(
+                    attribute_text(&attr).as_str(),
+                    "#[inline]" | "#[inline(always)]" | "#[must_use]"
+                )
+            })
+        {
+            return Some(false);
+        }
+        for ancestor in item.syntax().ancestors().skip(1) {
+            if let Some(module) = ast::Module::cast(ancestor.clone()) {
+                if module.attrs().any(|attr| {
+                    let text = attribute_text(&attr);
+                    text.starts_with("#[cfg_attr(")
+                        || (text.starts_with("#[cfg(") && text != "#[cfg(test)]")
+                }) {
                     return Some(false);
                 }
             } else if !(ast::ItemList::can_cast(ancestor.kind())
@@ -675,7 +756,13 @@ impl SourceSnapshot {
         line: usize,
         allow_impl: bool,
     ) -> Option<ItemNesting> {
-        let base = |text: String| text.strip_prefix("r#").map_or(text.clone(), str::to_string);
+        let base = |text: String| {
+            if let Some(stripped) = text.strip_prefix("r#") {
+                stripped.to_string()
+            } else {
+                text
+            }
+        };
         let wanted = name.strip_prefix("r#").unwrap_or(name);
         let mut found = self
             .parse
@@ -695,7 +782,9 @@ impl SourceSnapshot {
                         start <= line && line <= end
                     }
             });
-        let function = found.next()?;
+        let Some(function) = found.next() else {
+            return self.generated_item_nesting(wanted, line);
+        };
         if found.next().is_some() {
             return None;
         }
@@ -716,6 +805,54 @@ impl SourceSnapshot {
             } else if !(ast::ItemList::can_cast(ancestor.kind())
                 || ast::SourceFile::can_cast(ancestor.kind())
                 || allow_impl && ast::AssocItemList::can_cast(ancestor.kind()))
+            {
+                return None;
+            }
+        }
+        modules.reverse();
+        Some(ItemNesting { modules, cfg_gated })
+    }
+
+    /// RIPR-SPEC-0197 generated owners (#9478): a function no `fn` item
+    /// spells, generated by the item-position owner-macro invocation on
+    /// `line` (`syntax::generated_owner_macros`), is nested where that
+    /// invocation is. The expansion already refused any attribute on the
+    /// invocation, its definition or an enclosing item, so a cfg found here
+    /// still gates it.
+    fn generated_item_nesting(&self, name: &str, line: usize) -> Option<ItemNesting> {
+        let root = self.parse.as_ref()?.tree();
+        let source = root.syntax().text().to_string();
+        let expansion = super::expand_owner_macro_at(&source, line)?;
+        if expansion.owner_name != name {
+            return None;
+        }
+        let base = |text: String| {
+            if let Some(stripped) = text.strip_prefix("r#") {
+                stripped.to_string()
+            } else {
+                text
+            }
+        };
+        let call = root
+            .syntax()
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .find(|call| {
+                self.lines.line(call.syntax().text_range().start()) == line
+                    && call.syntax().parent().is_some_and(|parent| {
+                        ast::SourceFile::can_cast(parent.kind())
+                            || ast::ItemList::can_cast(parent.kind())
+                    })
+            })?;
+        let mut modules = Vec::new();
+        let mut cfg_gated = has_cfg_attr(&call);
+        for ancestor in call.syntax().ancestors().skip(1) {
+            if let Some(module) = ast::Module::cast(ancestor.clone()) {
+                cfg_gated |= has_cfg_attr(&module)
+                    || module.item_list().is_some_and(|items| has_cfg_attr(&items));
+                modules.push(base(module.name()?.text().to_string()));
+            } else if !(ast::ItemList::can_cast(ancestor.kind())
+                || ast::SourceFile::can_cast(ancestor.kind()))
             {
                 return None;
             }

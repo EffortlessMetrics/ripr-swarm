@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0378"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/bun_bridge/shadow/tests.rs::a_real_observer_without_a_configured_binding_stays_unknown",
+  "crates/ripr/src/analysis/language/typescript/bun_bridge/shadow/tests.rs::every_profile_preserves_the_native_seam_and_advisory_ceiling",
+  "crates/ripr/src/analysis/language/typescript/bun_bridge/shadow/tests.rs::native_leg_coordinates_and_registered_limitations_cannot_drift",
+  "crates/ripr/src/analysis/language/typescript/bun_bridge/shadow/tests.rs::native_missing_legs_and_mentions_stay_non_positive",
+  "crates/ripr/src/analysis/language/typescript/bun_bridge/shadow/tests.rs::parity_disagreements_name_the_broken_contract",
+  "crates/ripr/src/analysis/language/typescript/bun_bridge/shadow/tests.rs::profile_movement_order_and_checkout_spelling_are_portable",
+  "crates/ripr/src/analysis/language/typescript/bun_bridge/shadow/tests.rs::profile_paths_package_and_config_must_match_the_registered_pair",
+  "crates/ripr/src/analysis/language/typescript/bun_bridge/shadow/tests.rs::stale_partial_and_regenerated_inputs_remove_registration",
+]
+code = ["crates/ripr/src/analysis/language/typescript/bun_bridge/shadow.rs"]

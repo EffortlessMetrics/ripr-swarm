@@ -54,6 +54,18 @@ pub fn classify_changed_line(text: &str) -> Vec<ProbeFamily> {
     if text.starts_with("match ") || has_match_arm_arrow(&masked) {
         out.push(ProbeFamily::MatchArm);
     }
+    // #16126 / RIPR-SPEC-0096: a wildcard-discard `let` whose initializer is a
+    // call is still probed as call deletion so the infection stage can apply
+    // the shared discard predicate. `starts_with_binding_or_control` blocks
+    // call shape on the full line, so this path runs after the usual rules.
+    if crate::analysis::classify::is_wildcard_discard_binding(text)
+        && wildcard_discard_initializer_has_call(text)
+    {
+        out.retain(|family| *family != ProbeFamily::StaticUnknown);
+        if !out.contains(&ProbeFamily::CallDeletion) {
+            out.push(ProbeFamily::CallDeletion);
+        }
+    }
     if out.is_empty() {
         out.push(ProbeFamily::StaticUnknown);
     }
@@ -887,6 +899,42 @@ fn has_field_shape(text: &str) -> bool {
         text
     };
     scan.contains(':') && !scan.contains("::") && !is_function_signature(text)
+}
+
+/// Whether a wildcard-discard `let` statement's initializer is a deletable call.
+fn wildcard_discard_initializer_has_call(text: &str) -> bool {
+    let Some(Some(ref initializer)) = let_binding_initializer(text) else {
+        return false;
+    };
+    let scan = mask_comments_and_strings(initializer.trim());
+    scan.contains('(')
+        && scan.contains(')')
+        && !is_assertion_macro(scan.trim())
+        && !has_return_shape(scan.trim())
+        && call_prefix_is_named(scan.trim())
+}
+
+/// A promoted wildcard-discard `let _ = call()` must not suppress an adjacent
+/// removed `call_deletion` for a different callee merely because an argument
+/// identifier overlaps (#16126).
+pub(in crate::analysis::probes) fn wildcard_discard_call_may_cover_removed_call(
+    added: &str,
+    removed: &str,
+) -> bool {
+    if !(crate::analysis::classify::is_wildcard_discard_binding(added.trim())
+        && wildcard_discard_initializer_has_call(added))
+    {
+        return true;
+    }
+    let removed_callees = callee_paths(removed);
+    if removed_callees.is_empty() {
+        return false;
+    }
+    callee_paths(added).iter().any(|candidate| {
+        removed_callees
+            .iter()
+            .any(|removed_callee| removed_callee == candidate)
+    })
 }
 
 /// For a `let` statement line, the comment/string-masked initializer after

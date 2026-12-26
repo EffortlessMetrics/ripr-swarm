@@ -280,9 +280,29 @@ pub(super) fn validate_publish_tag(
     }
 }
 
-/// Joins shell `\`-continued lines so a command split across physical lines is
-/// evaluated as one logical command. Returns each logical line with the
-/// one-based number of its first physical line.
+/// Returns the line without a shell or PowerShell continuation marker when the
+/// marker is operative. A comment cannot continue into executable code, and a
+/// closing backtick is command substitution rather than PowerShell continuation.
+fn continuation_stripped<'a>(current: &str, code: &'a str) -> Option<&'a str> {
+    if let Some(stripped) = code.strip_suffix('\\') {
+        let (_, commented, open_quote) = shell_scan(&format!("{current}{stripped}"));
+        // A backslash inside single quotes is literal in a shell, not a continuation.
+        if !commented && open_quote != Some('\'') {
+            return Some(stripped);
+        }
+    }
+    if let Some(stripped) = code.strip_suffix('`') {
+        let (_, commented, open_quote) = shell_scan(&format!("{current}{code}"));
+        if !commented && open_quote == Some('`') {
+            return Some(stripped);
+        }
+    }
+    None
+}
+
+/// Joins shell `\`-continued and PowerShell backtick-continued lines so a
+/// command split across physical lines is evaluated as one logical command.
+/// Returns each logical line with the one-based number of its first physical line.
 fn logical_lines(physical: &[(usize, String)]) -> Vec<(usize, String)> {
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -292,9 +312,7 @@ fn logical_lines(physical: &[(usize, String)]) -> Vec<(usize, String)> {
             start = *number;
         }
         let code = raw.trim_end_matches('\r');
-        if let Some(stripped) = code.strip_suffix('\\')
-            && !shell_scan(&format!("{current}{stripped}")).1
-        {
+        if let Some(stripped) = continuation_stripped(&current, code) {
             current.push_str(stripped);
             current.push(' ');
             continue;
@@ -405,8 +423,8 @@ enum ShellToken {
 /// True when a token names the npm CLI, including platform spellings and
 /// `npx npm@<version>` package selectors.
 fn is_npm_executable(token: &str) -> bool {
-    let token = token.trim();
-    if token == "npm" || token.eq_ignore_ascii_case("npm.cmd") {
+    let token = token.trim().to_ascii_lowercase();
+    if token == "npm" || token == "npm.cmd" {
         return true;
     }
     if token.starts_with("npm@")
@@ -424,10 +442,16 @@ fn is_npm_executable(token: &str) -> bool {
 }
 
 fn word_embeds_npm_command(text: &str) -> bool {
-    if text.trim_start().starts_with("npm ") || is_npm_executable(text.trim()) {
+    // Tabs and other whitespace separate shell words exactly like a space.
+    let lower: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    if lower.trim_start().starts_with("npm ") || is_npm_executable(text.trim()) {
         return true;
     }
-    if text.contains("$(") || text.contains('`') {
+    if lower.contains("$(") || lower.contains('`') {
         return true;
     }
     for marker in [
@@ -439,13 +463,12 @@ fn word_embeds_npm_command(text: &str) -> bool {
         " npm publish",
         " npm dist-tag",
     ] {
-        if text.contains(marker) {
+        if lower.contains(marker) {
             return true;
         }
     }
-    text.contains('=')
-        && text.contains("npm")
-        && (text.contains(" publish") || text.contains(" dist-tag"))
+    lower.contains("npm")
+        && (lower.contains("publish") || lower.contains(" pub") || lower.contains("dist-tag"))
 }
 
 fn find_balanced_paren_end(text: &str) -> Option<usize> {
@@ -505,16 +528,18 @@ fn push_word_tokens(tokens: &mut Vec<ShellToken>, text: String, quoted: bool) {
 
 /// Small shell-aware tokenizer: quotes group words (and are stripped), `#` at
 /// the start of a word outside quotes begins a comment, and `;`, `&`, `|`, `(`
-/// and `)` outside quotes end a command even when glued to a word. Quoted words,
-/// `$()` bodies and backticks that embed an npm command are re-tokenized so
-/// `bash -c 'npm publish'` and `$(npm publish)` are still seen.
+/// and `)` outside quotes end a command even when glued to a word. Backslash
+/// escapes keep the next byte inside the current word, and redirection `&` does
+/// not split a command. Quoted words, `$()` bodies and backticks that embed an
+/// npm command are re-tokenized so `bash -c 'npm publish'` and `$(npm publish)`
+/// are still seen.
 fn shell_tokens(line: &str) -> Vec<ShellToken> {
     shell_scan(line).0
 }
 
-/// Tokenizes `line` and reports whether an unquoted comment began on it, using
-/// the one quote/comment rule shared with continuation joining.
-fn shell_scan(line: &str) -> (Vec<ShellToken>, bool) {
+/// Tokenizes `line`, reports whether an unquoted comment began on it, and
+/// reports the quote left open at end of line for continuation joining.
+fn shell_scan(line: &str) -> (Vec<ShellToken>, bool, Option<char>) {
     let mut commented = false;
     let mut tokens = Vec::new();
     let mut word = String::new();
@@ -530,9 +555,16 @@ fn shell_scan(line: &str) -> (Vec<ShellToken>, bool) {
             *in_word = false;
             *quoted = false;
         };
-    for ch in line.chars() {
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
         if let Some(open) = quote {
-            if ch == open {
+            if ch == '\\' && open != '\'' {
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                } else {
+                    word.push(ch);
+                }
+            } else if ch == open {
                 quote = None;
             } else {
                 word.push(ch);
@@ -540,6 +572,14 @@ fn shell_scan(line: &str) -> (Vec<ShellToken>, bool) {
             continue;
         }
         match ch {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                } else {
+                    word.push(ch);
+                }
+                in_word = true;
+            }
             '"' | '\'' | '`' => {
                 quote = Some(ch);
                 in_word = true;
@@ -548,6 +588,10 @@ fn shell_scan(line: &str) -> (Vec<ShellToken>, bool) {
             '#' if !in_word => {
                 commented = true;
                 break;
+            }
+            '&' if word.ends_with('>') || word.ends_with('<') || chars.peek() == Some(&'>') => {
+                word.push(ch);
+                in_word = true;
             }
             ';' | '&' | '|' | '(' | ')' => {
                 flush(&mut tokens, &mut word, &mut in_word, &mut quoted_word);
@@ -565,7 +609,7 @@ fn shell_scan(line: &str) -> (Vec<ShellToken>, bool) {
         }
     }
     flush(&mut tokens, &mut word, &mut in_word, &mut quoted_word);
-    (tokens, commented)
+    (tokens, commented, quote)
 }
 
 const VALUE_FLAGS: &[&str] = &[
@@ -583,10 +627,11 @@ const VALUE_FLAGS: &[&str] = &[
 ];
 
 /// Fails when a workflow publishes or tags npm without exactly one literal
-/// non-`latest` tag. Backslash-continued lines are joined first, global npm
-/// flags may precede the subcommand, and `--dry-run` publishes are exempt. In-tree
-/// workflows have no npm publish step; this keeps it that way. Out of scope:
-/// `pnpm`/`yarn publish`, `NPM_CONFIG_TAG`, and composite or reusable actions.
+/// non-`latest` tag. Shell and PowerShell continuations are joined first, global
+/// npm flags may precede the subcommand, and only bare/--true dry-run publishes
+/// are exempt. In-tree workflows have no npm publish step; this keeps it that
+/// way. Out of scope: `pnpm`/`yarn publish`, `NPM_CONFIG_TAG`, and composite or
+/// reusable actions.
 pub(super) fn validate_workflow_npm_tags(path: &str, text: &str, violations: &mut Vec<String>) {
     for (number, line) in logical_lines(&workflow_script_lines(text)) {
         let mut command: Vec<String> = Vec::new();
@@ -639,7 +684,7 @@ fn handle_npm_args(path: &str, number: usize, args: &[&str], violations: &mut Ve
         return;
     };
     match args[sub] {
-        "publish" => check_publish_args(path, number, args, violations),
+        "publish" | "pub" => check_publish_args(path, number, args, violations),
         "dist-tag" | "dist-tags" => check_dist_tag_args(path, number, &args[sub + 1..], violations),
         "exec" | "x" => {
             let nested_args = exec_payload(&args[sub + 1..]);
@@ -669,13 +714,13 @@ fn subcommand_index(args: &[&str]) -> Option<usize> {
     let mut position = 0;
     while position < args.len() {
         let arg = args[position];
-        if VALUE_FLAGS.contains(&arg) || arg == "--tag" {
+        if VALUE_FLAGS.contains(&arg) || is_tag_flag(arg) {
             position += 2;
             continue;
         }
         if matches!(
             arg,
-            "publish" | "dist-tag" | "dist-tags" | "run" | "run-script" | "exec" | "x"
+            "publish" | "pub" | "dist-tag" | "dist-tags" | "run" | "run-script" | "exec" | "x"
         ) {
             return Some(position);
         }
@@ -684,21 +729,53 @@ fn subcommand_index(args: &[&str]) -> Option<usize> {
     None
 }
 
+fn is_tag_flag(arg: &str) -> bool {
+    matches!(arg, "--t" | "--ta" | "--tag")
+}
+
+fn inline_tag_value(arg: &str) -> Option<&str> {
+    for prefix in ["--t=", "--ta=", "--tag="] {
+        if let Some(value) = arg.strip_prefix(prefix) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Final effective `--dry-run` setting. npm options are last-wins, so a later
+/// `--dry-run=false`, `--no-dry-run` or `--dry-run false` overrides an earlier
+/// `--dry-run`. Only a bare flag or an explicit `true` value enables it; any
+/// other value is treated conservatively as a real publish.
+fn effective_dry_run(args: &[&str]) -> bool {
+    let mut dry_run = false;
+    for (position, arg) in args.iter().enumerate() {
+        match *arg {
+            "--dry-run" => {
+                dry_run = !matches!(args.get(position + 1), Some(&"false"));
+            }
+            "--no-dry-run" => dry_run = false,
+            other => {
+                if let Some(value) = other.strip_prefix("--dry-run=") {
+                    dry_run = value == "true";
+                }
+            }
+        }
+    }
+    dry_run
+}
+
 fn check_publish_args(path: &str, number: usize, args: &[&str], violations: &mut Vec<String>) {
-    if args
-        .iter()
-        .any(|a| *a == "--dry-run" || a.starts_with("--dry-run=") && !a.ends_with("=false"))
-    {
+    if effective_dry_run(args) {
         return;
     }
     let mut tags = Vec::new();
     let mut position = 0;
     while position < args.len() {
         let arg = args[position];
-        if arg == "--tag" {
+        if is_tag_flag(arg) {
             tags.push(args.get(position + 1).copied().unwrap_or_default());
             position += 1;
-        } else if let Some(value) = arg.strip_prefix("--tag=") {
+        } else if let Some(value) = inline_tag_value(arg) {
             tags.push(value);
         }
         position += 1;

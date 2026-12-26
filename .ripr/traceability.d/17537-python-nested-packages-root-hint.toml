@@ -1,0 +1,8 @@
+# The nested-packages --root hint names its sibling-test blind spot and every changed package (#17537).
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read",
+  "crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root",
+  "crates/ripr/src/output/human/tests.rs::render_python_not_enabled_note_names_every_changed_package",
+]

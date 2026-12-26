@@ -1,0 +1,21 @@
+{
+  "id": "rust_unwrap_or_tail_changed_receiver_exact_pin_promotes",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/unwrap_or_tail_receiver_exact_pin",
+  "vector": "exact_owner_pin_of_an_unwrap_or_tail_whose_receiver_changed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

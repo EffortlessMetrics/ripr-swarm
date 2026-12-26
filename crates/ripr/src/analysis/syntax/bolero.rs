@@ -6,13 +6,14 @@
 
 use super::parse_clean_source_file;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericArgs, HasName};
-use ra_ap_syntax::{AstNode, SyntaxNode};
+use ra_ap_syntax::{AstNode, SyntaxNode, TextSize};
 
 const MAX_CHAIN_BYTES: usize = 8 * 1024;
 
 /// One `check!().with_type::<T>().for_each(..)` candidate in a test body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoleroProfile {
+    function_offset: TextSize,
     pub(crate) function_line: usize,
     pub(crate) function_name: String,
     pub(crate) for_each_line: usize,
@@ -66,9 +67,14 @@ pub(crate) fn bolero_profiles(source: &str) -> Vec<BoleroProfile> {
         .filter_map(ast::Fn::cast)
         .filter(has_test_attribute)
     {
-        let Some(name) = function.name().map(|name| name.text().to_string()) else {
+        let (Some(name), Some(token)) = (function.name(), function.fn_token()) else {
             continue;
         };
+        let name = name.text().to_string();
+        // TestFact identifies the declaration by its fn token. The syntax node
+        // starts at the test attribute, which can be on an earlier line.
+        let function_offset = token.text_range().start();
+        let function_line = lines.line(function_offset);
         let Some(body) = function.body() else {
             continue;
         };
@@ -86,8 +92,18 @@ pub(crate) fn bolero_profiles(source: &str) -> Vec<BoleroProfile> {
             else {
                 continue;
             };
+            if for_each
+                .syntax()
+                .ancestors()
+                .find_map(ast::Fn::cast)
+                .as_ref()
+                != Some(&function)
+            {
+                continue;
+            }
             profiles.push(BoleroProfile {
-                function_line: lines.line(function.syntax().text_range().start()),
+                function_offset,
+                function_line,
                 function_name: name.clone(),
                 for_each_line: lines.line(for_each.syntax().text_range().start()),
                 input_type,
@@ -277,14 +293,13 @@ pub(crate) fn bolero_macro_escape_allowed(
     if !qualified_path {
         return false;
     }
-    let Some(name) = function.name().map(|name| name.text().to_string()) else {
+    let Some(token) = function.fn_token() else {
         return false;
     };
-    let lines = super::ra::LineIndex::new(module_source);
-    let function_line = lines.line(function.syntax().text_range().start());
-    bolero_profiles(module_source).into_iter().any(|profile| {
-        profile.complete && profile.function_name == name && profile.function_line == function_line
-    })
+    let function_offset = token.text_range().start();
+    bolero_profiles(module_source)
+        .into_iter()
+        .any(|profile| profile.complete && profile.function_offset == function_offset)
 }
 
 fn compact(text: &str) -> String {

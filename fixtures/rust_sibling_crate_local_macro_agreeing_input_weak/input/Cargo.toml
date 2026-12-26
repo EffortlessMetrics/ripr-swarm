@@ -1,0 +1,3 @@
+[workspace]
+members = ["core", "fz"]
+resolver = "3"

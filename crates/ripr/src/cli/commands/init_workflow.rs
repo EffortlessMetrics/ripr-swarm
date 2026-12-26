@@ -26,7 +26,7 @@ use advisory_summary::ADVISORY_SUMMARY_STEP;
 /// blank line before it.
 const TEMPLATE_HEAD: &str = r#"name: RIPR
 
-# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md
+# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
@@ -68,7 +68,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }} # the PR head, where comments are placed
-          fetch-depth: 0
           persist-credentials: false # leaves no token in .git/config
 
       - name: Remove checked-in RIPR artifacts
@@ -82,6 +81,7 @@ jobs:
         with:
           version: @RIPR_VERSION@
           install-only: true
+          fetch-base: true # the checkout holds one commit; this fetches the base branch to compare with
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0; reuses unchanged files' analysis
         with:
@@ -112,7 +112,7 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
             | ripr pr-comments summary --root . --raw - --pull-request "$PR_NUMBER" --head-sha "$PR_HEAD_SHA" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           while IFS=$'\t' read -r method endpoint request message; do
-            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null
+            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null || { echo "::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off."; exit 1; }
             echo "$message"
           done < target/ripr/review/summary/summary.tsv
 
@@ -124,7 +124,7 @@ jobs:
         run: |
           ripr pr-comments requests --root . --pull-request "$PR_NUMBER" --head-sha "$PR_HEAD_SHA"
           while IFS=$'\t' read -r method endpoint request message; do
-            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null
+            gh api --method "$method" "repos/$GITHUB_REPOSITORY/$endpoint" --input "$request" </dev/null >/dev/null || { echo "::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off."; exit 1; }
             echo "$message"
           done < target/ripr/review/publish/requests.tsv
 

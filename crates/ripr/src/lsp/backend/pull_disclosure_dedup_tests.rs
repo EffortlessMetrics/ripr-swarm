@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisOutcome, AnalysisOutcomeCounts, AnalysisOutcomeKind,
@@ -334,6 +335,7 @@ fn snapshot_fixture() -> Result<crate::lsp::state::AnalysisSnapshot, String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     })
@@ -346,4 +348,30 @@ fn requested_base_config() -> crate::lsp::config::LspAnalysisConfig {
         base_ref: Some("origin/main".to_string()),
         ..crate::lsp::config::LspAnalysisConfig::default()
     }
+}
+
+/// #17338: once an analysis committed, a position with no ripr evidence gets
+/// no hover rather than the generic CLI pointer, which an editor would show
+/// under every other hover on every line. A hover that carries a fact is
+/// kept: here, a file outside the analyzed root.
+#[test]
+fn a_position_without_evidence_gets_no_generic_hover() -> Result<(), String> {
+    let root = PathBuf::from("/workspace");
+    let (service, _socket) = LspService::new(|client| Backend::new(client, root.clone()));
+    let backend = service.inner();
+    backend.set_workspace_root_authority(WorkspaceRootAuthority::selected(root));
+    commit(backend, snapshot_fixture()?)?;
+    assert_eq!(backend.no_evidence_state(), NoEvidenceState::Analyzed);
+    let inside = "file:///workspace/src/lib.rs"
+        .parse::<tower_lsp_server::ls_types::Uri>()
+        .map_err(|err| format!("uri: {err}"))?;
+    assert_eq!(backend.informative_hover_without_evidence(&inside), None);
+    let outside = "file:///elsewhere/src/lib.rs"
+        .parse::<tower_lsp_server::ls_types::Uri>()
+        .map_err(|err| format!("uri: {err}"))?;
+    let kept = backend
+        .informative_hover_without_evidence(&outside)
+        .ok_or_else(|| "a file outside the root keeps its hover".to_string())?;
+    assert!(hover_text_of(&kept)?.contains("outside the analyzed workspace root"));
+    Ok(())
 }

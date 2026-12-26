@@ -39,7 +39,6 @@ Evidence
   - local flow reaches returned value: Square(n * 3) (line 7)
   - related test src/lib.rs:14 makes uses strong exact value oracle: assert_eq!(<Square as Make>::make(2).0, 4);
   - source assertion argument value 4 at line 15
-  - source function argument value n = 2 at line 15
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_trait_qualified_associated_call/input --diff <cwd>/fixtures/rust_trait_qualified_associated_call/diff.patch --mode fast probe:src_lib.rs:return_value:afb09f44

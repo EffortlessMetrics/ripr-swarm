@@ -16,23 +16,13 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Iterator for Counter::next:call_deletion:call_deletion:self.sink.set_1
   Changed behavior: self.sink.set(1)
   Missing check: No assertion was tied to the changed value
-  Related test (1 of 2 matched rows): src/lib.rs:15 direct_smoke (has no assertion)
+  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Next step: The related test `implicit_observer` already asserts an exact value; the gap is not the
     assertion shape. Check whether the value that test asserts depends on the changed call. If it
     does, the assertion may already notice this change, which ripr could not confirm from the
     source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
-      propagation = changed effect reaches output; observation = related test/assertion evidence;
-      assertion = a test assertion tells intended from wrong behavior
-    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
-      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
-    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
-      both can rest on a test link ripr could not confirm; the reach stage says which;
-      no test path = no test path found; unclear = analysis limited, not a verdict;
-      found = listed for review; suppressed by your settings = hidden by your suppression policy;
-      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach next: direct_smoke, implicit_observer
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full
@@ -44,6 +34,18 @@ Next: drill into the top finding:
   no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
 No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
 Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 More:
   Full evidence: rerun with --format human-full

@@ -22,7 +22,8 @@
 //! incomplete or refused analysis outcome, advisory limitations on a complete
 //! one (not the requested-scope note for files the operator left out with
 //! `--path`/`--exclude` or a configured pattern, #13894), uncommitted/untracked/ignored working-tree sources, no analysis scope,
-//! and preview-language files not analyzed. Zero bytes therefore means the run
+//! a complete run that examined no changed source (`nothing_analyzed_message`,
+//! #17736), and preview-language files not analyzed. Zero bytes therefore means the run
 //! was fully analyzed, scoped, limitation-free and had no listed gap; paths and
 //! expressions are only whitespace-collapsed and control-escaped, so a field
 //! can itself begin with `# ` and a reader must treat such lines as comments.
@@ -86,7 +87,20 @@ pub(crate) fn render_with_config(output: &CheckOutput, config: &RiprConfig) -> S
         }
         _ => {}
     }
-    for note in crate::output::github::unanalyzed_state_notes(output) {
+    let state_notes = crate::output::github::unanalyzed_state_notes(output);
+    // #17736: a complete run that analyzed nothing (an empty diff, no changes,
+    // a docs-only diff) is not clean; say so like the `github` warning does.
+    let complete = output
+        .analysis_outcome
+        .as_ref()
+        .is_none_or(|outcome| outcome.kind.is_complete());
+    if complete
+        && state_notes.is_empty()
+        && let Some(message) = crate::output::github::nothing_analyzed_message(output)
+    {
+        out.push_str(&comment_line(&format!("nothing analyzed: {message}")));
+    }
+    for note in state_notes {
         out.push_str(&comment_line(&format!("{}: {}", note.title, note.message)));
     }
     if let Some(line) = omitted_findings_comment(output, &suppressed_ids, &withheld_ids) {

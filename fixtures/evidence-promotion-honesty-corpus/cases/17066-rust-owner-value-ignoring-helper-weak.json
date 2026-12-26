@@ -1,0 +1,25 @@
+{
+  "id": "rust_owner_value_ignoring_helper_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_owner_value_ignoring_helper_weak",
+  "vector": "a_helper_that_never_reads_its_argument_masks_the_owner_value",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

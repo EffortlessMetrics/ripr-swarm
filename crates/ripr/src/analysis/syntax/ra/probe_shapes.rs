@@ -7,6 +7,7 @@ use super::*;
 struct ProbeShapeNodes {
     if_exprs: Vec<ast::IfExpr>,
     while_exprs: Vec<ast::WhileExpr>,
+    for_exprs: Vec<ast::ForExpr>,
     bin_exprs: Vec<ast::BinExpr>,
     return_exprs: Vec<ast::ReturnExpr>,
     call_exprs: Vec<ast::CallExpr>,
@@ -29,6 +30,11 @@ impl ProbeShapeNodes {
                 ra_ap_syntax::SyntaxKind::WHILE_EXPR => {
                     if let Some(value) = ast::WhileExpr::cast(node) {
                         nodes.while_exprs.push(value);
+                    }
+                }
+                ra_ap_syntax::SyntaxKind::FOR_EXPR => {
+                    if let Some(value) = ast::ForExpr::cast(node) {
+                        nodes.for_exprs.push(value);
                     }
                 }
                 ra_ap_syntax::SyntaxKind::BIN_EXPR => {
@@ -259,6 +265,24 @@ pub(super) fn extract_parser_probe_shapes(
         }
     }
 
+    for for_expr in nodes.for_exprs {
+        if crate::analysis::syntax::loop_accumulator::loop_range_bound(function, &for_expr)
+            .is_some()
+            && let Some(ast::Expr::RangeExpr(range)) = for_expr.iterable()
+        {
+            let range_span = range.syntax().text_range();
+            push_probe_shape(
+                &mut shapes,
+                line_index,
+                text,
+                source,
+                ProbeShapeKind::ReturnValue,
+                range_span.start(),
+                range_span.end(),
+            );
+        }
+    }
+
     let body = function.body();
     for return_expr in nodes.return_exprs {
         let range = return_expr.syntax().text_range();
@@ -340,7 +364,7 @@ pub(super) fn extract_parser_probe_shapes(
                 range.end(),
             );
         }
-        if has_error_path_text(&call_text) {
+        if has_error_path_text(&call_text) || call_is_err_payload(&call_expr) {
             push_probe_shape(
                 &mut shapes,
                 line_index,

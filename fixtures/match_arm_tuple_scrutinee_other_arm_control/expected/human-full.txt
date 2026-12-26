@@ -1,0 +1,135 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/match_arm_tuple_scrutinee_other_arm_control/input
+
+Summary: 3 changed behavior(s) checked: 0 exposed, 3 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+WARNING ./src/lib.rs:4
+  id: probe:src_lib.rs:match_arm:e53b387b
+
+Changed
+  before: (Some(0), None) | (None, Some(0)) => Some(0),
+  after:  (Some(0), None) | (None, Some(0)) =>
+          (arm head only; open the arm at ./src/lib.rs:4 to read its new body)
+
+Change type
+  a match arm changed
+  family: match_arm
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::product_hint
+  gap id (for scripts): gap:rust:src/lib.rs:product_hint:match_arm:match_arm:some_0_none_none_some_0
+
+Static exposure
+  weakly_exposed (warning, confidence 0.84)
+
+Evidence
+  - reach yes: Related tests appear to reach product_hint: both_sides_multiply
+  - infection weak: No related test call selects arm `(Some(0), None) | (None, Some(0)) =>`; observed `(a, b)` values: `(Some(2), Some(3))`
+  - propagation yes: Changed behavior appears to influence match arm result: Some(5)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches match arm result: Some(5) (line 4)
+  - related test tests/hint.rs:2 both_sides_multiply uses strong exact value oracle: assert_eq!(match_arm_tuple_scrutinee_other_arm_control::product_hint(Some(2), Some(3)), Some(6)); misses: no test input selects arm `(Some(0), None) | (None, Some(0)) =>`
+  - source assertion argument value 6 at line 3
+  - source function argument value a = 2 at line 3
+  - source function argument value b = 3 at line 3
+
+Weakness
+  - No strong discriminator was detected
+  - missing discriminator (Some(0), None) | (None, Some(0)): No related test call selects arm `(Some(0), None) | (None, Some(0)) =>`; observed `(a, b)` values: `(Some(2), Some(3))`
+
+Next step
+  Add a test that calls the changed code with an input that selects the arm `(Some(0), None) | (None, Some(0)) =>` and asserts its result
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --diff <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/diff.patch --mode fast probe:src_lib.rs:match_arm:e53b387b
+  ripr context --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --diff <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/diff.patch --mode fast --at probe:src_lib.rs:match_arm:e53b387b
+
+NOTE ./src/lib.rs:4
+  id: probe:src_lib.rs:match_arm:62281e17
+
+Changed
+  before: (Some(0), None) | (None, Some(0)) => Some(0),
+  expr:   (Some(0), None) | (None, Some(0)) => Some(0),
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 4)
+
+Change type
+  a match arm changed
+  family: match_arm
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::product_hint
+  gap id (for scripts): gap:rust:src/lib.rs:product_hint:match_arm:match_arm:some_0_none_none_some_0=>some_0
+
+Static exposure
+  weakly_exposed (note, confidence 0.84)
+
+Evidence
+  - reach yes: Related tests appear to reach product_hint: both_sides_multiply
+  - infection weak: No related test call selects arm `(Some(0), None) | (None, Some(0)) =>`; observed `(a, b)` values: `(Some(2), Some(3))`
+  - propagation yes: Changed behavior appears to influence match arm result: Some(0)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches match arm result: Some(0) (line 4)
+  - related test tests/hint.rs:2 both_sides_multiply uses strong exact value oracle: assert_eq!(match_arm_tuple_scrutinee_other_arm_control::product_hint(Some(2), Some(3)), Some(6)); misses: no test input selects arm `(Some(0), None) | (None, Some(0)) =>`
+  - source assertion argument value 6 at line 3
+  - source function argument value a = 2 at line 3
+  - source function argument value b = 3 at line 3
+
+Weakness
+  - No strong discriminator was detected
+  - missing discriminator (Some(0), None) | (None, Some(0)): No related test call selects arm `(Some(0), None) | (None, Some(0)) =>`; observed `(a, b)` values: `(Some(2), Some(3))`
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --diff <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/diff.patch --mode fast probe:src_lib.rs:match_arm:62281e17
+  ripr context --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --diff <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/diff.patch --mode fast --at probe:src_lib.rs:match_arm:62281e17
+
+WARNING ./src/lib.rs:4
+  id: probe:src_lib.rs:return_value:979473eb
+
+Changed
+  before: Some(0)
+  after:  Some(5)
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::product_hint
+  gap id (for scripts): gap:rust:src/lib.rs:product_hint:return_value:return_value:some_5
+
+Static exposure
+  weakly_exposed (warning, confidence 0.66)
+
+Evidence
+  - reach yes: Related tests appear to reach product_hint: both_sides_multiply
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation weak: Propagation witness is incomplete for returned value: (Some(0), None) | (None, Some(0)) => Some(5)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches returned value: (Some(0), None) | (None, Some(0)) => Some(5) (line 4)
+  - related test tests/hint.rs:2 both_sides_multiply uses strong exact value oracle: assert_eq!(match_arm_tuple_scrutinee_other_arm_control::product_hint(Some(2), Some(3)), Some(6)); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source assertion argument value 6 at line 3
+  - source function argument value a = 2 at line 3
+  - source function argument value b = 3 at line 3
+
+Weakness
+  - No strong discriminator was detected
+
+Next step
+  The related test `both_sides_multiply` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --diff <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/diff.patch --mode fast probe:src_lib.rs:return_value:979473eb
+  ripr context --root <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/input --diff <cwd>/fixtures/match_arm_tuple_scrutinee_other_arm_control/diff.patch --mode fast --at probe:src_lib.rs:return_value:979473eb

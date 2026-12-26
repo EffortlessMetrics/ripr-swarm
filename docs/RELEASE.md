@@ -127,19 +127,18 @@ in #16012, while the other accepted Path A+ deferrals retain their scope.
 
 ## Preparing a version bump
 
-From a clean swarm checkout, use the gated version command instead of editing
-the three release manifests independently:
+From a clean checkout, set `VERSION` to the intended new version and run:
 
 ```bash
-cargo xtask bump-version 0.11.0
+cargo xtask bump-version "${VERSION:?set VERSION to the intended release version}"
 ```
 
-The command requires the workspace version, editors/vscode/package.json, and
-both root version fields in editors/vscode/package-lock.json to agree before
-it writes. It preserves the existing JSON formatting, validates the resulting
-Cargo workspace with cargo metadata, and restores the original files if a
-write or validation step fails. It changes files only; review and commit the
-result as a normal release-prep PR.
+If the workspace already has that version, skip the bump. The command updates
+the workspace version, both exact `ripr-contract` dependency requirements in
+`crates/ripr/Cargo.toml`, the VS Code manifest and lockfile, and the npm launcher
+manifest. Cargo resolves the local crate pair and refreshes `Cargo.lock` offline.
+Review and commit those files together. If a write or dependency resolution
+fails, the command restores the original files.
 
 ## Checking release state (audit contract)
 
@@ -191,6 +190,8 @@ public vocabulary, asset verification) that the v0.5.0 release surfaced.
   `0.3.0`; `0.3.0` predates `ripr pilot` and `ripr outcome`.
 - The root workspace uses Rust edition `2024`.
 - The root workspace `rust-version` is `1.95`.
+- The build/release compiler in `rust-toolchain.toml` is `1.100.0`; compiler
+  identity and matching LLVM evidence follow [the upgrade guide](ci/rust-1.100-upgrade.md).
 - `repository` points at `https://github.com/EffortlessMetrics/ripr/`, and no
   `homepage` repeats it: cargo 1.100's `redundant_homepage` lint warns when the
   two are identical.
@@ -337,7 +338,30 @@ Rust parser before and after the edit and stops the rehearsal on any parse
 error or when nothing was stripped, and the rehearsal then compiles the
 packaged crate. Out-of-line `#[cfg(test)] mod name;` declarations stay; their
 files are left out by the `include` list above. The rehearsal fails when a
-packaged crate is over the limit. A passing rehearsal leaves the stage at
+packaged crate is over the limit.
+
+Since #20334 the stage also blanks comments in `crates/ripr/src`
+(`xtask/src/publish_stage/comments.rs`). By 2026-12-24 every inline test
+module had moved out of line, so the strip removed nothing, and the crate
+packaged from main `8d8c9cb1` was 10,336,417 bytes: 149,343 bytes under the
+limit and growing about 130 KB a day. Comment-only lines were 26.8% of the
+packaged source. The stage blanks every ordinary comment, and each doc comment
+on an item or field that is not plainly `pub`. It keeps module documentation
+(`//!`), the documentation of `pub` items, enum variants and their fields,
+trait items and trait implementations, anything inside a macro invocation, and
+the documentation of any item carrying a derive or attribute outside a short
+list known not to read documentation. docs.rs therefore renders the same
+public API pages. Every line break is kept, so a line number in the published
+source is the same line in the repository at the recorded commit. The crate
+packaged from the stage measured 6,793,444 bytes on 2026-12-24 (64.8% of the
+limit).
+
+`cargo xtask check-package-content`, which `cargo xtask precommit` runs on
+every merge, builds the same archive in memory and fails when its size is
+above 9,437,184 bytes, the point 10% below the limit
+(`xtask/src/policy/package_content/upload_size.rs`). That figure is an
+estimate that omits the small files Cargo generates; the rehearsal remains
+the exact measurement. A passing rehearsal leaves the stage at
 `target/publish-stage`, and the real publish runs from there (see
 [Publish](#publish)).
 
@@ -355,8 +379,8 @@ The #1609-qualified producer (`release-negative-corpus` with the
 stage of the admitted commit too (#15204), with `ripr` and its exact-version
 path dependencies (`ripr-contract`) in one multi-package `cargo package`. The
 product archive inventory accepts an ordinary entry only when it is the
-committed blob or, under `crates/ripr/src`, exactly the inline-test strip of
-that blob; it accepts a dirty Cargo VCS record only together with the marker
+committed blob or, under `crates/ripr/src`, exactly the publish-stage
+transform of that blob; it accepts a dirty Cargo VCS record only together with the marker
 naming the admitted commit and at least one stripped entry. A companion package
 outside that strip root carries no marker or strip evidence, but its ordinary
 entries must still be the committed blobs and its Cargo VCS record must name the
@@ -557,7 +581,8 @@ required because the strip modifies the checked-out `ripr` sources. The
 rehearsal verifies, after staging, after packaging, and again after retaining
 the stage, that the stage differs from `HEAD` only by the marker and by `.rs`
 files under `crates/ripr/src` that are exactly their `HEAD` content with
-inline test modules stripped, and fails otherwise. The receipt records a
+inline test modules stripped and unpublished comments blanked, and fails
+otherwise. The receipt records a
 digest of that exact stripped path/content set, so a stripped file restored
 byte-for-byte to `HEAD` — which Git stops reporting as modified — is refused
 rather than accepted with its inline tests back.
@@ -634,8 +659,16 @@ generator pin its predecessor with a spurious "not released" warning, on
 every release, permanently. The first post-release commit moves the package
 version to the next development version while the constant stays. Between
 the release commit and verified publication, a dev-built generator self-pins
-a version whose archive is not up yet — publish promptly, and refresh CI
-with the previous release until publication verifies. The generated workflow
+a version whose archive is not up yet.
+
+Keep the working CI workflow until the matching CLI release and tagged
+`ripr-check` Action are published and verified. For example, a workflow
+generated by ripr 0.10.0 installs the CLI with `cargo install ripr --locked`.
+To keep using 0.10.0 during the cut, pin that step to
+`cargo install ripr --version 0.10.0 --locked`. After verification, use the
+released CLI to preview the replacement with `ripr init --ci github --force --dry-run`.
+
+The generated workflow
 installs through `EffortlessMetrics/ripr/.github/actions/ripr-check@v<version>`
 (#5409), so the source repository's `v<version>` tag must carry
 `.github/actions/ripr-check/action.yml` with its `install-only` input; after

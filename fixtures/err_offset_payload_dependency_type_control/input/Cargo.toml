@@ -1,0 +1,11 @@
+[package]
+name = "err_offset_payload_dependency_type_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "err_offset_payload_dependency_type_control_fixture"
+path = "src/lib.rs"
+
+[dependencies]
+scores = "1"

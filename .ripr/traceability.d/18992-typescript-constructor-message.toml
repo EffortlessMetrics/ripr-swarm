@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0246"
+code = [
+  "crates/ripr/src/analysis/language/typescript/constructor_message.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/catch_arm_tests.rs::nested_conversion_guard_can_be_observed_from_a_suite",
+  "crates/ripr/src/analysis/language/typescript/tests/catch_arm_tests.rs::exact_message_can_observe_a_constructor_catch_local",
+  "crates/ripr/src/analysis/language/typescript/tests/catch_arm_tests.rs::constructor_message_needs_the_throw_the_flow_and_a_distinguishing_pin",
+]

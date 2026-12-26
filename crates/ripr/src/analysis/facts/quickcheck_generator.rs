@@ -182,7 +182,7 @@ pub(super) fn verified_impls(index: &RustIndex) -> GeneratorImpls {
     if !candidate {
         return verified;
     }
-    let Some(manifest) = std::fs::read_to_string(root.join("Cargo.toml"))
+    let Some(manifest) = crate::bounded_input::read_metadata_toml(root.join("Cargo.toml"))
         .ok()
         .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
     else {

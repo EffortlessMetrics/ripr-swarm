@@ -1,0 +1,7 @@
+diff --git a/src/size.py b/src/size.py
+--- a/src/size.py
++++ b/src/size.py
+@@ -1,2 +1,2 @@
+ def is_small(n):
+-    return n < 10
++    return n <= 10

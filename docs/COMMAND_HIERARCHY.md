@@ -21,6 +21,12 @@ see [installation](QUICKSTART.md#installation) for published and source builds.
 | Serve MCP | `ripr mcp --stdio` | [Read-only workspace status and static analysis session](interop/mcp.md): `ripr_refresh` reads saved tracked edits when any exist, else committed input, like `ripr check`; `source` forces `committed` or `worktree`. No edit or project-test authority. |
 | Read detailed help | `ripr help <command>`, `ripr help workflow [name]`, or `ripr help --all` | Options for one command, one bounded workflow's steps, or the full reference. |
 
+`ripr diff` prints the same changed-code analysis as `ripr check` as a
+smaller report with its own `ripr_diff` JSON schema. It lists every changed
+file and finding but does not select a starting finding or print explain,
+context and repair commands. Prefer `ripr check` (`--json` for scripts); `diff`
+stays for scripts that already read `ripr_diff` (#17619).
+
 The bare `cache`, `baseline`, `policy`, `reports`, `calibrate`, `zero`,
 `assistant-loop`, `config`, `pr-ledger`, `pr-review`, `pr-comments`,
 `coverage-grip`, and `gate` groups print their own help and exit successfully.

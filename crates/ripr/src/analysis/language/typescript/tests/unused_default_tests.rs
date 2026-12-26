@@ -247,7 +247,15 @@ fn a_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), String> {
     let barrel_loader = "const m = require('./index');\nexport const runAll = () => Object.values(m).map((f: any) => f('y'));\n";
     let split_require = "const m = require(\n  './def',\n);\nexport const runAll = () => Object.values(m).forEach((f) => f('y'));\n";
     let commonjs = "const m = require('./def');\nexport const runAll = () => Object.values(m).forEach((f) => f('y'));\n";
-    let cases: [Case<'_>; 11] = [
+    // #17019: a key held in a variable reaches the owner unseen.
+    let variable_key =
+        computed.replacen("  m['pick']('y');", "  const k = 'pick';\n  m[k]('y');", 1);
+    let cases: [Case<'_>; 12] = [
+        (
+            "default-variable-key",
+            PICK,
+            vec![("tests/def.test.ts", &variable_key)],
+        ),
         (
             "default-recursive",
             &recursive,
@@ -537,6 +545,480 @@ fn code_after_an_import_and_a_namespace_import_keep_the_verdict() -> Result<(), 
     ] {
         let finding = finding_at(label, PICK, 3, PICK_OLD, PICK_NEW, &files)?;
         assert_ne!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+const COUNTER: &str =
+    "export class Counter {\n  n = 0;\n  inc(by: number = 1) { this.n += by; return this.n; }\n}\n";
+const COUNTER_OLD: &str = "  inc(by: number = 1) { this.n += by; return this.n; }";
+const COUNTER_NEW: &str = "  inc(by: number = 2) { this.n += by; return this.n; }";
+
+fn counter_test(call: &str, expected: &str) -> String {
+    format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ Counter }} from '../src/def';\n\nit('counts', () => {{\n  const c = new Counter();\n  expect({call}).toBe({expected});\n}});\n"
+    )
+}
+
+/// #16970: a class method's changed default reads like a function's. When
+/// every receiver call passes the defaulted argument, the default never
+/// applies and the method is not `exposed`; a call that omits it keeps the
+/// verdict.
+#[test]
+fn a_method_default_every_call_fills_is_not_exposed() -> Result<(), String> {
+    let finding = finding_at(
+        "method-default-filled",
+        COUNTER,
+        3,
+        COUNTER_OLD,
+        COUNTER_NEW,
+        &[("tests/def.test.ts", &counter_test("c.inc(1)", "1"))],
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        finding.missing
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("only moves the default value of `by`")
+                && line.contains("`(1)`")),
+        "{:?}",
+        finding.missing
+    );
+    for (label, call) in [
+        ("method-default-omitted", "c.inc()"),
+        ("method-default-undefined", "c.inc(undefined)"),
+    ] {
+        let finding = finding_at(
+            label,
+            COUNTER,
+            3,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            &[("tests/def.test.ts", &counter_test(call, "2"))],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// A labelled method case: source, removed line, added line, extra files.
+type MethodCase<'a> = (&'a str, &'a str, &'a str, &'a str, Vec<(&'a str, &'a str)>);
+
+/// #16970 review: the method branch reads member calls on any receiver, so
+/// each shape that can still apply the default, or that the text scan
+/// cannot follow, keeps the verdict: a bare method reference, an omitting
+/// `this.inc()` or computed `this['inc']()` / `this[ 'inc' ]()` in the owner
+/// module, a class with an `extends` clause, an implicitly called method
+/// name (`toString`, a stream's `start`), a call whose type arguments the
+/// argument reader splits (`new Map<string, number>()`), a quoted
+/// destructuring alias or variable key, a receiver that is not an owner
+/// instance (`[new Cursor()].at(0)`, a reassigned, destructured, chained,
+/// factory-built or shadowing local, a shadowed or import-renamed class
+/// name, a construction cast on the next line), an omitting
+/// optional-chain call, another workspace
+/// file naming the method, and an omitting static call.
+#[test]
+fn a_method_caller_the_scan_cannot_resolve_keeps_the_verdict() -> Result<(), String> {
+    let filled = counter_test("c.inc(1)", "1");
+    let bare_reference = filled.replacen(
+        "  expect(c.inc(1)).toBe(1);",
+        "  expect(c.inc(1)).toBe(1);\n  [1].map(c.inc);",
+        1,
+    );
+    let this_call = COUNTER.replacen(
+        "\n}\n",
+        "\n  twice() { this.inc(); return this.inc(); }\n}\n",
+        1,
+    );
+    let computed_this = COUNTER.replacen(
+        "\n}\n",
+        "\n  twice() { this['inc'](); return this.n; }\n}\n",
+        1,
+    );
+    let spaced_this = COUNTER.replacen(
+        "\n}\n",
+        "\n  twice() { this[ 'inc' ](); return this.n; }\n}\n",
+        1,
+    );
+    let extends_base = COUNTER.replacen(
+        "export class Counter {",
+        "export class Counter extends Base {",
+        1,
+    );
+    let extends_base = format!("{extends_base}class Base {{}}\n");
+    let generic_extends = COUNTER.replacen(
+        "export class Counter {",
+        "export class Counter<T = {}> extends Base {",
+        1,
+    );
+    let generic_extends = format!("{generic_extends}class Base {{}}\n");
+    let protocol = COUNTER.replace("inc(by", "toString(by");
+    let protocol_old = COUNTER_OLD.replacen("inc(by", "toString(by", 1);
+    let protocol_new = COUNTER_NEW.replacen("inc(by", "toString(by", 1);
+    let protocol_test = counter_test("c.toString(1)", "'1'");
+    let optional_omitted = counter_test("c?.inc(1)", "1").replacen(
+        "  expect(c?.inc(1)).toBe(1);",
+        "  expect(c?.inc(1)).toBe(1);\n  c?.inc();",
+        1,
+    );
+    let static_counter = COUNTER.replacen("  inc(by", "  static inc(by", 1);
+    let static_old = COUNTER_OLD.replacen("  inc(by", "  static inc(by", 1);
+    let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
+    let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n  Counter.inc();\n});\n";
+    let read = "export class Counter {\n  n = 0;\n  read(m: Map<string, number>, k: number, limit: number = 1) { return limit; }\n}\n";
+    let read_old = "  read(m: Map<string, number>, k: number, limit: number = 1) { return limit; }";
+    let read_new = "  read(m: Map<string, number>, k: number, limit: number = 2) { return limit; }";
+    let generic_omitted = counter_test("c.read(new Map<string, number>(), 7)", "1");
+    let quoted_destructure = filled.replacen(
+        "  expect(c.inc(1)).toBe(1);",
+        "  expect(c.inc(1)).toBe(1);\n  const { 'inc': r } = c;\n  r.call(c);",
+        1,
+    );
+    let variable_key = filled.replacen(
+        "  expect(c.inc(1)).toBe(1);",
+        "  expect(c.inc(1)).toBe(1);\n  const k = 'inc';\n  c[k]();",
+        1,
+    );
+    let stream = COUNTER.replace("inc(by", "start(by");
+    let stream_old = COUNTER_OLD.replacen("inc(by", "start(by", 1);
+    let stream_new = COUNTER_NEW.replacen("inc(by", "start(by", 1);
+    let stream_test = counter_test("c.start(1)", "1").replacen(
+        "  expect(c.start(1)).toBe(1);",
+        "  expect(c.start(1)).toBe(1);\n  new ReadableStream(c as any);",
+        1,
+    );
+    let cursor = "export class Cursor {\n  n = 0;\n  at(i: number = 1) { return i; }\n}\n";
+    let cursor_old = "  at(i: number = 1) { return i; }";
+    let cursor_new = "  at(i: number = 2) { return i; }";
+    let array_receiver = "import { it, expect } from 'vitest';\nimport { Cursor } from '../src/def';\n\nit('reads', () => {\n  const c = [new Cursor()];\n  expect(c.at(0)).toBeDefined();\n});\n";
+    let reassigned = filled.replacen(
+        "  const c = new Counter();",
+        "  let c: any = new Counter();\n  c = makeOther();",
+        1,
+    );
+    let with_line = |line: &str| {
+        filled.replacen(
+            "  expect(c.inc(1)).toBe(1);",
+            &format!("  expect(c.inc(1)).toBe(1);\n  {line}"),
+            1,
+        )
+    };
+    let destructured = with_line("[c] = [other];").replacen("const c", "let c", 1);
+    let shadowing_parameter = with_line("[other].forEach(c => c.inc(1));");
+    let chained = filled.replacen("new Counter();", "new Counter().clone();", 1);
+    let factory = filled.replacen("new Counter();", "newCounter();", 1);
+    let non_ascii_title = with_line("données('inc', 1);");
+    let class_shadow = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  const Counter = other;\n  expect(Counter.inc(1)).toBe(1);\n});\n";
+    let shadowed_construction = filled.replacen(
+        "  const c = new Counter();",
+        "  const Counter = Other;\n  const c = new Counter();",
+        1,
+    );
+    let renamed_import = filled.replacen(
+        "import { Counter } from '../src/def';",
+        "import { Counter as Real } from '../src/def';\nimport { Other as Counter } from '../src/other';",
+        1,
+    );
+    let as_cast = filled.replacen("new Counter();", "new Counter()\n    as Other;", 1);
+    let typed_shadow = "import { it, expect } from 'vitest';\nimport { Cursor } from '../src/def';\n\nit('reads', () => {\n  const c = new Cursor();\n  {\n    const c: number[] = [17];\n    expect(c.at(0)).toBe(17);\n  }\n});\n";
+    let newline_chain = filled.replacen("new Counter();", "new Counter()\n    .clone();", 1);
+    let cases: [MethodCase<'_>; 27] = [
+        (
+            "method-shadowed-class-construction",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &shadowed_construction)],
+        ),
+        (
+            "method-renamed-class-import",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &renamed_import)],
+        ),
+        (
+            "method-newline-as-cast",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &as_cast)],
+        ),
+        (
+            "method-typed-shadowing-declaration",
+            cursor,
+            cursor_old,
+            cursor_new,
+            vec![("tests/def.test.ts", typed_shadow)],
+        ),
+        (
+            "method-newline-chained-construction",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &newline_chain)],
+        ),
+        (
+            "method-destructured-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &destructured)],
+        ),
+        (
+            "method-shadowing-parameter",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &shadowing_parameter)],
+        ),
+        (
+            "method-chained-construction",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &chained)],
+        ),
+        (
+            "method-factory-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &factory)],
+        ),
+        (
+            "method-non-ascii-title-callee",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &non_ascii_title)],
+        ),
+        (
+            "method-shadowed-class",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", class_shadow)],
+        ),
+        (
+            "method-array-receiver",
+            cursor,
+            cursor_old,
+            cursor_new,
+            vec![("tests/def.test.ts", array_receiver)],
+        ),
+        (
+            "method-reassigned-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &reassigned)],
+        ),
+        (
+            "method-generic-type-argument",
+            read,
+            read_old,
+            read_new,
+            vec![("tests/def.test.ts", &generic_omitted)],
+        ),
+        (
+            "method-quoted-destructure",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &quoted_destructure)],
+        ),
+        (
+            "method-variable-key",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &variable_key)],
+        ),
+        (
+            "method-stream-host-callback",
+            &stream,
+            &stream_old,
+            &stream_new,
+            vec![("tests/def.test.ts", &stream_test)],
+        ),
+        (
+            "method-generic-default-extends",
+            &generic_extends,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-spaced-computed-this",
+            &spaced_this,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-class-extends",
+            &extends_base,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-implicitly-called",
+            &protocol,
+            &protocol_old,
+            &protocol_new,
+            vec![("tests/def.test.ts", &protocol_test)],
+        ),
+        (
+            "method-bare-reference",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &bare_reference)],
+        ),
+        (
+            "method-this-call",
+            &this_call,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-computed-this",
+            &computed_this,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &filled)],
+        ),
+        (
+            "method-optional-omitted",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![("tests/def.test.ts", &optional_omitted)],
+        ),
+        (
+            "method-other-file",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            vec![
+                ("tests/def.test.ts", &filled),
+                (
+                    "src/use.ts",
+                    "import { Counter } from './def';\nexport const bump = (c: Counter) => c.inc();\n",
+                ),
+            ],
+        ),
+        (
+            "method-static-omitted",
+            &static_counter,
+            &static_old,
+            &static_new,
+            vec![("tests/def.test.ts", static_test)],
+        ),
+    ];
+    for (label, source, old, new, files) in cases {
+        let finding = finding_at(label, source, 3, old, new, &files)?;
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|line| line.contains("only moves the default value")),
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert_ne!(
+            finding.class,
+            ExposureClass::ReachableUnrevealed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// #16970 review: a filled optional-chain call, a filled static call, a
+/// typed binding, a non-ASCII local, a fresh `new Counter().inc(1)` and test
+/// titles naming the method are read like an instance call, so the default never applies.
+#[test]
+fn a_filled_optional_or_static_method_call_is_not_exposed() -> Result<(), String> {
+    let static_counter = COUNTER.replacen("  inc(by", "  static inc(by", 1);
+    let static_old = COUNTER_OLD.replacen("  inc(by", "  static inc(by", 1);
+    let static_new = COUNTER_NEW.replacen("  inc(by", "  static inc(by", 1);
+    let static_test = "import { it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\nit('counts', () => {\n  expect(Counter.inc(1)).toBeGreaterThan(0);\n});\n";
+    let optional = counter_test("c?.inc(1)", "1");
+    let titled = "import { describe, it, expect } from 'vitest';\nimport { Counter } from '../src/def';\n\ndescribe('inc', () => {\n  it('inc', () => {\n    const c: Counter = new Counter();\n    expect(c.inc(1)).toBe(1);\n    expect(new Counter().inc(1)).toBe(1);\n  });\n});\n";
+    let expect_receiver = counter_test("c.inc(1)", "1").replacen(
+        "  expect(c.inc(1)).toBe(1);",
+        "  expect(c.inc(1)).toBe(1);\n  expect(c).toBeDefined();",
+        1,
+    );
+    let non_ascii = counter_test("café.inc(1)", "1").replacen("const c = ", "const café = ", 1);
+    let static_optional = static_test.replacen("Counter.inc(1)", "Counter?.inc(1)", 1);
+    let cases: [(&str, &str, &str, &str, &str); 6] = [
+        (
+            "method-static-optional-filled",
+            &static_counter,
+            &static_old,
+            &static_new,
+            &static_optional,
+        ),
+        (
+            "method-non-ascii-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            &non_ascii,
+        ),
+        (
+            "method-expect-receiver",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            &expect_receiver,
+        ),
+        (
+            "method-titled-typed-fresh",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            titled,
+        ),
+        (
+            "method-optional-filled",
+            COUNTER,
+            COUNTER_OLD,
+            COUNTER_NEW,
+            &optional,
+        ),
+        (
+            "method-static-filled",
+            &static_counter,
+            &static_old,
+            &static_new,
+            static_test,
+        ),
+    ];
+    for (label, source, old, new, test) in cases {
+        let finding = finding_at(label, source, 3, old, new, &[("tests/def.test.ts", test)])?;
+        assert_eq!(
             finding.class,
             ExposureClass::ReachableUnrevealed,
             "{label}: {:?}",

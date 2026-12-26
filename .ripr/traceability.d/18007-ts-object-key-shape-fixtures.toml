@@ -1,0 +1,16 @@
+# Registers the removed, renamed and spread key-level edit fixtures (#18007) under RIPR-SPEC-0243 rule 24 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+fixtures = [
+  "fixtures/typescript_object_key_removed_sibling_read",
+  "fixtures/typescript_object_key_renamed_sibling_read",
+  "fixtures/typescript_object_spread_before_sibling_read",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_object_key_removed_sibling_read",
+  "fixtures/typescript_object_key_renamed_sibling_read",
+  "fixtures/typescript_object_spread_before_sibling_read",
+]

@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0130"
+spec_path = "docs/specs/RIPR-SPEC-0130-ripr-authority-map.md"
+content_digest = "sha256:3247ecaa5c9c69655eb6eb7150ab53ca4853c0d83b4ff75780e64b59cc46feae"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The spec index and advisory profile identify the proposal, specification, ADR, plan, support-tier and ledger roots. The map now also identifies authored traceability fragments and the machine-readable capability registry. This review covers the source map."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:59f2bb9b5db3096a3036ec852ea14e14a77d4ff006bee1d5cc28de1ad2494ce5"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

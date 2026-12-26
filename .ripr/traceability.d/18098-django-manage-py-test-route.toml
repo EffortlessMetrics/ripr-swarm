@@ -1,0 +1,19 @@
+# A Django test module's unittest verify route runs through the project's
+# `manage.py test` when that manage.py statically names the settings module
+# (#18098).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_django_manage_test_route.rs::django_test_with_settings_naming_manage_py_runs_through_manage_py_test",
+  "crates/ripr/tests/python_django_manage_test_route.rs::routes_without_django_manage_py_evidence_stay_unittest",
+  "crates/ripr/tests/python_django_manage_test_route.rs::pytest_route_in_a_django_project_is_unchanged",
+  "crates/ripr/tests/python_django_manage_test_route.rs::nested_django_project_runs_manage_py_test_from_its_directory",
+  "crates/ripr/src/lsp/gap_artifacts/tests.rs::command_payload_accepts_only_django_manage_py_test_labels",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/verify_interpreter.rs",
+  "crates/ripr/src/analysis/language/python/verify_interpreter/django_settings.rs",
+  "crates/ripr/src/domain.rs",
+  "crates/ripr/src/output/python_repair_card.rs",
+  "crates/ripr/src/lsp/gap_artifacts.rs",
+]

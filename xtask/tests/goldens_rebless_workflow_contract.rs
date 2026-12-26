@@ -607,8 +607,21 @@ fn security_boundaries_hold_per_job() -> Result<(), String> {
     }
     require(
         &publish,
-        "^fixtures/[A-Za-z0-9_][A-Za-z0-9_-]*/expected/[A-Za-z0-9_.-]+$",
-        "the patch path allowlist is exactly fixtures/<name>/expected/<file>",
+        "^fixtures/[A-Za-z0-9_][A-Za-z0-9_-]*/expected/([A-Za-z0-9_.-]+|bless-log/[0-9a-f]{16}\\.md)$",
+        "the patch path allowlist is exactly fixtures/<name>/expected/<file> or one bless-log entry (#20594)",
+    )?;
+    // The summary filter is anchored to git's own summary keywords: a fixture
+    // named `..._renamed_...` or `..._copy_...` adds a `create mode` line for
+    // its bless-log entry, which an unanchored `rename|copy` would refuse.
+    require(
+        &publish,
+        "grep -E '^ (rename|copy) |^ mode change |mode 120000|mode 100755'",
+        "the summary filter refuses renames, copies, symlinks and mode changes by git's summary keywords",
+    )?;
+    forbid(
+        &publish,
+        "grep -E 'rename|copy|",
+        "an unanchored rename|copy filter refuses fixtures whose names contain those words",
     )?;
     forbid(
         &publish,
@@ -871,9 +884,9 @@ fn bless_installs_the_pinned_toolchain() -> Result<(), String> {
         "the bless job must install the pinned action with an explicit `with: toolchain:` input (#14563)"
             .to_string()
     })?;
-    if value != "1.95.0" {
+    if value != "1.100.0" {
         return Err(format!(
-            "the bless toolchain must be 1.95.0 to match rust-toolchain.toml; found `{value}`"
+            "the bless toolchain must be 1.100.0 to match rust-toolchain.toml; found `{value}`"
         ));
     }
     Ok(())

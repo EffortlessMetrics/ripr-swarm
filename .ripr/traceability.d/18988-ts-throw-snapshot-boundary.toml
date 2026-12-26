@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0097"
+tests = [
+  "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::a_snapshot_checks_that_the_boundary_call_throws",
+  "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::require_the_positive_literal_call_and_its_own_single_throw",
+]

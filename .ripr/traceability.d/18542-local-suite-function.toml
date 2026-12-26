@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/loop_declared_tests.rs::called_local_row_helper_relates_only_its_invoked_import",
+]
+code = ["crates/ripr/src/analysis/language/typescript/local_registration.rs"]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::super::{
     is_assertion_macro, is_assertion_macro_leaf, parser_oracles_for_function,
     summarize_file_with_parser,

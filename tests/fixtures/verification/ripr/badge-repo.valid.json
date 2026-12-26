@@ -1,0 +1,54 @@
+{
+  "schema_version": "0.8",
+  "kind": "ripr",
+  "scope": "repo",
+  "basis": "canonical_actionable_gap",
+  "label": "ripr",
+  "message": "1 actionable",
+  "status": "warn",
+  "color": "yellow",
+  "analysis_complete": null,
+  "analysis_outcome": null,
+  "counts": {
+    "unsuppressed_exposure_gaps": 1,
+    "unsuppressed_test_efficiency_findings": 0,
+    "intentional_test_efficiency_findings": 0,
+    "suppressed_exposure_gaps": 0,
+    "suppressed_test_efficiency_findings": 0,
+    "unknowns": 0,
+    "unknowns_test_efficiency": 0,
+    "analyzed_findings": 0,
+    "analyzed_seams": 4,
+    "analyzed_gap_records": 1,
+    "analyzed_tests": 0
+  },
+  "reason_counts": {
+    "no_assertion_detected": 0,
+    "smoke_oracle_only": 0,
+    "relational_oracle": 0,
+    "broad_oracle": 0,
+    "assertion_may_not_match_detected_owner": 0,
+    "opaque_helper_or_fixture_boundary": 0,
+    "no_activation_literal_detected": 0,
+    "expected_value_computed_from_detected_owner_path": 0,
+    "duplicate_activation_and_oracle_shape": 0
+  },
+  "policy": {
+    "include_unknowns": false,
+    "fail_on_nonzero": false,
+    "test_intent_path": ".ripr/test_intent.toml",
+    "suppressions_path": ".ripr/suppressions.toml"
+  },
+  "warnings": [],
+  "preview_skipped": [],
+  "public_projection": {
+    "state": "actionable",
+    "message": "1 actionable",
+    "run_status": "full",
+    "generated_at": "2026-12-09T11:18:57Z",
+    "actionable_count": 1,
+    "limited_reason": null,
+    "stale_age_secs": 0,
+    "source_report": "target/ripr/reports/repo-ripr-badge.json"
+  }
+}

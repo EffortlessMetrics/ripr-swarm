@@ -1,0 +1,16 @@
+# Registers the same-file helper extension of the owner-independent operand
+# refusal (#20024) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+  "crates/ripr/src/analysis/classify/reveal/owner_independent_operands.rs",
+  "crates/ripr/src/analysis/classify/reveal/helper_literal_argument.rs",
+]
+fixtures = [
+  "fixtures/rust_effect_observer_fresh_literal_operands",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/owner_independent_operands/tests.rs::a_helper_parameter_bound_to_a_fresh_local_is_owner_independent",
+  "crates/ripr/src/analysis/classify/reveal/owner_independent_operands/tests.rs::a_helper_parameter_named_outside_its_assertion_keeps_the_plain_verdict",
+]

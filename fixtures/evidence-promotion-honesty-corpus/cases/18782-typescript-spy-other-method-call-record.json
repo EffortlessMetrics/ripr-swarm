@@ -1,0 +1,29 @@
+{
+  "id": "typescript_spy_other_method_call_record",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_spy_other_method_call_record",
+  "vector": "spy_call_record_of_a_method_the_deleted_call_does_not_run",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}

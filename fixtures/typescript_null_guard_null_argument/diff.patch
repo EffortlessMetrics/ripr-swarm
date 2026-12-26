@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index fc11ddd..2b9e090 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,6 +1,6 @@
+ export function label(u: { name: string } | null): string {
+   if (u === null) {
+-    return "anon";
++    return "nobody";
+   }
+   return u.name;
+ }

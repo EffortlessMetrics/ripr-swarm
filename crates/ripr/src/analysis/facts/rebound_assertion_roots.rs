@@ -94,14 +94,24 @@ const TARGET_DEPENDENCY_TABLES: &[&str] = &["dependencies", "dev-dependencies", 
 /// platform or optional dependency may be inactive for a given build; the
 /// assertion then reads `unknown`, which states that uncertainty without
 /// making the seam actionable. An unparsable nearest manifest decides nothing.
-fn manifest_rebinds_root(root: &Path, file: &Path, krate: &str) -> bool {
+pub(crate) fn manifest_rebinds_root(root: &Path, file: &Path, krate: &str) -> bool {
     let Some(directory) = root.join(file).parent().map(Path::to_path_buf) else {
         return false;
     };
     let Some(text) = directory
         .ancestors()
         .take_while(|dir| dir.starts_with(root))
-        .find_map(|dir| std::fs::read_to_string(dir.join("Cargo.toml")).ok())
+        // Only a missing manifest passes the search upward: an unreadable,
+        // oversized or non-regular nearest manifest decides nothing, rather
+        // than letting a parent's dependency table speak for this package.
+        .find_map(
+            |dir| match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")) {
+                Ok(text) => Some(Some(text)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some(None),
+            },
+        )
+        .flatten()
     else {
         return false;
     };

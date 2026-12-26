@@ -33,6 +33,7 @@ const SAFE_NEW_INLINE_UNIT_EVIDENCE: &str = "producer-owned new inline unit test
 #[cfg(test)]
 pub(crate) use integration::admit_new_integration_test;
 pub(crate) use integration::library_crate_name_for_root_file;
+pub(crate) use integration::seam_owner_importable_by_integration_tests;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct NewTestTargetAdmission {
@@ -246,7 +247,8 @@ fn declares_package(manifest: &Path) -> Result<bool, String> {
     if !manifest.is_file() {
         return Ok(false);
     }
-    let text = std::fs::read_to_string(manifest).map_err(|error| error.to_string())?;
+    let text =
+        crate::bounded_input::read_metadata_toml(manifest).map_err(|error| error.to_string())?;
     let table = text
         .parse::<toml::Table>()
         .map_err(|error| error.to_string())?;

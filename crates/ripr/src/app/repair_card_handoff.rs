@@ -49,7 +49,9 @@ use super::repair_attempt::{
     RepairAttemptInventoryEntry, RepairAttemptManifest, inventory_repair_attempts,
 };
 use super::repair_card::{RepairCardInput, build_repair_card};
-use super::{CheckInput, check_workspace_with_config, check_workspace_worktree_with_config};
+use super::{
+    CheckInput, check_workspace_with_config_typed, check_workspace_worktree_with_config_typed,
+};
 
 /// Producer failure of the `ripr agent card` handoff, split into the two
 /// machine states an orchestrator branches on (#5007, RIPR-SPEC-0202):
@@ -153,14 +155,27 @@ pub(crate) struct SeamCardFacts<'a> {
     /// The typed inspection route (`ripr agent packet ... --json`) offered as
     /// the card's one next action when the route gate is open.
     pub(crate) next_command: Option<CommandSpec>,
+    /// The explicit diff base the bound findings were analyzed against, when
+    /// the caller named one (#16981). The `ripr explain` and `ripr check`
+    /// detail routes carry it as `--base`, so a pasted route replays that
+    /// analysis instead of resolving a default base the checkout may not
+    /// have. `None` (a default-base analysis) keeps the short routes. Routes
+    /// never enter card identity (#4666).
+    pub(crate) analysis_base: Option<&'a str>,
 }
 
 /// Gather the live authorities for one classified seam and assemble its card.
+///
+/// `base` is the diff base the caller was given (`ripr repair --base`), used
+/// for the witness pass; `None` resolves the repository's default base. A
+/// base that does not resolve binds no witness; it is never replaced by the
+/// default base.
 pub(crate) fn repair_card_for_entry(
     entry: &ClassifiedSeam,
     root: &Path,
     config: &RiprConfig,
     candidate_seams: &[ClassifiedSeam],
+    base: Option<&str>,
 ) -> Result<RepairCardV1, AgentCardError> {
     let eligibility = repair_packet_eligibility(entry);
     let currentness =
@@ -172,6 +187,7 @@ pub(crate) fn repair_card_for_entry(
         eligibility.readiness.canonical_gap_id.as_deref(),
         candidate_seams,
         currentness == RepairCardSnapshotCurrentness::AcceptedDirtyDraft,
+        base,
     )
     .map_err(AgentCardError::witness_unavailable)?;
     let SeamWitnessBinding {
@@ -224,6 +240,9 @@ pub(crate) fn repair_card_for_entry(
         workspace_identity: &workspace_identity,
         currentness,
         next_command: Some(next_command),
+        // The witness pass above analyzes the requested base (`None` is the
+        // default base), so the detail routes replay that same comparison.
+        analysis_base: base,
     })
 }
 
@@ -459,6 +478,47 @@ pub(crate) fn evidence_probe_paths(entry: &ClassifiedSeam) -> Vec<std::path::Pat
     paths
 }
 
+/// The seam producer's assertion shape for a card: the classified seam's
+/// suggestion, else (#12711) the pushed collection's contents check the stub
+/// writes.
+fn seam_suggested_assertion(
+    entry: &ClassifiedSeam,
+    readiness: &RepairRouteReadiness,
+) -> Option<String> {
+    suggested_assertion_for_classified_seam(entry)
+        .or_else(|| collection_contents_check_suggestion(entry, readiness))
+}
+
+/// The witness's first missing discriminator in the card's `exact_blocker`
+/// spelling (`value: reason`).
+fn witness_exact_blocker(witness: Option<&DiagnosticWitness>) -> Option<String> {
+    witness
+        .and_then(|witness| witness.missing_discriminators.first())
+        .map(|fact| format!("{}: {}", fact.value, fact.reason))
+}
+
+/// The test goal a repair card states for one seam: its witness-derived
+/// `exact_blocker` and `assertion_goal_detail`, before any edit-cage refusal
+/// replaces the blocker. `ripr_prepare_repair` reads this same pair so a ready
+/// packet and the card never name two different goals for one item.
+pub(crate) struct CardTestGoal {
+    pub(crate) missing_discriminator: Option<String>,
+    pub(crate) suggested_assertion: Option<String>,
+}
+
+pub(crate) fn card_test_goal(
+    entry: &ClassifiedSeam,
+    witness: Option<&DiagnosticWitness>,
+) -> CardTestGoal {
+    let readiness = repair_packet_eligibility(entry).readiness;
+    CardTestGoal {
+        missing_discriminator: witness_exact_blocker(witness),
+        suggested_assertion: witness
+            .and_then(|witness| witness.suggested_assertion.clone())
+            .or_else(|| seam_suggested_assertion(entry, &readiness)),
+    }
+}
+
 /// Assemble one [`RepairCardV1`] from producer-owned facts. Pure projection:
 /// every field names the authority it was copied from, the route gate stays
 /// fail-closed, and the complete packet rides behind its detail reference.
@@ -475,11 +535,7 @@ pub(crate) fn assemble_repair_card(
     // packet (and `ripr pilot`, hover and the editor actions) name one through
     // the shared seam producer. The card reads that same producer so a repair
     // that prints an assertion shape never also says there is none.
-    let seam_assertion = suggested_assertion_for_classified_seam(entry);
-    // #12711: a route that proposes a pushed collection's contents check
-    // names that check, the one the stub writes, instead of "none".
-    let seam_assertion =
-        seam_assertion.or_else(|| collection_contents_check_suggestion(entry, readiness));
+    let seam_assertion = seam_suggested_assertion(entry, readiness);
     // #15926: a new function no workspace code calls has no related test, so
     // its check witness names no fix site and reads as limited. Its fix site
     // is the new test file the seam packet proposes; when the seam passes
@@ -581,10 +637,7 @@ pub(crate) fn assemble_repair_card(
         .map(|witness| witness.changed_expression.trim())
         .filter(|expression| !expression.is_empty())
         .unwrap_or_else(|| entry.seam.expression());
-    let exact_blocker = facts
-        .witness
-        .and_then(|witness| witness.missing_discriminators.first())
-        .map(|fact| format!("{}: {}", fact.value, fact.reason));
+    let exact_blocker = witness_exact_blocker(facts.witness);
     let has_observer_setup = facts
         .witness
         .is_some_and(|witness| witness.expected_sink.is_some());
@@ -766,9 +819,17 @@ fn detail_sources_for(
     }
     match (facts.witness, facts.finding_id) {
         (Some(witness), Some(finding_id)) => {
+            // #16981: an explicit analysis base rides the routes, quoted like
+            // every printed drill-in (`navigation_args`), so the route replays
+            // the analysis the card was bound from.
+            let base_arg = facts
+                .analysis_base
+                .map(|base| format!(" --base {}", shell_arg(base)))
+                .unwrap_or_default();
             // A finding id embeds the raw file path, so a path with a space,
             // apostrophe or `;` must stay one argument when pasted.
-            let explain_route = format!("ripr explain {}", shell_arg(finding_id));
+            let explain_route = format!("ripr explain{base_arg} {}", shell_arg(finding_id));
+            let check_route = format!("ripr check{base_arg} --json");
             sources.push(RepairCardDetailSource::current(
                 RepairCardDetailFamily::FixInstruction,
                 &explain_route,
@@ -777,7 +838,7 @@ fn detail_sources_for(
             ));
             sources.push(RepairCardDetailSource::current(
                 RepairCardDetailFamily::WitnessStageEvidence,
-                "ripr check --json",
+                &check_route,
                 serde_json::to_value(&facts.entry.evidence).map_err(|error| {
                     format!("agent card stage-evidence content failed: {error}")
                 })?,
@@ -870,6 +931,7 @@ fn witness_for_seam(
     canonical_gap_id: Option<&str>,
     candidate_seams: &[ClassifiedSeam],
     worktree: bool,
+    base: Option<&str>,
 ) -> Result<SeamWitnessBinding, String> {
     // The expensive workspace check only feeds the canonical-gap match; with
     // no gap id the match cannot bind, so skip the analysis entirely.
@@ -878,6 +940,7 @@ fn witness_for_seam(
     }
     let input = CheckInput {
         root: root.to_path_buf(),
+        base: base.map(str::to_string),
         git_timeout: Some(super::default_cli_git_timeout()),
         ..Default::default()
     };
@@ -885,12 +948,33 @@ fn witness_for_seam(
     // tree. When the card's evidence has uncommitted edits, the witness pass
     // must read them too; a committed-history pass finds "0 findings" for a
     // gap `ripr check` reports and the card then says it has no witness.
-    let output = if worktree {
-        check_workspace_worktree_with_config(input, config)
+    let checked = if worktree {
+        check_workspace_worktree_with_config_typed(input, config)
     } else {
-        check_workspace_with_config(input, config)
-    }
-    .map_err(|error| format!("agent card could not run the witness analysis: {error}"))?;
+        check_workspace_with_config_typed(input, config)
+    };
+    let output = match checked {
+        Ok((output, _, _)) => output,
+        // #17670: the witness only enriches the card for a seam the caller
+        // already named; it is not the repair decision. When the comparison
+        // base does not resolve (no default base in the repository, such as
+        // a `trunk` branch without `origin/HEAD`, or a `ripr repair --base`
+        // whose ref the selection already warned about), bind no witness.
+        // An explicit base is never swapped for the default one, so the card
+        // never shows evidence from a comparison the caller did not ask for.
+        // Every other analysis failure still fails closed.
+        Err(error)
+            if error.check_failure_kind()
+                == Some(crate::core_error::CheckFailureKind::BaseUnresolvable) =>
+        {
+            return Ok(SeamWitnessBinding::default());
+        }
+        Err(error) => {
+            return Err(format!(
+                "agent card could not run the witness analysis: {error}"
+            ));
+        }
+    };
     Ok(SeamWitnessBinding {
         witness: witness_from_findings(&output.findings, entry, canonical_gap_id, candidate_seams),
         finding_gap_id: bound_finding_gap_id(
@@ -1044,6 +1128,8 @@ pub(crate) fn bound_finding_is_unreferenced_new_function(
 /// changed-line finding may miss existing tests that the seam inventory
 /// traces, so it cannot veto a reached seam. Use the full occurrence join
 /// before applying the same unreferenced-owner exception as `ripr check`.
+/// A `static_unknown` finding that abstains only because a narrow run did
+/// not search unindexed test files (#5316) vetoes the same way.
 pub(crate) fn bound_no_path_start_refusal<'a>(
     findings: &'a [crate::domain::Finding],
     entry: &ClassifiedSeam,
@@ -1053,17 +1139,40 @@ pub(crate) fn bound_no_path_start_refusal<'a>(
         return None;
     }
     let eligibility = repair_packet_eligibility(entry);
-    let finding = finding_for_seam(
+    let Some(finding) = finding_for_seam(
         findings,
         entry,
         eligibility.readiness.canonical_gap_id.as_deref(),
         candidate_seams,
-    )?;
-    (finding.class == crate::domain::ExposureClass::NoStaticPath
+    ) else {
+        // #5316: the abstained finding is not headline-eligible, so it mints
+        // no canonical gap and the join above binds nothing. Any such
+        // finding whose changed line falls on this seam in the seam's file
+        // still vetoes, without the owner and kind match a binding needs:
+        // over-matching only withholds a start.
+        return findings.iter().find(|finding| {
+            partial_index_abstention(finding)
+                && finding.is_candidate_actionable()
+                && finding.probe.location.file.ends_with(entry.seam.file())
+                && probe_line_names_seam(finding.probe.location.line, &entry.seam)
+        });
+    };
+    ((finding.class == crate::domain::ExposureClass::NoStaticPath
+        || partial_index_abstention(finding))
         && finding.is_candidate_actionable()
         && super::gap_bound_repair::finding_is_static_limited(finding)
         && finding_names_seam_by_location(finding, entry, candidate_seams))
     .then_some(finding)
+}
+
+/// A `static_unknown` finding that abstains from a definite no-path only
+/// because a narrow run did not search unindexed test files (#5316).
+fn partial_index_abstention(finding: &crate::domain::Finding) -> bool {
+    finding.class == crate::domain::ExposureClass::StaticUnknown
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("partial_index_reach: "))
 }
 
 /// Project the witness for the finding that names this seam's canonical gap
@@ -1148,19 +1257,75 @@ fn producer_gap_names_seam(gap: &FindingCanonicalGap, seam: &RepoSeam, probe_lin
     if gap.file != seam_file {
         return false;
     }
-    let owner = seam.owner();
-    let owner_matches = gap.owner == owner
-        || owner
-            .strip_prefix(seam_file.as_str())
-            .and_then(|tail| tail.strip_prefix("::"))
-            == Some(gap.owner.as_str());
-    if !owner_matches {
+    if !gap_owner_names_seam_owner(gap, seam, &seam_file) {
         return false;
     }
     if crate::analysis::seam_kind_for_probe_family(&gap.probe_kind) != Some(seam.kind()) {
         return false;
     }
     probe_line_names_seam(probe_line, seam)
+}
+
+/// The owner half of every seam-to-finding join above: the gap's owner is
+/// the seam's owner, bare or under the seam's stable file path. Both joins
+/// ([`gap_names_seam`]'s exact owner and [`producer_gap_names_seam`]) need it,
+/// so a seam this refuses can never bind a finding with this gap.
+fn gap_owner_names_seam_owner(gap: &FindingCanonicalGap, seam: &RepoSeam, seam_file: &str) -> bool {
+    let owner = seam.owner();
+    gap.owner == owner
+        || owner
+            .strip_prefix(seam_file)
+            .and_then(|tail| tail.strip_prefix("::"))
+            == Some(gap.owner.as_str())
+}
+
+/// Whether `seam` could be bound to a finding whose canonical gap is `gap`
+/// by [`finding_for_seam`] or named by the location joins
+/// ([`finding_names_seam_by_location`], [`seams_tied_on_finding_line`]):
+/// every one of them requires the gap's owner on the seam. The file is left
+/// unchecked (the exact-id join does not read it), so this never refuses a
+/// seam a join could accept. A caller may classify just the seams some
+/// finding's gap names this way (#18343).
+pub(crate) fn seam_may_name_gap(gap: &FindingCanonicalGap, seam: &RepoSeam) -> bool {
+    let seam_file = crate::analysis::stable_path_text(seam.file());
+    gap_owner_names_seam_owner(gap, seam, &seam_file)
+}
+
+/// The seams of the selected finding's file whose classification
+/// `repair_route_lookup` (`ripr check`'s repair-start line) can read, as one flag per seam (#18343).
+///
+/// The route reads a seam's entry only when `gap` (the selected finding's
+/// canonical gap) names it: every join that binds a seam to that finding or
+/// names one for it requires that (`seam_may_name_gap`). Binding such a seam
+/// also asks every other finding whether it claims the seam, and a finding
+/// claims it only when its own gap names it; that finding's claim then
+/// compares the seam with each sibling its gap names. So the kept seams are
+/// those `gap` names plus those named by any finding's gap that also names
+/// one of them. Every other seam's entry is never read.
+pub(crate) fn seams_a_finding_join_reads(
+    gap: &FindingCanonicalGap,
+    findings: &[crate::domain::Finding],
+    seams: &[RepoSeam],
+) -> Vec<bool> {
+    let named: Vec<bool> = seams
+        .iter()
+        .map(|seam| seam_may_name_gap(gap, seam))
+        .collect();
+    let competing: Vec<&FindingCanonicalGap> = findings
+        .iter()
+        .filter_map(|finding| finding.canonical_gap.as_ref())
+        .filter(|other| {
+            seams
+                .iter()
+                .zip(&named)
+                .any(|(seam, named)| *named && seam_may_name_gap(other, seam))
+        })
+        .collect();
+    seams
+        .iter()
+        .zip(named)
+        .map(|(seam, named)| named || competing.iter().any(|other| seam_may_name_gap(other, seam)))
+        .collect()
 }
 
 /// Whether a 1-based probe line falls on the seam: inside its parser span

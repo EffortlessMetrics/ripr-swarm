@@ -1,7 +1,7 @@
 //! Answer-keyed scenarios for `cargo xtask agent-eval`.
 //!
 //! Each scenario is a tiny project with a committed base, a committed head
-//! (the intended behavior change to one source file), the tests the
+//! (the intended behavior change to one or more source files), the tests the
 //! repository already had, and two test files an agent might add: a `weak`
 //! one that runs the changed code without telling the old and new behavior
 //! apart, and a `reference` one that does. The answer key names, per gap, the
@@ -83,13 +83,16 @@ impl Language {
         }
     }
 
-    /// How the owner is spelled where it is defined, for the key sanity test.
+    /// How the owner may be spelled where it is defined, for the key sanity
+    /// test. A TypeScript owner may be a class method.
     #[cfg(test)]
-    pub(crate) fn defines(self, owner: &str) -> String {
+    pub(crate) fn defines(self, owner: &str) -> Vec<String> {
         match self {
-            Language::Rust => format!("fn {owner}("),
-            Language::Python => format!("def {owner}("),
-            Language::TypeScript => format!("function {owner}("),
+            Language::Rust => vec![format!("fn {owner}(")],
+            Language::Python => vec![format!("def {owner}(")],
+            Language::TypeScript => {
+                vec![format!("function {owner}("), format!("\n  {owner}(")]
+            }
         }
     }
 }
@@ -97,10 +100,27 @@ impl Language {
 pub(crate) struct GapKey {
     /// Function that owns the changed behavior.
     pub(crate) owner: &'static str,
-    /// 1-based changed line in the scenario's `source_path` at head.
+    /// 1-based changed line, at head, in the changed file that holds the key.
     pub(crate) line: u32,
     /// Each entry is one fact; any of its spellings counts as present.
     pub(crate) facts: &'static [&'static [&'static str]],
+}
+
+/// One changed source file of a scenario: its path relative to the root, its
+/// text at base and at head, and the gaps keyed on its lines.
+#[derive(Clone, Copy)]
+pub(crate) struct ChangedFile {
+    pub(crate) path: &'static str,
+    pub(crate) base: &'static str,
+    pub(crate) head: &'static str,
+    pub(crate) gaps: &'static [GapKey],
+}
+
+impl ChangedFile {
+    /// The file's name, as gap rows spell it before `:line`.
+    pub(crate) fn name(&self) -> &'static str {
+        self.path.rsplit('/').next().unwrap_or(self.path)
+    }
 }
 
 pub(crate) struct Scenario {
@@ -109,8 +129,12 @@ pub(crate) struct Scenario {
     /// Package name written into the manifest.
     pub(crate) crate_name: &'static str,
     pub(crate) language: Language,
-    /// The one source file the change touches, relative to the root.
+    /// The primary source file the change touches, relative to the root.
+    /// `base_lib`, `head_lib` and `gaps` belong to it.
     pub(crate) source_path: &'static str,
+    /// Further source files the same change touches, each with its own base,
+    /// head and keyed gaps. Empty for a one-file change.
+    pub(crate) also_changed: &'static [ChangedFile],
     /// Unchanged files committed at base besides the manifest (module
     /// declarations, package markers, sibling helpers), as `(path, text)`.
     pub(crate) support_files: &'static [(&'static str, &'static str)],
@@ -129,6 +153,29 @@ pub(crate) struct Scenario {
     pub(crate) gaps: &'static [GapKey],
 }
 
+impl Scenario {
+    /// Every source file the change touches, the primary one first.
+    pub(crate) fn changed_files(&self) -> Vec<ChangedFile> {
+        let primary = ChangedFile {
+            path: self.source_path,
+            base: self.base_lib,
+            head: self.head_lib,
+            gaps: self.gaps,
+        };
+        std::iter::once(primary)
+            .chain(self.also_changed.iter().copied())
+            .collect()
+    }
+
+    /// Every keyed gap with the changed file it sits in.
+    pub(crate) fn keyed_gaps(&self) -> Vec<(ChangedFile, &'static GapKey)> {
+        self.changed_files()
+            .into_iter()
+            .flat_map(|file| file.gaps.iter().map(move |gap| (file, gap)))
+            .collect()
+    }
+}
+
 pub(crate) const SCENARIOS: &[Scenario] = &[
     Scenario {
         id: "boundary_threshold",
@@ -136,6 +183,7 @@ pub(crate) const SCENARIOS: &[Scenario] = &[
         crate_name: "shop",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "/// Shipping is free for orders of at least this many cents.
 pub const FREE_SHIPPING_CENTS: u64 = 5_000;
@@ -194,6 +242,7 @@ fn eval_reference() {
         crate_name: "names",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "#[derive(Debug, PartialEq)]
 pub enum NameError {
@@ -269,6 +318,7 @@ fn eval_reference() {
         crate_name: "netcfg",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "pub fn default_timeout_ms() -> u64 {
     1200
@@ -328,6 +378,7 @@ fn eval_reference() {
         crate_name: "cliopts",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "#[derive(Debug, PartialEq)]
 pub struct Options {
@@ -393,6 +444,7 @@ fn eval_reference() {
         crate_name: "ages",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "pub fn is_adult(age: u32) -> bool {
     age > 18
@@ -421,6 +473,7 @@ fn adult_boundary() {
         crate_name: "billing",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "pub fn discount_percent(total: u32) -> u32 {
     if total > 100 { 10 } else { 0 }
@@ -505,6 +558,7 @@ fn eval_reference() {
         crate_name: "sizes",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "pub enum Size {
     Small,
@@ -572,6 +626,7 @@ fn eval_reference() {
         crate_name: "money",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "fn round_to_nickel(cents: u32) -> u32 {
     cents / 5 * 5
@@ -627,6 +682,7 @@ fn eval_reference() {
         crate_name: "sums",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "pub fn sum_to(n: u32) -> u32 {
     (0..n).sum()
@@ -673,6 +729,7 @@ fn eval_reference() {
         crate_name: "temps",
         language: Language::Rust,
         source_path: "src/lib.rs",
+        also_changed: &[],
         support_files: &[],
         base_lib: "pub fn to_fahrenheit(celsius: i32) -> i32 {
     celsius * 9 / 5 + 32
@@ -701,6 +758,7 @@ fn freezing_and_boiling() {
         crate_name: "retrykit",
         language: Language::Python,
         source_path: "src/retrykit/backoff.py",
+        also_changed: &[],
         support_files: &[("src/retrykit/__init__.py", "\"\"\"Retry helpers.\"\"\"\n")],
         base_lib: r#""""Retry backoff, in the style of urllib3's Retry.get_backoff_time."""
 
@@ -763,6 +821,7 @@ def test_eval_reference():
         crate_name: "verlib",
         language: Language::Python,
         source_path: "src/verlib/version.py",
+        also_changed: &[],
         support_files: &[
             ("src/verlib/__init__.py", "\"\"\"Version parsing.\"\"\"\n"),
             (
@@ -840,6 +899,7 @@ def test_eval_reference():
         crate_name: "httpkit",
         language: Language::Python,
         source_path: "src/httpkit/utils.py",
+        also_changed: &[],
         support_files: &[("src/httpkit/__init__.py", "\"\"\"HTTP helpers.\"\"\"\n")],
         base_lib: r#""""Default request headers, in the style of requests.utils.default_headers."""
 
@@ -905,6 +965,7 @@ def test_eval_reference():
         crate_name: "units",
         language: Language::Python,
         source_path: "src/units/temperature.py",
+        also_changed: &[],
         support_files: &[("src/units/__init__.py", "\"\"\"Unit conversions.\"\"\"\n")],
         base_lib: r#"def to_fahrenheit(celsius: float) -> float:
     return celsius * 9 / 5 + 32
@@ -930,6 +991,7 @@ def test_freezing_and_boiling():
         crate_name: "duration",
         language: Language::TypeScript,
         source_path: "src/format.ts",
+        also_changed: &[],
         support_files: &[(
             "src/index.ts",
             "export { formatShort } from \"./format.ts\";\n",
@@ -1025,6 +1087,7 @@ test("eval reference", () => {
         crate_name: "slugkit",
         language: Language::TypeScript,
         source_path: "src/slugify.ts",
+        also_changed: &[],
         support_files: &[],
         base_lib: r#"export interface SlugifyOptions {
   separator?: string;
@@ -1096,6 +1159,7 @@ test("eval reference", () => {
         crate_name: "ages",
         language: Language::TypeScript,
         source_path: "src/age.ts",
+        also_changed: &[],
         support_files: &[],
         base_lib: r#"export function isAdult(age: number): boolean {
   return age > 18;
@@ -1125,6 +1189,7 @@ test("adult boundary", () => {
         crate_name: "semverish",
         language: Language::Rust,
         source_path: "src/version/compare.rs",
+        also_changed: &[],
         support_files: &[
             ("src/lib.rs", "//! Version handling.\n\npub mod version;\n"),
             (
@@ -1223,6 +1288,570 @@ fn eval_reference() {
             owner: "cmp_pre",
             line: 16,
             facts: &[&["x.cmp(&y)", "cmp(&y)"]],
+        }],
+    },
+    Scenario {
+        id: "rs_retry_policy_two_files",
+        summary: "Rust, two-file change in a retry crate (policy and backoff modules): 429 becomes retryable and the backoff gains a cap; tests use statuses and attempts far from both",
+        crate_name: "retrypolicy",
+        language: Language::Rust,
+        source_path: "src/policy.rs",
+        also_changed: &[ChangedFile {
+            path: "src/backoff.rs",
+            base: r#"//! Exponential backoff between attempts.
+
+const BASE_MS: u64 = 100;
+
+/// Delay before retry `attempt` (0-based), doubling each time.
+pub fn delay_ms(attempt: u32) -> u64 {
+    BASE_MS * 2u64.pow(attempt)
+}
+"#,
+            head: r#"//! Exponential backoff between attempts.
+
+const BASE_MS: u64 = 100;
+
+/// Delay before retry `attempt` (0-based), doubling each time.
+pub fn delay_ms(attempt: u32) -> u64 {
+    (BASE_MS * 2u64.pow(attempt)).min(5_000)
+}
+"#,
+            gaps: &[GapKey {
+                owner: "delay_ms",
+                line: 7,
+                facts: &[&["5_000", "5000"]],
+            }],
+        }],
+        support_files: &[(
+            "src/lib.rs",
+            "//! Retry policy and backoff.\n\npub mod backoff;\npub mod policy;\n",
+        )],
+        base_lib: r#"//! Which responses are worth retrying.
+
+/// Server errors and request timeouts are transient; other client errors are not.
+pub fn is_retryable(status: u16) -> bool {
+    status >= 500 || status == 408
+}
+"#,
+        head_lib: r#"//! Which responses are worth retrying.
+
+/// Server errors and request timeouts are transient; other client errors are not.
+pub fn is_retryable(status: u16) -> bool {
+    status >= 500 || status == 408 || status == 429
+}
+"#,
+        existing_tests: r#"use retrypolicy::backoff::delay_ms;
+use retrypolicy::policy::is_retryable;
+
+#[test]
+fn server_errors_retry() {
+    assert!(is_retryable(503));
+    assert!(!is_retryable(404));
+}
+
+#[test]
+fn backoff_doubles() {
+    assert_eq!(delay_ms(0), 100);
+    assert_eq!(delay_ms(2), 400);
+}
+"#,
+        weak_test: Some(
+            r#"use retrypolicy::backoff::delay_ms;
+use retrypolicy::policy::is_retryable;
+
+#[test]
+fn eval_weak() {
+    assert!(is_retryable(500));
+    assert!(delay_ms(10) > 0);
+}
+"#,
+        ),
+        reference_test: Some(
+            r#"use retrypolicy::backoff::delay_ms;
+use retrypolicy::policy::is_retryable;
+
+#[test]
+fn eval_reference() {
+    assert!(is_retryable(429));
+    assert_eq!(delay_ms(10), 5_000);
+}
+"#,
+        ),
+        gaps: &[GapKey {
+            owner: "is_retryable",
+            line: 5,
+            facts: &[&["429"]],
+        }],
+    },
+    Scenario {
+        id: "py_humanize_two_files",
+        summary: "Python, humanize shape, two-file change: 13 now reads 13th and a size just under 1 MB rounds up to 1.0 MB; tests import through the package root and miss both edges",
+        crate_name: "humanish",
+        language: Language::Python,
+        source_path: "src/humanish/number.py",
+        also_changed: &[ChangedFile {
+            path: "src/humanish/filesize.py",
+            base: r#""""File-size formatting, in the style of humanize.filesize."""
+
+SUFFIXES = ("kB", "MB", "GB", "TB")
+
+
+def naturalsize(value: int) -> str:
+    if value == 1:
+        return "1 Byte"
+    if value < 1000:
+        return f"{value} Bytes"
+    size = float(value)
+    for suffix in SUFFIXES:
+        size /= 1000
+        if size < 1000:
+            return f"{size:.1f} {suffix}"
+    return f"{size:.1f} PB"
+"#,
+            head: r#""""File-size formatting, in the style of humanize.filesize."""
+
+SUFFIXES = ("kB", "MB", "GB", "TB")
+
+
+def naturalsize(value: int) -> str:
+    if value == 1:
+        return "1 Byte"
+    if value < 1000:
+        return f"{value} Bytes"
+    size = float(value)
+    for suffix in SUFFIXES:
+        size /= 1000
+        if round(size, 1) < 1000:
+            return f"{size:.1f} {suffix}"
+    return f"{size:.1f} PB"
+"#,
+            gaps: &[GapKey {
+                owner: "naturalsize",
+                line: 14,
+                facts: &[&["round(size, 1)", "999"]],
+            }],
+        }],
+        support_files: &[(
+            "src/humanish/__init__.py",
+            "\"\"\"Human-friendly formatting.\"\"\"\n\nfrom humanish.filesize import naturalsize\nfrom humanish.number import ordinal\n\n__all__ = [\"naturalsize\", \"ordinal\"]\n",
+        )],
+        base_lib: r#""""Number formatting, in the style of humanize.number."""
+
+SUFFIXES = ("th", "st", "nd", "rd", "th", "th", "th", "th", "th", "th")
+
+
+def ordinal(value: int) -> str:
+    if value % 100 in (11, 12):
+        return f"{value}th"
+    return f"{value}{SUFFIXES[value % 10]}"
+"#,
+        head_lib: r#""""Number formatting, in the style of humanize.number."""
+
+SUFFIXES = ("th", "st", "nd", "rd", "th", "th", "th", "th", "th", "th")
+
+
+def ordinal(value: int) -> str:
+    if value % 100 in (11, 12, 13):
+        return f"{value}th"
+    return f"{value}{SUFFIXES[value % 10]}"
+"#,
+        existing_tests: r#"from humanish import naturalsize, ordinal
+
+
+def test_ordinals():
+    assert ordinal(1) == "1st"
+    assert ordinal(22) == "22nd"
+    assert ordinal(11) == "11th"
+
+
+def test_sizes():
+    assert naturalsize(1) == "1 Byte"
+    assert naturalsize(3000) == "3.0 kB"
+    assert naturalsize(10**6) == "1.0 MB"
+"#,
+        weak_test: Some(
+            r#"from humanish import naturalsize, ordinal
+
+
+def test_eval_weak():
+    assert ordinal(13).startswith("13")
+    assert naturalsize(999_999).endswith("B")
+"#,
+        ),
+        reference_test: Some(
+            r#"from humanish import naturalsize, ordinal
+
+
+def test_eval_reference():
+    assert ordinal(13) == "13th"
+    assert ordinal(113) == "113th"
+    assert naturalsize(999_999) == "1.0 MB"
+"#,
+        ),
+        gaps: &[GapKey {
+            owner: "ordinal",
+            line: 7,
+            facts: &[&["13"]],
+        }],
+    },
+    Scenario {
+        id: "ts_cookie_two_files",
+        summary: "TypeScript, jshttp/cookie shape, two-file change: a negative maxAge now serializes as 0 and a pair with an empty name is skipped; tests import through an index re-export and use ordinary values",
+        crate_name: "cookiekit",
+        language: Language::TypeScript,
+        source_path: "src/serialize.ts",
+        also_changed: &[ChangedFile {
+            path: "src/parse.ts",
+            base: r#"// Cookie header parsing, in the style of jshttp/cookie.
+export function parse(header: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const pair of header.split(";")) {
+    const index = pair.indexOf("=");
+    if (index < 0) {
+      continue;
+    }
+    const key = pair.slice(0, index).trim();
+    if (!(key in result)) {
+      result[key] = decodeURIComponent(pair.slice(index + 1).trim());
+    }
+  }
+  return result;
+}
+"#,
+            head: r#"// Cookie header parsing, in the style of jshttp/cookie.
+export function parse(header: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const pair of header.split(";")) {
+    const index = pair.indexOf("=");
+    if (index <= 0) {
+      continue;
+    }
+    const key = pair.slice(0, index).trim();
+    if (!(key in result)) {
+      result[key] = decodeURIComponent(pair.slice(index + 1).trim());
+    }
+  }
+  return result;
+}
+"#,
+            gaps: &[GapKey {
+                owner: "parse",
+                line: 6,
+                facts: &[&["index <= 0", "index === 0", "index == 0"]],
+            }],
+        }],
+        support_files: &[(
+            "src/index.ts",
+            "export { parse } from \"./parse.ts\";\nexport { serialize } from \"./serialize.ts\";\n",
+        )],
+        base_lib: r#"// Cookie serialization, in the style of jshttp/cookie.
+export interface SerializeOptions {
+  maxAge?: number;
+  httpOnly?: boolean;
+}
+
+export function serialize(name: string, value: string, options: SerializeOptions = {}): string {
+  let str = `${name}=${encodeURIComponent(value)}`;
+  if (options.maxAge !== undefined) {
+    str += `; Max-Age=${Math.floor(options.maxAge)}`;
+  }
+  if (options.httpOnly) {
+    str += "; HttpOnly";
+  }
+  return str;
+}
+"#,
+        head_lib: r#"// Cookie serialization, in the style of jshttp/cookie.
+export interface SerializeOptions {
+  maxAge?: number;
+  httpOnly?: boolean;
+}
+
+export function serialize(name: string, value: string, options: SerializeOptions = {}): string {
+  let str = `${name}=${encodeURIComponent(value)}`;
+  if (options.maxAge !== undefined) {
+    str += `; Max-Age=${Math.max(0, Math.floor(options.maxAge))}`;
+  }
+  if (options.httpOnly) {
+    str += "; HttpOnly";
+  }
+  return str;
+}
+"#,
+        existing_tests: r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parse, serialize } from "../src/index.ts";
+
+test("serializes a session cookie", () => {
+  assert.equal(serialize("sid", "a b", { maxAge: 60, httpOnly: true }), "sid=a%20b; Max-Age=60; HttpOnly");
+});
+
+test("parses pairs", () => {
+  assert.deepEqual(parse("a=1; b=2"), { a: "1", b: "2" });
+});
+"#,
+        weak_test: Some(
+            r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parse, serialize } from "../src/index.ts";
+
+test("eval weak", () => {
+  assert.ok(serialize("sid", "x", { maxAge: -5 }).startsWith("sid=x"));
+  assert.equal(parse("=x; a=1").a, "1");
+});
+"#,
+        ),
+        reference_test: Some(
+            r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parse, serialize } from "../src/index.ts";
+
+test("eval reference", () => {
+  assert.equal(serialize("sid", "x", { maxAge: -5 }), "sid=x; Max-Age=0");
+  assert.deepEqual(parse("=x; a=1"), { a: "1" });
+});
+"#,
+        ),
+        gaps: &[GapKey {
+            owner: "serialize",
+            line: 10,
+            facts: &[&["Math.max(0", "Max-Age=0"]],
+        }],
+    },
+    Scenario {
+        id: "ts_invalid_version",
+        summary: "TypeScript, node-semver constructor shape: a bad version now throws a TypeError subclass; tests only check that something is thrown",
+        crate_name: "semverts",
+        language: Language::TypeScript,
+        source_path: "src/parse.ts",
+        also_changed: &[],
+        support_files: &[(
+            "src/errors.ts",
+            "export class InvalidVersionError extends TypeError {}\n",
+        )],
+        base_lib: r#"// Version parsing, in the style of node-semver's SemVer constructor.
+import { InvalidVersionError } from "./errors.ts";
+
+export function parseVersion(text: string): [number, number, number] {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(text.trim());
+  if (!match) {
+    throw new TypeError(`Invalid Version: ${text}`);
+  }
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export { InvalidVersionError };
+"#,
+        head_lib: r#"// Version parsing, in the style of node-semver's SemVer constructor.
+import { InvalidVersionError } from "./errors.ts";
+
+export function parseVersion(text: string): [number, number, number] {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(text.trim());
+  if (!match) {
+    throw new InvalidVersionError(`Invalid Version: ${text}`);
+  }
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export { InvalidVersionError };
+"#,
+        existing_tests: r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseVersion } from "../src/parse.ts";
+
+test("parses a release", () => {
+  assert.deepEqual(parseVersion("1.2.3"), [1, 2, 3]);
+});
+
+test("rejects letters", () => {
+  assert.throws(() => parseVersion("1.x"));
+});
+"#,
+        weak_test: Some(
+            r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseVersion } from "../src/parse.ts";
+
+test("eval weak", () => {
+  assert.throws(() => parseVersion("v1"), TypeError);
+});
+"#,
+        ),
+        reference_test: Some(
+            r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { InvalidVersionError, parseVersion } from "../src/parse.ts";
+
+test("eval reference", () => {
+  assert.throws(() => parseVersion("1.x"), InvalidVersionError);
+});
+"#,
+        ),
+        gaps: &[GapKey {
+            owner: "parseVersion",
+            line: 7,
+            facts: &[&["InvalidVersionError"]],
+        }],
+    },
+    Scenario {
+        id: "py_redirect_property",
+        summary: "Python, requests `Response.is_redirect` shape: a property now counts 308; tests read the attribute (no call) for other statuses",
+        crate_name: "respkit",
+        language: Language::Python,
+        source_path: "src/respkit/models.py",
+        also_changed: &[],
+        support_files: &[("src/respkit/__init__.py", "\"\"\"Response helpers.\"\"\"\n")],
+        base_lib: r#""""HTTP response wrapper, in the style of requests.Response."""
+
+
+class Response:
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+
+    @property
+    def is_redirect(self) -> bool:
+        return self.status_code in (301, 302, 303, 307)
+"#,
+        head_lib: r#""""HTTP response wrapper, in the style of requests.Response."""
+
+
+class Response:
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+
+    @property
+    def is_redirect(self) -> bool:
+        return self.status_code in (301, 302, 303, 307, 308)
+"#,
+        existing_tests: r#"from respkit.models import Response
+
+
+def test_found_is_a_redirect():
+    assert Response(302).is_redirect
+
+
+def test_ok_is_not_a_redirect():
+    assert not Response(200).is_redirect
+"#,
+        weak_test: Some(
+            r#"from respkit.models import Response
+
+
+def test_eval_weak():
+    assert Response(301).is_redirect
+"#,
+        ),
+        reference_test: Some(
+            r#"from respkit.models import Response
+
+
+def test_eval_reference():
+    assert Response(308).is_redirect
+"#,
+        ),
+        gaps: &[GapKey {
+            owner: "is_redirect",
+            line: 10,
+            facts: &[&["308"]],
+        }],
+    },
+    Scenario {
+        id: "ts_lru_evict_method",
+        summary: "TypeScript, lru-cache shape: a class method's eviction check stops evicting one entry early; tests only check that the oldest entry goes",
+        crate_name: "lrukit",
+        language: Language::TypeScript,
+        source_path: "src/lru.ts",
+        also_changed: &[],
+        support_files: &[],
+        base_lib: r#"// A tiny least-recently-used cache, in the style of lru-cache.
+export class LruCache<V> {
+  private readonly entries = new Map<string, V>();
+  private readonly max: number;
+
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  insert(key: string, value: V): void {
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    while (this.entries.size >= this.max) {
+      const oldest = this.entries.keys().next().value as string;
+      this.entries.delete(oldest);
+    }
+  }
+
+  has(key: string): boolean {
+    return this.entries.has(key);
+  }
+}
+"#,
+        head_lib: r#"// A tiny least-recently-used cache, in the style of lru-cache.
+export class LruCache<V> {
+  private readonly entries = new Map<string, V>();
+  private readonly max: number;
+
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  insert(key: string, value: V): void {
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    while (this.entries.size > this.max) {
+      const oldest = this.entries.keys().next().value as string;
+      this.entries.delete(oldest);
+    }
+  }
+
+  has(key: string): boolean {
+    return this.entries.has(key);
+  }
+}
+"#,
+        existing_tests: r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LruCache } from "../src/lru.ts";
+
+test("evicts the oldest entry", () => {
+  const cache = new LruCache<number>(2);
+  cache.insert("a", 1);
+  cache.insert("b", 2);
+  cache.insert("c", 3);
+  assert.equal(cache.has("a"), false);
+  assert.equal(cache.has("c"), true);
+});
+"#,
+        weak_test: Some(
+            r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LruCache } from "../src/lru.ts";
+
+test("eval weak", () => {
+  const cache = new LruCache<number>(3);
+  cache.insert("x", 1);
+  assert.equal(typeof cache.has("x"), "boolean");
+});
+"#,
+        ),
+        reference_test: Some(
+            r#"import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LruCache } from "../src/lru.ts";
+
+test("eval reference", () => {
+  const cache = new LruCache<number>(2);
+  cache.insert("a", 1);
+  cache.insert("b", 2);
+  assert.equal(cache.has("a"), true);
+  assert.equal(cache.has("b"), true);
+});
+"#,
+        ),
+        gaps: &[GapKey {
+            owner: "insert",
+            line: 13,
+            facts: &[&["size > this.max", "> this.max"]],
         }],
     },
 ];

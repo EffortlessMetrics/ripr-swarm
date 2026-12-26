@@ -1,0 +1,18 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/javascript_commonjs_untaken_branch.rs",
+  "fixtures/javascript_commonjs_untaken_branch",
+  "fixtures/javascript_commonjs_entered_branch",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/static_require_binding.rs",
+  "crates/ripr/src/analysis/language/typescript/owner_export_line.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/javascript_commonjs_untaken_branch",
+  "fixtures/javascript_commonjs_entered_branch",
+]

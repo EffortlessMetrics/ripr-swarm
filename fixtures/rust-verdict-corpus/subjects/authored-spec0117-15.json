@@ -1,0 +1,25 @@
+{
+  "subject_id": "authored-spec0117-15",
+  "origin": "authored",
+  "version_label": "authored 2026-12-21 for RIPR-SPEC-0117 example 15, flat bin module identity (#19001, #20011)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "57e03ed56fd9dfd6528202dccdcd2cb50889d53bdb07dd96775d6e209bb3afd7"
+    },
+    {
+      "path": "src/bin/cli.rs",
+      "sha256": "6096747243b671facad22613684d69229e9fda1c069d354ccab520f3d2962a81"
+    },
+    {
+      "path": "src/bin/other.rs",
+      "sha256": "67cf6e6dcdfd7878a4141cfd6a78b88d3e6750e8ced49ed843f47ebf8800a6bd"
+    },
+    {
+      "path": "src/bin/pricing.rs",
+      "sha256": "67cf6e6dcdfd7878a4141cfd6a78b88d3e6750e8ced49ed843f47ebf8800a6bd"
+    }
+  ]
+}

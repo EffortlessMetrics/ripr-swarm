@@ -673,8 +673,7 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         return Err("a refused start left an attempt manifest".to_string());
     }
 
-    // Replay the printed start, add the missing boundary test, and let the
-    // after phase judge closure.
+    // Follow the before phase into the same existing test that check verifies.
     let (before_ok, before) = ripr(
         &decoy,
         &[
@@ -683,7 +682,7 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         ],
     )?;
     expect_exit(before_ok, true, "agent repair --gap-id --phase before")?;
-    if before.contains("Some TypeScript test runners write ignored cache files") {
+    if before.contains("Vitest cache files under a Git-ignored node_modules") {
         return Err(format!(
             "Python repair received TypeScript cache guidance:\n{before}"
         ));
@@ -693,16 +692,20 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         "tests/test_pricing.py",
         "the packet names the test file",
     )?;
+    need(
+        &before,
+        "strengthen the existing test `test_above_boundary_gets_discount`",
+        "before names the same test as the printed verify command",
+    )?;
+    if before.contains("add or strengthen one focused test") {
+        return Err(format!(
+            "before also invites adding a sibling test:\n{before}"
+        ));
+    }
     if attempt_manifests(&root)? != 1 {
         return Err(format!("the start published no single attempt:\n{before}"));
     }
-    let test_file = root.join("tests").join("test_pricing.py");
-    let mut tests =
-        std::fs::read_to_string(&test_file).map_err(|error| format!("read test file: {error}"))?;
-    tests.push_str(
-        "\n\ndef test_exact_boundary_gets_discount():\n    assert bulk_discount_rate(20) == 0.15\n",
-    );
-    std::fs::write(&test_file, tests).map_err(|error| format!("write test file: {error}"))?;
+    strengthen_printed_python_test(&root)?;
     fixture_git_ok(&root, &["add", "tests/test_pricing.py"])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "boundary test"])?;
     let continue_command = before
@@ -744,6 +747,19 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
     }
 
     decoy_untouched(&decoy)
+}
+
+#[cfg(feature = "lang-python")]
+fn strengthen_printed_python_test(root: &Path) -> Result<(), String> {
+    let path = root.join("tests/test_pricing.py");
+    let tests = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let selected = "def test_above_boundary_gets_discount():\n";
+    if tests.matches(selected).count() != 1 {
+        return Err("the fixture no longer has the selected existing test".to_string());
+    }
+    let strengthened = format!("{selected}    assert bulk_discount_rate(20) == 0.15\n");
+    std::fs::write(path, tests.replacen(selected, &strengthened, 1))
+        .map_err(|error| error.to_string())
 }
 
 /// #4518: receipt consumption for the Python gap-bound journey. After the
@@ -797,6 +813,26 @@ fn python_receipt_route_consumes_the_bound_verify_and_refuses_forgery() -> Resul
     need(&after, "closed: weakly_exposed -> exposed", "closure")?;
 
     let workflow = root.join("target/ripr/workflow");
+    // #17731: with no reported run, the finish repeats the packet's test
+    // command under its next step, so the user need not scroll back to check.
+    let packet_text = std::fs::read_to_string(workflow.join("gap-repair-packet.json"))
+        .map_err(|error| format!("read gap packet: {error}"))?;
+    let packet: serde_json::Value =
+        serde_json::from_str(&packet_text).map_err(|error| format!("gap packet json: {error}"))?;
+    let packet_command = packet["packets"][0]["verify_command"]
+        .as_str()
+        .filter(|command| command.contains("pytest"))
+        .ok_or_else(|| format!("precondition: the packet has a pytest command:\n{packet_text}"))?;
+    let next_at = after
+        .find("\nNext: Run the focused test")
+        .ok_or_else(|| format!("continue printed no run-the-test next step:\n{after}"))?;
+    need(
+        &after[next_at..],
+        &format!(
+            "\n  test command from the repair packet (run from the repository root; ripr did not run it; written for `test_above_boundary_gets_discount`, so run your test instead if you added a different one): {packet_command}\n"
+        ),
+        "repeated test command",
+    )?;
     let verify_path = workflow.join("agent-verify.json");
     let verify_text =
         std::fs::read_to_string(&verify_path).map_err(|error| format!("read verify: {error}"))?;
@@ -1142,6 +1178,103 @@ fn shell_words(command: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
+#[cfg(all(feature = "lang-python", unix))]
+fn run_printed_receipt(cwd: &Path, command: &str) -> Result<std::process::Output, String> {
+    let bin = Path::new(env!("CARGO_BIN_EXE_ripr"))
+        .parent()
+        .ok_or("missing binary directory")?;
+    let path = boundary_gap::isolated_path(bin)?;
+    boundary_gap::run_program_recorded(
+        "bash",
+        Some(cwd),
+        &["--noprofile", "--norc", "-c", command],
+        &[("PATH".as_ref(), &path), ("BASH_ENV".as_ref(), "".as_ref())],
+        None,
+        std::time::Duration::from_secs(30),
+    )
+}
+
+// Both versions of this real Python boundary used to print the same dashed --out.
+#[cfg(all(feature = "lang-python", unix))]
+#[test]
+fn python_printed_ledger_receipts_round_trip_colliding_comparators()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_guard, root, _) = materialize(
+        "blind_journey_installed_python",
+        "head",
+        "py-receipt-pair",
+        None,
+    )?;
+    let mut checks = Vec::new();
+    for (base, predicate, ledger) in [
+        ("HEAD~1", "units>=20", "inclusive.json"),
+        ("HEAD", "units>20", "exclusive.json"),
+    ] {
+        if base == "HEAD" {
+            fixture_git_ok(&root, &["checkout", "HEAD~1", "--", "pricing/core.py"])?;
+        }
+        let check = ripr_output(&root, &["check", "--base", base, "--json"])?;
+        assert!(check.status.success(), "{check:?}");
+        std::fs::write(root.join("check.json"), check.stdout)?;
+        let (ok, report) = ripr(
+            &root,
+            &[
+                "reports",
+                "gap-ledger",
+                "--check-output",
+                "check.json",
+                "--out",
+                ledger,
+                "--out-md",
+                "ledger.md",
+            ],
+        )?;
+        assert!(ok, "{report}");
+        let markdown = std::fs::read_to_string(root.join("ledger.md"))?;
+        let printed = markdown
+            .split_once("- Receipt:\n")
+            .and_then(|(_, rest)| rest.lines().next())
+            .and_then(|line| line.strip_prefix("  - `")?.strip_suffix('`'))
+            .ok_or("no printed receipt")?;
+        let write = run_printed_receipt(&root, printed)?;
+        assert!(write.status.success(), "{write:?}");
+        let gap = format!(
+            "gap:python:pricing/core.py:bulk_discount_rate:predicate_boundary:predicate:{predicate}"
+        );
+        // Without --json the printed command reports only `Wrote <path>` (#17769),
+        // so read the receipt back from the file it names.
+        let stdout = String::from_utf8(write.stdout)?;
+        let written = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("Wrote "))
+            .ok_or("receipt write named no file")?
+            .to_string();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(&written))?)?;
+        assert_eq!(receipt["canonical_gap_id"], gap);
+        checks.push((gap, ledger, written));
+    }
+    assert_ne!(
+        checks[0].2, checks[1].2,
+        "colliding comparators share a file"
+    );
+    let checks = checks.into_iter().map(|(gap, ledger, _)| (gap, ledger));
+
+    // Look up both IDs only after both writes, using each one's own source ledger.
+    for (gap, ledger) in checks {
+        let result = ripr_output(
+            &root,
+            &[
+                "receipt", "check", "--gap", &gap, "--ledger", ledger, "--json",
+            ],
+        )?;
+        assert!(result.status.success(), "{result:?}");
+        let verdict: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(verdict["cross_reference"]["kind"], "receipt_ok");
+    }
+    Ok(())
+}
+
 /// #4518: the Python `first-pr` receipt route. The `Receipt path:` line equals
 /// the printed receipt command's `--out`; the `Receipt status` line names all
 /// three values; and the exact printed command, run from the selected root,
@@ -1227,7 +1360,7 @@ fn python_first_pr_receipt_path_matches_out_and_statuses_stay_separate() -> Resu
         )?;
     }
 
-    // Run the exact printed command from the selected root (its `cd`).
+    // The explicit-path controls below record separate caller-supplied outcomes.
     let write = |status: &str, out: &str| -> Result<std::process::Output, String> {
         ripr_output(
             &root,
@@ -1253,7 +1386,7 @@ fn python_first_pr_receipt_path_matches_out_and_statuses_stay_separate() -> Resu
     if root.join(&out).exists() {
         return Err("the receipt existed before the command ran".to_string());
     }
-    let written = write("not_run", &out)?;
+    let written = run_printed_receipt(&decoy, receipt_line)?;
     expect_exit(written.status.success(), true, "printed receipt command")?;
     let printed = read(&out)?;
     if printed["verify_status"] != "not_run" || printed["canonical_gap_id"] != gap.as_str() {
@@ -1655,7 +1788,7 @@ fn typescript_incomplete_analysis_withholds_the_gap_bound_start() -> Result<(), 
         .map_err(|error| format!("read {}: {error}", test_path.display()))?;
     let guarded = test_text.replace(
         "    expect(discountedTotal(9999)).toBe(9999);",
-        "    if (process.env.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
+        "    if (globalThis.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
     );
     if guarded == test_text {
         return Err("fixture construction: the guarded assertion was not applied".to_string());
@@ -2201,13 +2334,18 @@ fn typescript_literal_threshold_packet_is_complete_and_controls_fail_closed() ->
     need(&repair, "test/pricing.test.ts", "edit target is the test")?;
     need(
         &repair,
-        "Some TypeScript test runners write ignored cache files",
+        "Vitest cache files under a Git-ignored node_modules",
         "cache warning",
     )?;
     need(
         &repair,
-        "run the focused test after continue",
+        "the focused test may run before continue",
         "safe test order",
+    )?;
+    need(
+        &repair,
+        "add node_modules/ to .gitignore",
+        "un-ignored node_modules advice",
     )?;
     need(
         &repair,
@@ -2841,9 +2979,19 @@ fn check_findings_refuses_consumed_perl_packet() -> Result<(), String> {
         ));
     }
     let findings = run("check-findings-json")?;
-    if findings.status.success() || !findings.stdout.is_empty() {
-        return Err("unbound packet produced a findings artifact".to_string());
-    }
+    assert_eq!(findings.status.code(), Some(2));
+    let refusal: serde_json::Value =
+        serde_json::from_slice(&findings.stdout).map_err(|error| error.to_string())?;
+    assert_eq!(refusal["status"], "refused");
+    assert_eq!(refusal["analysis_scope"]["downstream_consumable"], false);
+    assert_eq!(refusal["error"]["code"], "analysis_failed");
+    assert_eq!(refusal["findings"], serde_json::json!([]));
+    assert!(refusal.get("artifact").is_none(), "{refusal}");
+    need(
+        refusal["error"]["message"].as_str().unwrap_or_default(),
+        "cannot bind the consumed Perl facts packet",
+        "packet refusal document",
+    )?;
     need(
         &String::from_utf8_lossy(&findings.stderr),
         "cannot bind the consumed Perl facts packet",
@@ -3091,8 +3239,8 @@ fn gap_before_stdout_discloses_test_runner_cache_limit_in_both_modes() -> Result
         };
         need(
             &guidance,
-            "run the focused test after continue succeeds",
-            "stdout cache order",
+            "the focused test may run before continue",
+            "stdout cache order (#17725)",
         )?;
         need(
             &guidance,
@@ -3540,6 +3688,17 @@ fn gap_bound_after_phase_closes_the_gap_on_positive_evidence() -> Result<(), Str
     let status_doc: serde_json::Value =
         serde_json::from_str(&status).map_err(|error| format!("status json: {error}\n{status}"))?;
     let attempt_view = &status_doc["repair_attempts"][0];
+    assert_eq!(attempt_view["attempt_id"], attempt.attempt_id);
+    assert_eq!(attempt_view["head_current"], true);
+    assert_eq!(status_doc["status"], "complete");
+    assert_eq!(status_doc["test_run"]["status"], "not_recorded");
+    let (ok, human) = ripr(
+        &attempt.decoy,
+        &["agent", "status", "--root", &attempt.root_arg],
+    )?;
+    expect_exit(ok, true, "human status after a gap-bound finish")?;
+    need(&human, "Status: complete\n", "aggregate completion")?;
+    need(&human, "Test run: none recorded", "test-run disclosure")?;
     if attempt_view["receipt"]["issued_for_attempt"] != true
         || attempt_view["receipt"]["shows_gap_closed"] != true
         || attempt_view["receipt"]["status"] != "advisory"
@@ -3874,7 +4033,7 @@ fn gap_currentness_survives_only_proven_workflow_projection_cleanup() -> Result<
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn gap_projection_cleanup_ignores_the_derived_scan_bundle() -> Result<(), String> {
-    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.1/scans.json";
+    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.3/scans.json";
     let attempt = GapAttempt::start("gap-projection-cleanup-bundle")?;
     let bundle = attempt.root.join(BUNDLE);
     let parent = bundle.parent().ok_or("bundle has no parent")?;
@@ -4623,39 +4782,83 @@ fn gap_bound_after_phase_enforces_the_edit_cage() -> Result<(), String> {
     Ok(())
 }
 
-/// An ignored transformed module is executable test input, not a safe edit.
+/// #17725: running Vitest between `--phase before` and `continue`, as `check`
+/// suggests, writes ignored caches under `node_modules`. They are not an
+/// attempt edit (the accepted residual mirrors Python bytecode, #10801), so
+/// the attempt closes with a receipt. Controls: an ordinary ignored file under
+/// `node_modules` and a cache that Git does not ignore still end the attempt.
 #[cfg(feature = "lang-typescript")]
 #[test]
-fn gap_bound_after_phase_still_refuses_ignored_vitest_module_cache() -> Result<(), String> {
+fn gap_bound_after_phase_accepts_ignored_vitest_caches_written_mid_attempt() -> Result<(), String> {
+    let write = |root: &Path, dir: &str, file: &str| -> Result<(), String> {
+        let cache = root.join(dir);
+        std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
+        std::fs::write(cache.join(file), "transformed test code")
+            .map_err(|error| format!("cache file: {error}"))
+    };
     let attempt = GapAttempt::start("ts-cage-vitest-cache")?;
     std::fs::write(attempt.root.join(".git/info/exclude"), "node_modules/\n")
         .map_err(|error| format!("exclude cache: {error}"))?;
     attempt.commit_closing_test()?;
-    let cache = attempt.root.join("node_modules/.vitest-cache");
-    std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
-    std::fs::write(cache.join("transformed"), "transformed test code")
-        .map_err(|error| format!("cache file: {error}"))?;
+    for (dir, file) in [
+        ("node_modules/.vitest-cache", "transformed"),
+        ("node_modules/.vite/vitest/abc", "results.json"),
+        ("node_modules/.vitest", ".vitest-secret-token"),
+    ] {
+        write(&attempt.root, dir, file)?;
+    }
     let output = attempt.after(false)?;
-    let (_, stderr) = text_of(&output);
-    expect_exit(output.status.success(), false, "ignored module cache")?;
-    need(
-        &stderr,
-        "node_modules/.vitest-cache/transformed",
-        "refused cache",
+    let (stdout, stderr) = text_of(&output);
+    expect_exit(
+        output.status.success(),
+        true,
+        &format!("ignored Vitest caches:\n{stdout}\n{stderr}"),
     )?;
-    need(&stderr, "terminal", "attempt remains fail-closed")?;
-    if attempt
+    if !attempt
         .root
         .join("target/ripr/reports/agent-receipt.json")
         .exists()
     {
-        return Err("receipt issued after cache violation".to_string());
+        return Err(format!("no receipt after ignored Vitest caches:\n{stderr}"));
+    }
+
+    for (label, exclude, dir, file) in [
+        (
+            "ts-cage-ignored-dependency-file",
+            "node_modules/\n",
+            "node_modules/pkg",
+            "index.js",
+        ),
+        (
+            "ts-cage-unignored-vitest-cache",
+            "",
+            "node_modules/.vitest-cache",
+            "transformed",
+        ),
+    ] {
+        let attempt = GapAttempt::start(label)?;
+        std::fs::write(attempt.root.join(".git/info/exclude"), exclude)
+            .map_err(|error| format!("exclude: {error}"))?;
+        attempt.commit_closing_test()?;
+        write(&attempt.root, dir, file)?;
+        let output = attempt.after(false)?;
+        let (_, stderr) = text_of(&output);
+        expect_exit(output.status.success(), false, label)?;
+        need(&stderr, &format!("{dir}/{file}"), "refused path is named")?;
+        need(&stderr, "terminal", "attempt remains fail-closed")?;
+        if attempt
+            .root
+            .join("target/ripr/reports/agent-receipt.json")
+            .exists()
+        {
+            return Err(format!("{label}: receipt issued after a cage violation"));
+        }
     }
     Ok(())
 }
 
-/// The documented ordering (run the focused test after `continue`) keeps the
-/// receipt current: Vitest cache files written after the verdict cannot change
+/// Running the focused test after `continue` keeps the receipt current:
+/// Vitest cache files written after the verdict cannot change
 /// the static evidence it describes (#11534). Any other ignored path under
 /// `node_modules` still stales the attempt.
 #[cfg(feature = "lang-typescript")]
@@ -4689,6 +4892,8 @@ fn gap_bound_status_stays_current_after_vitest_cache_written_post_receipt() -> R
         ("node_modules/.vitest-cache", "transformed"),
         ("node_modules/.vite/vitest/abc", "results.json"),
         ("packages/app/node_modules/.vitest-cache", "transformed"),
+        ("node_modules/.vitest", ".vitest-secret-token"),
+        ("packages/app/node_modules/.vitest", ".vitest-secret-token"),
     ] {
         let cache = attempt.root.join(dir);
         std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
@@ -4698,8 +4903,23 @@ fn gap_bound_status_stays_current_after_vitest_cache_written_post_receipt() -> R
     if status_current()? != Some(true) {
         return Err("Vitest cache written after the receipt staled the attempt".to_string());
     }
+    // The named control file is ordinary output only while it stays ignored.
+    fixture_git_ok(
+        &attempt.root,
+        &["add", "-f", "node_modules/.vitest/.vitest-secret-token"],
+    )?;
+    if status_current()? != Some(false) {
+        return Err("a staged Vitest token did not stale the attempt".to_string());
+    }
+    fixture_git_ok(
+        &attempt.root,
+        &["reset", "--", "node_modules/.vitest/.vitest-secret-token"],
+    )?;
+    if status_current()? != Some(true) {
+        return Err("unstaging the ignored Vitest token did not restore currentness".to_string());
+    }
     // Control: a non-cache ignored path still moves the bound delta.
-    let other = attempt.root.join("node_modules/pkg");
+    let other = attempt.root.join("node_modules/.vitest");
     std::fs::create_dir_all(&other).map_err(|error| format!("control directory: {error}"))?;
     std::fs::write(other.join("index.js"), "module.exports = 1")
         .map_err(|error| format!("control file: {error}"))?;
@@ -5326,8 +5546,12 @@ fn python_printed_module_verify_succeeds_while_bare_pytest_fails_in_flat_layout(
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("check printed no verify action:\n{check}"))?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     if !action.contains("python -m pytest ") {
         return Err(format!("verify is not module-form pytest: {action}"));
     }
@@ -5602,8 +5826,12 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("check printed no verify action:\n{check}"))?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     need(action, "python -m pytest ", "printed module-form route")?;
     let printed = run(&decoy, action)?;
     expect_exit(
@@ -5636,14 +5864,9 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
         "bare-console missing fixture package",
     )?;
 
-    let test_file = root.join("tests/test_pricing.py");
-    let mut tests = std::fs::read_to_string(&test_file).map_err(|error| error.to_string())?;
-    tests.push_str(
-        "\n\ndef test_at_boundary_gets_discount():\n    assert bulk_discount_rate(20) == 0.15\n",
-    );
-    std::fs::write(&test_file, tests).map_err(|error| error.to_string())?;
-    let focused = "python -m pytest -q -p no:cacheprovider tests/test_pricing.py::test_at_boundary_gets_discount";
-    let passed = run(&root, focused)?;
+    // Replay the literal selector after strengthening the test it names.
+    strengthen_printed_python_test(&root)?;
+    let passed = run(&decoy, action)?;
     expect_exit(passed.status.success(), true, "real equality assertion")?;
     need(
         &String::from_utf8_lossy(&passed.stdout),
@@ -5660,7 +5883,7 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
     }
     std::fs::write(&source, original.replacen("units >= 20", "units > 20", 1))
         .map_err(|error| error.to_string())?;
-    let wrong = run(&root, focused);
+    let wrong = run(&decoy, action);
     // Restore before inspecting the result, including subprocess setup errors.
     std::fs::write(&source, original).map_err(|error| error.to_string())?;
     let wrong = wrong?;
@@ -5674,7 +5897,7 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
         "AssertionError",
         "equality oracle rejects wrong source",
     )?;
-    let restored = run(&root, focused)?;
+    let restored = run(&decoy, action)?;
     expect_exit(
         restored.status.success(),
         true,
@@ -5708,8 +5931,12 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or("missing printed verify action")?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     let bin = guard.0.join("bin");
     std::fs::create_dir(&bin).map_err(|e| e.to_string())?;
     let python = bin.join("python");
@@ -5761,7 +5988,6 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let alias_action = alias_check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or("missing alias action")?;
     let result = run(
         &decoy,
@@ -5829,8 +6055,12 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let full_action = full
         .lines()
         .find_map(|line| line.trim().strip_prefix("verify (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("missing rooted full-output action: {full}"))?;
+    need(
+        &full,
+        "  verify confidence: high\n",
+        "full-output verify confidence line",
+    )?;
     let result = run(
         &decoy,
         full_action,
@@ -6012,6 +6242,49 @@ fn changed_typeof_kind_with_no_kind_input_still_starts() -> Result<(), String> {
         return Err(format!(
             "an accepted start must publish one attempt:\n{before}"
         ));
+    }
+    Ok(())
+}
+
+/// #17115 control for the positive above: the oracle only reads `result`, so
+/// the start introduces a new `resolveValue(...)` call. A sibling test that
+/// declares its own `resolveValue` means the bare name is not the import
+/// everywhere in the file, so the packet is withheld and no start is printed.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn changed_typeof_kind_withholds_the_start_when_the_owner_name_is_rebound() -> Result<(), String> {
+    let number_only_test = TYPEOF_CITTY_TEST.replace(
+        "\n  it(\"should resolve a function value correctly\", () => {\n    const value: Resolvable<number> = () => 42;\n    const result = resolveValue(value);\n    expect(result).toBe(42);\n  });\n",
+        "\n  it(\"keeps a local helper\", () => {\n    const resolveValue = (x: unknown) => x;\n    expect(resolveValue(1)).toBe(1);\n  });\n",
+    );
+    if number_only_test == TYPEOF_CITTY_TEST {
+        return Err("the control must replace the function-value test".to_string());
+    }
+    let base = [
+        ("package.json", TYPEOF_PACKAGE_JSON),
+        ("ripr.toml", TYPEOF_RIPR_TOML),
+        ("src/types.ts", TYPEOF_TYPES),
+        ("src/_utils.ts", TYPEOF_BASE_UTILS),
+        ("test/utils.test.ts", number_only_test.as_str()),
+    ];
+    let kind_edit = TYPEOF_BASE_UTILS.replace("=== \"function\"", "=== \"object\"");
+    let head = [("src/_utils.ts", kind_edit.as_str())];
+    let (_guard, launch, root, base_sha) =
+        inline_typescript_repo("ts-typeof-kind-rebound", &base, &head)?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let (ok, check) = ripr(
+        &launch,
+        &["check", "--root", &root_arg, "--base", &base_sha],
+    )?;
+    expect_exit(ok, true, "check of the kind edit")?;
+    need(
+        &check,
+        "Related test: test/utils.test.ts:6",
+        "the value-only oracle row",
+    )?;
+    need(&check, "no repair start offered", "withheld start")?;
+    if gap_start_tokens(&check).is_some() {
+        return Err(format!("check printed a repair start:\n{check}"));
     }
     Ok(())
 }

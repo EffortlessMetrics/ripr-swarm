@@ -31,7 +31,7 @@ mod hunk_kani;
 /// Raised to 10,000 with the adapter's memory guard once its time bound moved
 /// to the separate narrowing threshold (`RIPR_DIFF_NARROW_INDEX_FILES`).
 const DEFAULT_DIFF_FILE_LIMIT: usize = 10_000;
-const DIFF_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
+use crate::diff_scope_guard::DIFF_INDEX_FILE_LIMIT_ENV as DIFF_FILE_LIMIT_ENV;
 
 /// Default language-neutral ceiling on the added plus removed source lines the
 /// parser retains as `ChangedLine` payloads (#2398). The file-count bound
@@ -41,7 +41,7 @@ const DIFF_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
 /// (`RIPR_MAX_DIFF_CHANGED_{RUST,PYTHON,TYPESCRIPT}_LINES`, 2,000 by default),
 /// which stay independently in force.
 pub(crate) const DEFAULT_DIFF_CHANGED_LINE_LIMIT: usize = 100_000;
-pub(crate) const DIFF_CHANGED_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_LINE_LIMIT_ENV;
 
 /// The effective changed-line ceiling. An invalid value (non-numeric, zero,
 /// non-UTF-8) is an error through the shared positive-limit policy, never an
@@ -102,6 +102,7 @@ pub(crate) fn parse_unified_diff_bounded_scoped_core(
 }
 
 /// String compatibility wrapper around [`parse_unified_diff_bounded_scoped_core`].
+#[cfg(test)]
 pub(crate) fn parse_unified_diff_bounded_scoped(
     input: &str,
     keep: impl Fn(&Path) -> bool,
@@ -149,6 +150,11 @@ pub(crate) struct ParsedDiff {
     /// #15324: the old-side path of each deleted file section, in diff
     /// order, so an empty result can name what the diff removed.
     pub(crate) deleted_paths: Vec<PathBuf>,
+    /// #16977: git file sections that were not deletions (edits, additions
+    /// including an empty file with no `+++` header, renames, mode,
+    /// submodule and symlink sections), before any scope filtering. Zero
+    /// beside `deleted_paths` means the diff only deleted files.
+    pub(crate) non_deletion_section_count: usize,
     /// #15324: the path of each non-deleted file section git rendered as
     /// `Binary files ... differ`, read from the section's own header or
     /// rename/copy metadata, so the caller can name unread source files.
@@ -441,6 +447,13 @@ mod parser_state {
         deletion_section: bool,
         deletion_counted: bool,
         deleted_file_count: usize,
+        /// #16977: whether a `diff --git`/`--cc`/`--combined` file section is
+        /// open, and how many such sections closed without being a deletion
+        /// (an edit, addition, empty addition, rename, mode change, submodule
+        /// or symlink section). Zero beside a deletion means the diff only
+        /// deleted files.
+        git_section_open: bool,
+        non_deletion_section_count: usize,
         deleted_paths: Vec<PathBuf>,
         binary_paths: Vec<PathBuf>,
         submodule_section: bool,
@@ -566,6 +579,19 @@ mod parser_state {
 
         pub(super) fn deleted_paths(&self) -> &[PathBuf] {
             &self.deleted_paths
+        }
+
+        pub(super) fn non_deletion_section_count(&self) -> usize {
+            self.non_deletion_section_count
+        }
+
+        /// #16977: close the open git file section's deletion accounting.
+        /// Called at the next file boundary and at end of stream.
+        pub(super) fn close_git_section_kind(&mut self) {
+            if self.git_section_open && !self.deletion_section {
+                self.non_deletion_section_count = self.non_deletion_section_count.saturating_add(1);
+            }
+            self.git_section_open = false;
         }
 
         pub(super) fn binary_paths(&self) -> &[PathBuf] {
@@ -1220,6 +1246,8 @@ mod parser_state {
             // completely.
             self.close_hunk();
             self.close_file_section_accounting();
+            self.close_git_section_kind();
+            self.git_section_open = true;
             self.current_path = None;
             self.in_hunk = false;
             self.saw_old_path_marker = false;

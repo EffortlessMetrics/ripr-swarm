@@ -42,7 +42,7 @@ impl PilotScopeLimitation {
 pub(crate) enum PilotCurrentChange {
     /// The current-change diff is non-empty.
     Changed {
-        root: PathBuf,
+        root: Box<Path>,
         /// The base the diff was taken against, when the loader reported one.
         base: Option<String>,
         /// Root-relative path (slash separated) to changed new-side lines.
@@ -127,7 +127,7 @@ impl PilotCurrentChange {
             entry.extend(file.removed_lines.iter().map(|line| line.new_side_line));
         }
         Self::Changed {
-            root: root.to_path_buf(),
+            root: Box::from(root),
             base,
             lines,
             working_tree: false,
@@ -174,6 +174,21 @@ impl PilotCurrentChange {
             seams.check_unconfirmed = count.is_none();
         }
         self
+    }
+
+    /// Record how many withheld seams on the change `ripr check` reads as a
+    /// gap (#16230). No effect without a change.
+    pub(crate) fn with_check_reads_withheld_gap(mut self, count: usize) -> Self {
+        if let Self::Changed { seams, .. } = &mut self {
+            seams.check_reads_withheld_gap = count;
+        }
+        self
+    }
+
+    /// Whether the seam is on the change and pilot withholds it from the
+    /// ranking as a static limitation.
+    pub(crate) fn touches_withheld(&self, entry: &ClassifiedSeam) -> bool {
+        super::ranking::counts_as_withheld_static_limitation(entry) && self.touches(entry)
     }
 
     /// The change's Rust files, root-relative, for classifying the change on
@@ -512,6 +527,10 @@ pub(crate) struct ChangeSeams {
     /// confirm its reading of the changed code (it failed or ran out of
     /// pilot's deadline), so "already gripped" must not stand alone.
     pub(crate) check_unconfirmed: bool,
+    /// Of the touched seams pilot withholds, the ones whose changed code
+    /// `ripr check` reads as a gap (#16230). Pilot never ranks them, so
+    /// check's Start here can name one while pilot leads elsewhere.
+    pub(crate) check_reads_withheld_gap: usize,
 }
 
 /// Slash-separated path without leading `./`, so the seam inventory's paths

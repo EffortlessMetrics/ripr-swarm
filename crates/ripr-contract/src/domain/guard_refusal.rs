@@ -77,7 +77,9 @@ pub enum GuardRefusalKind {
 /// Reads the guard refusal kind from a not-credited note's wording, or
 /// `None` when it names neither kind.
 pub fn guard_refusal_kind(reason: &str) -> Option<GuardRefusalKind> {
-    if reason.contains("spares the value the assertion expects") {
+    if reason.contains("spares the value the assertion expects")
+        || reason.contains("returns only at the value the assertion expects")
+    {
         Some(GuardRefusalKind::ValueGuard)
     } else if reason.contains("earlier `if") && reason.contains("can skip") {
         Some(GuardRefusalKind::GuardedReturn)

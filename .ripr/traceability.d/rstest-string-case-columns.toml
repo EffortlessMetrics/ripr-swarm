@@ -1,0 +1,11 @@
+# Registers the rstest string case-column controls: rstest passes a string
+# literal to a `&str` `#[case]` parameter unchanged, so such a row is read like
+# an all-scalar row; any other parameter type parses it through `FromStr` and
+# stays unread (RIPR-SPEC-0231 rule 9 row inputs).
+[[extend]]
+id = "RIPR-SPEC-0231"
+tests = [
+  "crates/ripr/tests/rstest_string_case_columns.rs::a_str_column_at_the_changed_boundary_is_credited",
+  "crates/ripr/tests/rstest_string_case_columns.rs::str_rows_off_the_boundary_are_not_credited",
+  "crates/ripr/tests/rstest_string_case_columns.rs::a_string_literal_parsed_into_another_type_stays_unread",
+]

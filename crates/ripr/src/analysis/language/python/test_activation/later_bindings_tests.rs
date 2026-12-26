@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::source_utils::SourceText;
 use super::LaterBindings;
 use rustpython_parser::ast::{Mod, Stmt};

@@ -3,7 +3,7 @@
 use ripr::cli::CommandError;
 
 pub(crate) fn run() -> Result<(), CommandError> {
-    dispatch(collect_args())
+    dispatch(collect_args(std::env::args_os())?)
 }
 
 fn dispatch(args: Vec<String>) -> Result<(), CommandError> {
@@ -52,8 +52,29 @@ fn routed_mcp_args(args: &[String]) -> Option<Vec<String>> {
     Some(owned.into_iter().skip(2).collect())
 }
 
-fn collect_args() -> Vec<String> {
-    std::env::args().collect()
+/// #17735: `std::env::args()` panics on an argument that is not valid
+/// Unicode, which printed an internal-error report with a backtrace for an
+/// ordinary legacy-encoded file name. Read the OS arguments and refuse such
+/// an argument as usage (exit 2) instead. The program name is never parsed,
+/// so it is rendered lossily rather than refused.
+fn collect_args(
+    os_args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<Vec<String>, CommandError> {
+    let mut args = Vec::new();
+    for (position, arg) in os_args.into_iter().enumerate() {
+        match arg.into_string() {
+            Ok(arg) => args.push(arg),
+            Err(arg) if position == 0 => args.push(arg.to_string_lossy().into_owned()),
+            Err(arg) => {
+                // `CommandError`'s `Display` applies the terminal escape.
+                let shown = arg.to_string_lossy();
+                return Err(CommandError::Failure(format!(
+                    "argument {position} `{shown}` is not valid UTF-8, and ripr reads only UTF-8 arguments. Pass a UTF-8 spelling instead (for example rename the file, or link it under a UTF-8 name and pass that path)."
+                )));
+            }
+        }
+    }
+    Ok(args)
 }
 
 #[cfg(test)]

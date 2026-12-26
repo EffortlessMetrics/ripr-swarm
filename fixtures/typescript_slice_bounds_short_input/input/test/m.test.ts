@@ -1,0 +1,6 @@
+import { it, expect } from "vitest";
+import { head } from "../src/m";
+
+it("t", () => {
+  expect(head("abc")).toBe("abc");
+});

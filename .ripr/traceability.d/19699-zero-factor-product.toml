@@ -1,0 +1,7 @@
+# A two-factor product pinned only at a zero factor is weak (#19699).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/zero_factor_product_19699.rs::a_pin_at_a_zero_factor_does_not_expose_the_product",
+  "crates/ripr/tests/zero_factor_product_19699.rs::a_pin_with_both_factors_nonzero_keeps_its_credit",
+]

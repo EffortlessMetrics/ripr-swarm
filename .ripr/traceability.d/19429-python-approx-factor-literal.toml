@@ -1,0 +1,12 @@
+# Keeps the exact-value reading of a bare `pytest.approx(expected)` for a scaled factor literal (#19429) under RIPR-SPEC-0238 rule 21.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/approx_band_tests.rs::an_unread_bare_approx_keeps_credit_for_a_scaled_factor_literal",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/approx_band.rs",
+]
+fixtures = [
+  "fixtures/python_approx_expected_scale_factor_credits",
+]

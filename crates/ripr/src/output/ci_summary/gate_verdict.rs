@@ -15,7 +15,6 @@
 use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR, GateMode};
 use crate::output::markdown::code_span;
 use serde_json::Value;
-use std::fs;
 use std::path::Path;
 
 /// The decision document the gate stage writes, relative to the root.
@@ -56,7 +55,7 @@ impl GateVerdict {
     /// verdict.
     pub(crate) fn for_run(root: &Path, gate_mode: &str) -> Option<Self> {
         Self::from_mode(gate_mode).or_else(|| {
-            fs::read(root.join(GATE_DECISION_JSON))
+            crate::bounded_input::read_repository_file_bytes(root.join(GATE_DECISION_JSON))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .filter(|decision| decision["mode"].as_str() == Some(gate_mode))

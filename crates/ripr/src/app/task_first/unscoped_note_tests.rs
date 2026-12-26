@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::unscoped_diff_note;
 use super::unscoped_subject::REFUSAL_SPOTS as SPOTS;
 

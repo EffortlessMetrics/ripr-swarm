@@ -16,13 +16,24 @@ Start here:
   Not credited: `assert_eq!` in reports_read_failure at src/lib.rs:23: the assertion is inside an `if` branch
   Gap ID (for scripts): gap:rust:src/lib.rs:read_all:error_variant:error_path:let_n=rdr.read_mut_buf
   Changed behavior: let n = rdr.read(&mut buf)?;
-  Missing check (1 of 2): No exact error variant discriminator was detected
+  Missing check (1 of 2): No assertion of the exact error variant was detected
   Related test: src/lib.rs:21 reports_read_failure (assertion inert: this test's assertion is inside an `if` branch)
   Next step: ripr did not credit the `assert_eq!` in reports_read_failure at src/lib.rs:23; the "not
     credited" note says why. That shape can keep the assertion from checking the change, so this is
     not a static limit: make the check run on every default test run, as the standard `assert_eq!`,
     in a test expected to pass
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach read_all: reports_read_failure
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/error_path_oracle_execution_false_branch/input --diff <cwd>/fixtures/error_path_oracle_execution_false_branch/diff.patch --mode fast probe:src_lib.rs:error_path:fedbf836
+  ripr context --root <cwd>/fixtures/error_path_oracle_execution_false_branch/input --diff <cwd>/fixtures/error_path_oracle_execution_false_branch/diff.patch --mode fast --at probe:src_lib.rs:error_path:fedbf836
+  no repair start offered: ripr found 1 spot in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -34,15 +45,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: Related tests appear to reach read_all: reports_read_failure
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/error_path_oracle_execution_false_branch/input --diff <cwd>/fixtures/error_path_oracle_execution_false_branch/diff.patch --mode fast probe:src_lib.rs:error_path:fedbf836
-  ripr context --root <cwd>/fixtures/error_path_oracle_execution_false_branch/input --diff <cwd>/fixtures/error_path_oracle_execution_false_branch/diff.patch --mode fast --at probe:src_lib.rs:error_path:fedbf836
-  no repair start offered: ripr found 1 spot in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 
 More:
   Full evidence: rerun with --format human-full

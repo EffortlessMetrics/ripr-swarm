@@ -1,0 +1,24 @@
+{
+  "id": "rust_enum_cast_clamp_equal_discriminant_at_every_asserted_variant",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/invisible_change_enum_cast_clamp",
+  "vector": "clamp_on_an_enum_receiver_cast_agrees_at_every_asserted_variant",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

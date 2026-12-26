@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0219"
+code = ["xtask/src/reports/verdict_corpus_oracle.rs"]
+tests = ["xtask/src/reports/verdict_corpus_oracle_tests.rs::an_explicit_unknown_oracle_distinguishes_overclaim_from_absence"]

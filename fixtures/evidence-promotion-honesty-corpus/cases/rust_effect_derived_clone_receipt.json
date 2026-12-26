@@ -1,0 +1,13 @@
+{
+  "id": "rust_effect_derived_clone_receipt",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_effect_derived_clone_receipt",
+  "vector": "derived_clone_returned_from_a_state_transferring_helper_changes_the_asserted_receipt",
+  "probe_family": "call_deletion",
+  "assertions": [
+    { "type": "expected_finding_count", "count": 1 },
+    { "type": "must_promote" },
+    { "type": "expected_class", "class": "exposed" }
+  ]
+}

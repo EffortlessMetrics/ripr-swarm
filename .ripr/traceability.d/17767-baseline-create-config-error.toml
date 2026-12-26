@@ -1,0 +1,10 @@
+# `ripr baseline create --from` refuses a config_error gate decision instead
+# of writing an empty baseline (#17767).
+[[extend]]
+id = "RIPR-SPEC-0016"
+tests = [
+  "crates/ripr/src/output/baseline/tests.rs::baseline_create_refuses_a_config_error_gate_decision",
+]
+code = [
+  "crates/ripr/src/output/baseline.rs",
+]

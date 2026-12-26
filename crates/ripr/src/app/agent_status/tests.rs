@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 #[test]
 fn pilot_withheld_items_are_not_called_gaps() {
     let limits = |seam_limit_applied, declined_files, evidence_failed| {
@@ -205,6 +206,41 @@ fn pilot_unreadable_paths_detects_named_and_pathless_entries() -> Result<(), Str
     assert_eq!((total, paths.len()), (1, 0));
     assert!(pilot_unreadable_paths_message(total, &paths).contains("1 path(s) whose name"));
     write_file(&root.join(PILOT_SUMMARY_ARTIFACT), &summary(other))?;
+    assert!(pilot_unreadable_paths(&root).is_none());
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove: {err}"))?;
+    Ok(())
+}
+
+/// A FIFO at `pilot-summary.json` must read as absent without blocking status.
+#[cfg(unix)]
+#[test]
+fn pilot_summary_fifo_is_not_read_without_blocking() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = unique_agent_status_test_dir("pilot-summary-fifo");
+    std::fs::create_dir_all(root.join("target/ripr/pilot"))
+        .map_err(|err| format!("mkdir: {err}"))?;
+    let fifo = root.join(PILOT_SUMMARY_ARTIFACT);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let (tx, rx) = mpsc::channel();
+    let probe = root.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(pilot_unreadable_paths(&probe));
+    });
+    let paths = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("pilot summary fifo blocked status: {err}"))?;
+    assert!(paths.is_none());
+    std::fs::remove_file(&fifo).map_err(|err| format!("remove fifo: {err}"))?;
+    write_file(
+        &root.join(PILOT_SUMMARY_ARTIFACT),
+        r#"{"status":"complete","top_actionable_seams":[],"next":{"repair_command":null},"inventory_evidence_limitations":[]}"#,
+    )?;
     assert!(pilot_unreadable_paths(&root).is_none());
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove: {err}"))?;
     Ok(())
@@ -4108,6 +4144,20 @@ fn finished_gap_attempt_is_not_incomplete_for_absent_legacy_artifacts() {
         warnings: Vec::new(),
     };
     assert_eq!(report(finished()).status(), "complete");
+
+    let mut aggregate = report(finished());
+    let mut second = finished();
+    second.attempt_id = "repair-attempt-000000000000000000000002".to_string();
+    aggregate.repair_attempts.push(second);
+    assert_eq!(aggregate.status(), "complete");
+
+    aggregate.repair_attempts[1].head_current = Some(false);
+    assert_eq!(aggregate.status(), "incomplete");
+    aggregate.repair_attempts.reverse();
+    assert_eq!(aggregate.status(), "incomplete");
+
+    aggregate.repair_attempts.clear();
+    assert_eq!(aggregate.status(), "incomplete");
 
     let mut seam_bound = finished();
     seam_bound.gap_base = None;

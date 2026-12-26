@@ -1,0 +1,41 @@
+{
+  "schema_version": "0.1",
+  "kind": "python_judged_panel_replay_record",
+  "spec": "RIPR-SPEC-0092",
+  "case_id": "jinja-do-round-method-validation-predicate",
+  "source_envelope": "fixtures/python-judged-pr-panel/scaled-judged.json",
+  "row_kind": "judged",
+  "expected_direction": "should_stay_quiet",
+  "binary": {
+    "version": "ripr 0.11.0 (9fab5c50dd8fa9a773f56d22dbf80444561a8f08)",
+    "version_token": "0.11.0",
+    "sha256": "5dcb273fecdb0c77699986760877b23c300dbd4a05b8e6854991a7f8c49043ea"
+  },
+  "diff": {
+    "path": "fixtures/python-eval-sweep/diffs/jinja.diff",
+    "sha256": "819579e695dd943e0fb625d940c8b485cbef7e2b699af5499f0749e5af838573"
+  },
+  "anchor": {
+    "file": "src/jinja2/filters.py",
+    "line": 1174,
+    "owner": "do_round"
+  },
+  "config": {
+    "source": "replay_harness_language_enablement_otherwise_defaults",
+    "sha256": "685c3a273df2e19fe99fe659fbc55fb115457471d3a8b8ae559b1b7eeb4a07c1"
+  },
+  "workspace": null,
+  "command": null,
+  "outcome": {
+    "kind": "not_run",
+    "reason": "base of anchor file `src/jinja2/filters.py` is not reconstructable: retained hunks do not cover it from line 1 without gaps"
+  },
+  "comparison": {
+    "kind": "comparison_unavailable",
+    "outcome": "not_run"
+  },
+  "reconstruction": null,
+  "source_only_candidates": true,
+  "authority_boundary": "review_advisory_only",
+  "accepted_judgment_modified": false
+}

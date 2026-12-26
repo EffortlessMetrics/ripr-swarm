@@ -67,21 +67,20 @@ unknown keys. A key that is renamed or removed without notice therefore turns
 every existing config into a load failure on the first run after an upgrade.
 Retire a key in this order (#7453):
 
-1. In the release that renames or replaces it, keep the old spelling working and
-   print a named warning that says the key is deprecated and what replaces it.
-   File the change under `Deprecated`.
-2. Keep that behavior for at least one minor release. While ripr is pre-1.0 a
-   minor release is the next `0.N.0` bump, so a key deprecated in `0.12.0` can be
-   retired no earlier than `0.13.0`.
-3. In the release that stops accepting the key, add it to `RETIRED_KEYS` in
-   `crates/ripr/src/config.rs`, so the load error names the release that
-   retired it and its replacement instead of a bare `unknown field`. File the
-   change under `Removed`.
+1. In the release that renames a key within a table, register the exact table
+   path, old and replacement spellings, and first deprecated and retired minor
+   releases in `crates/ripr/src/config/deprecation.rs`. File the change under
+   `Deprecated`.
+2. Keep the old spelling working for at least one minor release. During that
+   window the loader validates its value as the replacement key, and
+   `ripr check`, `ripr config validate` and `ripr doctor` name the replacement and retirement release.
+   If both spellings appear, the user must remove the old one. A key deprecated
+   in `0.12.0` can be retired no earlier than `0.13.0`.
+3. At retirement, keep the entry so the load error names the release and the
+   replacement. For an outright removal the retirement entry tells the user
+   to remove the key. File the retirement under `Removed`.
 
-The `RETIRED_KEYS` table is empty until the first key is retired. Step 1 is a
-policy requirement for the first rename, not machinery that exists today;
-[#7453](https://github.com/EffortlessMetrics/ripr-swarm/issues/7453) owns the
-deprecation-warning step.
+The shipped registry is empty. No released key has been renamed or removed.
 
 ## Static Language
 

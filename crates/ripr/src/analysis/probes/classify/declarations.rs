@@ -8,44 +8,96 @@ use crate::domain::ProbeFamily;
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, ast};
 use std::ops::Range;
 
+/// One source-local preparation shared by the cancellation chunks. A failed
+/// parse is retained as a refusal too, so it is not retried per chunk.
+pub(super) struct TypeBoundLines<'a> {
+    source: &'a str,
+    syntax: Option<TypeBoundSyntax>,
+}
+
+struct TypeBoundSyntax {
+    tokens: LineTokens,
+    declarations: Vec<Range<usize>>,
+    line_starts: Vec<usize>,
+}
+
+impl<'a> TypeBoundLines<'a> {
+    pub(super) fn new(source: &'a str) -> Self {
+        #[cfg(test)]
+        TYPE_BOUND_PREPARATIONS.with(|count| count.set(count.get() + 1));
+        let syntax = parse_clean_source_file(source).map(|parse| {
+            let root = parse.tree();
+            let tokens = LineTokens::new(root.syntax());
+            let declarations = root
+                .syntax()
+                .descendants()
+                .filter(supported_bound_declaration)
+                .map(|node| {
+                    let range = node.text_range();
+                    u32::from(range.start()) as usize..u32::from(range.end()) as usize
+                })
+                .collect();
+            let line_starts = std::iter::once(0)
+                .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+                .collect();
+            TypeBoundSyntax {
+                tokens,
+                declarations,
+                line_starts,
+            }
+        });
+        Self { source, syntax }
+    }
+
+    pub(super) fn verdicts(&self, lines: &[crate::analysis::diff::ChangedLine]) -> Vec<bool> {
+        let Some(syntax) = &self.syntax else {
+            return vec![false; lines.len()];
+        };
+        lines
+            .iter()
+            .map(|line| {
+                let Some(range) = syntax.line_range(self.source.len(), line.line) else {
+                    return false;
+                };
+                if self.source.get(range.clone()).map(str::trim) != Some(line.text.trim()) {
+                    return false;
+                }
+                let Some(span) = syntax.tokens.declaration_span(range) else {
+                    return false;
+                };
+                syntax
+                    .declarations
+                    .iter()
+                    .any(|node| node.start <= span.start && span.end <= node.end)
+            })
+            .collect()
+    }
+}
+
+impl TypeBoundSyntax {
+    fn line_range(&self, source_len: usize, line: usize) -> Option<Range<usize>> {
+        let start = *self.line_starts.get(line.checked_sub(1)?)?;
+        // Exclude LF, retain CR, and keep the empty line after a final LF,
+        // exactly as source_line_byte_range does for old-side coordinates.
+        let end = self
+            .line_starts
+            .get(line)
+            .map_or(source_len, |next| next - 1);
+        Some(start..end)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TYPE_BOUND_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 pub(super) fn type_bound_lines(
     source: &str,
     lines: &[crate::analysis::diff::ChangedLine],
 ) -> Vec<bool> {
-    let Some(parse) = parse_clean_source_file(source) else {
-        return vec![false; lines.len()];
-    };
-    let root = parse.tree();
-    // Walk the tree once: each qualifying node re-walks its own subtree, so
-    // doing it per changed line made a whole-file change (an unsaved buffer)
-    // quadratic.
-    let tokens = LineTokens::new(root.syntax());
-    let declarations = root
-        .syntax()
-        .descendants()
-        .filter(supported_bound_declaration)
-        .map(|node| {
-            let range = node.text_range();
-            u32::from(range.start()) as usize..u32::from(range.end()) as usize
-        })
-        .collect::<Vec<_>>();
-    lines
-        .iter()
-        .map(|line| {
-            let Some(range) = source_line_byte_range(source, line.line) else {
-                return false;
-            };
-            if source.get(range.clone()).map(str::trim) != Some(line.text.trim()) {
-                return false;
-            }
-            let Some(span) = tokens.declaration_span(range) else {
-                return false;
-            };
-            declarations
-                .iter()
-                .any(|node| node.start <= span.start && span.end <= node.end)
-        })
-        .collect()
+    TypeBoundLines::new(source).verdicts(lines)
 }
 
 /// Whether each line touches a type-bound construct, even when the line also

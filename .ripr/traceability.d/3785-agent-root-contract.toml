@@ -1,0 +1,20 @@
+[[extend]]
+id = "RIPR-SPEC-0060"
+tests = [
+  "tools/repo-policy/src/agent_skills/root_contract/tests.rs::current_roots_cover_actual_owner_and_new_gates_require_updates",
+  "tools/repo-policy/src/agent_skills/root_contract/tests.rs::outside_mentions_comments_and_duplicates_do_not_complete_inventory",
+  "tools/repo-policy/src/agent_skills/root_contract/tests.rs::owner_and_markers_refuse_empty_ambiguous_or_computed_inputs",
+  "tools/repo-policy/src/agent_skills/root_contract/tests.rs::only_the_real_root_literal_can_supply_required_gates",
+  "tools/repo-policy/src/agent_skills/root_contract/tests.rs::conditional_literal_cannot_impersonate_a_macro_generated_owner",
+  "tools/repo-policy/src/agent_skills/root_contract/tests.rs::shared_evidence_drift_is_detected_without_requiring_all_prose_to_match",
+  "tools/repo-policy/tests/frontdoor.rs::agent_root_contract_changes_invalidate_preflight_and_refuse",
+]
+code = [
+  "tools/repo-policy/src/agent_skills/root_contract.rs::validate",
+  "tools/repo-policy/src/agent_skills/root_contract.rs::required_gates",
+  "tools/repo-policy/src/agent_skills/root_contract.rs::inventory_findings",
+  "tools/repo-policy/src/agent_skills/root_contract.rs::evidence_findings",
+  "tools/repo-policy/src/identity.rs::input_identity",
+  "AGENTS.md",
+  "CLAUDE.md",
+]

@@ -129,7 +129,8 @@ impl MockCallFacts {
     }
 
     /// Rule 4: records, for each related test file that `read_file` can
-    /// read and that installs one spy and never reruns a test or replaces a
+    /// read and that installs one spy (in one of its tests, the others not
+    /// naming the spied object) and never reruns a test or replaces a
     /// module, every named import that `imports_owner_module` resolves to
     /// the owner's module and that binds a `module_calls` object.
     pub(crate) fn admit_spy_files<'t>(
@@ -147,9 +148,30 @@ impl MockCallFacts {
                 continue;
             }
             seen.push(&test.file);
-            if !read_file(&test.file)
-                .is_some_and(|source| spy::spy_safe_test_file(&source, source_type_for(&test.file)))
-            {
+            // A sibling test may name owner-module exports other than the
+            // spied objects freely, `expect`, `test` and `it` only as calls,
+            // and other framework imports only as `x.fn(` (#19430).
+            let mut siblings = spy::SiblingNames::default();
+            for import in &test.imports_in_file {
+                let local = import.local.as_str();
+                let imported = import.imported.as_deref().filter(|_| !import.namespace);
+                if TEST_FRAMEWORK_MODULES.contains(&import.source.as_str()) {
+                    if matches!(imported, Some("expect" | "test" | "it")) {
+                        siblings.call_only.push(local);
+                    } else {
+                        siblings.fn_only.push(local);
+                    }
+                } else if !imported.is_some_and(|imported| {
+                    imported != "default"
+                        && !self.module_calls.iter().any(|call| call.object == imported)
+                }) || !imports_owner_module(import, &test.file)
+                {
+                    siblings.reserved.push(local);
+                }
+            }
+            if !read_file(&test.file).is_some_and(|source| {
+                spy::spy_safe_test_file(&source, source_type_for(&test.file), &siblings)
+            }) {
                 continue;
             }
             // Importing a module runs its top level before the test body, so
