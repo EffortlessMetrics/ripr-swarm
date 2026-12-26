@@ -1903,7 +1903,8 @@ fn run_pipeline_for_diff_text_with_language_config(
                         AnalysisLimitationKind::LanguageScopeUnsupported,
                         AnalysisStage::LanguageAdapter,
                         AnalysisRecovery::new(
-                            AnalysisRecoveryKind::Retry,
+                            // #21568: a declared skip, not a failure.
+                            AnalysisRecoveryKind::VerifySeparately,
                             super::generated_rust_recovery(&builtin, &naming_only),
                         )?,
                     )
@@ -2950,9 +2951,18 @@ fn limitations_from_language_runs(
         .iter()
         .map(|run| {
             let (kind, recovery) = match run.status {
+                // #21568: the gate reads `enable_language` as a change left
+                // out of scope. A built adapter that could not run, or a
+                // packet that failed its integrity check, is a failure.
                 LanguageRunStatus::Unavailable | LanguageRunStatus::Invalid => (
                     AnalysisLimitationKind::LanguageAdapterUnavailable,
-                    AnalysisRecoveryKind::EnableLanguage,
+                    if run.status == LanguageRunStatus::Unavailable
+                        && left_out_of_scope(&run.language)
+                    {
+                        AnalysisRecoveryKind::EnableLanguage
+                    } else {
+                        AnalysisRecoveryKind::InspectFailure
+                    },
                 ),
                 // #6828: a configured managed producer was invoked and
                 // failed. `producer_failure` + `inspect_failure` names the
@@ -3007,6 +3017,19 @@ fn failed_run_recovery_detail(run: &LanguageRun, reason: &str) -> &'static str {
                 timeout, or spawn error) and re-run the analysis.";
     }
     "Inspect the failure named in the detail and re-run the analysis."
+}
+
+/// Whether an unavailable adapter run means the language is not set up here:
+/// Perl without a facts packet, or an adapter this binary was built without.
+fn left_out_of_scope(language: &str) -> bool {
+    language == LanguageId::Perl.as_str()
+        || [
+            LanguageId::TypeScript,
+            LanguageId::JavaScript,
+            LanguageId::Python,
+        ]
+        .iter()
+        .any(|id| id.as_str() == language && !id.is_available())
 }
 
 fn bounded_language_run_detail(language: &str, reason: &str) -> String {
@@ -4081,7 +4104,7 @@ fn unread_sources_limitation(
 ) -> Result<AnalysisLimitation, String> {
     AnalysisLimitation::new(
         AnalysisLimitationKind::LanguageScopeUnsupported,
-        AnalysisStage::LanguageAdapter,
+        AnalysisStage::AnalysisPipeline,
         AnalysisRecovery::new(
             AnalysisRecoveryKind::Retry,
             "Restore read access to the files or re-encode them as UTF-8, then re-run the analysis.",

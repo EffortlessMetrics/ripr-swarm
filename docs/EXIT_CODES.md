@@ -21,9 +21,10 @@ analysis did not complete, not that it disapproved of your diff. The blocking
 decision belongs to `ripr gate evaluate`, which exits `3` when the gate blocks
 after writing its report. Bare `ripr gate` prints help and exits `0`. With
 evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
-the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
-and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
+the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `check` and
+`review-comments` as the generated CI packet does, then the same evaluation,
+with the same exit codes. If `review-comments`
+cannot complete, gate check exits `2` (config_error); it never passes. A changed file left out by design or configuration (a language ripr does not analyze, a preview language that is not enabled, generated or vendored code) is a gate warning and does not block. A changed file in an enabled language that ripr could not analyze (for example one that does not parse, or is missing from the working tree) blocks (exit `3`) in `acknowledgeable`, `baseline-check` and `calibrated-gate`; the waiver label lifts it in `acknowledgeable` only, and `visible-only` stays advisory (#21568, RIPR-SPEC-0014 "Partial analysis", which also says how to leave such a file out on purpose). An analysis with no usable result is a `config_error` (exit `2`) in every mode. Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 ## Why codes 2 and 3?
@@ -503,9 +504,11 @@ evaluates the gate, and `ripr gate evaluate` exits `3` when it blocks and
 `2` on a `config_error`; those completed decisions still write
 `gate-decision.{json,md}`. A `--root` that is missing or not a directory is
 argv-level exit `2`, names the root, and writes no report. `ripr gate evaluate`
-treats an incomplete, partial, or unsupported
-analysis outcome as a `config_error` in every mode, so a gate never passes
-on a partial denominator.
+treats an unusable analysis outcome
+(unsupported input, an oversized or bounded run, or a limitation it does not
+recognize) as a `config_error` in every mode. A partial outcome that names what
+was not judged keeps the other decisions and never reads `pass`
+(RIPR-SPEC-0014, "Partial analysis").
 
 ## Standalone Unix check interruption (#7618)
 

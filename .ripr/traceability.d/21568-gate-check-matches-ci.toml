@@ -1,0 +1,22 @@
+# gate check runs the CI packet's producer steps, so both routes reach one
+# decision for an incomplete analysis (#21568).
+[[extend]]
+id = "RIPR-SPEC-0435"
+tests = [
+  "crates/ripr/tests/gate_check_matches_ci.rs::a_change_left_out_of_scope_keeps_the_decisions_for_the_rest",
+  "crates/ripr/tests/gate_check_matches_ci.rs::a_file_that_could_not_be_analyzed_is_not_a_pass",
+  "crates/ripr/tests/gate_check_matches_ci.rs::complete_and_unusable_analyses_read_as_before",
+  "crates/ripr/tests/gate_check_matches_ci.rs::a_preview_only_change_reads_the_same_guidance_locally",
+  "crates/ripr/tests/gate_check_matches_ci.rs::a_head_other_than_the_checkout_is_refused_with_the_next_step",
+  "crates/ripr/tests/gate_check_matches_ci.rs::a_report_path_that_names_a_producer_file_is_refused",
+  "crates/ripr/tests/gate_check_matches_ci.rs::a_limit_outside_the_changed_files_never_blocks",
+  "crates/ripr/tests/gate_check_matches_ci.rs::the_waiver_label_acknowledges_a_file_that_could_not_be_analyzed",
+  "crates/ripr/tests/gate_check_matches_ci.rs::an_input_linked_to_a_side_file_is_refused",
+  "crates/ripr/tests/gate_check_matches_ci.rs::a_side_file_that_would_overwrite_a_file_is_refused",
+  "crates/ripr/tests/gate_check_matches_ci.rs::a_head_that_resolves_to_the_checkout_is_accepted",
+]
+code = [
+  "crates/ripr/src/cli/commands/gate/producer.rs",
+  "crates/ripr/src/output/gate.rs",
+  "crates/ripr/src/output/gate/analysis_gaps.rs",
+]

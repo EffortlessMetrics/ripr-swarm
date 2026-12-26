@@ -2883,17 +2883,22 @@ Usage: ripr gate evaluate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE]
        ripr gate check --base REV [--head REV] [--mode MODE] [--label LABEL]...
                        [--labels-json PATH] [check options: see below]
 
-`gate check` is the one-command CI gate: it runs `ripr review-comments` for
---base..--head, then `gate evaluate` over the guidance it wrote, and exits like
-`gate evaluate`: 0 pass/advisory/acknowledged, 3 blocked, 2 config_error. It
-defaults to --mode acknowledgeable, so an eligible new gap blocks unless the PR
-carries the waiver label. If review-comments cannot complete, the previous
-guidance document is not reused: the decision is config_error (exit 2).
+`gate check` is the one-command CI gate: it runs `ripr check` and `ripr
+review-comments` for --base..--head as the generated CI packet does, then
+`gate evaluate` over the guidance, and exits like `gate evaluate`: 0
+pass/advisory/acknowledged, 3 blocked, 2 config_error. It defaults to --mode
+acknowledgeable, so an eligible new gap blocks unless the PR carries the waiver
+label. A changed source file that was not judged is a warning, never a pass;
+if its language is enabled and ripr could not analyze it, every mode but
+visible-only also blocks (the waiver label lifts that in acknowledgeable).
+An unusable analysis is config_error. If review-comments cannot complete, the previous guidance
+document is not reused: the decision is config_error (exit 2).
 
 Check options:
   --base REV                          Required. Base revision of the change, for
                                       example origin/main.
-  --head REV                          Head revision. Defaults to HEAD.
+  --head REV                          Head revision. Defaults to HEAD; check
+                                      out the revision to judge another one.
   --timeout-ms N                      Passed to review-comments.
   --suppression-policy PATH           Passed to review-comments; suppressed
                                       seams are non-blocking.
@@ -2901,7 +2906,9 @@ Check options:
                                       target/ripr/review/comments.json under
                                       --root. Any existing file there (and its
                                       .md) is removed before the run, and again
-                                      if review-comments fails.
+                                      if review-comments fails. The check report
+                                      and gap ledger are written beside it
+                                      (.check.json, .gap-ledger.json/.md).
   --mode MODE                         Same modes as gate evaluate, but defaults
                                       to acknowledgeable.
   --root, --label, --labels-json, --acknowledgement-label, --exception-policy,

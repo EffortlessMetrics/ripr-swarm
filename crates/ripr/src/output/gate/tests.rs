@@ -8115,7 +8115,7 @@ fn given_advisory_status_with_benign_warning_when_gate_evaluated_then_not_config
 /// #13894: a complete outcome carrying only the `requested_scope_excluded`
 /// scope note is rendered by the real review-comments renderer and fed to the
 /// gate, so the typed validator (`is_advisory_disclosure`) decides it. The
-/// negative control is a partial outcome with a `language_scope_unsupported`
+/// negative control is a partial outcome with a `producer_timeout`
 /// limitation, which must still fail closed.
 #[test]
 fn given_real_review_comments_with_requested_scope_note_when_gate_evaluated_then_not_config_error()
@@ -8170,9 +8170,10 @@ fn given_real_review_comments_with_requested_scope_note_when_gate_evaluated_then
     );
     assert!(!gate_decision_should_fail(&report));
 
+    // A kind the gate cannot place in either partial class (#21568).
     let incomplete = outcome(
         AnalysisOutcomeKind::PartialWithLimitations,
-        AnalysisLimitationKind::LanguageScopeUnsupported,
+        AnalysisLimitationKind::ProducerTimeout,
     )?;
     let doc = e2e_review_comments_doc_with_outcome(&["src/a.rs"], 0, Some(&incomplete), |_| {})?;
     let input = guidance_only_input(&dir, "incomplete.json", &doc)?;

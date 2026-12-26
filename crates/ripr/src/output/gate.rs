@@ -1,3 +1,4 @@
+mod analysis_gaps;
 mod causal;
 mod exception_policy;
 mod input;
@@ -16,8 +17,8 @@ use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode};
 pub(crate) use presentation::{
     gate_decision_inline_detail, gate_decision_should_fail, gate_decision_status,
-    gate_decision_unavailable_inputs, markdown_path_for, render_gate_decision_json,
-    render_gate_decision_markdown,
+    gate_decision_unavailable_inputs, gate_decision_unjudged_warnings, markdown_path_for,
+    render_gate_decision_json, render_gate_decision_markdown,
 };
 use repair_route::{
     GateRouteSource, build_gate_repair_route, gate_repair_route_is_complete, normalize_route_source,
@@ -51,6 +52,9 @@ pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate block
 /// The warning that marks a calibrated-gate block caused by a changed file
 /// missing from the working tree the analysis read (#17231).
 pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
+/// The block for a changed file in an enabled language that ripr could not
+/// analyze, in every mode but `visible-only` (#21568). Prefixed by the mode.
+const UNANALYZED_BLOCK_WARNING: &str = "a changed file could not be analyzed, so no seam there was judged; follow the next step named below, then rerun";
 /// The closed top-level `status` set a gate decision may carry
 /// (`schemas/ripr/gate-decision.schema.json`, in schema order), mirrored
 /// from the `top_level_status` producer. Consumers validating an unknown
@@ -305,7 +309,7 @@ pub(crate) fn build_gate_decision_report(
     // Issue #9301 F2: disclose which files the candidate source analyzed. A
     // diff-scoped review-comments document evaluates only the changed files,
     // so a baseline entry elsewhere is not evidence of resolution.
-    let analysis_scope = if config_errors.is_empty() {
+    let mut analysis_scope = if config_errors.is_empty() {
         match gap_ledger.as_ref() {
             Some(records) => {
                 let mut scope = crate::output::review_comments::gap_ledger_analysis_scope_json(
@@ -368,6 +372,13 @@ pub(crate) fn build_gate_decision_report(
     // candidates from either is not a clean result. The warnings keep the
     // top-level status off `pass` and reach the Markdown warnings section.
     let mut unjudged_blocking = 0usize;
+    // #21568: an unusable analysis was already refused above, so what is left
+    // keeps its decisions and says what was not judged.
+    let gaps = analysis_gaps::AnalysisGaps::read(&pr_guidance).unwrap_or_default();
+    if let Some(scope) = analysis_scope.as_mut() {
+        gaps.withdraw_unanalyzed_coverage(scope);
+    }
+    warnings.extend(gaps.warnings());
     if let Some(scope) = analysis_scope.as_ref() {
         let declined = parser_declined_scope_warning(scope);
         // #14485: calibrated-gate is the mode whose job is to stop a merge, so
@@ -407,6 +418,25 @@ pub(crate) fn build_gate_decision_report(
     let gate_root = display_path(&input.root);
     let today = crate::output::suppressions::current_iso_date();
     let legacy_acknowledgement_label = acknowledgement_label(&policy, &labels);
+    // A blocking mode blocks on a changed file nobody analyzed (#21568). In
+    // acknowledgeable mode the waiver label lifts that block, as for a gap.
+    if gaps.has_unanalyzed() && input.mode != GateMode::VisibleOnly {
+        match legacy_acknowledgement_label
+            .as_deref()
+            .filter(|_| input.mode == GateMode::Acknowledgeable)
+        {
+            Some(label) => warnings.push(format!(
+                "label `{label}` acknowledges the changed files ripr could not analyze, so they do not block this run"
+            )),
+            None => {
+                unjudged_blocking = 1;
+                warnings.push(format!(
+                    "gate mode {} blocks: {UNANALYZED_BLOCK_WARNING}",
+                    input.mode.as_str()
+                ));
+            }
+        }
+    }
     let mut acknowledgement_match_counters = structured_acknowledgements::MatchCounters::default();
     let structured_loaded = structured_acknowledgements.is_some();
     let mut decisions = candidates
@@ -1919,7 +1949,12 @@ fn pr_guidance_document_defect(value: &Value) -> Option<String> {
 /// treated as a healthy producer run and returns `None`.
 fn pr_guidance_producer_error(value: &Value, path: &Path) -> Option<String> {
     let status = value.get("status").and_then(Value::as_str).unwrap_or("");
-    let error_status = matches!(status, "error" | "incomplete" | "timeout");
+    // #21568: `incomplete` is also how the producer marks an analysis that
+    // left known files unjudged; the gate keeps those decisions and warns.
+    let explained =
+        analysis_gaps::AnalysisGaps::read(value).is_ok_and(|gaps| gaps.explains_incomplete());
+    let error_status =
+        matches!(status, "error" | "timeout") || status == "incomplete" && !explained;
 
     let warning_error = value
         .get("warnings")
@@ -1973,18 +2008,31 @@ fn partial_scope_input_error(value: &Value, path: &Path) -> Option<String> {
             crate::analysis::PartialDiffScope::RUN_STATUS,
             crate::analysis::PartialDiffScope::GATE_ELIGIBILITY,
         ))
-    } else if discloses_incomplete_analysis_outcome(value) {
+    } else if analysis_gaps::AnalysisGaps::read(value).is_err() {
         let kind = incomplete_analysis_outcome_kind(value);
         Some(format!(
             "gate input {} discloses an incomplete analysis outcome ({kind}); \
              an incomplete or unsupported denominator is never a gate, baseline, \
-             badge, or RIPR Zero input — follow the producer recovery limitation \
-             before gating",
+             badge, or RIPR Zero input — this is not a gate configuration mistake: \
+             the analysis is unusable for this change. {}",
             display_path(path),
+            incomplete_analysis_next_step(value),
         ))
     } else {
         None
     }
+}
+
+/// What the producer's own `limitations[]` name, with each recovery step
+/// (#21568); a document without readable limitations still gets a next step.
+fn incomplete_analysis_next_step(value: &Value) -> String {
+    let limitations = analysis_gaps::unusable_first(value);
+    if limitations.is_empty() {
+        return "Run `ripr check` for the same base to see why, follow its recovery step, \
+                then gate again."
+            .to_string();
+    }
+    analysis_gaps::named(&limitations)
 }
 
 /// The named producer refusal a check document discloses (#11161): the

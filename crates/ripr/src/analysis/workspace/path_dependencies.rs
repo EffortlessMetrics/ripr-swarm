@@ -516,7 +516,7 @@ impl PathDependencyScopeExpansion {
         Ok(Some(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::ProducerFailure,
-                AnalysisStage::LanguageAdapter,
+                AnalysisStage::AnalysisPipeline,
                 AnalysisRecovery::new(AnalysisRecoveryKind::InspectFailure, recovery)?,
             )
             .with_detail(detail)?,

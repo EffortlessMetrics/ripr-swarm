@@ -278,6 +278,9 @@ run-level disclosure and diff-scoped native/Shields badge downgrade. PR-B2
 owns gate and PR-evidence-summary consumption: an
 `analysis_complete: false` envelope is never a clean gate input and is
 retained, with its outcome kind and recovery limitations, in the summary.
+For PR guidance the gate keeps decisions where the typed limitations say which
+changes were not judged, and refuses the rest (RIPR-SPEC-0014, "Partial
+analysis", #21568).
 The B2 ownership includes `crates/ripr/src/output/gate/input.rs`,
 `crates/ripr/src/output/gate/tests.rs`,
 `crates/ripr/src/output/gap_decision_ledger.rs`,

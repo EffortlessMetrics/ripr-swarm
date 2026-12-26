@@ -414,6 +414,10 @@ pub(crate) fn limitations_for_unreadable_unchanged_paths(
                 Ok(named) => named.with_affected_items(1)?.with_detail(detail),
                 Err(error) => {
                     let error = error.chars().take(256).collect::<String>();
+                    // #21568: pathless, so the stage says it is not a
+                    // changed file.
+                    let mut limitation = limitation;
+                    limitation.producer_stage = AnalysisStage::AnalysisPipeline;
                     limitation.with_affected_items(1)?.with_detail(format!(
                         "an unchanged Rust path could not be read and its name was refused by the portable path ({error}); it is not part of the evidence"
                     ))

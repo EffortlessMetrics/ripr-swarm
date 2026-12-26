@@ -1223,7 +1223,7 @@
         "config_error": 2,
         "blocked": 3
       },
-      "limitations": "runs review-comments then gate evaluate in one process; defaults to acknowledgeable mode, so an eligible new gap blocks unless the configured waiver label is present. A producer failure is a config_error (exit 2), never a pass. The command does not install a CI required check by itself.",
+      "limitations": "runs check, review-comments and gate evaluate as the CI packet does; defaults to acknowledgeable mode, so an eligible new gap or an unanalyzed changed file blocks unless the configured waiver label is present. A producer failure is a config_error (exit 2), never a pass. The command does not install a CI required check by itself.",
       "not_applicable_reason": null
     },
     {

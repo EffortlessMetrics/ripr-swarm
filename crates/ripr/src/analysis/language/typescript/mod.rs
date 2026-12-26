@@ -2616,7 +2616,7 @@ impl TypeScriptAdapter {
             limitations.push(
                 AnalysisLimitation::new(
                     AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisStage::LanguageAdapter,
+                    AnalysisStage::AnalysisPipeline,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::Retry,
                         "Replace symlinked/junctioned paths with real files or directories (discovery does not follow links), then re-run the analysis.",

@@ -328,6 +328,52 @@ Per-candidate decision values are:
 - `suppressed`
 - `not_applicable`
 
+### Partial analysis (#21568)
+
+A guidance document whose `analysis_outcome` is `partial_with_limitations` is
+read by the typed `kind`, `recovery.kind`, `producer_stage` and `path` of each
+limitation, never by its message. A `path` that is not in the document's
+`diff_paths` names an unchanged file. A document without `diff_paths` counts
+every named path as changed.
+
+| Class | Limitation | Gate |
+| --- | --- | --- |
+| Limited | `unevaluated_condition`; `language_scope_unsupported` with `inspect_unindexed_tests`; `language_scope_unsupported` or `producer_failure` at stage `analysis_pipeline` or about an unchanged file | keeps the decisions, adds a warning, never blocks for it |
+| Out of scope | `language_adapter_unavailable` with `enable_language` (preview language not enabled or not built in, or Rust left out of `[languages].enabled`); `language_scope_unsupported` with `verify_separately` (no adapter, proof harness, generated or vendored Rust), `declare_handwritten_files` or `rename_generated_marked_source` (preview generated or vendored skip) | keeps the decisions, adds a warning naming the files, never blocks for it |
+| Unanalyzed | `language_scope_unsupported` with `edit_source`, `retry`, `inspect_failure` or `declare_preview_excluded_patterns`; `producer_failure` with `inspect_failure`; `language_adapter_unavailable` with `inspect_failure`; `changed_file_absent_from_worktree` with `retry` | keeps the decisions, adds a warning naming the file, and blocks in `acknowledgeable`, `baseline-check` and `calibrated-gate` |
+| Unusable | every other combination, any unknown value, `unsupported_input`, a bounded document, a partial outcome with no limitation | `config_error` |
+
+A `requested_scope_excluded` note (`--path`, `--exclude`, a configured
+generated or excluded pattern, `.gitattributes`) adds the out-of-scope warning,
+also on a complete run. Other advisory disclosure kinds are ignored. A warning
+keeps the status off `pass`; `gate check` and `gate evaluate` print these
+warnings on stderr.
+
+In `acknowledgeable` mode the waiver label (`ripr-waive` by default) lifts the
+unanalyzed block, and a warning says so. Per-gap acknowledgement records do not
+apply, because no gap was produced. The other blocking modes ignore the label.
+
+This block is decided by the lead for #21568 and extends #14485 and #17231,
+which blocked only `calibrated-gate`; those two warnings still apply to
+guidance without an `analysis_outcome`. A permanently unparseable file
+therefore blocks every pull request that changes it. To leave it out on
+purpose, name it in `[languages.rust] generated_file_patterns` (or
+`[languages.typescript]` / `[languages.python]` `excluded_file_patterns`) in
+`ripr.toml`; the gate then warns and names it without blocking.
+
+Known limit: the author of a change can move a file into the out-of-scope
+class, for example with a `// @generated` header, a proof-harness attribute or
+a config pattern. `ripr gate check` without this contract passed such a file
+too. The warning names each file so a reviewer sees it. An unchanged-file
+limit reported as `diff_scope_oversized` or with `increase_configured_limit`
+and no path stays unusable.
+
+Unanalyzed files are removed from the decision's
+`analysis_scope.changed_production_files`, so a baselined gap in one is not
+evaluated, never resolved. When an unanalyzed limitation has no `path`, the
+list is emptied. A gap ledger or baseline that discloses an incomplete outcome
+is still refused.
+
 Top-level decision derivation order:
 
 1. `config_error` when required inputs or policy are invalid.
