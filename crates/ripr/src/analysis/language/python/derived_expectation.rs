@@ -295,6 +295,28 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
         self.sites.contains_key(name)
     }
 
+    /// Whether `class` is the one workspace definition of a method called
+    /// `name`: no other class and no function shares the name, so a call of
+    /// it on an instance of `class` runs that owner (#21738).
+    fn sole_method_of(&self, name: &str, class: &str) -> bool {
+        let Some([owner]) = self.sites.get(name).map(Vec::as_slice) else {
+            return false;
+        };
+        let owner_class = if owner.class_path.is_empty() {
+            owner
+                .qualified_name
+                .rsplit_once('.')
+                .map_or("", |(class, _)| class)
+        } else {
+            owner.class_path.as_str()
+        };
+        matches!(
+            owner.owner_kind,
+            Some(crate::domain::OwnerKind::Method | crate::domain::OwnerKind::ClassMethod)
+        ) && !owner_class.is_empty()
+            && owner_class.rsplit('.').next() == Some(class)
+    }
+
     fn has_rival(&self, name: &str) -> bool {
         self.sites.get(name).is_some_and(|sites| sites.len() > 1)
     }
@@ -494,6 +516,85 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
                 .or_insert_with(|| Arc::new(reached)),
         )
     }
+}
+
+/// The last segment of a dotted callee, read through the test's imports
+/// (`from ver import K as Kind` makes `Kind` name `K`).
+fn imported_name(callee: &str, imports: &BTreeMap<String, String>) -> String {
+    let last = callee.rsplit('.').next().unwrap_or(callee);
+    if callee == last {
+        imports
+            .get(last)
+            .cloned()
+            .unwrap_or_else(|| last.to_string())
+    } else {
+        last.to_string()
+    }
+}
+
+/// The callee of `text` when the text is one call and nothing else
+/// (`K(1, cap=2)`, `ver.K()`).
+fn whole_call_callee(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let open = text.find('(')?;
+    let callee = &text[..open];
+    let is_name = !callee.is_empty()
+        && callee.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+                && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        });
+    let mut depth = 0usize;
+    let mut closes_at_end = false;
+    for (at, ch) in text.char_indices().skip(open) {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    closes_at_end = at + ch.len_utf8() == text.len();
+                    break;
+                }
+            }
+            // A quote may hold a bracket: not a shape this reads.
+            '"' | '\'' | '#' => return None,
+            _ => {}
+        }
+    }
+    (is_name && closes_at_end).then_some(callee)
+}
+
+/// The class constructed right before a `.method(` whose receiver is a call
+/// result: the callee of the call that the tokens end with (`K(1).`), when
+/// that callee is a plain name.
+fn constructed_receiver(before: &[Token]) -> Option<String> {
+    // The method's own `Chain` token precedes its `Ident`.
+    let mut rest = before;
+    if let [head @ .., Token::Chain { .. }] = rest {
+        rest = head;
+    }
+    let [head @ .., Token::Close] = rest else {
+        return None;
+    };
+    let mut depth = 1usize;
+    for token in head.iter().rev() {
+        match token {
+            Token::Close => depth += 1,
+            Token::Open { call } => {
+                depth -= 1;
+                if depth == 0 {
+                    return match call {
+                        Some((chain, false)) => Some(chain.clone()),
+                        _ => None,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One definition of a name that several files define.
@@ -1179,6 +1280,15 @@ impl<'a> TestScope<'a> {
                 } if hidden == 0 => {
                     owner_args = self.add_call_owners(name, chain, *attr, imports, index, roots);
                     if !owner_args
+                        && *attr
+                        && let Some(class) = constructed_receiver(&tokens[..position])
+                        && index.sole_method_of(name, &imported_name(&class, imports))
+                    {
+                        // `K().size()`: the method of the class built inline.
+                        roots.insert(name.clone());
+                        owner_args = true;
+                    }
+                    if !owner_args
                         && let Some(dunder) = self.protocol_entry_owner(
                             name,
                             chain,
@@ -1353,7 +1463,14 @@ impl<'a> TestScope<'a> {
             && !matches!(first, "self" | "cls")
             && !self.built_by_owner(first, index)
         {
-            return None;
+            // `k.size()` with `k = K()`: the receiver is an instance of the
+            // one workspace class that defines the method (#21738).
+            let on_instance = chain
+                .strip_prefix(first)
+                .and_then(|tail| tail.strip_prefix('.'))
+                == Some(name)
+                && self.built_as_instance_with(first, name, imports, index);
+            return on_instance.then(|| name.to_string());
         }
         if let Some(import) = self
             .test
@@ -1389,6 +1506,25 @@ impl<'a> TestScope<'a> {
             .cloned()
             .unwrap_or_else(|| name.to_string());
         index.has_owner(&resolved).then_some(resolved)
+    }
+
+    /// Whether every binding of `receiver` the test can read is one whole
+    /// construction `Class(...)` of the sole workspace class that defines the
+    /// method `method`.
+    fn built_as_instance_with(
+        &self,
+        receiver: &str,
+        method: &str,
+        imports: &BTreeMap<String, String>,
+        index: &OwnerIndex<'_, '_>,
+    ) -> bool {
+        let bound = self.bound(receiver);
+        !bound.is_empty()
+            && bound.iter().all(|text| {
+                whole_call_callee(text).is_some_and(|class| {
+                    index.sole_method_of(method, &imported_name(class, imports))
+                })
+            })
     }
 
     /// Whether a name the test binds is assigned from a call of an owner.

@@ -311,7 +311,14 @@ one changed raise only (#12952); the general class-only table row stays weak.
    hash(Ver("1.0"))` with `v = Ver("1.0")` relates `__hash__` to itself and
    is weak, while `hash(Ver("1.0")) == hash(("1", "0"))` and
    `len(cache) == len(expected)` over a plain list keep their credit
-   (#17849). Known limits, all keeping credit rather
+   (#17849). A method call on an instance resolves the same way when
+   the receiver is a workspace class constructed inline (`K().size()`) or a
+   name whose every binding is one whole construction of it (`k = K()` then
+   `k.size()`), and that class is the only workspace definition of a
+   callable of that name: `expected = k.size()` then
+   `assert k.size() == expected` is weak, while a method of another class
+   or a receiver the test did not build from the class keeps its credit
+   (#21738). Known limits, all keeping credit rather
    than demoting: bindings and forwarder bodies are followed to a fixed depth
    of four; a test file that does not parse contributes no bindings; owner
    matching is by name, so same-named methods of different classes reached
