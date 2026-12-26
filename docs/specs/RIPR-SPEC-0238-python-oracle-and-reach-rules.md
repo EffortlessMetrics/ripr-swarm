@@ -2775,6 +2775,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     counts. `setup_module` in a conftest, `pytest_runtest_setup` in a test
     module and `pytestmark` in a conftest have no effect in pytest and
     control nothing.
+    `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
+    before the test body runs.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
