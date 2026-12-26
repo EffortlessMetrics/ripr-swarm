@@ -2963,6 +2963,26 @@ idx + 1 });` got no pin and read as a gap although
    that selects only the agreement input, or an unreadable computation
    supplies no such witness and keeps the existing reading. The fixture
    is `fixtures/err_selected_payload_coincident`.
+   An added early `return Err(Type::Variant ..);` that no pin holds keeps the
+   credit an assertion on that variant gives only while no other exit may
+   build the same variant (#20273). That question reads through names the
+   gate compares by spelling (#20552). An associated constant or function of
+   `Type` may build each variant its value or body names, directly, through
+   further associated items or through a function called by its bare name; a
+   name whose declaration is not found, or that names no variant, may build
+   any, and an exit through a constant of the owner's file reads as the path
+   it holds (`fixtures/early_err_aliased_exit_same`,
+   `fixtures/early_err_aliased_exit_other`). Such an exit does not count when
+   an exact assertion on the variant passes literals that the `if` around the
+   exit turns away, or for which an earlier `if` has returned, read over
+   `len`, `is_empty`, `trim`, `starts_with`, `ends_with`, `contains`,
+   comparisons and `!`, `&&`, `||`. The compared result, the expected value
+   and the arguments are followed through the test's own bindings, a `const`
+   of its file and a `for` over an array of literals; the variant counts only
+   as a whole path segment of the compared value, not in a message. An owner whose last statement
+   is one `panic!`, `todo!`, `unimplemented!` or `unreachable!` builds no
+   `Err` there. This reading decides only whether that earlier credit stays;
+   it admits no pin.
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must

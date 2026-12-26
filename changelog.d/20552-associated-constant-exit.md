@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an added early `return Err(E::Minus);` no longer reads `exposed` when another exit returns the same error through an associated constant or function (`Err(E::DEF)` with `const DEF: E = E::Minus;`) and the test's input may reach that exit, because the test then passes with and without the guard. A constant whose value is another variant, and a test whose literal input skips the other exit, keep the credit. A function that ends in `panic!(..)`, `todo!()`, `unimplemented!()` or `unreachable!()` keeps it too: such a tail returns no error (#20552).
