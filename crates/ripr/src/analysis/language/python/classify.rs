@@ -3786,7 +3786,7 @@ fn classify_change_for_owner_inner<'a>(
                             flow_sink: flow_sink.clone(),
                             // An inserted strict guard can name its condition
                             // (`a < b`), which is no equality (#21929).
-                            shape: if no_behavior.inserted_guard && !value.contains(" == ") {
+                            shape: if no_behavior.inserted_guard && value.contains(['<', '>']) {
                                 DiscriminatorShape::Other
                             } else {
                                 DiscriminatorShape::Boundary

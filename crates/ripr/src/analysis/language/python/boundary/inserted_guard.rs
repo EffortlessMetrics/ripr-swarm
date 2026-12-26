@@ -28,6 +28,8 @@
 //!   can be computed (`if n < 1: return 0` above `return n * 2` for `n == 0`).
 //!   Two results that are not both computed are taken to differ.
 
+mod flow;
+
 use super::guarded_rebinding::owner_function;
 use super::length_boundary::{can_leave, expects_an_exception};
 use super::{
@@ -46,6 +48,7 @@ use crate::analysis::language::python::module_constants::{
 use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::module_value::Value;
 use crate::analysis::language::python::source_utils::SourceText;
+use flow::Shown;
 use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,12 +70,8 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
             .any(|word| text.starts_with(word))
             && text.contains(['<', '>'])
     };
-    let Some(source) = source.filter(|_| {
-        changed
-            .added_lines
-            .iter()
-            .any(|line| header(&line.text) && !counterparts.contains_key(&line.line))
-    }) else {
+    let Some(source) = source.filter(|_| changed.added_lines.iter().any(|line| header(&line.text)))
+    else {
         return found;
     };
     let Ok(module) = parse_module_shared(&changed.path, source) else {
@@ -91,7 +90,14 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
             .copied()
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
     };
-    let new = |line: usize| added_line(line) && !counterparts.contains_key(&line);
+    // A removed comment or blank line is no old code.
+    let old = |line: &usize| {
+        counterparts.get(line).is_some_and(|removed| {
+            let text = removed.text.trim();
+            !text.is_empty() && !text.starts_with('#')
+        })
+    };
+    let new = |line: usize| added_line(line) && !old(&line);
     // The code line each removed line became. A comment or a blank line is no
     // successor of one.
     let successor: BTreeMap<usize, &str> = counterparts
@@ -282,6 +288,8 @@ struct Arm<'a> {
     found: &'a ast::StmtIf,
     /// The statement a call that skips the arm runs next, in the same block.
     next: Option<&'a Stmt>,
+    /// What a call that falls out of the arm goes on with, block by block.
+    after: Vec<&'a [Stmt]>,
     /// The conditions decided before the header. None when an earlier
     /// statement may leave in a way not read.
     path: Option<Vec<Step<'a>>>,
@@ -296,25 +304,42 @@ struct Step<'a> {
     raises: bool,
 }
 
+/// The `if` whose condition starts on `line`, and the statement a call that
+/// skips it runs next in its block. `after` collects the statements that follow
+/// it in its block, then those after each enclosing block.
 fn find_arm<'a>(
     body: &'a [Stmt],
     line: usize,
     text: &SourceText<'_>,
+    after: &mut Vec<&'a [Stmt]>,
 ) -> Option<(&'a ast::StmtIf, Option<&'a Stmt>)> {
     for (index, stmt) in body.iter().enumerate() {
+        let rest = &body[index + 1..];
         let inner = match stmt {
             Stmt::If(found) => {
                 if text.line_for_offset(usize::from(found.test.range().start())) == line {
-                    let next = body.get(index + 1).filter(|_| found.orelse.is_empty());
-                    return Some((found, next));
+                    after.push(rest);
+                    return Some((found, rest.first().filter(|_| found.orelse.is_empty())));
                 }
-                find_arm(&found.body, line, text).or_else(|| find_arm(&found.orelse, line, text))
+                find_arm(&found.body, line, text, after)
+                    .or_else(|| find_arm(&found.orelse, line, text, after))
             }
-            Stmt::With(with) => find_arm(&with.body, line, text),
-            Stmt::Try(tried) => find_arm(&tried.body, line, text),
+            Stmt::With(with) => find_arm(&with.body, line, text, after),
+            Stmt::Try(tried) => {
+                let inner = find_arm(&tried.body, line, text, after);
+                if inner.is_some() {
+                    after.push(&tried.orelse);
+                }
+                let inner = inner.or_else(|| find_arm(&tried.orelse, line, text, after));
+                if inner.is_some() {
+                    after.push(&tried.finalbody);
+                }
+                inner
+            }
             _ => None,
         };
         if inner.is_some() {
+            after.push(rest);
             return inner;
         }
     }
@@ -344,7 +369,16 @@ fn steps_to<'a>(body: &'a [Stmt], start: usize, path: &mut Vec<Step<'a>>) -> Opt
                 return steps_to(inner, start, path);
             }
             Stmt::With(with) if encloses => return steps_to(&with.body, start, path),
-            Stmt::Try(tried) if encloses => return steps_to(&tried.body, start, path),
+            Stmt::Try(tried) if encloses => {
+                let first = tried.orelse.first().map(|stmt| stmt.range().start());
+                if first.is_none_or(|first| start < usize::from(first)) {
+                    return steps_to(&tried.body, start, path);
+                }
+                if can_leave(&tried.body) {
+                    return None;
+                }
+                return steps_to(&tried.orelse, start, path);
+            }
             _ if encloses => return None,
             Stmt::If(found)
                 if found.orelse.is_empty()
@@ -379,7 +413,8 @@ impl<'a> Arm<'a> {
     fn of(module: &'a [Stmt], source: &'a str, owner: &PythonOwner, line: usize) -> Option<Self> {
         let function = owner_function(module, source, owner)?;
         let text = SourceText::new(source);
-        let (found, next) = find_arm(&function.body, line, &text)?;
+        let mut after = Vec::new();
+        let (found, next) = find_arm(&function.body, line, &text, &mut after)?;
         let mut path = Vec::new();
         let start = usize::from(found.test.range().start());
         let reached = steps_to(&function.body, start, &mut path).is_some();
@@ -388,6 +423,7 @@ impl<'a> Arm<'a> {
             function,
             found,
             next,
+            after,
             path: reached.then_some(path),
         })
     }
@@ -518,70 +554,16 @@ impl<'a> Arm<'a> {
         )
     }
 
-    /// What the caller can see of a run of the body: it leaves with a result
-    /// or an exception, or changes something the function uses after it.
+    /// What the caller can see of a run of the body.
     fn shown(&self) -> Shown {
-        let end = usize::from(self.found.range().end());
         let mut own = body_bound_names(&self.function.body).unwrap_or_default();
         own.extend(parameters(self.function).map(str::to_string));
-        let mut later = BTreeSet::new();
-        let mut replaced = BTreeSet::new();
-        for stmt in &self.function.body {
-            // `print(n)` and `log.info(n)` hand the value to nothing the
-            // function returns. `out.append(n)` does.
-            let mut aside = Vec::new();
-            visit_statements(std::slice::from_ref(stmt), &mut |stmt| {
-                if let Stmt::Expr(expr) = stmt
-                    && let Expr::Call(call) = expr.value.as_ref()
-                    && !changed_by_method(call)
-                        .is_some_and(|name| own.iter().any(|own| own == name))
-                {
-                    aside.push(usize::from(expr.range().start())..usize::from(expr.range().end()));
-                }
-            });
-            visit_exprs_in_statements(std::slice::from_ref(stmt), &mut |expr| {
-                let at = usize::from(expr.range().start());
-                if at < end || aside.iter().any(|call| call.contains(&at)) {
-                    return;
-                }
-                match expr {
-                    Expr::Name(name)
-                        if matches!(name.ctx, ExprContext::Load)
-                            && !replaced.contains(name.id.as_str()) =>
-                    {
-                        later.insert(name.id.to_string());
-                    }
-                    Expr::Attribute(read) if matches!(read.ctx, ExprContext::Load) => {
-                        later.insert(self.text(expr).to_string());
-                    }
-                    _ => {}
-                }
-            });
-            // Bound again before it is read: the arm's value is gone.
-            if let Stmt::Assign(assign) = stmt
-                && usize::from(assign.range().start()) >= end
-            {
-                for target in &assign.targets {
-                    if let Expr::Name(name) = target {
-                        replaced.insert(name.id.to_string());
-                    }
-                }
-            }
-        }
-        let mut shown = Shown::default();
-        shown.read(
-            &self.found.body,
-            &Later {
-                read: &later,
-                own: &own,
-                arm: self,
-            },
-        );
-        shown
+        flow::shown(self.source, &own, &self.found.body, &self.after)
     }
 
     /// The new and the old result where both are plain expressions the
-    /// evaluator computes: the body is one `return`, or rebinds one name, and
+    /// evaluator computes, or one pair of equal values where both are spelled
+    /// alike: the body is one `return`, or rebinds one name, and
     /// the statement a call that skips it runs next is a `return`.
     fn results(&self, owner: &PythonOwner, row: &CallRow) -> Option<(Value, Value)> {
         let Some(Stmt::Return(next)) = self.next else {
@@ -614,6 +596,11 @@ impl<'a> Arm<'a> {
             })
             .collect();
         let next = next.value.as_deref()?;
+        if let Stmt::Return(new) = body
+            && self.text(new.value.as_deref()?) == self.text(next)
+        {
+            return Some((Value::Bool(true), Value::Bool(true)));
+        }
         let old = computed(next, &bindings)?;
         let new = match body {
             Stmt::Return(new) => computed(new.value.as_deref()?, &bindings)?,
@@ -649,44 +636,6 @@ fn parameters(function: &ast::StmtFunctionDef) -> impl Iterator<Item = &str> {
         .map(|parameter| parameter.def.arg.as_str())
 }
 
-/// What an inserted body changes that a test can read.
-#[derive(Default)]
-struct Shown {
-    /// The result, or a value the owner reads after the arm.
-    result: bool,
-    /// Attributes stored on an object the caller holds (`self.total = 0`),
-    /// which only a test that names one of them reads.
-    attributes: Vec<String>,
-}
-
-/// The code after the arm, as far as it can carry what the body changes.
-struct Later<'a> {
-    /// Names and attributes it reads.
-    read: &'a BTreeSet<String>,
-    /// The function's own names.
-    own: &'a [String],
-    arm: &'a Arm<'a>,
-}
-
-/// The plain name on whose value, or on a part of whose value, an expression
-/// statement calls a method (`items` in `items.append(v)`).
-fn changed_by_method(call: &ast::ExprCall) -> Option<&str> {
-    let Expr::Attribute(method) = call.func.as_ref() else {
-        return None;
-    };
-    let mut holder = method.value.as_ref();
-    loop {
-        holder = match holder {
-            Expr::Subscript(item) => item.value.as_ref(),
-            Expr::Attribute(part) => part.value.as_ref(),
-            Expr::Name(name) if !matches!(name.id.as_str(), "self" | "cls") => {
-                return Some(name.id.as_str());
-            }
-            _ => return None,
-        };
-    }
-}
-
 /// The related tests whose body holds the call.
 fn calling_tests<'a>(
     row: &'a CallRow,
@@ -702,70 +651,6 @@ fn calling_tests<'a>(
 }
 
 impl Shown {
-    fn read(&mut self, body: &[Stmt], later: &Later<'_>) {
-        for stmt in body {
-            match stmt {
-                Stmt::Return(_) | Stmt::Raise(_) | Stmt::Assert(_) => self.result = true,
-                Stmt::Assign(assign) => {
-                    for target in &assign.targets {
-                        self.store(target, later);
-                    }
-                }
-                Stmt::AugAssign(assign) => self.store(&assign.target, later),
-                Stmt::AnnAssign(assign) if assign.value.is_some() => {
-                    self.store(&assign.target, later);
-                }
-                Stmt::Delete(delete) => {
-                    for target in &delete.targets {
-                        self.store(target, later);
-                    }
-                }
-                Stmt::With(with) => self.read(&with.body, later),
-                Stmt::Try(tried) => self.read(&tried.body, later),
-                // Whichever way the inner condition goes.
-                Stmt::If(inner) => {
-                    let mut arms = [Self::default(), Self::default()];
-                    arms[0].read(&inner.body, later);
-                    arms[1].read(&inner.orelse, later);
-                    self.result |= arms.iter().all(|arm| arm.result);
-                }
-                Stmt::Expr(expr) => match expr.value.as_ref() {
-                    Expr::Yield(_) | Expr::YieldFrom(_) => self.result = true,
-                    // `items.append(v)` on a value the function goes on to use.
-                    Expr::Call(call) => {
-                        self.result |= changed_by_method(call).is_some_and(|name| {
-                            later.read.contains(name) && later.own.iter().any(|own| own == name)
-                        });
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-    }
-
-    fn store(&mut self, target: &Expr, later: &Later<'_>) {
-        match target {
-            Expr::Name(name) => self.result |= later.read.contains(name.id.as_str()),
-            Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
-                for target in elts {
-                    self.store(target, later);
-                }
-            }
-            Expr::Attribute(attribute) => {
-                self.result |= later.read.contains(later.arm.text(target));
-                self.attributes.push(attribute.attr.to_string());
-            }
-            // `d["n"] = 0` shows where `d` is read afterwards.
-            Expr::Subscript(item) => {
-                if let Expr::Name(name) = item.value.as_ref() {
-                    self.result |= later.read.contains(name.id.as_str());
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Whether the test that makes the call can see the body run: the result
     /// shows it, or the test asserts on a stored attribute from the call on.
     fn to(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
@@ -790,16 +675,30 @@ impl Shown {
     }
 }
 
-/// Whether the arm the diff inserts on `line` is strict and its result shows
-/// that it ran, so an input that enters it is all a test needs.
-pub(super) fn entering_is_enough(line: usize, source: &str, owner: &PythonOwner) -> bool {
-    parse_module_shared(&owner.file, source).is_ok_and(|module| {
-        let Mod::Module(module) = module.as_ref() else {
-            return false;
+/// The strict length guard the diff inserts on a line, when the result shows
+/// its body: an input that enters it is all a test needs.
+pub(super) struct EnteringLength<'a> {
+    arm: Arm<'a>,
+}
+
+impl<'a> EnteringLength<'a> {
+    pub(super) fn read(
+        module: &'a Mod,
+        line: usize,
+        source: &'a str,
+        owner: &PythonOwner,
+    ) -> Option<Self> {
+        let Mod::Module(module) = module else {
+            return None;
         };
-        Arm::of(&module.body, source, owner, line)
-            .is_some_and(|arm| arm.strict().is_some() && arm.shown().result)
-    })
+        let arm = Arm::of(&module.body, source, owner, line)?;
+        (arm.strict().is_some() && arm.shown().result).then_some(Self { arm })
+    }
+
+    /// Whether the call gets the value the old code returned.
+    pub(super) fn same_result(&self, owner: &PythonOwner, row: &CallRow) -> bool {
+        self.arm.tells(owner, row) == Some(false)
+    }
 }
 
 /// The value of `expr`, with `min` and `max` of plain arguments read too: the
@@ -1111,7 +1010,7 @@ pub(super) fn evidence(
         )
     } else if unread {
         format!(
-            "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they make the added condition `{condition}` true"
+            "Some strong related calls have inputs, or run code above the condition, that static evidence does not read, so it cannot determine whether they make the added condition `{condition}` true"
         )
     } else if hidden {
         format!(
@@ -1175,4 +1074,17 @@ impl Verdict {
             reason: self.reason,
         }
     }
+}
+
+/// Whether a function binds the parameter `name` nowhere in its body. None of
+/// the text readings of a line (`round(v, 2)`) decides it.
+pub(super) fn never_binds(source: &str, owner: &PythonOwner, name: &str) -> bool {
+    parse_module_shared(&owner.file, source).is_ok_and(|module| {
+        let Mod::Module(module) = module.as_ref() else {
+            return false;
+        };
+        owner_function(&module.body, source, owner)
+            .and_then(|function| body_bound_names(&function.body))
+            .is_some_and(|names| names.iter().all(|bound| bound != name))
+    })
 }

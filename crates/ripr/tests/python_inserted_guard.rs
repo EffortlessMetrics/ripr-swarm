@@ -600,3 +600,154 @@ fn a_value_the_result_never_uses_earns_no_credit() -> Result<(), String> {
     };
     clamp.reads("the same clamp", "assert pick(-1) == 0", weak(""))
 }
+
+/// The stored value is bound again before anything reads it, in each way a
+/// function binds.
+#[test]
+fn a_value_bound_again_in_any_way_earns_no_credit() -> Result<(), String> {
+    for (parameters, setup, guard, rest) in [
+        (
+            "count, box=BOX",
+            "",
+            "if count < 0:\n    box.low = 1",
+            "box.low = 2\nreturn box.low",
+        ),
+        (
+            "count",
+            "table = {}",
+            "if count < 0:\n    table[\"n\"] = 1",
+            "table['n'] = 2\nreturn table[\"n\"]",
+        ),
+        (
+            "count",
+            "table = {'a': 2}",
+            "if count < 0:\n    table[\"n\"] = 1",
+            "return table['a']",
+        ),
+        (
+            "count",
+            "low = 0",
+            "if count < 0:\n    low = 1",
+            "low, high = 2, 0\nreturn low + high",
+        ),
+        (
+            "count",
+            "low = 0",
+            "if count < 0:\n    low = 1",
+            "low: int = 2\nreturn low",
+        ),
+        (
+            "count",
+            "low = 0",
+            "if count < 0:\n    low = 1",
+            "if count < 9:\n    low = 2\nelse:\n    low = 3\nreturn low",
+        ),
+        (
+            "count",
+            "low = 0",
+            "if count < 0:\n    low = 1",
+            "with LOCK:\n    low = 2\nreturn low",
+        ),
+        (
+            "count",
+            "low = 0",
+            "if count < 0:\n    low = 1",
+            "extra = low + 1\nprint(extra)\nreturn 2",
+        ),
+    ] {
+        let edit = Edit {
+            parameters,
+            setup,
+            guard,
+            rest,
+        };
+        edit.reads(rest, "assert pick(-1) == 2", weak(""))?;
+    }
+    // What is computed from the value carries it on.
+    for rest in [
+        "size = low + 1\nreturn size",
+        "out = []\nout.append(low + 1)\nreturn out[0]",
+        "for _ in range(1):\n    count = low + 1\nreturn count",
+        "if low:\n    return 2\nreturn 1",
+    ] {
+        let edit = Edit {
+            setup: "low = 0",
+            guard: "if count < 0:\n    low = 1",
+            rest,
+            ..PLAIN
+        };
+        edit.reads(rest, "assert pick(-1) == 2", EXPOSED)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stored_attribute_shows_in_a_test_that_asserts_on_it() -> Result<(), String> {
+    let old = "class Box:\n    low = False\n\n\ndef pick(box, count):\n    return count * 2\n";
+    let new = "class Box:\n    low = False\n\n\ndef pick(box, count):\n    if count < 0:\n        box.low = True\n    return count * 2\n";
+    for (tests, expected) in [
+        (
+            "box = Box()\nassert pick(box, -1) == -2\nassert box.low is True",
+            EXPOSED,
+        ),
+        (
+            "box = Box()\nassert box.low is False\nassert pick(box, -1) == -2",
+            weak(""),
+        ),
+        (
+            "box = Box()\nbox.low = 1\nassert pick(box, -1) == -2",
+            weak(""),
+        ),
+    ] {
+        let tests = format!("from guard import Box\n{tests}");
+        assert_eq!(read(&finding(old, new, &tests)?), expected, "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_length_guard_that_returns_the_old_value_earns_no_credit() -> Result<(), String> {
+    let edit = Edit {
+        parameters: "items",
+        guard: "if len(items) < 1:\n    return \"\"",
+        rest: "return items",
+        ..PLAIN
+    };
+    edit.reads("alike", "assert pick(\"\") == \"\"", weak(""))?;
+    let differs = Edit {
+        guard: "if len(items) < 1:\n    return \"none\"",
+        ..edit
+    };
+    differs.reads("different", "assert pick(\"\") == \"none\"", EXPOSED)
+}
+
+/// Neither a call that mentions the parameter before a comma nor a comment the
+/// guard replaces changes what the guard compares.
+#[test]
+fn a_mention_or_a_removed_comment_above_the_guard_changes_nothing() -> Result<(), String> {
+    let mention = Edit {
+        setup: "size = round(count, 2)",
+        ..PLAIN
+    };
+    mention.reads("a mention", "assert pick(0) == 0", weak("count == -1"))?;
+    mention.reads("a mention, past", "assert pick(-1) == 0", EXPOSED)?;
+    let old = "def pick(count):\n    # todo: validate\n    return count * 2\n";
+    let new = "def pick(count):\n    if count < 0:\n        return 7\n    return count * 2\n";
+    for (tests, expected) in [
+        ("assert pick(0) == 0", weak("count == -1")),
+        ("assert pick(-1) == 7", EXPOSED),
+    ] {
+        assert_eq!(read(&finding(old, new, tests)?), expected, "{tests}");
+    }
+    Ok(())
+}
+
+/// A body line that repeats a removed one is old code moved under the guard.
+#[test]
+fn a_guard_over_moved_code_keeps_the_boundary() -> Result<(), String> {
+    let old = "def pick(count):\n    out = [count]\n    out.append(9)\n    out.append(8)\n    return out\n";
+    let new = "def pick(count):\n    out = [count]\n    out.append(8)\n    if count > 0:\n        out.append(9)\n    return out\n";
+    let past = finding(old, new, "assert pick(3) == [3, 8, 9]")?;
+    assert_eq!(read(&past), weak("count == 0"), "{}", past["missing"]);
+    Ok(())
+}

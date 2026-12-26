@@ -20,6 +20,11 @@ tests = [
   "crates/ripr/tests/python_inserted_guard.rs::a_check_that_only_raises_is_passed_by_a_call_that_returns",
   "crates/ripr/tests/python_inserted_guard.rs::the_asked_value_satisfies_the_whole_condition",
   "crates/ripr/tests/python_inserted_guard.rs::a_value_the_result_never_uses_earns_no_credit",
+  "crates/ripr/tests/python_inserted_guard.rs::a_value_bound_again_in_any_way_earns_no_credit",
+  "crates/ripr/tests/python_inserted_guard.rs::a_stored_attribute_shows_in_a_test_that_asserts_on_it",
+  "crates/ripr/tests/python_inserted_guard.rs::a_length_guard_that_returns_the_old_value_earns_no_credit",
+  "crates/ripr/tests/python_inserted_guard.rs::a_mention_or_a_removed_comment_above_the_guard_changes_nothing",
+  "crates/ripr/tests/python_inserted_guard.rs::a_guard_over_moved_code_keeps_the_boundary",
 ]
 fixtures = [
   "fixtures/python_inserted_guard_boundary_input",

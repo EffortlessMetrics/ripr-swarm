@@ -30,6 +30,7 @@
 //! Static evidence only: this counts literals, it does not run the test.
 
 use super::guarded_rebinding::owner_function;
+use super::inserted_guard::EnteringLength;
 use super::{
     BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, discarded_call,
     predicate_condition, setup_side, strong_owner_call_rows_detail, test_body_after_header,
@@ -723,9 +724,11 @@ pub(super) fn evidence(
         return None;
     }
     let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
-    guard.entering_is_enough = old_line_text.is_none()
-        && inserted_guard
-            .is_some_and(|line| super::inserted_guard::entering_is_enough(line, source, owner));
+    let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
+    let entering = inserted_guard
+        .zip(module.as_deref())
+        .and_then(|(line, module)| EnteringLength::read(module, line, source, owner));
+    guard.entering_is_enough = entering.is_some();
     let constants = unrebound_constants(owner, related_candidates);
     let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
@@ -739,6 +742,16 @@ pub(super) fn evidence(
             (row, length)
         })
         .collect();
+    // A call that enters the added arm and gets the old value tells nothing.
+    let same = |row: &CallRow, length: usize| {
+        guard.new.holds(length) == Some(true)
+            && entering
+                .as_ref()
+                .is_some_and(|entering| entering.same_result(owner, row))
+    };
+    let any_same = rows
+        .iter()
+        .any(|(row, length)| length.is_some_and(|length| same(row, length)));
     let mut seen: Vec<usize> = rows.iter().filter_map(|(_, length)| *length).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -746,7 +759,11 @@ pub(super) fn evidence(
         return None;
     }
     let operand = format!("len({})", guard.parameter);
-    let missing = match guard.read_calls(&seen) {
+    let telling: Vec<usize> = rows
+        .iter()
+        .filter_map(|(row, length)| length.filter(|length| !same(row, *length)))
+        .collect();
+    let missing = match guard.read_calls(&telling) {
         Reading::Witnessed => None,
         Reading::Lacks(length) => Some(length),
         Reading::Nothing => return None,
@@ -770,7 +787,7 @@ pub(super) fn evidence(
             value: format!("{operand} = {length}"),
             context: ValueContext::FunctionArgument,
         });
-        if missing.is_none() && guard.is_witness(*length) {
+        if missing.is_none() && guard.is_witness(*length) && !same(row, *length) {
             let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
                 row.expansion
                     .and_then(|case| row.text.get(..case.statement_len))
@@ -811,6 +828,7 @@ pub(super) fn evidence(
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
+    let already = any_same && seen.contains(&needed);
     let reason = if let Some(channel) = &channel {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
@@ -818,6 +836,10 @@ pub(super) fn evidence(
     } else if unread {
         format!(
             "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`; of the calls it can read, none passes {operand} equal to {needed} (observed: {list})"
+        )
+    } else if already {
+        format!(
+            "The strong related test calls for which the added `{condition}` holds get the value they got before the change; observed {operand} values: {list}"
         )
     } else {
         format!(
@@ -827,7 +849,8 @@ pub(super) fn evidence(
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
         observed_calls: ObservedCalls::default(),
-        discriminator: (channel.is_none() && !unread).then(|| format!("{operand} == {needed}")),
+        discriminator: (channel.is_none() && !unread && !already)
+            .then(|| format!("{operand} == {needed}")),
         observed_values,
         reason,
     })

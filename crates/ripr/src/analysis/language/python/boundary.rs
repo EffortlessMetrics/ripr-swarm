@@ -321,6 +321,8 @@ pub(super) fn python_boundary_evidence(
     focus: &PythonAssertionFocus,
     inserted_guard: Option<usize>,
 ) -> Option<PythonBoundaryEvidence> {
+    // The header of an inserted arm can stand where a comment was removed.
+    let old_line_text = old_line_text.filter(|_| inserted_guard.is_none());
     let mut evidence = boundary_evidence_from_test_calls(
         line_text,
         old_line_text,
@@ -568,6 +570,8 @@ fn boundary_evidence_from_test_calls(
                 .any(|parameter| parameter.name == operand)
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
+                && !(inserted_guard.is_some()
+                    && inserted_guard::never_binds(source, owner, operand))
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
                 && (split_off_boundary
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
@@ -964,7 +968,6 @@ fn boundary_evidence_from_test_calls(
     // The boundary of a strict comparison does not enter the arm it guards, so
     // for an arm the change inserts it runs the old code (#21929).
     if let (Some(line), Some(source)) = (inserted_guard, owner_source)
-        && old_line_text.is_none()
         && !equality_gate
         && let Some(verdict) = inserted_guard::evidence(
             line,
