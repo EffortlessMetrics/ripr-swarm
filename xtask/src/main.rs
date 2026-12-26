@@ -405,8 +405,8 @@ pub(crate) use reports::{
     GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics, first_line_difference,
     fixture_cache_dir, fixture_contract_violations,
     golden_assistant_loop_health_contract_violations_at, golden_drift_semantics, golden_drift_type,
-    goldens_check_failure_message, json_string_values_for_key, next_pending_heading,
-    normalize_golden_text, parse_reason, run_fixture, run_fixture_outputs, validate_bless_reason,
+    goldens_check_failure_message, json_string_values_for_key, normalize_golden_text, parse_reason,
+    run_fixture, run_fixture_outputs, validate_bless_reason,
 };
 #[cfg(test)]
 pub(crate) use reports::{
@@ -611,6 +611,15 @@ fn main() {
     // the job too. On Windows a force-terminated xtask then ends its whole tree
     // (cargo test, drivers); best effort and a no-op elsewhere.
     let _ = ripr::process_owner::bind_process_lifetime();
+    if std::env::var_os("RIPR_NATIVE_COMPILER_PROBE").is_some() {
+        if let Err(error) =
+            policy::native_compiler_probe(&std::env::args().skip(1).collect::<Vec<_>>())
+        {
+            eprintln!("xtask: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     driver::bootstrap();
     let command = XtaskCommand::parse(std::env::args().skip(1));
     let result = dispatch::execute(command);
@@ -3282,6 +3291,14 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
     if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
         return Some(("ci-policy".to_string(), String::new()));
     }
+    if line
+        == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate"
+    {
+        return Some(("ci-policy-native".to_string(), "gate".to_string()));
+    }
+    if line == "target/debug/xtask ci-policy-native ripr" {
+        return Some(("ci-policy-native".to_string(), "ripr".to_string()));
+    }
     if line.contains("|| true") {
         return None;
     }
@@ -3293,7 +3310,7 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
         .or_else(|| line.strip_prefix("\"$xtask\" "))?;
     let mut tokens = rest.split_whitespace();
     let root = tokens.next()?.trim_matches('"');
-    if root.is_empty() || root.starts_with('$') {
+    if root.is_empty() || root.starts_with('$') || root == "ci-policy-native" {
         return None;
     }
     let subcommand = tokens
@@ -3364,9 +3381,13 @@ fn command_catalog_ci_drift_violations_for_repo(
 /// through precommit still count as CI-enforced. Advisory precommit
 /// invocations never reach the enforced set, so they expand nothing.
 fn expand_precommit_ci_invocations(enforced: &mut BTreeSet<WorkflowXtaskInvocation>) {
-    if !["precommit", "ci-policy"]
+    let native_pair = ["gate", "ripr"]
         .iter()
-        .any(|command| enforced.contains(&(command.to_string(), String::new())))
+        .all(|side| enforced.contains(&("ci-policy-native".to_string(), side.to_string())));
+    if !native_pair
+        && !["precommit", "ci-policy"]
+            .iter()
+            .any(|command| enforced.contains(&(command.to_string(), String::new())))
     {
         return;
     }
@@ -11835,13 +11856,7 @@ pub(crate) fn repo_exposure_latency_report_impl() -> Result<(), String> {
     // `RIPR_REPO_EXPOSURE_LATENCY_BINARY` names an already built `ripr` (for
     // example to run the report against a small fixture root); otherwise the
     // workspace debug binary is built and used.
-    let binary = match std::env::var_os("RIPR_REPO_EXPOSURE_LATENCY_BINARY") {
-        Some(path) => PathBuf::from(path),
-        None => {
-            run("cargo", &["build", "-p", "ripr"])?;
-            ripr_debug_binary()
-        }
-    };
+    let binary = prepare_report_binary(std::env::var_os("RIPR_REPO_EXPOSURE_LATENCY_BINARY"))?;
     write_repo_exposure_latency_report(
         &binary,
         timeout_ms,
@@ -11935,6 +11950,32 @@ fn repo_exposure_latency_timeout_ms() -> u64 {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(REPO_EXPOSURE_LATENCY_DEFAULT_TIMEOUT_MS)
+}
+
+fn prepare_report_binary(selected: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(binary) = test_binary::packed_ripr_binary()? {
+        return Ok(binary.into());
+    }
+    if let Some(path) = selected {
+        return Ok(path.into());
+    }
+    run("cargo", &["build", "-p", "ripr"])?;
+    Ok(ripr_debug_binary())
+}
+
+fn run_report_ripr(args: &[String]) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(binary) = test_binary::packed_ripr_binary()? {
+        let (cargo, cli) = args.split_at_checked(5).ok_or("missing report command")?;
+        if cargo != ["run", "-p", "ripr", "--quiet", "--"]
+            && cargo != ["run", "--quiet", "-p", "ripr", "--"]
+        {
+            return Err("unexpected report command".into());
+        }
+        return run_output_owned(&binary, cli);
+    }
+    run_output_owned("cargo", args)
 }
 
 fn ripr_debug_binary() -> PathBuf {
@@ -13054,7 +13095,7 @@ fn latency_markdown_cell(value: &str) -> String {
 pub(crate) fn agent_seam_packets_report_impl(root: Option<&String>) -> Result<(), String> {
     let root = root.map_or(".", String::as_str);
     let json_args = repo_seam_inventory_command_args_for_root("agent-seam-packets-json", root);
-    let json_output = run_output_owned("cargo", &json_args)?;
+    let json_output = run_report_ripr(&json_args)?;
     write_report("agent-seam-packets.json", &json_output)
 }
 
@@ -15539,7 +15580,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 17] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15558,6 +15599,10 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // #5577: a gated trait's syntax in a test-file helper counts for any
         // type, like a test's; in production code only for types it names.
         "crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs",
+        // #20645: an error a test file builds is not a second production
+        // source of the error a guard returns. The layout authority stays
+        // `is_test_file` and the module decides no role of its own.
+        "crates/ripr/src/analysis/test_grip_evidence/error_guard_pin.rs",
         // #4775: consulted unchanged lexical-fallback files that live under
         // `tests/**` are test evidence even when the lexical scanner extracted
         // no TestFact. The layout authority stays `is_test_file`; this module
@@ -21503,10 +21548,10 @@ fn critic_findings(
         findings.push(CriticFinding {
             id: "golden_changed_without_blessing_reason",
             severity: "warn",
-            message: "Fixture expected output changed without a matching blessing reason changelog.",
+            message: "Fixture expected output changed without a matching bless-log entry.",
             evidence: missing_blessings,
             recommended_action:
-                "Record the intentional output change in the fixture expected-output changelog.",
+                "Run `cargo xtask goldens bless <fixture> --reason \"RIPR-SPEC-NNNN: <reviewed change>\"`; it records the reason under the fixture's `expected/bless-log/`.",
         });
     }
 
@@ -21587,20 +21632,29 @@ fn format_report_status(reports: &[ReportIndexEntry], file: &str) -> String {
 }
 
 fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
-    let changed_paths = changes
-        .iter()
-        .map(|change| change.path.as_str())
-        .collect::<BTreeSet<_>>();
     let mut missing = Vec::new();
     for change in changes.iter().filter(|change| is_golden_path(&change.path)) {
         let Some(fixture) = fixture_name_from_expected_output(&change.path) else {
             continue;
         };
-        let changelog = format!("fixtures/{fixture}/expected/CHANGELOG.md");
-        if !changed_paths.contains(changelog.as_str()) {
+        // A bless records its reason in its own `expected/bless-log/` file
+        // (#20594); a change to the legacy `expected/CHANGELOG.md` still
+        // counts, for a branch blessed before that layout.
+        // A bless-log entry records a reason only when this change adds it:
+        // deleting or editing an older entry explains nothing.
+        let recorded = changes.iter().any(|record| {
+            reports::bless_record_fixture(&record.path) == Some(fixture.as_str())
+                && (record.path.ends_with("/expected/CHANGELOG.md")
+                    || record
+                        .statuses
+                        .iter()
+                        .any(|status| status.contains('A') || status.contains('?')))
+        });
+        if !recorded {
             missing.push(format!(
-                "{} changed without `{changelog}`",
-                format_changed_path(change)
+                "{} changed without a new `fixtures/{fixture}/expected/{}/` entry",
+                format_changed_path(change),
+                reports::BLESS_LOG_DIR
             ));
         }
     }
@@ -21612,7 +21666,7 @@ fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
 fn fixture_name_from_expected_output(path: &str) -> Option<String> {
     let rest = path.strip_prefix("fixtures/")?;
     let (fixture, after_fixture) = rest.split_once('/')?;
-    if after_fixture.starts_with("expected/") && after_fixture != "expected/CHANGELOG.md" {
+    if after_fixture.starts_with("expected/") && !reports::is_bless_record_path(path) {
         Some(fixture.to_string())
     } else {
         None
@@ -22492,10 +22546,13 @@ fn tracked_files() -> Result<Vec<String>, String> {
 }
 
 fn is_static_language_candidate(path: &str) -> bool {
-    // Skip fixture CHANGELOG files (#2338): these contain bless reasons that
+    // Skip fixture bless records (#2338): these contain bless reasons that
     // may legitimately reference banned words (e.g. "reword 'proven'"). They
     // are bookkeeping, not product output or source prose.
-    if path.contains("/expected/CHANGELOG.md") || path == "expected/CHANGELOG.md" {
+    if path.contains("/expected/CHANGELOG.md")
+        || path == "expected/CHANGELOG.md"
+        || reports::is_bless_record_path(path)
+    {
         return false;
     }
     let extensions = [
@@ -23428,6 +23485,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
 
     if matches!(
         path,
+        "benchmarks/mutation_spot_check/replay_stryker.py"
+            | "benchmarks/mutation_spot_check/test_replay_stryker.py"
+    ) {
+        return Some(
+            "The Stryker survivor replay edits a throwaway copy of a pinned package and runs that package's own Vitest; it is stdlib-only and runs only in the dispatch-only TypeScript mutation workflow, and the Rust-owned mutation_spot_check tests own the limitation reasons it reports (#17470).",
+        );
+    }
+
+    if matches!(
+        path,
         "tools/python/installed-wheel-identity/verify_installed_wheel.py"
             | "tools/python/installed-wheel-identity/test_verify.py"
     ) {
@@ -23461,6 +23528,18 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     {
         return Some(
             "Exact-head merge guard runs from an agent session at merge time with only gh and stdlib Python; its fake-API tests are executed by the Rust-owned guarded_merge_selftest (#11781).",
+        );
+    }
+
+    if matches!(
+        path,
+        "fixtures/effect-corpus/runtime/replay.mjs"
+            | "fixtures/effect-corpus/runtime/harness.test.mjs"
+            | "fixtures/effect-corpus/runtime/static-contract.test.mjs"
+            | "fixtures/effect-corpus/runtime/test-support.mjs"
+    ) {
+        return Some(
+            "The opt-in Effect semantic corpus replays pinned Vitest runtimes and challenges its Node subprocess instrument. These four Node modules never run during ordinary analysis; Rust-owned fixture contracts retain their required inputs.",
         );
     }
 

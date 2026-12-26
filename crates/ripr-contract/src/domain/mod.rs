@@ -73,7 +73,7 @@ pub use command_spec::{
 };
 pub use command_spec::{
     command_tokens, python_pytest_verify_display, python_pytest_verify_display_for,
-    python_unittest_verify_display,
+    python_unittest_verify_display, shell_quote_file_arg_for_host,
 };
 pub use confidence_basis::ConfidenceCap;
 pub use confidence_basis::{
