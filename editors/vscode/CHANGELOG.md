@@ -44,6 +44,9 @@ shows through its diagnostics and commands, are in the
   ([#2053](https://github.com/EffortlessMetrics/ripr-swarm/issues/2053)). A limited or deferred run says so instead of showing a
   completed run, and a limited run names the component that degraded, whether
   its findings can be trusted and how to recover ([#4338](https://github.com/EffortlessMetrics/ripr-swarm/issues/4338), [#5046](https://github.com/EffortlessMetrics/ripr-swarm/issues/5046)).
+- The status bar shows `ripr: findings hidden` when a finished run has findings
+  that the actionable diagnostic profile does not show. The status gives their
+  number and points to `ripr.diagnosticProfile` ([#17214](https://github.com/EffortlessMetrics/ripr-swarm/pull/17214)).
 - ripr warnings offer a Show Output action, and an error popup shows the
   server's real failure instead of a generic message ([#2062](https://github.com/EffortlessMetrics/ripr-swarm/issues/2062), [#2167](https://github.com/EffortlessMetrics/ripr-swarm/issues/2167)).
 - The managed server download shows progress and says which release it
@@ -70,12 +73,23 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- `ripr: Show Status` and `ripr: Diagnose Setup` list the enabled languages
+  the server reported. With a current server they always said "Enabled
+  languages: not reported yet", even after an analysis had finished
+  ([#20306](https://github.com/EffortlessMetrics/ripr-swarm/issues/20306)).
+
 - Start or Continue Repair and Copy Repair Packet at Cursor say why the line
   has no repair instead of only "no repair gap". If a finding is there, they
   point at its hover and Quick Fix. If the actionable profile hides the line's
   findings, they name `ripr.diagnosticProfile`. If the file has unsaved
   changes, they ask for a save
   ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
+- `ripr: Show Status` no longer says "save a Rust file to trigger analysis"
+  while the first analysis is already running. It says the analysis is
+  running, and when nothing is running it names opening or saving a Rust or
+  enabled preview-language file, or `ripr: Refresh Full Analysis`
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
 
 - After a save, the `ripr: spots deferred` tooltip and Show Status say how
   many findings the actionable profile hides, and name the
@@ -253,6 +267,9 @@ shows through its diagnostics and commands, are in the
   `ripr: Show Main Analysis Limit`. Before, it said findings may be missing
   and asked for a retry, which gives the same result
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- Copy Context names a line as `src/lib.rs:2` on Windows too, the way ripr
+  prints it, instead of `src\lib.rs:2`
+  ([#20791](https://github.com/EffortlessMetrics/ripr-swarm/issues/20791)).
 
 ### Security
 
