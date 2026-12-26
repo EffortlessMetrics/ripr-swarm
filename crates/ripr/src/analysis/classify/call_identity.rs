@@ -3026,6 +3026,12 @@ pub(super) struct CrateMates<'a> {
 }
 
 impl CrateMates<'_> {
+    /// Text equal for two values over one index only when they hold the same
+    /// files: the crate roots that decide [`Self::contains`].
+    pub(super) fn memo_key(&self) -> String {
+        format!("{:?}", self.own)
+    }
+
     pub(super) fn contains(&self, path: &Path) -> bool {
         self.roots_by_file.get(path).is_none_or(|roots| {
             roots

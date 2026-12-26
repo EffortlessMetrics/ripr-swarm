@@ -5190,6 +5190,26 @@ fn transparent_macro_name_rebound_for(
     if !caller_body.contains('!') {
         return false;
     }
+    // The scan below reads the body only through `names`, and re-parses every
+    // candidate file, so each (names, crate) pair is answered once per index.
+    // Without this, one check parsed the workspace again for every hop of
+    // every finding's chain (#13577).
+    let scope = mates
+        .as_ref()
+        .map_or_else(|| "every file".to_string(), |mates| mates.memo_key());
+    let key = format!("macro-rebound:{}:{scope}", names.join(","));
+    index.call_identity_memos.workspace_import_fact(&key, || {
+        transparent_macro_name_rebound_uncached(&names, index, &in_scope)
+    })
+}
+
+/// [`transparent_macro_name_rebound_for`]'s scan: whether a file `in_scope`
+/// binds one of `names`.
+fn transparent_macro_name_rebound_uncached(
+    names: &[&str],
+    index: &RustIndex,
+    in_scope: &dyn Fn(&std::path::Path) -> bool,
+) -> bool {
     let sites = |file: &crate::analysis::facts::FileData,
                  path: &std::path::Path,
                  requested: &[&str],
@@ -5222,8 +5242,8 @@ fn transparent_macro_name_rebound_for(
     let bound_anywhere = std::cell::OnceCell::new();
     index.files().iter().any(|(path, file)| {
         if !in_scope(path)
-            || !may_bind_any(&file, &names)
-            || sites(&file, path, &names, &names).is_empty()
+            || !may_bind_any(&file, names)
+            || sites(&file, path, names, names).is_empty()
         {
             return false;
         }
@@ -5241,7 +5261,7 @@ fn transparent_macro_name_rebound_for(
             .copied()
             .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
             .collect();
-        !sites(&file, path, &names, &context).is_empty()
+        !sites(&file, path, names, &context).is_empty()
     })
 }
 

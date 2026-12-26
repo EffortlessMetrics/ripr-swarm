@@ -215,3 +215,42 @@ fn a_unique_name_resolves_exactly_as_the_name_resolver() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The macro scan parses every candidate file, and each hop of each finding's
+/// chain asks it again (#13577): one index answers equal macro names once.
+#[test]
+fn the_workspace_macro_scan_runs_once_per_macro_name_set() -> Result<(), String> {
+    use crate::analysis::syntax::take_binding_free_index_count;
+    let index = index_of(&[(
+        "src/lib.rs",
+        "macro_rules! vec { ($($x:tt)*) => { 0 }; }\npub fn total(n: u64) -> u64 { vec![n] }\n",
+    )])?;
+    let mut answers = Vec::new();
+    for body in ["{ assert!(n > 0); n }", "{ assert!(m > 1); m + 1 }"] {
+        take_binding_free_index_count();
+        let rebound = transparent_macro_name_rebound(body, &index);
+        answers.push((rebound, take_binding_free_index_count() > 0));
+    }
+    if answers != [(true, true), (true, false)] {
+        return Err(format!("expected one scan and two refusals: {answers:?}"));
+    }
+    Ok(())
+}
+
+/// A stored answer serves only the macro names it was asked about: `env` is
+/// rebound here, and only a caller that invokes it is refused.
+#[test]
+fn a_stored_macro_answer_is_not_reused_for_other_names() -> Result<(), String> {
+    let index = index_of(&[(
+        "src/lib.rs",
+        "macro_rules! env { ($name:expr) => { \"\" }; }\npub fn f() -> &'static str { env!(\"A\") }\n",
+    )])?;
+    let answers = ["{ assert!(n > 0); n }", "{ env!(\"A\") }"]
+        .map(|body| transparent_macro_name_rebound(body, &index));
+    if answers != [false, true] {
+        return Err(format!(
+            "expected only the `env!` caller refused: {answers:?}"
+        ));
+    }
+    Ok(())
+}
