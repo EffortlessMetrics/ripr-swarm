@@ -10,8 +10,9 @@
 //! reads as `assert_eq!(rate(Kind::A), 2)`. Only the test function's own
 //! top-level statements take part. A name reads as its initializer when the
 //! test binds it exactly once, by a plain immutable `let` before the
-//! assertion. The expected side must not come from the owner, and nothing may
-//! leave the test before the assertion. Everything else reads as no call.
+//! assertion. The expected side must not come from the owner, also not through
+//! another function or a constant, and nothing may leave the test before the
+//! assertion. Everything else reads as no call.
 
 use super::*;
 use ra_ap_syntax::{
@@ -21,13 +22,20 @@ use ra_ap_syntax::{
 
 /// One top-level exact assertion of a test, with the owner call it compares.
 #[derive(Clone, Debug)]
-pub(super) struct ComparedCall {
+pub(in crate::analysis::classify) struct ComparedCall {
     line: usize,
     /// The assertion's source without its whitespace.
     assertion: String,
     /// The owner call, each local in its input replaced by its value.
-    call: String,
+    pub(in crate::analysis::classify) call: String,
+    /// What the compared value is made of besides the test's locals. Any of
+    /// these may run the owner.
+    pub(in crate::analysis::classify) expected_names: ExpectedNames,
 }
+
+/// A function, constant or parameter that an expected value names, after the
+/// type it is named on (`Money` in `Money::new(8)`).
+pub(in crate::analysis) type ExpectedNames = BTreeSet<(Option<String>, String)>;
 
 /// The test (file, first line, name), the owner's name, and whether the
 /// owner's receiver is the input that is read.
@@ -51,13 +59,13 @@ const READING_MACROS: &[&str] = &[
 
 impl OwnerPinSyntax {
     /// The owner call that `assertion` compares with a value of its own.
-    pub(in crate::analysis) fn compared_owner_call(
+    pub(in crate::analysis::classify) fn compared_owner_call(
         &self,
         test: &TestSummary,
         assertion: &OracleFact,
         owner: &str,
         receiver_is_input: bool,
-    ) -> Option<String> {
+    ) -> Option<ComparedCall> {
         let key = (
             test.file.clone(),
             test.start_line,
@@ -72,7 +80,40 @@ impl OwnerPinSyntax {
         calls
             .iter()
             .find(|held| held.line == assertion.line && held.assertion == text)
-            .map(|held| held.call.clone())
+            .cloned()
+    }
+
+    /// Adds to `names` what the constants among them are made of. `None`
+    /// when one of them names `owner`.
+    pub(in crate::analysis::classify) fn with_constant_names(
+        &self,
+        mut names: ExpectedNames,
+        test: &TestSummary,
+        owner: &str,
+        owner_file: &Path,
+        index: &RustIndex,
+    ) -> Option<ExpectedNames> {
+        let constants = index
+            .call_identity_memos
+            .workspace_constants(|| workspace_constant_table(index));
+        let in_scope = constant_scope(index, test, owner_file);
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<String> = names.iter().map(|(_, name)| name.clone()).collect();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let initializers = constants.get(&name).into_iter().flatten();
+            for (_, initializer, _) in initializers.filter(|(file, _, _)| in_scope(file)) {
+                if mentions(initializer, owner) {
+                    return None;
+                }
+                let inside = names_in(initializer);
+                pending.extend(inside.iter().map(|(_, name)| name.clone()));
+                names.extend(inside);
+            }
+        }
+        Some(names)
     }
 }
 
@@ -125,17 +166,19 @@ fn compared_calls(
         if locals.first_exit.is_some_and(|exit| exit < start) {
             break;
         }
-        let call = match (locals.stays(&right), locals.stays(&left)) {
-            (true, false) => locals.owner_call(&left, start),
-            (false, true) => locals.owner_call(&right, start),
-            _ => None,
+        let (compared, expected) = match (locals.stays(&right), locals.stays(&left)) {
+            (true, false) => (&left, &right),
+            (false, true) => (&right, &left),
+            _ => continue,
         };
+        let call = locals.owner_call(compared, start);
         let line = test.start_line + test.body.get(..start)?.matches('\n').count();
-        if let Some(call) = call {
+        if let Some((call, expected_names)) = call.zip(names_behind(expected, &block)) {
             calls.push(ComparedCall {
                 line,
                 assertion: without_whitespace(&text),
                 call,
+                expected_names,
             });
         }
     }
@@ -391,6 +434,111 @@ fn first_exit(block: &SyntaxNode) -> Option<usize> {
                 || token.kind() == SyntaxKind::IDENT && matches!(token.text(), "exit" | "abort")
         })
         .map(|token| usize::from(token.text_range().start()))
+}
+
+/// What `expected` names once each name that `block` introduces is read as
+/// the statement that introduces it. `None` when a macro that may run
+/// anything stands in it.
+fn names_behind(expected: &str, block: &ast::BlockExpr) -> Option<ExpectedNames> {
+    let introduced = block
+        .syntax()
+        .descendants()
+        .filter(|node| {
+            ast::LetStmt::can_cast(node.kind())
+                || ast::Item::can_cast(node.kind()) && !ast::MacroCall::can_cast(node.kind())
+        })
+        .map(|statement| {
+            let names = if let Some(held) = ast::LetStmt::cast(statement.clone()) {
+                held.pat()
+                    .iter()
+                    .flat_map(|pattern| pattern.syntax().descendants())
+                    .filter_map(ast::IdentPat::cast)
+                    .filter_map(|bound| bound.name())
+                    .map(|name| name.text().to_string())
+                    .collect::<Vec<_>>()
+            } else {
+                statement
+                    .children()
+                    .filter_map(ast::Name::cast)
+                    .map(|name| name.text().to_string())
+                    .collect()
+            };
+            (names, statement.text().to_string())
+        })
+        .collect::<Vec<_>>();
+    let mut read = BTreeSet::new();
+    let mut found = ExpectedNames::new();
+    let mut pending = vec![expected.to_string()];
+    while let Some(text) = pending.pop() {
+        if runs_an_unread_macro(&text) {
+            return None;
+        }
+        // `let want = want();` calls the function, not the local.
+        found.extend(super::super::reveal::called_paths(&text));
+        for (ty, name) in names_in(&text) {
+            let statements = introduced
+                .iter()
+                .enumerate()
+                .filter(|(_, (names, _))| ty.is_none() && names.contains(&name))
+                .collect::<Vec<_>>();
+            if statements.is_empty() {
+                found.insert((ty, name));
+            }
+            for (at, (_, statement)) in statements {
+                if read.insert(at) {
+                    pending.push(statement.clone());
+                }
+            }
+        }
+    }
+    Some(found)
+}
+
+/// Every name that code in `text` calls, reads or captures in a format
+/// string. A field (`w.total`) and a field's label are not names of a value.
+fn names_in(text: &str) -> ExpectedNames {
+    let mut names: ExpectedNames = super::super::reveal::called_paths(text)
+        .into_iter()
+        .collect();
+    let masked = mask_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut at = 0;
+    while let Some(start) = masked[at..].find(is_word).map(|found| at + found) {
+        let end = masked[start..]
+            .find(|ch| !is_word(ch))
+            .map_or(masked.len(), |length| start + length);
+        at = end;
+        let (before, after) = (masked[..start].trim_end(), masked[end..].trim_start());
+        let is_field = before.ends_with('.') && !before.ends_with("..");
+        let is_label = after.starts_with(':') && !after.starts_with("::");
+        let is_called = after.starts_with(['(', '!']) || after.starts_with("::");
+        if is_plain_identifier(&masked[start..end]) && !is_field && !is_label && !is_called {
+            names.insert((None, masked[start..end].to_string()));
+        }
+    }
+    for (open, _) in text.match_indices('{') {
+        let captured = &text[open + 1..];
+        let length = captured.find(|ch| !is_word(ch)).unwrap_or(captured.len());
+        if captured[length..].starts_with(['}', ':']) && is_plain_identifier(&captured[..length]) {
+            names.insert((None, captured[..length].to_string()));
+        }
+    }
+    names
+}
+
+/// Whether `text` calls a macro other than the ones that only read their
+/// operands.
+fn runs_an_unread_macro(text: &str) -> bool {
+    let masked = mask_comments_and_strings(text);
+    masked.match_indices('!').any(|(at, _)| {
+        let name = masked[..at]
+            .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .next()
+            .unwrap_or_default();
+        is_plain_identifier(name)
+            && masked[at + 1..].trim_start().starts_with(['(', '[', '{'])
+            && !READING_MACROS.contains(&name)
+    })
 }
 
 /// Whether code in `text` names `name`, also as an inline format capture.

@@ -1592,8 +1592,13 @@ impl ClassifiedProbeEvidence {
                     && context.workspace_complete
                     && callee_is_unique(&owner.name, context.index)
             })
-            .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
-            .map(|selector| {
+            .and_then(|owner| {
+                Some((
+                    ArmSelector::establish(selector_probe.as_ref()?, owner)?,
+                    owner,
+                ))
+            })
+            .map(|(selector, owner)| {
                 selector
                     .in_workspace(
                         context.index,
@@ -1627,6 +1632,8 @@ impl ClassifiedProbeEvidence {
                     .with_test_locals(
                         context.related_tests.iter().map(|(test, _)| *test),
                         pin_syntax,
+                        context.index,
+                        owner,
                     )
             });
         let field_oracle_needs_admission = arm_selector

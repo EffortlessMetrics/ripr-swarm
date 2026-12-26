@@ -1120,8 +1120,9 @@ pub(in crate::analysis) struct ArmSelector {
     /// whose cells selects. Same key as `pattern_pins`.
     lent_selections: std::collections::BTreeSet<PatternPinKey>,
     /// #21775: assertions that select this arm through the test's own plain
-    /// locals. Same key as `pattern_pins`.
-    local_selections: std::collections::BTreeSet<PatternPinKey>,
+    /// locals, with what each expected value names. Same key as
+    /// `pattern_pins`.
+    local_selections: std::collections::BTreeMap<PatternPinKey, super::ExpectedNames>,
 }
 
 type PatternPinKey = (std::path::PathBuf, usize, String, usize, String);
@@ -1614,7 +1615,7 @@ impl ArmSelector {
             constant_sources: std::collections::BTreeMap::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
-            local_selections: std::collections::BTreeSet::new(),
+            local_selections: std::collections::BTreeMap::new(),
         })
     }
 

@@ -412,7 +412,9 @@ rejected alternative. Any can be reversed later without touching the rest.
    borrows and tuples; a result's is exactly the owner call, and code
    outside an assertion or a printing macro must not use that result again.
    The assertion confirms nothing when both sides come from the owner, also
-   through other locals or a format capture, when a compared side holds a
+   through other locals, a format capture, another function, or a constant
+   or static, when the expected side calls a macro other than the standard
+   printing, formatting and assertion ones, when a compared side holds a
    mutable local, when a `return` or a process exit stands before it, or
    when the test is a `should_panic` test. The owner's name must stand only
    as the callee of calls, under the same owner defeats as the direct path.

@@ -5602,9 +5602,9 @@ fn analyze_related_assertions(
                 // readability gate in `has_token_match`.
                 arm_lent_selected: unfiltered_arm_selector
                     .is_some_and(|selector| selector.lent_selects(test, assertion)),
-                arm_local_selected: match_context
-                    .arm_selector
-                    .is_some_and(|selector| selector.locals_select(test, assertion)),
+                arm_local_selected: match_context.arm_selector.is_some_and(|selector| {
+                    selector.locals_select(test, assertion, return_admission.expected_reaches_owner)
+                }),
                 sibling_excluded,
                 removed_variant_selected: removed_variant_exit_pinned(
                     &match_context,
@@ -6033,6 +6033,7 @@ fn analyze_related_assertions(
                         &assertion.text,
                         owner,
                         free_owner,
+                        return_admission.expected_reaches_owner,
                         &|operand| (return_admission.expected_operand_value)(test, operand),
                     ) || expected_operand_rebound_from_owner(
                         &assertion.text,
@@ -7286,7 +7287,7 @@ fn last_called_path_segment(path: &str) -> &str {
 /// upper-case path segment directly before the identifier (`Money` in
 /// `Money::new(8)`), and `None` for a bare call, a method call, a module
 /// path or `Self::`, whose callee the text alone does not tie to a type.
-fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
+pub(super) fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
     let mut names = Vec::new();
@@ -7451,11 +7452,13 @@ pub(in crate::analysis::classify) fn equality_operands(text: &str) -> Option<[St
 /// name's value is judged as if written in place, by the rule
 /// [`expected_computed_through_owner`] applies when both sides call the
 /// owner: a value that differs outside its owner calls (`let want =
-/// v.len();` against `my_vec.len()`) still pins the owner.
+/// v.len();` against `my_vec.len()`) still pins the owner. A value that calls
+/// a function which `reaches_owner` moves with it, as written in place.
 fn expected_operand_bound_to_owner(
     text: &str,
     owner: &str,
     free_owner: bool,
+    reaches_owner: &dyn Fn(Option<&str>, &str) -> bool,
     operand_value: &dyn Fn(&str) -> Option<String>,
 ) -> bool {
     let Some([left, right]) = equality_operands(text) else {
@@ -7468,15 +7471,25 @@ fn expected_operand_bound_to_owner(
         _ => return false,
     };
     operand_value(&expected).is_some_and(|value| {
-        calls(&value)
-            && (terms_outside_owner_calls(&actual, owner)
-                == terms_outside_owner_calls(&value, owner)
-                // #17876: a branch that yields the owner's result is the
-                // owner's value on that path, whatever chooses it.
-                || owner_selected_expected::selects_owner_value_on_a_branch(
-                    &value, owner, free_owner,
-                ))
+        if !calls(&value) {
+            return calls_through_to_owner(&value, owner, reaches_owner);
+        }
+        terms_outside_owner_calls(&actual, owner) == terms_outside_owner_calls(&value, owner)
+            // #17876: a branch that yields the owner's result is the owner's
+            // value on that path, whatever chooses it.
+            || owner_selected_expected::selects_owner_value_on_a_branch(&value, owner, free_owner)
     })
+}
+
+/// Whether `text` calls another function that runs `owner`.
+fn calls_through_to_owner(
+    text: &str,
+    owner: &str,
+    reaches_owner: &dyn Fn(Option<&str>, &str) -> bool,
+) -> bool {
+    called_paths(text)
+        .iter()
+        .any(|(ty, called)| called != owner && reaches_owner(ty.as_deref(), called))
 }
 
 /// #17876: an equality whose one side calls the owner and whose other side
@@ -7525,11 +7538,7 @@ fn expected_computed_through_owner(
         return false;
     };
     let (left, right) = (left.as_str(), right.as_str());
-    let reaches = |operand: &str| {
-        called_paths(operand)
-            .iter()
-            .any(|(ty, called)| called != owner && reaches_owner(ty.as_deref(), called))
-    };
+    let reaches = |operand: &str| calls_through_to_owner(operand, owner, reaches_owner);
     match (
         calls_owner(left, owner, free_owner),
         calls_owner(right, owner, free_owner),
@@ -8505,7 +8514,7 @@ fn assertion_matches_probe_detail_with_literals(
     } else if arm_local_selected && matches!(family, ProbeFamily::MatchArm) {
         // #21775: the reader of the test's locals has already asked that every
         // mention of the owner is a call and that the expected side does not
-        // come from one.
+        // come from one, also through another function or a constant.
         !import_defeats_owner && !cross_package_defeats_owner && !owner_shadowed
     } else if arm_lent_selected && matches!(family, ProbeFamily::MatchArm) {
         // RIPR-SPEC-0229 decisions 5 and 7: the owner call receives a lent

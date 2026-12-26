@@ -72,6 +72,7 @@ mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod test_locals;
+pub(in crate::analysis) use test_locals::ExpectedNames;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
@@ -7237,6 +7238,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            text_error: false,
         })
     }
 

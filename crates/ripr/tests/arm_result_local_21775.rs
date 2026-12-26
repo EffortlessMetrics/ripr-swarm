@@ -20,6 +20,11 @@ const SIZE: &str = "#[derive(Clone, Copy, Debug, PartialEq)]\npub enum Kind { Sm
 /// Whether the changed arm of `source` (`@` is 1 before and 2 after) reads
 /// exposed under the test body `body`.
 fn exposed(source: &str, body: &str) -> Result<bool, String> {
+    exposed_beside(source, "", body)
+}
+
+/// As [`exposed`], with `items` beside the test.
+fn exposed_beside(source: &str, items: &str, body: &str) -> Result<bool, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "ripr-arm-local-{}-{}",
@@ -41,7 +46,7 @@ fn exposed(source: &str, body: &str) -> Result<bool, String> {
         ("src/lib.rs", source.replace('@', "2")),
         (
             "tests/t.rs",
-            format!("use app::*;\n\n#[test]\nfn arm() {{\n{body}\n}}\n"),
+            format!("use app::*;\n\n{items}\n#[test]\nfn arm() {{\n{body}\n}}\n"),
         ),
         (
             "diff.patch",
@@ -136,6 +141,119 @@ fn a_local_that_does_not_show_the_changed_arm_leaves_it_weak() -> Result<(), Str
         "let rate = |_: Kind| 2;\nlet got = rate(Kind::A);\nassert_eq!(got, 2);",
     ] {
         assert!(!exposed(RATE, body)?, "{body}");
+    }
+    Ok(())
+}
+
+/// An expected value that runs the function through something else moves with
+/// it, so each of these tests passes on both versions.
+#[test]
+fn an_expected_value_that_runs_the_function_elsewhere_leaves_it_weak() -> Result<(), String> {
+    const WANT: &str = "fn want() -> u32 { rate(Kind::A) }";
+    const VIA: &str = "\npub fn via() -> u32 { rate(Kind::A) }\npub struct Card;\nimpl Card { pub fn price(&self) -> u32 { via() } }\n";
+    let with_via = format!("{RATE}{VIA}");
+    for (source, items, body) in [
+        (RATE, WANT, "assert_eq!(rate(Kind::A), want());"),
+        (
+            RATE,
+            WANT,
+            "let got = rate(Kind::A);\nassert_eq!(got, want());",
+        ),
+        (RATE, WANT, "let w = want();\nassert_eq!(rate(Kind::A), w);"),
+        (
+            RATE,
+            WANT,
+            "let w = want();\nlet got = rate(Kind::A);\nassert_eq!(got, w);",
+        ),
+        (
+            RATE,
+            WANT,
+            "let want = want();\nlet got = rate(Kind::A);\nassert_eq!(got, want);",
+        ),
+        (
+            RATE,
+            WANT,
+            "let (w, _) = (want(), 0);\nlet v = w;\nlet got = rate(Kind::A);\nassert_eq!(got, v);",
+        ),
+        (
+            RATE,
+            WANT,
+            "let ask = || want();\nlet got = rate(Kind::A);\nassert_eq!(got, ask());",
+        ),
+        (
+            RATE,
+            WANT,
+            "fn ask() -> u32 { want() }\nlet got = rate(Kind::A);\nassert_eq!(got, ask());",
+        ),
+        (
+            RATE,
+            WANT,
+            "let ask: fn() -> u32 = want;\nlet got = rate(Kind::A);\nassert_eq!(got, ask());",
+        ),
+        (
+            RATE,
+            WANT,
+            "let kind = Kind::A;\nassert_eq!(rate(kind), want());",
+        ),
+        (RATE, WANT, "assert!(rate(Kind::A) == want());"),
+        (
+            RATE,
+            "macro_rules! wanted { () => { rate(Kind::A) } }",
+            "let got = rate(Kind::A);\nassert_eq!(got, wanted!());",
+        ),
+        (
+            RATE,
+            "static W: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| rate(Kind::A));",
+            "let got = rate(Kind::A);\nassert_eq!(got, *W);",
+        ),
+        (
+            RATE,
+            "fn want() -> u32 { rate(Kind::A) }\nstatic W: std::sync::LazyLock<u32> = std::sync::LazyLock::new(want);\nstatic V: &std::sync::LazyLock<u32> = &W;",
+            "let w = **V;\nlet got = rate(Kind::A);\nassert_eq!(got, w);",
+        ),
+        (
+            &with_via,
+            "",
+            "let got = rate(Kind::A);\nassert_eq!(got, app::via());",
+        ),
+        (
+            &with_via,
+            "",
+            "let card = Card;\nlet got = rate(Kind::A);\nassert_eq!(got, card.price());",
+        ),
+    ] {
+        assert!(!exposed_beside(source, items, body)?, "{items} {body}");
+    }
+    Ok(())
+}
+
+/// An expected value of the test's own keeps the credit, wherever it stands.
+#[test]
+fn an_expected_value_without_the_function_keeps_the_credit() -> Result<(), String> {
+    for (items, body) in [
+        (
+            "fn want() -> u32 { 2 }",
+            "let got = rate(Kind::A);\nassert_eq!(got, want());",
+        ),
+        (
+            "fn want() -> u32 { 2 }",
+            "let w = want();\nassert_eq!(rate(Kind::A), w);",
+        ),
+        (
+            "const WANT: u32 = 1 + 1;",
+            "let got = rate(Kind::A);\nassert_eq!(got, WANT);",
+        ),
+        // A local that shares its name with a function that runs the owner.
+        (
+            "fn total() -> u32 { rate(Kind::A) }",
+            "let total = 2;\nlet got = rate(Kind::A);\nassert_eq!(got, total);",
+        ),
+        (
+            "struct Row { total: u32 }\nfn total() -> u32 { rate(Kind::A) }",
+            "let row = Row { total: 2 };\nlet got = rate(Kind::A);\nassert_eq!(got, row.total);",
+        ),
+    ] {
+        assert!(exposed_beside(RATE, items, body)?, "{items} {body}");
     }
     Ok(())
 }
