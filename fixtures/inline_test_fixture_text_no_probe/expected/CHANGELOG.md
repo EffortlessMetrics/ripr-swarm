@@ -153,3 +153,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — inline_test_fixture_text_no_probe (13)
+
+Reason:
+RIPR-SPEC-0147: a test-only change names a verify-separately recovery, not a failure (#20835)
+
+Command:
+`cargo xtask goldens bless inline_test_fixture_text_no_probe --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

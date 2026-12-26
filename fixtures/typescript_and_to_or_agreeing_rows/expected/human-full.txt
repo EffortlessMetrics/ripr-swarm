@@ -96,7 +96,7 @@ TypeScript repair packet (advisory)
   authority: preview_advisory_only
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (a || b)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (a || b)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_and_to_or_agreeing_rows/input --diff <cwd>/fixtures/typescript_and_to_or_agreeing_rows/diff.patch --mode fast probe:src_m.ts:typescript_preview:4b954309

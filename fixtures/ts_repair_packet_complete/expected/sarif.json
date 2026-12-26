@@ -52,7 +52,7 @@
             }
           ],
           "message": {
-            "text": "Missing check: changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator. Changed code `if (amount >= threshold) {` is only partly noticed by tests. Next step: TypeScript preview advisory: add or strengthen a focused assertion for the missing check `amount == threshold`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)."
+            "text": "Missing check: changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator. Changed code `if (amount >= threshold) {` is only partly noticed by tests. Next step: TypeScript preview advisory: add or strengthen a focused assertion for the missing check `amount == threshold`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)."
           },
           "partialFingerprints": {
             "riprFingerprintV1": "ripr.finding.weakly_exposed|probe:src_discount.ts:typescript_preview:2396aec1|probe:src_discount.ts:typescript_preview:2396aec1|fixtures/ts_repair_packet_complete/input/src/discount.ts"
@@ -143,7 +143,7 @@
             },
             "severity": "warning",
             "stop_reasons": [],
-            "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `amount == threshold`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+            "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `amount == threshold`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only).",
             "tool": "ripr",
             "typescript_preview_card": {
               "authority_boundary": "preview_advisory_only",

@@ -36,3 +36,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_multi_line_comparison_agreeing_input_weak (4)
+
+Reason:
+RIPR-SPEC-0088: a complete TypeScript/JavaScript packet names the ripr agent repair start (#20835)
+
+Command:
+`cargo xtask goldens bless typescript_multi_line_comparison_agreeing_input_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -8,7 +8,7 @@ Summary: 0 changed behaviors checked
 Changed file(s) by language: typescript = 1
 
 Analysis outcome: no changed line is behavior ripr checks (analysis complete)
-  Limitation: every changed source file in scope is test code (test, bench or example files, inline test code, or files outside a source layout) during change point detection; affected items: 1; 1 changed TypeScript/JavaScript file(s) in scope are test files (test: 1), so ripr checked no behavior in them: src/isWeekend/test.tp.ts; recovery: inspect the failure — Every changed TypeScript/JavaScript file in scope is a test file, so ripr had no production behavior to check; it reads these files as test evidence. To check whether these tests notice a production change, rerun with a base before that change (`ripr check --base <commit before the change>`).
+  Limitation: every changed source file in scope is test code (test, bench or example files, inline test code, or files outside a source layout) during change point detection; affected items: 1; 1 changed TypeScript/JavaScript file(s) in scope are test files (test: 1), so ripr checked no behavior in them: src/isWeekend/test.tp.ts; recovery: check these changes another way — Every changed TypeScript/JavaScript file in scope is a test file, so ripr had no production behavior to check; it reads these files as test evidence. To check whether these tests notice a production change, rerun with a base before that change (`ripr check --base <commit before the change>`).
 
 Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior.
 

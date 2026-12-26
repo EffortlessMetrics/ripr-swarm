@@ -208,7 +208,7 @@
             }
           ],
           "message": {
-            "text": "Missing check: changed TypeScript returned-value at line 9 lacks a concrete preview discriminator. Changed code `return x;` is only partly noticed by tests. Next step: TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == x`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)."
+            "text": "Missing check: changed TypeScript returned-value at line 9 lacks a concrete preview discriminator. Changed code `return x;` is only partly noticed by tests. Next step: TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == x`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)."
           },
           "partialFingerprints": {
             "riprFingerprintV1": "ripr.finding.weakly_exposed|probe:src_guard.ts:typescript_preview:2fd6b073|probe:src_guard.ts:typescript_preview:2fd6b073|fixtures/typescript_infection_shapes/input/src/guard.ts"
@@ -311,7 +311,7 @@
             },
             "severity": "warning",
             "stop_reasons": [],
-            "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == x`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+            "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == x`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only).",
             "tool": "ripr",
             "typescript_preview_card": {
               "authority_boundary": "preview_advisory_only",

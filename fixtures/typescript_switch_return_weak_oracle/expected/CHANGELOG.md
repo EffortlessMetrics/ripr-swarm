@@ -78,3 +78,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_switch_return_weak_oracle (8)
+
+Reason:
+RIPR-SPEC-0088: a complete TypeScript/JavaScript packet names the ripr agent repair start (#20835)
+
+Command:
+`cargo xtask goldens bless typescript_switch_return_weak_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -50,3 +50,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_and_to_or_agreeing_rows (4)
+
+Reason:
+RIPR-SPEC-0088: a complete TypeScript/JavaScript packet names the ripr agent repair start (#20835)
+
+Command:
+`cargo xtask goldens bless typescript_and_to_or_agreeing_rows --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

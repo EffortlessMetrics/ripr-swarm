@@ -1,0 +1,14 @@
+# The complete-packet note names the agent start; a test-only change's recovery is not a failure (#20835).
+[[extend]]
+id = "RIPR-SPEC-0088"
+tests = [
+  "crates/ripr/src/output/next_step/tests.rs::complete_packet_names_the_agent_start_only_where_one_exists",
+]
+code = ["crates/ripr/src/output/next_step.rs"]
+
+[[extend]]
+id = "RIPR-SPEC-0147"
+tests = [
+  "crates/ripr/tests/evidence_only_change.rs::a_test_only_change_names_why_nothing_was_checked_in_every_format",
+]
+code = ["crates/ripr/src/analysis/evidence_only.rs"]

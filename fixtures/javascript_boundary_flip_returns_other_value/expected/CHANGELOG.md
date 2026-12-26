@@ -48,3 +48,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+## Pending — javascript_boundary_flip_returns_other_value (5)
+
+Reason:
+RIPR-SPEC-0088: a complete TypeScript/JavaScript packet names the ripr agent repair start (#20835)
+
+Command:
+`cargo xtask goldens bless javascript_boundary_flip_returns_other_value --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

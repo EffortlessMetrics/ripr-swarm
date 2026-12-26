@@ -18,6 +18,8 @@ use crate::output::preview_actionability::preview_actionability_for;
 /// For a finding with `repair_packet_ready: true` the blocked-case tail
 /// "; no actionable repair packet is emitted until …" is stripped and replaced
 /// with "; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)."
+/// TypeScript and JavaScript packets also name the `ripr agent repair` start
+/// that `ripr check` prints (#20835).
 ///
 /// Named Rust public-API/helper path limits with retained edge evidence get
 /// evidence-specific guidance explaining why tests cannot close that edge,
@@ -64,8 +66,19 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
         .unwrap_or(step)
         .trim_end_matches(['.', ' '])
         .to_string();
+    // #20835: TypeScript and JavaScript packets start through the gap-bound
+    // `ripr agent repair` start that `ripr check` prints, so the note must not
+    // read as though no repair command works for them. Perl has no such start.
+    let start = if matches!(
+        finding.language,
+        Some(crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript)
+    ) {
+        "when `ripr check` prints a `ripr agent repair` start, that start runs it; "
+    } else {
+        ""
+    };
     format!(
-        "{head}; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)."
+        "{head}; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; {start}`ripr repair` covers Rust files only)."
     )
 }
 

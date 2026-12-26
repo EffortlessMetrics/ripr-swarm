@@ -38,7 +38,8 @@ Start here:
   Related test: tests/clamp.test.js:4 clamps low (no input this test passes was seen reaching `value == lo`)
   Next step — JavaScript preview advisory: add or strengthen a focused assertion for the missing
     check `value == lo`; the repair packet is complete (advisory: `ripr context --at <finding-id>`
-    prints it; `ripr repair` covers Rust files only)
+    prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr
+    repair` covers Rust files only)
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `clamp`
     - infection unknown: JavaScript preview adapter does not yet model infection
