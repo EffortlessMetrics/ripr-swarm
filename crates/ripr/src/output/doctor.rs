@@ -502,7 +502,13 @@ impl DoctorFirstCommand {
         root: &Path,
     ) -> Vec<String> {
         match (self, report.no_default_base.as_ref()) {
-            (Self::NoDefaultBase, Some(step)) => self.no_default_base_lines(step, root),
+            (Self::NoDefaultBase, Some(step)) => {
+                let mut lines = self.no_default_base_lines(step, root);
+                if root != Path::new(".") {
+                    lines.extend(enclosed_root_line(root));
+                }
+                lines
+            }
             _ => self.recommendation_lines_for(root),
         }
     }
@@ -670,13 +676,7 @@ impl DoctorFirstCommand {
                 }
             }
             // Without a recorded step no base is established.
-            Self::NoDefaultBase => {
-                let mut lines = self.no_default_base_lines(&NoDefaultBaseStep::Unknown, root);
-                if root != Path::new(".") {
-                    lines.extend(enclosed_root_line(root));
-                }
-                lines
-            }
+            Self::NoDefaultBase => self.no_default_base_lines(&NoDefaultBaseStep::Unknown, root),
             Self::SavedDiff | Self::Worktree | Self::DefaultCheck => {
                 let mut lines = Self::recommendation_lines(self.command_line_for_root(root));
                 if root != Path::new(".") {
