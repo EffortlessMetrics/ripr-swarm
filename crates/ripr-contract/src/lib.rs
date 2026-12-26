@@ -8,6 +8,14 @@
 //! package published in lockstep with `ripr`; its types are re-exported at
 //! their established `ripr::domain` paths and are not a separate public API.
 //!
+//! It also holds the small host services those adapters share with the
+//! facade and that have no dependency above this crate: bounded file reads
+//! ([`bounded_input`]) and, under [`analysis`], the run-scoped input
+//! boundary, exact-spelling path checks, path globs, line-ending
+//! normalization, the language path router, the command-word tokenizer, the
+//! read-limit disclosure and the parse work counters. They sit here so an adapter can compile below the facade
+//! (#14199); the facade keeps their crate-private paths.
+//!
 //! # Depend on `ripr`, not on this crate
 //!
 //! The supported Rust API is the [`ripr`](https://docs.rs/ripr) crate. It
@@ -35,6 +43,7 @@
 
 pub mod analysis;
 pub mod analysis_outcome;
+pub mod bounded_input;
 pub mod cache_integrity;
 pub mod config;
 pub mod core_error;
