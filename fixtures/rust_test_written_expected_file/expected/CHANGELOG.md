@@ -403,3 +403,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_test_written_expected_file (32)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_test_written_expected_file --reason "..."`
+
+Updated:
+- `expected/human.txt`

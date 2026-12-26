@@ -205,3 +205,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_const_expectation_self_computed (17)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_const_expectation_self_computed --reason "..."`
+
+Updated:
+- `expected/human.txt`

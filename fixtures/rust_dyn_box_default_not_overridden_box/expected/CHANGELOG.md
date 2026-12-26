@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_dyn_box_default_not_overridden_box (5)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_dyn_box_default_not_overridden_box --reason "..."`
+
+Updated:
+- `expected/human.txt`

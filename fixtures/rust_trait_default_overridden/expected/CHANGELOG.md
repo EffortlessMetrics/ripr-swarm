@@ -92,3 +92,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_trait_default_overridden (9)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_trait_default_overridden --reason "..."`
+
+Updated:
+- `expected/human.txt`

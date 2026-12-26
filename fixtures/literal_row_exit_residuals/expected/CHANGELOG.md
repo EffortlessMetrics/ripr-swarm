@@ -35,3 +35,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — literal_row_exit_residuals (4)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless literal_row_exit_residuals --reason "..."`
+
+Updated:
+- `expected/human.txt`

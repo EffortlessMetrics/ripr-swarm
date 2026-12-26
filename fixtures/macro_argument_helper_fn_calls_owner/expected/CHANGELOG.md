@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — macro_argument_helper_fn_calls_owner (3)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless macro_argument_helper_fn_calls_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -48,8 +48,6 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/rust_guarded_disjunction_other_operand/input --diff <cwd>/fixtures/rust_guarded_disjunction_other_operand/diff.patch --mode fast probe:src_lib.rs:predicate:4c7dccab
   ripr context --root <cwd>/fixtures/rust_guarded_disjunction_other_operand/input --diff <cwd>/fixtures/rust_guarded_disjunction_other_operand/diff.patch --mode fast --at probe:src_lib.rs:predicate:4c7dccab
   no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_guarded_disjunction_other_operand/input --at src/lib.rs:2 --kind predicate
 
 More:
   Full evidence: rerun with --format human-full

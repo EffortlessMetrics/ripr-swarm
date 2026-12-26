@@ -67,3 +67,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_awaited_pin_neither_version (7)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_awaited_pin_neither_version --reason "..."`
+
+Updated:
+- `expected/human.txt`

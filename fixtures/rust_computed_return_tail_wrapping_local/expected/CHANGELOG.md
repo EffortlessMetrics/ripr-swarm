@@ -56,3 +56,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_computed_return_tail_wrapping_local (6)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_computed_return_tail_wrapping_local --reason "..."`
+
+Updated:
+- `expected/human.txt`

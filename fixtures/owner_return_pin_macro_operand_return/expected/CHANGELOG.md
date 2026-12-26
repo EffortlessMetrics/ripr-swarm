@@ -485,3 +485,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_macro_operand_return (39)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_macro_operand_return --reason "..."`
+
+Updated:
+- `expected/human.txt`

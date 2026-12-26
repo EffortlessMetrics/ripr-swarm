@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — err_tuple_payload_macro_enumerate_control (3)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless err_tuple_payload_macro_enumerate_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

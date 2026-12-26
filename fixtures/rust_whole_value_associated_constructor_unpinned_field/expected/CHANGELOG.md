@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_whole_value_associated_constructor_unpinned_field (5)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_whole_value_associated_constructor_unpinned_field --reason "..."`
+
+Updated:
+- `expected/human.txt`

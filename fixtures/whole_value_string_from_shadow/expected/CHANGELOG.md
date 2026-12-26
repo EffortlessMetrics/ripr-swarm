@@ -486,3 +486,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — whole_value_string_from_shadow (38)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless whole_value_string_from_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

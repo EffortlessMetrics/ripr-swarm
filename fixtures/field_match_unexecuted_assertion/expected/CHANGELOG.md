@@ -421,3 +421,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — field_match_unexecuted_assertion (34)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless field_match_unexecuted_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

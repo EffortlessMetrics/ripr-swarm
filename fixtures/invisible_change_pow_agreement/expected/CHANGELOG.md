@@ -238,3 +238,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — invisible_change_pow_agreement (20)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless invisible_change_pow_agreement --reason "..."`
+
+Updated:
+- `expected/human.txt`

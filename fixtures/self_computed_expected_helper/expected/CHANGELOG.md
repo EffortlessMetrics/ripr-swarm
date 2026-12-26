@@ -356,3 +356,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — self_computed_expected_helper (29)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless self_computed_expected_helper --reason "..."`
+
+Updated:
+- `expected/human.txt`

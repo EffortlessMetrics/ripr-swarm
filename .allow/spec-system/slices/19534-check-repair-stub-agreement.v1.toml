@@ -1,0 +1,59 @@
+schema_version = "2.0"
+id = "ripr.slice.19534-check-repair-stub-agreement.v1"
+generation = 1
+
+source_issue = "issue:19534"
+design_reference = "RIPR-SPEC-0122#bounded-human-check-output"
+change_class = "spec_or_contract_change"
+
+claim_boundary = """
+When the check pipeline's repair route refuses for the selected finding
+because its bound seam is gripped whole (ripr repair has no gap to start
+from), the check pipeline withholds that finding's stub route at the
+producer, so no ripr agent stub command is printed for it on the human
+screen or in the JSON finding_routes projection. It does not change the
+direct ripr agent stub command, the repair refusal wording, hidden-row
+stub routes, or any exposure classification.
+"""
+
+non_goals = [
+  "direct ripr agent stub behavior changes",
+  "repair refusal wording changes",
+  "hidden-row stub route changes",
+  "exposure classification changes",
+  "renderer changes",
+]
+
+return_conditions = [
+  "Return to root if a renderer suppresses the stub instead of the check producer withholding the route.",
+  "Return to root if hidden rows lose stub routes because the selected finding was refused.",
+  "Return to root if the direct ripr agent stub command stops naming check's reading of a gripped seam.",
+]
+
+owned_seams = [
+  "seam:ripr:cli:check-route-composition",
+]
+
+shared_seams = [
+  "seam:ripr:output:check-triage",
+  "seam:ripr:app:repair-route",
+  "seam:ripr:app:test-stub-route",
+]
+
+forbidden_seams = [
+  "seam:ripr:agent:command-runner",
+  "seam:ripr:repair:lifecycle",
+]
+
+[[requirement_delta]]
+requirement_id = "RIPR-SPEC-0122"
+requirement_generation = 1
+
+[implementation_claim]
+status = "implemented"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — whole_value_earlier_let_old_only_let (4)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless whole_value_earlier_let_old_only_let --reason "..."`
+
+Updated:
+- `expected/human.txt`

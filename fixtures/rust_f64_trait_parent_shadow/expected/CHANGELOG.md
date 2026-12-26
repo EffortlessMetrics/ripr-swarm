@@ -165,3 +165,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_f64_trait_parent_shadow (15)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_f64_trait_parent_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

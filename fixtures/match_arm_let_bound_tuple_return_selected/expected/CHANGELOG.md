@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_let_bound_tuple_return_selected (3)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless match_arm_let_bound_tuple_return_selected --reason "..."`
+
+Updated:
+- `expected/human.txt`

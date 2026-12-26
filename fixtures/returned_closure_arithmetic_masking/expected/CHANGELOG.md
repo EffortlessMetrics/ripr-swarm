@@ -310,3 +310,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — returned_closure_arithmetic_masking (27)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless returned_closure_arithmetic_masking --reason "..."`
+
+Updated:
+- `expected/human.txt`

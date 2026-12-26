@@ -376,3 +376,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (32)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/human.txt`

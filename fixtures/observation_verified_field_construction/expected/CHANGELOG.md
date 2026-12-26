@@ -714,3 +714,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — observation_verified_field_construction (60)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless observation_verified_field_construction --reason "..."`
+
+Updated:
+- `expected/human.txt`

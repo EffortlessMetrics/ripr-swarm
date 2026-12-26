@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_owner_return_pin_shadowed_vec_macro (3)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_owner_return_pin_shadowed_vec_macro --reason "..."`
+
+Updated:
+- `expected/human.txt`

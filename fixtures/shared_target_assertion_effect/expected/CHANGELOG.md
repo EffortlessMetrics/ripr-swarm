@@ -282,3 +282,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — shared_target_assertion_effect (23)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless shared_target_assertion_effect --reason "..."`
+
+Updated:
+- `expected/human.txt`
