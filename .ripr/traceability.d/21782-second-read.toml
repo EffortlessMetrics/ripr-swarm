@@ -1,0 +1,10 @@
+# Another assertion that reads the bound result (#21782).
+[[extend]]
+id = "RIPR-SPEC-0225"
+tests = [
+  "crates/ripr/tests/second_read_21782.rs::another_assertion_on_the_local_takes_no_credit",
+  "crates/ripr/tests/second_read_21782.rs::any_other_use_of_the_local_keeps_the_reading",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]

@@ -103,6 +103,8 @@ hold:
    binding in the same test whose initializer is that call, with no
    `&mut` borrow, shadowing or interior-mutability write of the binding
    between the call and the assertion. A `let mut` binding gives no credit.
+   Other assertions of the test may read the binding too, once in each
+   (#21782): they cannot change it.
 2. The other operand is a struct literal of `T` (wrapped at most once as
    above, matching any wrapper on the owner's return; a wrapper other than
    `Ok`, `Some` or `Err` must itself be a workspace enum that meets rule 3)
