@@ -646,6 +646,23 @@ fn write_pr_evidence_writes_error_packet_when_check_fails() -> Result<(), String
     assert!(repo.join(PR_DIFF).exists());
     assert!(repo.join(PR_EVIDENCE_MD).exists());
 
+    // A successful check with unreadable JSON takes the conversion error
+    // path. Its recovery advice must survive the one-line packet warning.
+    let Err(conversion) =
+        write_pr_evidence_with_runner(&repo, &options, |_, _| Ok("not JSON".to_string()))
+    else {
+        return Err("invalid check output did not fail closed".to_string());
+    };
+    assert!(conversion.contains("not valid JSON"), "{conversion}");
+    assert!(conversion.contains("ripr pr-evidence"), "{conversion}");
+    assert!(
+        conversion.contains("ripr diff --format json"),
+        "{conversion}"
+    );
+    assert!(conversion.contains("--root ."), "{conversion}");
+    assert!(conversion.contains("--base") && conversion.contains("--head"));
+    assert_eq!(check_pr_evidence(&repo, &options), Err(conversion));
+
     fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
     Ok(())
 }

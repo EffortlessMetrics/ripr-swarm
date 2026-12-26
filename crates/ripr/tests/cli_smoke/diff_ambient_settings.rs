@@ -796,7 +796,17 @@ fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
     let routed =
         super::run_pr_evidence_in_fixture(&member, &["impacted-evidence", "--label", "mutation"])?;
     assert!(!routed.status.success(), "{routed:?}");
-    assert!(String::from_utf8_lossy(&routed.stderr).contains("producer failed"));
+    let stderr = String::from_utf8_lossy(&routed.stderr);
+    for cue in [
+        "producer failed",
+        "ripr pr-evidence",
+        "--root",
+        "--base",
+        "--head",
+        "ripr impacted-evidence --pr-evidence",
+    ] {
+        assert!(stderr.contains(cue), "missing {cue} in {stderr}");
+    }
     Ok(())
 }
 

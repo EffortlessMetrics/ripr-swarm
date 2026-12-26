@@ -274,9 +274,17 @@ fn write_pr_evidence_with_runner(
     let changed_files = changed_files(repo, options)?;
     write_diff(repo, options)?;
     let result = check_selected_root(repo, options, run_check).and_then(|(check, outside)| {
-        write_pr_evidence_packet(repo, options, &changed_files, check.as_deref(), &outside).map_err(
-            |err| format!("RIPR check output could not be converted into PR evidence: {err}"),
-        )
+        write_pr_evidence_packet(repo, options, &changed_files, check.as_deref(), &outside)
+            .map_err(|err| {
+                // The error packet keeps only the first line, including the recovery step.
+                format!(
+                    "RIPR check output could not be converted into PR evidence: {}. \
+                     Fix the reported error and rerun `ripr pr-evidence` from the original directory \
+                     with the same --root, --base and --head. To inspect the range, run \
+                     `ripr diff --format json` with those options (use --root . if omitted).",
+                    first_line(&err).trim_end_matches(['.', ':'])
+                )
+            })
     });
     match result {
         Ok(()) => Ok(()),

@@ -290,7 +290,11 @@ fn require_pr_evidence(repo: &Path, relative: &str) -> Result<PrEvidenceInput, S
                 .as_ref()
                 .and_then(super::pr_evidence::reject_pr_evidence_error_packet)
             {
-                return Err(format!("impacted-evidence: cannot route mutation. {err}"));
+                return Err(format!(
+                    "impacted-evidence: cannot route mutation. {err}\n\
+                     Run `ripr impacted-evidence --pr-evidence <path>` with fresh JSON from \
+                     `ripr pr-evidence` for the same --root, --base and --head."
+                ));
             }
             let missing: Vec<&str> = ROUTING_FIELDS
                 .into_iter()
