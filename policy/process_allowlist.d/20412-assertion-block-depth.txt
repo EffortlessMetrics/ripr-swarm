@@ -1,0 +1,2 @@
+crates/ripr/tests/assertion_block_depth.rs|Command::new|1|cli-tests|#20412: built-binary witness that `ripr check --diff` finishes when a test's assertion operand is deeply nested statement blocks, instead of a stack-overflow abort in the lexical block-tail reader. One spawn of CARGO_BIN_EXE_ripr per case against an isolated temp crate; no shell, network, or user-repository mutation.
+crates/ripr/tests/assertion_block_depth.rs|use std::process::Command|1|cli-tests|#20412: import for the single built-binary spawn above.

@@ -134,7 +134,7 @@ file with `ripr config validate`.
 
 When `languages.enabled` is set, a section for a language it does not list
 (`[languages.rust]`, `[languages.python]`, `[languages.typescript]`,
-`[typescript]`) has no effect. The file still loads, and `ripr config
+`[typescript]`, and the `producer` key of `[perl]`) has no effect. The file still loads, and `ripr config
 validate`, `ripr check` and `ripr doctor` print a warning that names the
 section: add the language to `languages.enabled`, or remove the section.
 
@@ -244,7 +244,14 @@ when the repository has Rust, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source
-directly inside a child directory such as `web/`. `ripr doctor` uses a looser
+directly inside a child directory such as `web/`. In a repository with no Rust,
+`init` also lists the preview languages whose source files are present in layouts
+the project markers miss (for example `mypkg/price.py` with no
+`pyproject.toml`); a root with Python project markers gains nothing this way.
+Hidden, `docs`/`doc`, dependency (including `fixtures`), virtualenv, cache and
+build-output directories do not count, nor do generated files, `.d.ts`
+declarations, Python files under `typing_tests`, or (JavaScript/TypeScript only)
+tool config files and files under the root `scripts/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
 Review the list before committing. With `--ci github`, `ripr init` also writes
@@ -355,7 +362,7 @@ Runs the static exposure analysis and renders findings.
 | `--root PATH` | current directory | Workspace root used for diff and source discovery. Without `--root`, walks up to a `Cargo.toml` containing `[workspace]`; when there is none, to the nearest `Cargo.toml`, `pnpm-workspace.yaml`, `package.json` with an array or object `workspaces` field, or `pyproject.toml` with `[tool.uv.workspace]`, else a verified git top level. Scalar `workspaces` values (string, number, Boolean, or `null`) do not mark a workspace. Arrays and objects, including Yarn object forms, are structural markers without member/glob/schema validation or package-manager execution. An unverified `.git` entry bounds the walk without selecting that directory; absent a local manifest, the current directory stays selected. A moved root and its reason are printed on stderr. When that move skips a closer `ripr.toml` from the invocation directory (`ripr doctor` and `ripr pilot` walk up and skip it the same way), stderr names the skipped directory entry and which file governed. The warning's recovery passes `--root` at the directory that holds the closer file, spelled relative to the invocation directory (`.` there, `..` or `../..` from below it), and notes that the narrower root no longer reads tests outside it (#17530). When the move climbs past a closer Python project (`pyproject.toml`, `setup.py`, `setup.cfg`) or JavaScript/TypeScript project (`pnpm-workspace.yaml`, `nx.json`, `package.json`, `tsconfig.json`) whose language the resolved root does not analyze, stderr names the outermost such directory below the root and the `--root` spelling, relative to the cwd, of the outermost project directory that would analyze that language under its own `ripr.toml` and language detection; when none would, it names the `[languages] enabled` list instead (#17531). The analyzed root does not change. |
 | `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. `ripr.toml` `analysis.base_ref` replaces that search when set (see [Default base](#default-base)). An explicit `--base` is used as given and is never substituted. In a GitHub Actions pull-request job (`GITHUB_ACTIONS=true`, non-empty `GITHUB_BASE_REF`) or a GitLab merge-request pipeline (`GITLAB_CI=true`, non-empty `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, #18115), the default base is unchanged, but when it is not the branch the request merges into, stderr names that branch and the `ripr check --base origin/<branch>` to use, and an unresolved default base names `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`, which also works in a `--single-branch` checkout (#17756). |
 | `--diff PATH` | _(unset)_ | Path to a unified diff file. Overrides `--base`. `--diff -` reads from stdin. |
-| `--candidate-tree TREE` | _(unset)_ | Analyze exactly this immutable Git tree object, deriving the diff from Git objects alone. Mutually exclusive with `--diff` and `--base`. |
+| `--candidate-tree TREE` | _(unset)_ | Analyze exactly this immutable Git tree object, deriving the diff from Git objects alone. `TREE` is a full object ID, or `HEAD`, which ripr resolves to the committed tree when the check starts and records as that tree's object ID. Mutually exclusive with `--diff` and `--base`. |
 | `--candidate-base BASE` | repository's empty tree | Base treeish for `--candidate-tree` (a commit, tag, or tree OID). |
 | `--path GLOB` | (all files) | Repeatable. Analyze only changed files matching the repository-relative file, directory or glob. Files left out are named in a `requested_scope_excluded` scope note on a complete outcome. |
 | `--exclude GLOB` | (none) | Repeatable. Skip changed files matching the pattern; wins over `--path`. Same disclosure. |
@@ -696,10 +703,11 @@ A file with several unknown keys or wrong-typed values reports them together in
 a single run, in file order, each with its line and column and a hint where one
 applies (an unknown key with no close match lists the expected fields instead),
 followed by a count line (#17935). The count reads "at least N" when the list
-may be incomplete: after 64 errors, or when a bad array element removes the
-whole array. Summary surfaces (`doctor --json`, editor notices) keep the first
-error only. The loader removes each rejected entry and checks the
-rest, so one mistake prints exactly as it always did. Only structural errors
+may be incomplete, for example after 64 errors. A bad array element is removed
+on its own, so the elements after it are still checked. Summary surfaces
+(`doctor --json`, editor notices) keep the first error only. The loader
+removes each rejected entry and checks the rest, so one mistake prints
+exactly as it always did. Only structural errors
 (unknown keys, wrong value types, wrong table shapes) are collected together.
 Checks that run after parsing, such as an unknown severity value, a path rule
 or an override's shape, report one error at a time once the structural ones are
@@ -1557,7 +1565,7 @@ card refuse it); `review-comments` output still lists it, labelled `off`.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `enabled` | array of strings | `["rust"]`, plus detected preview languages whenever no `enabled` list is set: with no `ripr.toml` (at the root or any ancestor up to the repository boundary), or a `ripr.toml` that does not set `enabled` (for example one that only tunes severities), `["rust", "python"]` when Python project markers (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `noxfile.py`) or detectable non-generated `.py` files under root `src/` or `tests/` are found, plus `typescript` when a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (a Deno project, with or without a `package.json`), or detectable non-generated, non-declaration `.ts`, `.tsx`, `.mts` or `.cts` files under `src/` or `tests/`, are found at the root, in a directory one level below it, or in a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package (vendored and excluded directories never count; below the root, hidden directories do not count either; `package.json` alone, or tooling config files such as `eslint.config.js`, does not select it; a root with a `package.json` and JavaScript or TypeScript source at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/` does, including beside a Python project, and so does a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package shaped that way, which is how a JavaScript-only workspace is selected; beside a `Cargo.toml`, only the root and `src/` count, because Rust `tests/` hold integration tests and fixtures). Set `enabled = ["rust"]` in `ripr.toml` to keep Python preview off, and TypeScript preview off too; an explicit `enabled` list replaces detection. | Language adapters the analysis pipeline will dispatch to. Valid values: `rust`, `typescript`, `javascript` (alias for `typescript`; listing both is a duplicate), `python`, `perl`. Unknown values and duplicate entries are rejected. An empty list is accepted and turns every adapter off: `ripr doctor` reports each language as not enabled and `ripr check` lists each changed source file as not analyzed. TypeScript covers `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`; Python covers `.py`. Perl consumes externally-produced `ripr-perl-facts-v1` packets and does not parse Perl source directly. Supply one with `--perl-facts <path>`, or configure a managed exporter under `[perl]`; without a packet or available exporter, Perl analysis is unavailable. `perl` is accepted only by a ripr built with Cargo feature `lang-perl`; default builds reject it at config load. Rust remains the reference adapter and the only adapter that may be `stable` per [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md); TypeScript, Python, and Perl remain preview adapters. See [Support Tiers](status/SUPPORT_TIERS.md) and Campaign 31, #1379. |
+| `enabled` | array of strings | `["rust"]`, plus detected preview languages whenever no `enabled` list is set: with no `ripr.toml` (at the root or any ancestor up to the repository boundary), or a `ripr.toml` that does not set `enabled` (for example one that only tunes severities), `["rust", "python"]` when Python project markers (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `noxfile.py`) or detectable non-generated `.py` files under root `src/`, `tests/` or `test/` are found, plus `typescript` when a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (a Deno project, with or without a `package.json`), or detectable non-generated, non-declaration `.ts`, `.tsx`, `.mts` or `.cts` files under `src/` or `tests/`, are found at the root, in a directory one level below it, or in a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package (vendored and excluded directories never count; below the root, hidden directories do not count either; `package.json` alone, or tooling config files such as `eslint.config.js`, does not select it; a root with a `package.json` and JavaScript or TypeScript source at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/` does, including beside a Python project, and so does a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package shaped that way, which is how a JavaScript-only workspace is selected; beside a `Cargo.toml`, only the root and `src/` count, because Rust `tests/` hold integration tests and fixtures). Set `enabled = ["rust"]` in `ripr.toml` to keep Python preview off, and TypeScript preview off too; an explicit `enabled` list replaces detection. | Language adapters the analysis pipeline will dispatch to. Valid values: `rust`, `typescript`, `javascript` (alias for `typescript`; listing both is a duplicate), `python`, `perl`. Unknown values and duplicate entries are rejected. An empty list is accepted and turns every adapter off: `ripr doctor` reports each language as not enabled and `ripr check` lists each changed source file as not analyzed. TypeScript covers `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`; Python covers `.py`. Perl consumes externally-produced `ripr-perl-facts-v1` packets and does not parse Perl source directly. Supply one with `--perl-facts <path>`, or configure a managed exporter under `[perl]`; without a packet or available exporter, Perl analysis is unavailable. `perl` is accepted only by a ripr built with Cargo feature `lang-perl`; default builds reject it at config load. Rust remains the reference adapter and the only adapter that may be `stable` per [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md); TypeScript, Python, and Perl remain preview adapters. See [Support Tiers](status/SUPPORT_TIERS.md) and Campaign 31, #1379. |
 
 `[languages.rust]` configures the stable Rust adapter:
 
@@ -1678,6 +1686,12 @@ Managed mode invokes the configured external exporter when it is available;
 otherwise the Perl language run is reported as unavailable while other enabled
 languages continue. The accepted managed producer values are
 `perl-ripr-facts`, `perllsp`, and `perl-lsp`.
+
+An explicit `[languages] enabled` list that leaves `perl` out switches managed
+mode off (#20507): the exporter is not run, the result carries no Perl
+limitation, and `ripr check`, `ripr doctor` and `ripr config validate` warn
+that `[perl] producer` has no effect. Without an explicit list the `producer`
+key is itself the opt-in. `--perl-facts` is not affected.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
