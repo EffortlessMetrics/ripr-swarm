@@ -13,6 +13,8 @@ mod literal_range;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
+mod pattern_payload;
+pub(crate) use pattern_payload::payload_initializer;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -11119,9 +11121,15 @@ fn eager_path(
         } else if let Some(arm) = ast::MatchArm::cast(parent.clone()) {
             // #18800: an arm body runs only when its arm is taken, so it is
             // eager only where no other arm lets the test finish.
-            let Some(whole) = sole_completing_arm(&arm, &node) else {
+            let Some(whole) = sole_completing_arm(&arm, &node, function) else {
                 return Err(conditional_construct(&parent, &node));
             };
+            node = whole;
+            continue;
+        } else if let Some(branch) = ast::IfExpr::cast(parent.clone())
+            && let Some(whole) = pattern_payload::sole_completing_branch(&branch, &node, function)
+        {
+            // #21781: an `if let` whose `else` panics is such a `match`.
             node = whole;
             continue;
         } else if !(ast::MacroExpr::can_cast(parent.kind())
@@ -11140,14 +11148,21 @@ fn eager_path(
 /// when every other arm's whole body is `panic!`, `todo!`, `unimplemented!`
 /// or `unreachable!`, a test that passes took this arm, like a `loop` body
 /// reaches its first iteration. Fail closed: the arm has no guard, no
-/// attribute and a pattern that binds no name (a `Some(amount)` head is a
-/// new binding that shadows the owner result, so its body observes something
-/// else), and no other arm may finish, however its pattern reads.
-fn sole_completing_arm(arm: &ast::MatchArm, body: &SyntaxNode) -> Option<SyntaxNode> {
+/// attribute and a pattern that binds no name (a `Some(amount)` head beside
+/// `let amount` shadows the owner result, so its body observes something
+/// else) or one payload under a name the test binds nowhere else (#21781),
+/// and no other arm may finish, however its pattern reads.
+fn sole_completing_arm(
+    arm: &ast::MatchArm,
+    body: &SyntaxNode,
+    function: &ast::Fn,
+) -> Option<SyntaxNode> {
     if arm.expr().is_none_or(|expr| expr.syntax() != body)
         || arm.guard().is_some()
         || arm.attrs().next().is_some()
-        || arm.pat().is_none_or(|pat| !pattern_binds_no_name(&pat))
+        || arm.pat().is_none_or(|pat| {
+            !pattern_binds_no_name(&pat) && !pattern_payload::names_a_payload_alone(&pat, function)
+        })
     {
         return None;
     }

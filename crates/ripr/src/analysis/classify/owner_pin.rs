@@ -117,6 +117,7 @@ use crate::analysis::syntax::{
     source_binds_value_name, source_declares_value_name, source_imported_claims_macros,
     trusted_macro_binding_site_sets, trusted_macro_binding_sites,
 };
+use crate::analysis::syntax::{parse_clean_source_file_memoized, payload_initializer};
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
@@ -8546,6 +8547,7 @@ impl OwnerReturnPin {
                 unwrapped_call
             };
         let mut unwrapped = false;
+        let payloads: [Option<String>; 2];
         // RIPR-SPEC-0197 check-helper argument pins: a borrowed helper
         // assertion that compares two of the helper's own parameters reads
         // as comparing the arguments the test's eager call passes.
@@ -8906,6 +8908,7 @@ impl OwnerReturnPin {
                     };
                     Some((expected, call))
                 });
+            payloads = operands.map(|operand| payload_call(test, operand, unwrap_wrapper?));
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
                 let shape = |at: usize| {
                     unwrap_read(operands[at])
@@ -8999,9 +9002,18 @@ impl OwnerReturnPin {
                                     ReturnPathGate::Head(_) | ReturnPathGate::EarlyHead(_)
                                 )) =>
                         {
+                            let whole_field =
+                                matches!(self.path, ReturnPathGate::WholeValueField(_));
                             let bound_whole = |at: usize| {
-                                let initializer =
-                                    bound_owner_initializer(test, operands[at], &self.name)?;
+                                let Some(initializer) =
+                                    bound_owner_initializer(test, operands[at], &self.name)
+                                else {
+                                    // #21781: a pattern that names the payload.
+                                    let call = payloads[at].as_deref()?;
+                                    let shape =
+                                        self.awaited_call_shape(poll_context, call, &self.name)?;
+                                    return Some((shape, true, whole_field.then_some(call)));
+                                };
                                 // Each reading carries the call text its shape
                                 // resolved, with the `.unwrap()` / `.expect("..")`
                                 // or claims wrapper peeled (#7894 review).
@@ -9060,8 +9072,6 @@ impl OwnerReturnPin {
                                 // the shape resolved, not the wrapped initializer, so
                                 // `owner(..).expect("..")` is read as `owner(..)`. Other
                                 // gates keep reading no call text here.
-                                let whole_field =
-                                    matches!(self.path, ReturnPathGate::WholeValueField(_));
                                 shape.map(|(call, unwraps, resolved)| {
                                     (call, unwraps, whole_field.then_some(resolved))
                                 })
@@ -11964,6 +11974,26 @@ fn claims_payload_call(operand: &str) -> Option<(&'static str, &str)> {
         .trim()
         .is_empty()
         .then_some((name, operand[open + 1..close].trim()))
+}
+
+/// #21781: the expression whose `wrapper` payload the operand names by a
+/// pattern that fails the test on any other value (`let Ok(v) = f() else {
+/// panic!() }`). As in [`bound_owner_initializer`], the test mentions the name
+/// nowhere else.
+fn payload_call(test: &TestSummary, operand: &str, wrapper: &str) -> Option<String> {
+    let name = operand.trim();
+    if !is_plain_identifier(name) || !test.body.contains(&format!("{wrapper}({name})")) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(&test.body);
+    if whole_word_count(&masked, name) != 2 || bound_by_macro(&masked, name) {
+        return None;
+    }
+    let parse = parse_clean_source_file_memoized(&test.body)?;
+    let mut functions = parse.tree().syntax().descendants();
+    let function = functions.find_map(ast::Fn::cast)?;
+    let (variant, value) = payload_initializer(&function, name)?;
+    (variant == wrapper).then_some(value)
 }
 
 /// RIPR-SPEC-0225 decision 6: the call `operand` unwraps, when it is
@@ -19990,6 +20020,11 @@ fn expected_binding_calls_owner(test: &TestSummary, expected: &str, name: &str) 
                 // can hold the owner's output. Non-constant rows stay
                 // refused through `opaque_row_names` in the caller.
                 if crate::analysis::syntax::constant_table_column(&test.body, word).is_some() {
+                    continue;
+                }
+                // #21781: `Some(w)` in a pattern names the variant, which no
+                // pattern can bind to a value.
+                if PRELUDE_VALUES.contains(&word) && !item_names_word(&masked_body, word) {
                     continue;
                 }
                 if binds_outside_let(&masked_body, word) || let_patterns_bind(&masked_body, word) {

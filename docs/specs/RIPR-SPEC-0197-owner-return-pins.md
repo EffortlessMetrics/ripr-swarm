@@ -479,7 +479,11 @@ wrong credits.
    _)`, `ref amount`, `amount @ ..` or a record shorthand introduces a new
    binding that shadows an owner result of the same name, so its body
    observes a different value. An uppercase-initial identifier with no
-   sub-pattern reads as a unit variant or constant. Nested `match` arms
+   sub-pattern reads as a unit variant or constant. One head may bind:
+   `Ok(name)`, `Some(name)` or `Err(name)` with a name that no other pattern
+   of the test binds, so it hides nothing (#21781). An `if let` with such a
+   pattern whose `else` is one of the bare panics above is read as that
+   `match`. Nested `match` arms
    apply the rule at each level, and each arm on the path must pass it.
    Limit: a panicking sibling arm makes the test fail for a different reason
    than a wrong owner value; the pass that reaches the assertion is what the
@@ -2882,6 +2886,16 @@ is one plain name that the workspace declares once. A test-local function or
 closure of the name, a second function of it, a wrapped, borrowed, generic or
 `impl` return type and a path before the function's name (`crate::unit()`) keep
 the reading they had.
+
+### Payload named by a pattern (#21781)
+
+Where an operand `owner(..).unwrap()` counts, a name that stands for the same
+payload counts too: `let Ok(v) = owner(..) else { panic!() };` in the test's
+own block, the one completing `Ok(v)` arm of `match owner(..)`, and `if let
+Ok(v) = owner(..)` whose `else` is a bare `panic!`, `todo!`, `unimplemented!`
+or `unreachable!`. The name is plain, no other pattern of the test binds it and
+the test mentions it only in the comparison. An `else` that returns, prints or
+does nothing lets the test pass without the check and earns nothing.
 
 ### Decimal in an inline receiver (#21780)
 
