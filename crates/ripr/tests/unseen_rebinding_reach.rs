@@ -76,21 +76,31 @@ impl Repo {
         }
     }
 
-    /// Whether `ripr check` reads the changed line as `exposed`.
-    fn exposed(&self) -> Result<bool, String> {
+    /// Whether `ripr check` reads a finding in `changed` as `exposed`. A
+    /// report without a finding there is an error, not a refusal.
+    fn exposed(&self, changed: &str) -> Result<bool, String> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
             .args(["check", "--root", ".", "--json"])
             .output()
             .map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&output.stdout).to_string();
-        if !text.contains("\"findings\"") {
-            return Err(format!(
-                "no report: {text}{}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| format!("{e}: {}", String::from_utf8_lossy(&output.stderr)))?;
+        let classes: Vec<&str> = report["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|finding| {
+                finding["probe"]["file"]
+                    .as_str()
+                    .is_some_and(|file| file.trim_start_matches("./") == changed)
+            })
+            .filter_map(|finding| finding["classification"].as_str())
+            .collect();
+        if classes.is_empty() {
+            return Err(format!("no finding in {changed}: {report}"));
         }
-        Ok(text.contains("\"classification\": \"exposed\""))
+        Ok(classes.contains(&"exposed"))
     }
 }
 
@@ -111,7 +121,7 @@ fn reading(files: &[(&str, &str)], changed: &str) -> Result<bool, String> {
         all.push(("src/lib.rs", LIB));
     }
     all.extend_from_slice(files);
-    Repo::create(&all, changed)?.exposed()
+    Repo::create(&all, changed)?.exposed(changed)
 }
 
 fn confirm(case: &str, wanted: bool, got: bool) -> Result<(), String> {
@@ -858,6 +868,62 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
             )?,
         )?;
     }
+    // The library's macro takes the name `include` inside a pasted file.
+    let library =
+        format!("#[macro_export]\nmacro_rules! noop {{ ($path:literal) => {{}}; }}\n{LIB}");
+    let shimmed = with_test("use fx::*;\nstd::include!(\"shim.in\");\n");
+    for (case, wanted, shim) in [
+        (
+            "pasted file that imports another macro as include",
+            true,
+            "use fx::noop as include;\ninclude!(\"tw.in\");\n",
+        ),
+        (
+            "pasted file that imports the macro without a name",
+            false,
+            "use fx::noop as _;\ninclude!(\"tw.in\");\n",
+        ),
+    ] {
+        confirm(
+            case,
+            wanted,
+            reading(
+                &[
+                    ("src/lib.rs", &library),
+                    ("tests/t.rs", &shimmed),
+                    ("tests/shim.in", shim),
+                    ("tests/tw.in", TWIN),
+                ],
+                "src/lib.rs",
+            )?,
+        )?;
+    }
+    // A chain too long to follow ends in a file that is also pasted
+    // directly; the first reading does not stand for the second.
+    let chained = with_test("use fx::*;\ninclude!(\"c0.in\");\ninclude!(\"c7.in\");\n");
+    let links: Vec<(String, String)> = (0..7)
+        .map(|link| {
+            (
+                format!("tests/c{link}.in"),
+                format!("include!(\"c{}.in\");\n", link + 1),
+            )
+        })
+        .collect();
+    let mut files = vec![
+        ("tests/t.rs", chained.as_str()),
+        ("tests/c7.in", "include!(\"tw.in\");\n"),
+        ("tests/tw.in", TWIN),
+    ];
+    files.extend(
+        links
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str())),
+    );
+    confirm(
+        "pasted file first met past the hop limit",
+        false,
+        reading(&files, "src/lib.rs")?,
+    )?;
     // A byte-order mark does not hide the pasted items.
     let marked = format!("\u{feff}{TWIN}");
     confirm(

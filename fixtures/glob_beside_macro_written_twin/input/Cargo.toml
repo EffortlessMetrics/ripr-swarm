@@ -1,0 +1,4 @@
+[package]
+name = "glob_beside_macro_written_twin"
+version = "0.1.0"
+edition = "2024"

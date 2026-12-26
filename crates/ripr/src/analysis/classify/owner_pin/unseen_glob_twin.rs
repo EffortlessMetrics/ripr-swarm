@@ -182,11 +182,11 @@ impl Reading<'_> {
             return sole_string_literal(&arguments)
                 .and_then(|literal| repository_relative_target(origin, Path::new(&literal)))
                 .is_some_and(|target| {
-                    // One reading per pasted file, however many modules
-                    // paste it.
+                    // One reading per pasted file and depth, however many
+                    // modules paste it: a deeper paste may stop short.
                     let key = (
                         target.clone(),
-                        vec![String::from("include!")],
+                        vec![String::from("include!"), hops.to_string()],
                         self.name.to_string(),
                     );
                     if let Some(known) = self.syntax.glob_twin_memo.borrow().get(&key) {
@@ -267,8 +267,8 @@ impl Reading<'_> {
     /// Whether `file` spells something that may take the macro name
     /// `called` from the builtin or from the crate's own definition: an
     /// import or alias of its last segment, a module named like its
-    /// first, or `#[macro_use] extern crate`. A file the index does not
-    /// hold is taken to spell none.
+    /// first, or `#[macro_use] extern crate`. A file that cannot be read
+    /// may take any name.
     fn file_may_rebind_macro(&self, file: &Path, called: &str) -> bool {
         let known = self.syntax.macro_rebinds.borrow().get(file).cloned();
         let rebinds = known.unwrap_or_else(|| {
@@ -300,12 +300,18 @@ impl Reading<'_> {
 /// What `file` spells that may take a macro name.
 fn macro_rebinds(index: &RustIndex, file: &Path) -> MacroRebinds {
     let mut rebinds = MacroRebinds::default();
-    let Some(tree) = index
-        .source_syntax
-        .get(index, file)
-        .and_then(|syntax| syntax.tree())
-    else {
-        rebinds.any = index.files().get(file).is_some();
+    let tree = if index.files().get(file).is_some() {
+        index
+            .source_syntax
+            .get(index, file)
+            .and_then(|syntax| syntax.tree())
+    } else {
+        fragment_source(index, file)
+            .and_then(|source| parse_clean_source_file(&source))
+            .map(|parse| parse.tree())
+    };
+    let Some(tree) = tree else {
+        rebinds.any = true;
         return rebinds;
     };
     for node in tree.syntax().descendants() {
