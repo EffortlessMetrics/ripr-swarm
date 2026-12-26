@@ -1789,7 +1789,7 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
         return Err(selector_limitation(
             CHANGED_TEST_OWNER_UNRESOLVED,
             format!(
-                "targeted rerun changed test `{changed_test}` is in a file no Cargo target compiles"
+                "targeted rerun changed test `{changed_test}` is in a file whose tests a default `cargo test` does not run"
             ),
             selected_tests.len(),
         ));
@@ -4697,7 +4697,7 @@ impl OwnedWorkspaceState {
     }
 
     /// [`Self::build_index_single_pass`] that keeps the tests of `keep` and
-    /// says whether no Cargo target compiles it.
+    /// says whether a default `cargo test` leaves its tests out.
     fn build_index_single_pass_keeping(
         &mut self,
         config: &RiprConfig,
@@ -4718,8 +4718,8 @@ impl OwnedWorkspaceState {
         Ok((cached, keep_unreached))
     }
 
-    /// #6979: a test in a file no Cargo target compiles never runs, so no
-    /// seam evidence may credit it (the diff path's drop).
+    /// #6979: no seam evidence may credit a test that ripr can show a
+    /// default `cargo test` does not run (the diff path's drop).
     fn withhold_unreached_tests(
         &self,
         config: &RiprConfig,

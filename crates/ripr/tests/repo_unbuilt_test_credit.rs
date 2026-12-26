@@ -1,8 +1,10 @@
-//! #6979: repo-scoped analysis gives no credit to a test in a file that no
-//! Cargo target compiles, on both repo paths: the seam inventory behind
-//! `ripr pilot` and the repo formats, and `check_workspace_repo` findings.
+//! #6979: repo-scoped analysis gives no credit to a test that ripr can show
+//! a default `cargo test` does not run, on both repo paths (the seam
+//! inventory behind `ripr pilot` and the repo formats, and
+//! `check_workspace_repo` findings), and a targeted rerun refuses it.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ripr::{CheckInput, OutputFormat};
@@ -30,6 +32,12 @@ fn discount_at_boundary() {
 
 const TEST_FILE: &str = "src/tests/discount_cases.rs";
 
+/// The empty `[workspace]` keeps cargo from attaching the fixture to an
+/// enclosing workspace when the temp directory sits inside one, which would
+/// leave the `[[test]]` keys unread.
+const MANIFEST: &str =
+    "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n";
+
 struct Crate(PathBuf);
 
 impl Crate {
@@ -43,10 +51,7 @@ impl Crate {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let fixture = Self(root);
-        fixture.write(
-            "Cargo.toml",
-            "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        )?;
+        fixture.write("Cargo.toml", MANIFEST)?;
         fixture.write("src/lib.rs", LIB)?;
         fixture.write("src/tests/mod.rs", tests_mod)?;
         fixture.write(TEST_FILE, TEST)?;
@@ -97,6 +102,20 @@ impl Crate {
             .count();
         Ok((output.findings.len(), related))
     }
+
+    /// The JSON report of `ripr rerun --changed-test <file>`.
+    fn rerun(&self, file: &str) -> Result<serde_json::Value, String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(["rerun", "--changed-test", file, "--json", "--root"])
+            .arg(&self.0)
+            .env("RIPR_CACHE_DIR", self.0.join("target/ripr-cache"))
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    }
 }
 
 impl Drop for Crate {
@@ -128,5 +147,59 @@ fn a_declared_test_file_keeps_its_repo_credit() -> Result<(), String> {
 
     let (_, related) = fixture.findings()?;
     assert!(related > 0, "repo findings lost a compiled test");
+    Ok(())
+}
+
+/// Reruns twice, so the second run reads the file facts the first one cached.
+fn assert_rerun_refuses(fixture: &Crate, file: &str) -> Result<(), String> {
+    for run in ["cold", "warm"] {
+        let report = fixture.rerun(file)?;
+        assert_eq!(report["state"], "limited", "{run}: {report}");
+        assert_eq!(
+            report["limitation"]["kind"], "changed_test_owner_unresolved",
+            "{run}: {report}"
+        );
+        let message = report["limitation"]["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains("a default `cargo test` does not run"),
+            "{run}: {report}"
+        );
+        assert_eq!(report["seams"].as_array().map(Vec::len), Some(0), "{run}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rerun_of_an_undeclared_test_file_keeps_refusing() -> Result<(), String> {
+    assert_rerun_refuses(&Crate::new("")?, TEST_FILE)
+}
+
+#[test]
+fn a_rerun_of_a_switched_off_test_target_refuses() -> Result<(), String> {
+    let fixture = Crate::new("")?;
+    fixture.write(
+        "Cargo.toml",
+        &format!("{MANIFEST}\n[[test]]\nname = \"gate\"\ntest = false\n"),
+    )?;
+    fixture.write(
+        "tests/gate.rs",
+        "#[test]\nfn gate() {\n    assert_eq!(p::discount(100), 90);\n}\n",
+    )?;
+    assert_rerun_refuses(&fixture, "tests/gate.rs")
+}
+
+#[test]
+fn a_rerun_of_a_declared_test_file_selects_its_seams() -> Result<(), String> {
+    let fixture = Crate::new("mod discount_cases;\n")?;
+    for run in ["cold", "warm"] {
+        let report = fixture.rerun(TEST_FILE)?;
+        assert!(report["limitation"].is_null(), "{run}: {report}");
+        assert!(
+            report["seams"]
+                .as_array()
+                .is_some_and(|seams| !seams.is_empty()),
+            "{run}: {report}"
+        );
+    }
     Ok(())
 }

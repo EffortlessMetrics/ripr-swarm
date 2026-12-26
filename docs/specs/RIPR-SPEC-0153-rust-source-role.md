@@ -232,7 +232,17 @@ sink/oracle evidence, and selectors. `TestFact` semantics are untouched
 Repo scans apply the same walk (#6979), in the seam inventory and in repo
 findings. No file counts as changed there, and the walk runs on the built
 index: an unreached file loses its tests only, so its functions still seed
-repo seams as before.
+repo seams as before. The `test = false`, `harness = false` and unmet
+`required-features` readings apply too: such a file is built, but a default
+`cargo test` does not run its tests. A targeted rerun that names such a file
+refuses with `changed_test_owner_unresolved` (RIPR-SPEC-0123).
+
+Known limits. ripr does not run build scripts, so it does not read module
+declarations that `build.rs` generates and a dynamic `include!`
+(`concat!(env!("OUT_DIR"), ...)`) pulls in; that include leaves the walk
+incomplete and the credit is kept. The target-key readings need `cargo
+metadata --offline` to accept the package; when it does not (for example a
+package inside a workspace that does not list it), the credit is kept.
 
 A literal `#[path] mod` declared in a block (a function body, a `const` or
 `static` initializer, a closure) compiles its file, but libtest cannot name

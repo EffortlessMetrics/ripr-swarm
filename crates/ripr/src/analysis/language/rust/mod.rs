@@ -320,9 +320,11 @@ pub(in crate::analysis) fn withhold_unreached_tests(
     unreached.len() < listed
 }
 
-/// The files that hold tests and that no Cargo target's module tree
-/// reaches (#6965), as normalized paths. rustc never compiles such a file,
-/// so its tests never run. A changed file is dropped when its own #4435 orphan check already
+/// The files that hold tests ripr can show a default `cargo test` does not
+/// run, as normalized paths: no Cargo target's module tree reaches them, so
+/// rustc never compiles them (#6965), or only a switched-off target does
+/// (`test = false`, `harness = false`, unmet `required-features`; #8016,
+/// #19999). A changed file is dropped when its own #4435 orphan check already
 /// proved it unreached; an unchanged one when the walk below does. A file
 /// that spells neither `test` nor the last segment of a built-in test
 /// attribute or configured harness marker cannot register one (`#[test]`,

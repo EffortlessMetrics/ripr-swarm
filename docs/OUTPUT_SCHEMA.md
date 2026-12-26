@@ -23238,7 +23238,11 @@ names the repository-relative parsed test file and may append
 ambiguous node is a named limitation: `state: "limited"`, an empty `seams`
 array, exit 0, and `limitation.kind` `changed_test_unresolved` (no parsed test
 matches the file or node), `changed_test_owner_unresolved` (the selected tests
-call no production owner ripr resolves), or `changed_test_owner_ambiguous`
+call no production owner ripr resolves, or ripr can show that a default
+`cargo test` does not run the selected file's tests: no Cargo target's module
+tree reaches the file, or only a `test = false`, `harness = false` or unmet
+`required-features` target builds it; `limitation.message` says which of the
+two applies), or `changed_test_owner_ambiguous`
 (two production functions share a called name). The index is built before the
 selector resolves, so `cache` still reports the file-fact work that ran and
 the `input_fingerprint`. Without a node, all parsed
