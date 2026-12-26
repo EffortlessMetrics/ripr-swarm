@@ -62,10 +62,11 @@ impl IntegerFunction {
 /// Why no test tells the `after` version of `owner` from the `before` one:
 /// every test that names the owner passes on both, although the versions
 /// return different values at some other input. `None` when a test is not
-/// evaluated, or does not pass, on one of them.
+/// evaluated, or does not pass, on one of them or on `whole_old`, the owner
+/// with every other line of the diff put back too.
 pub(in crate::analysis) fn tests_pass_on_both_versions(
     owner: &FunctionSummary,
-    (before, after): (&str, &str),
+    (before, after, whole_old): (&str, &str, &str),
     tests: &[&TestSummary],
     source: &str,
     changed_lines: &[usize],
@@ -85,11 +86,10 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     let baseline = current.replacen(after, before, 1);
     let context = Context::of(owner, source, changed_lines)?;
     let bodies: Vec<&str> = tests.iter().map(|test| test.body.as_str()).collect();
-    let current = (current, Program::read(current, &context, &bodies)?);
-    let baseline = (
-        baseline.as_str(),
-        Program::read(&baseline, &context, &bodies)?,
-    );
+    let read = |text: &str| Program::read(text, &context, &bodies);
+    let current = (current, read(current)?);
+    let baseline = (baseline.as_str(), read(&baseline)?);
+    let whole_old = read(whole_old)?;
     let mut called = false;
     let mut asserted = false;
     let mut same_values = true;
@@ -99,6 +99,7 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
             Machine::passing_test(program, &test)
         };
         let ((new, asserts), (old, _)) = (returned(&current.1)?, returned(&baseline.1)?);
+        returned(&whole_old)?;
         called |= !new.is_empty();
         asserted |= asserts && !new.is_empty();
         same_values &=

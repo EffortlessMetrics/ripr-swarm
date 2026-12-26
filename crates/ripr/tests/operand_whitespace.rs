@@ -718,10 +718,8 @@ fn unestablished_alias_terminals_and_standard_roots_stay_conservative() -> Resul
     let source = format!("use ::core::primitive::u64;\n{SPACED}");
     let finding = field_finding(&source, "total_cents: subtotal + shipping")?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-    assert!(
-        !finding.ripr.reveal.discriminate.summary.contains(MARKER),
-        "{finding:?}"
-    );
+    let pinned = finding.ripr.reveal.discriminate.summary.contains(MARKER);
+    assert!(!pinned, "{finding:?}");
     let source = include_str!("fixtures/operand_whitespace/module_param_alias.rs");
     let without_alias =
         source.replace("#[allow(non_camel_case_types)]\ntype u64 = Shipping;\n", "");

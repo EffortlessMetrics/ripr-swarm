@@ -6185,9 +6185,10 @@ functions uses the owner or renames it (a `static` table, a `const` value, an
 attribute, `use f as g`), or a file of the package names a module file or an
 `include!` that is not indexed: a test may reach the owner there unseen.
 
-Each changed line is compared with the rest of the change in place. When one
-diff edits two lines of a function and a test notices only one of them, the
-other reads weak. Both do when only undoing both together fails the test.
+The statement run reads an owner of which one line is replaced. When the diff
+replaces several, this run compares each with the rest in place, and the tests
+must also pass with all of them put back. A line that was only added or only
+removed there leaves the reading as it was.
 
 #### Tuple fields on a tuple-struct literal receiver (#19009)
 

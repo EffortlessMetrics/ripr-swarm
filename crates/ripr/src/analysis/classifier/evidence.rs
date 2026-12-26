@@ -796,6 +796,9 @@ impl ClassifiedProbeEvidence {
         // shape (`let f = owner; f(1, 1)`) or a `macro_rules!` body that
         // expands to a call is invisible to `calls`, so the bare name in
         // either counts as another caller.
+        let runs_statements = context.owner_fn.is_some_and(|owner| {
+            crate::analysis::test_grip_evidence::is_statement_body(&owner.body)
+        });
         let owner_has_other_callers = context.owner_fn.is_none_or(|owner| {
             let other_function_holds_owner =
                 other_function_holds_owner(context.index, owner, &test_summaries);
@@ -809,10 +812,15 @@ impl ClassifiedProbeEvidence {
                     macro_rules_bodies(&file.source)
                         .iter()
                         .any(|body| mentions_identifier(body, &owner.name))
-                }) || crate::analysis::test_grip_evidence::is_statement_body(
-                    &owner.body,
-                ) && a_test_may_go_unseen(context.index, owner)))
+                }) || runs_statements && a_test_may_go_unseen(context.index, owner)))
         });
+        // The statement fold puts one line back. Beside another changed line
+        // that is not the old owner: the run on both versions reads those.
+        let folds_no_old_owner = owner_has_other_callers
+            || runs_statements
+                && both_versions.is_none()
+                && context.owner_file_changed_lines.is_some()
+                && context.owner_sole_change.is_none();
         // A rebound assertion can discard its owner call or check a value
         // hidden in its expansion. Only readings that withhold credit follow
         // an unrelated macro-use declaration into an indexed module (#17911).
@@ -902,7 +910,7 @@ impl ClassifiedProbeEvidence {
                 both_versions,
                 index: context.index,
             },
-            owner_has_other_callers,
+            folds_no_old_owner,
             assertion_rebinding,
         );
         let infect = if byte_peek_asserted {
@@ -1028,7 +1036,7 @@ impl ClassifiedProbeEvidence {
                     owner,
                     baseline,
                     &test_summaries,
-                    owner_has_other_callers,
+                    folds_no_old_owner,
                     context.index,
                 )
                 .unwrap_or(infect)
@@ -3970,11 +3978,12 @@ impl ClassifiedProbeEvidence {
             && let Some(owner) = context.owner_fn
             && !a_test_may_go_unseen(context.index, owner)
             && let Some(before) = context.probe.before.as_deref()
+            && let Some(old_body) = context.owner_whole_old_body.as_deref()
             && let Some(changed_lines) = context.owner_file_changed_lines.as_deref()
             && let Some(file) = context.index.files().get(&owner.file)
             && let Some(reason) = crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
                 owner,
-                (before, &context.probe.expression),
+                (before, &context.probe.expression, old_body),
                 &reached_tests,
                 &file.data().source,
                 changed_lines,
