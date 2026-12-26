@@ -3410,15 +3410,13 @@ impl ClassifiedProbeEvidence {
         // #21049: last, on the final stages. Running both versions of the owner
         // on an asserted call settles every stage at once, so it answers for
         // the readings above that could not follow a value the owner computes.
-        let separated = old_owner
-            .as_deref()
-            .filter(|_| {
-                context.const_readers.is_empty()
-                    && [&infect, &propagate, &observe, &discriminate]
-                        .iter()
-                        .any(|stage| stage.state != StageState::Yes)
-            })
-            .and_then(|old_owner| computed_value::separating_assertion(context, old_owner));
+        let open = context.const_readers.is_empty()
+            && [&infect, &propagate, &observe, &discriminate]
+                .iter()
+                .any(|stage| stage.state != StageState::Yes);
+        let separated = open
+            .then(|| computed_value::separating_assertion(context))
+            .flatten();
         let (reach, infect, propagate, observe, discriminate) = match separated {
             Some(sentence) => {
                 activation.missing_discriminators.clear();

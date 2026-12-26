@@ -495,6 +495,9 @@ struct Reading<'a> {
     /// #21049: a computed number had no known type and some integer type
     /// could not hold it, so the real computation may overflow.
     may_overflow: Cell<bool>,
+    /// #21049: a `collect` was held as the vector it came from, though what it
+    /// builds may hold other items, so no credit rests on this reading.
+    unsettled_collection: Cell<bool>,
 }
 
 impl<'a> Reading<'a> {
@@ -538,6 +541,7 @@ impl<'a> Reading<'a> {
             helper_ignores_argument: files.helper_ignores_argument,
             constants: Rc::default(),
             may_overflow: Cell::default(),
+            unsettled_collection: Cell::default(),
         })
     }
 }
@@ -815,8 +819,7 @@ impl Reading<'_> {
                 let name = call.name_ref()?;
                 let total = match call.generic_arg_list() {
                     None => None,
-                    // The value is held as the vector it came from, whatever
-                    // it is collected into.
+                    // Read by `collected`.
                     Some(_) if name.text() == "collect" => None,
                     // `.sum::<u64>()`: any other method's type argument may
                     // choose what it does.
@@ -847,6 +850,9 @@ impl Reading<'_> {
                         eval(body_owner::constant_closure(&argument).or(Some(argument)))
                     })
                     .collect::<Option<Vec<_>>>()?;
+                if name.text() == "collect" {
+                    return self.collected(call, receiver);
+                }
                 if let (Scope::Test, Some(declared), Some(body)) =
                     (scope, &self.receiver, &self.body_owner)
                     && self
@@ -919,6 +925,22 @@ impl Reading<'_> {
         }
     }
 
+    /// What `call`, a `collect`, builds from the items of `receiver`.
+    fn collected(&self, call: &ast::MethodCallExpr, receiver: Operand) -> Option<Operand> {
+        let Operand::Vector(items) = receiver else {
+            return None;
+        };
+        match collected_into(call).as_deref() {
+            Some("Vec") => {}
+            Some("String") => return joined(&items),
+            Some("HashSet" | "BTreeSet") if rises(&items) => {}
+            // A set drops an item it already holds, and a map, an `Option` or
+            // a type that is not spelled here may hold anything.
+            _ => self.unsettled_collection.set(true),
+        }
+        Some(Operand::Vector(items))
+    }
+
     /// Whether the owner and every wrapper up to `position` are evaluated.
     fn is_read(&self, position: usize) -> bool {
         self.owner.is_some()
@@ -976,6 +998,61 @@ impl Reading<'_> {
             depth + 1,
         )
     }
+}
+
+/// The name of the type a `collect` builds, where the code spells it: in its
+/// type argument, on the `let` it initializes, or as the result of the function
+/// it is the last expression of.
+fn collected_into(call: &ast::MethodCallExpr) -> Option<String> {
+    let ty = match call.generic_arg_list() {
+        Some(list) => {
+            let mut arguments = list.generic_args();
+            let (Some(ast::GenericArg::TypeArg(of)), None) = (arguments.next(), arguments.next())
+            else {
+                return None;
+            };
+            of.ty()?
+        }
+        None => {
+            let around = call.syntax().parent()?;
+            match ast::LetStmt::cast(around.clone()) {
+                Some(binding) => binding.ty()?,
+                None => {
+                    let body = ast::StmtList::cast(around)?.syntax().parent()?;
+                    ast::Fn::cast(body.parent()?)?.ret_type()?.ty()?
+                }
+            }
+        }
+    };
+    let ast::Type::PathType(path) = ty else {
+        return None;
+    };
+    Some(path.path()?.segment()?.name_ref()?.text().to_string())
+}
+
+/// Whether `items` are numbers, each above the one before it: a set of them
+/// holds the same items, and a sorted one in the same order.
+fn rises(items: &[Operand]) -> bool {
+    let numbers: Option<Vec<i128>> = items
+        .iter()
+        .map(|item| match item {
+            Operand::Int { value, .. } => Some(*value),
+            _ => None,
+        })
+        .collect();
+    numbers.is_some_and(|numbers| numbers.is_sorted_by(|left, right| left < right))
+}
+
+/// The `String` that texts and letters are collected into.
+fn joined(items: &[Operand]) -> Option<Operand> {
+    items
+        .iter()
+        .map(|item| match item {
+            Operand::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Option<String>>()
+        .map(Operand::Text)
 }
 
 fn parse_operand(text: &str) -> Option<ast::Expr> {

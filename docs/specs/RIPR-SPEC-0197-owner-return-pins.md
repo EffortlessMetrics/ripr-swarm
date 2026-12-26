@@ -6502,7 +6502,15 @@ related test passes on exactly one version. That takes all of the following:
 - the base-side owner is established (`verified_base_owner`), with no `cfg`
   that could compile another function in its place;
 - no arithmetic on numbers of unknown type leaves the values every integer
-  type holds (0 to 127), since a narrower type would overflow.
+  type holds (0 to 127), since a narrower type would overflow;
+- a `collect` spells the type it builds: a `Vec`, a `String`, or a `HashSet` or
+  `BTreeSet` of rising numbers, which drops no item. Any other set, a map, or a
+  type that is not spelled earns no credit.
+
+The old version is the current owner with the finding's line alone put back.
+When the diff changes other lines of the owner too, a test that notices one of
+them does not credit the rest, and the assertion has to pass on the current
+version. A line without one removed line to stand for it earns no credit.
 
 `assert_eq!(label(" abc "), "short")` is such an assertion for `text.len() <= 3`
 made `text.len() < 3`; `assert_eq!(label(" ab "), "short")` is not. A method, a

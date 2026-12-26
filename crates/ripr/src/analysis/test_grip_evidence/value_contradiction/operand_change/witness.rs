@@ -76,6 +76,7 @@ pub(in crate::analysis) fn assertion_on_versions(
         helper_ignores_argument: &|_| false,
         constants: std::rc::Rc::default(),
         may_overflow: Cell::default(),
+        unsettled_collection: Cell::default(),
     };
     let (passes_after, passed_before, observed) =
         match (compared(oracle_text), boolean_condition(oracle_text)) {
@@ -115,7 +116,7 @@ pub(in crate::analysis) fn assertion_on_versions(
             }
             (None, None) => return None,
         };
-    if reading.may_overflow.get() || rebinds() {
+    if reading.may_overflow.get() || reading.unsettled_collection.get() || rebinds() {
         return None;
     }
     Some(AssertionOnVersions {

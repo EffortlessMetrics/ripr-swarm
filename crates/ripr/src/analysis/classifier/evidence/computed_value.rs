@@ -2,8 +2,9 @@
 //!
 //! `let text = value.trim(); if text.len() <= 3 { .. }` compares nothing the
 //! call spells, so no textual rule ties `assert_eq!(label(" abc "), "short")`
-//! to it. This producer runs the owner's old and new text on the call and
-//! grants the credit only when one assertion passes on exactly one of them.
+//! to it. This producer runs the owner on the call, as it is now and with the
+//! finding's line put back, and grants the credit only when one assertion
+//! passes on exactly one of them.
 //!
 //! The tests are those the `?` side-flip rule reads: a plain `#[test]` whose
 //! assertions all run, in a file without other macros or inner `cfg`, that
@@ -23,9 +24,25 @@ use ra_ap_syntax::{
     ast::{self, HasName},
 };
 
-/// The sentence that names the assertion, when there is one.
-pub(super) fn separating_assertion(context: &ProbeContext<'_>, old_owner: &str) -> Option<String> {
+/// The owner's current text with the finding's line alone put back, and that
+/// line's old text. With every changed line put back, a test that notices one
+/// of them would credit the others too.
+fn replaced_line_counterpart<'a>(context: &ProbeContext<'a>) -> Option<(String, &'a str)> {
     let owner = context.owner_fn?;
+    let line = context.probe.location.line;
+    let (changed, _) = context.base_side?;
+    let old_line = changed.replaced_line_counterpart(line)?.text.as_str();
+    let mut lines: Vec<&str> = owner.body.lines().collect();
+    *lines.get_mut(line.checked_sub(owner.start_line)?)? = old_line;
+    Some((lines.join("\n"), old_line))
+}
+
+/// The sentence that names the assertion, when there is one.
+pub(super) fn separating_assertion(context: &ProbeContext<'_>) -> Option<String> {
+    let owner = context.owner_fn?;
+    let (old_owner, old_line) = replaced_line_counterpart(context)?;
+    let old_owner = old_owner.as_str();
+    let sole_change = context.owner_sole_change.is_some();
     if owner.impl_context != FunctionImplContext::Free || !context.workspace_complete {
         return None;
     }
@@ -79,7 +96,11 @@ pub(super) fn separating_assertion(context: &ProbeContext<'_>, old_owner: &str) 
             let SeparatedValues { before, after } = ends
                 .separated
                 .as_ref()
-                .filter(|_| test_may_pass(ends.passes_after))?;
+                // Beside other changed lines, the text with this one put back
+                // is neither version: only the current one can be tested.
+                .filter(|_| {
+                    test_may_pass(ends.passes_after) && (sole_change || ends.passes_after)
+                })?;
             let place = format!(
                 "The exact assertion at {}:{line} tells the two versions of `{name}` apart",
                 stable_path_text(&test.file),
@@ -93,17 +114,18 @@ pub(super) fn separating_assertion(context: &ProbeContext<'_>, old_owner: &str) 
         })
     })?;
     // Asked last: it parses the owner's whole file on both sides.
-    base_owner_is(context, owner, &source, old_owner).then_some(sentence)
+    let old_text = if sole_change { old_owner } else { old_line };
+    base_owner_holds(context, owner, &source, old_text).then_some(sentence)
 }
 
-/// Whether the diff establishes that the base side's owner is this item with
-/// the text `old_owner`, and nothing else can answer to its name: a test may
+/// Whether the diff establishes that the base side's owner is this item and
+/// holds `old_text`, and nothing else can answer to its name: a test may
 /// run a twin that a `cfg` compiles in its place.
-fn base_owner_is(
+fn base_owner_holds(
     context: &ProbeContext<'_>,
     owner: &FunctionSummary,
     source: &str,
-    old_owner: &str,
+    old_text: &str,
 ) -> bool {
     context.base_side.is_some_and(|(changed, modules)| {
         verified_base_owner(
@@ -115,7 +137,7 @@ fn base_owner_is(
             owner.start_line,
             owner.end_line,
         )
-        .is_some_and(|base| !base.cfg_gated && base.old_text.replace('\r', "").contains(old_owner))
+        .is_some_and(|base| !base.cfg_gated && base.old_text.replace('\r', "").contains(old_text))
     }) && !another_definition_may_answer_the_name(owner, context.index)
 }
 

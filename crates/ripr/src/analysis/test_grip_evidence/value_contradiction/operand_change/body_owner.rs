@@ -1095,7 +1095,7 @@ pub(super) fn container_method(
             Some(Operand::Vector(kept.to_vec()))
         }
         ("copied" | "cloned", Operand::Maybe(_) | Operand::Empty(_), [])
-        | ("copied" | "cloned" | "collect", Operand::Vector(_), []) => Some(receiver.clone()),
+        | ("copied" | "cloned", Operand::Vector(_), []) => Some(receiver.clone()),
         ("len" | "count", Operand::Vector(values), []) | ("len", Operand::List(values), []) => {
             count(values.len())
         }
