@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr doctor --json`: with no `ripr.toml`, a detected language whose adapter is not compiled into the binary (Perl in a default build) now reads `detected_not_compiled` with the build route in `remediation`, matching what `ripr check` and `ripr pilot` say for the same files, instead of `not_enabled` with no steps. An explicit `[languages] enabled` that omits the language is unchanged (#2615).

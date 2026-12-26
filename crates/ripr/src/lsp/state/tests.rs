@@ -1982,6 +1982,7 @@ fn snapshot_consistency_counts_gap_record_diagnostics() -> Result<(), String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -2022,6 +2023,7 @@ fn snapshot_consistency_rejects_unknown_extra_diagnostic() -> Result<(), String>
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -2070,6 +2072,7 @@ fn snapshot_consistency_counts_scope_guard_disclosures() -> Result<(), String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -2128,6 +2131,7 @@ fn preview_withheld_snapshot(code: &str) -> Result<AnalysisSnapshot, String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     })
@@ -2607,12 +2611,20 @@ fn unavailable_adapter_nested_python_disclosure_uses_session_root() -> Result<()
             enabled: false,
             nested_packages: vec!["libs/a".to_string(), "libs/b".to_string()],
         }]);
+    // Absolute on the host: `/work/mono` has no drive on Windows, so it
+    // would be resolved against the working directory.
+    let session_root = if cfg!(windows) {
+        concat!("C", ":/work/mono")
+    } else {
+        "/work/mono"
+    };
     let disclosure = coverage
-        .nested_python_disclosure(Path::new("/work/mono"))
+        .nested_python_disclosure(Path::new(session_root))
         .ok_or_else(|| "expected nested python disclosure".to_string())?;
+    let expected = format!("{session_root}/libs/b");
     assert_eq!(
         disclosure.suggested_check_root.as_deref(),
-        Some("/work/mono/libs/b")
+        Some(expected.as_str())
     );
     assert!(disclosure.lsp_notice_suffix().contains("libs/b"));
     Ok(())

@@ -1,0 +1,7 @@
+# A doctor run with failed checks projects no progress terminal (#20301).
+[[extend]]
+id = "RIPR-SPEC-0185"
+tests = [
+  "crates/ripr/tests/doctor_first_run_screen.rs::a_failed_doctor_check_does_not_end_in_a_failed_progress_line",
+  "crates/ripr/tests/doctor_first_run_screen.rs::a_passing_doctor_stays_silent_on_stderr",
+]
