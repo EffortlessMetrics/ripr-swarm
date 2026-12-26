@@ -409,7 +409,8 @@ The reading engages only when the header is a one-line `if X:` with no
 counterpart in the old file and no `elif` or `else` arm; every line of its
 body was added by the same diff, pairs with no removed line, and carries a
 text no removed line carries; every strong related call binds readable
-inputs; the owner does not call itself; and the workspace names the owner
+inputs; the owner is a module-level function that does not call itself
+(a base class or a protocol calls a method under no name this reads); and the workspace names the owner
 only on its own `def` line, on import lines that keep its name, and in test
 calls a call row was read for. A helper, a fixture, another caller, an
 alias, a renamed import, `partial`, `getattr` or a test with a weaker

@@ -31,7 +31,9 @@
 //! - the owner is named nowhere but in those calls and in import lines that
 //!   keep its name. A helper, a fixture, another function, an alias, a
 //!   renamed import, `partial`, `getattr` or a test with a weaker assertion
-//!   may pass an input no row holds.
+//!   may pass an input no row holds;
+//! - the owner is a module-level function. A method runs under names this
+//!   scan never reads: a base class or a protocol calls it.
 //!
 //! Anything else keeps the existing verdict.
 
@@ -158,12 +160,24 @@ pub(super) fn owner_named_only_in_tests<'s>(
         let own_file = file == std::path::Path::new(&owner.file);
         // Inside the parentheses of a wrapped `from x import (` statement.
         let mut wrapped_import = false;
+        let index_of_lines = super::line_index::line_index(source);
         for (index, line) in source.lines().enumerate() {
-            let starts_import = {
+            // A line of a multi-line string is prose, never an import.
+            let in_string = index_of_lines
+                .triple(index)
+                .is_none_or(|(masked, _)| masked);
+            let starts_import = !in_string && {
                 let trimmed = line.trim_start();
                 trimmed.starts_with("from ") || trimmed.starts_with("import ")
             };
             let in_import = wrapped_import || starts_import;
+            if in_import {
+                // `as` split from its name by a line break hides a rename.
+                let text = line.trim();
+                if text.starts_with("as ") || text.ends_with(" as") || text.ends_with('\\') {
+                    return false;
+                }
+            }
             if starts_import {
                 wrapped_import = line.contains('(');
             }
@@ -189,6 +203,13 @@ pub(super) fn owner_named_only_in_tests<'s>(
                     .strip_prefix("def ")
                     .is_some_and(|rest| rest.trim_start().starts_with(name));
             if own_def {
+                if trimmed.len() != line.len() {
+                    // A method or a nested function: a base class, a
+                    // protocol or the enclosing function may call it under
+                    // no spelling this scan reads (`json.dumps(o, cls=Enc)`
+                    // runs `Enc.default`).
+                    return false;
+                }
                 continue;
             }
             let in_test = tests.iter().any(|test| {

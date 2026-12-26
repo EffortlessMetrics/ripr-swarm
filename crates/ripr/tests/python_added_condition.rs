@@ -233,6 +233,49 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
     if class != "exposed" {
         return Err(format!("a renamed import passes its own input: {class}"));
     }
+    // A rename whose `as` a line break splits from its name.
+    for import in [
+        "from size import (f as\n    g)",
+        "from size import (f\n    as g)",
+        "from size import f \\\n    as g",
+    ] {
+        let class = header_class(
+            OLD,
+            NEW,
+            &format!(
+                "from size import f\n{import}\n\n\ndef go():\n    return g([1], 3)\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n\n\ndef test_go():\n    assert go() == -1\n"
+            ),
+        )?;
+        if class != "exposed" {
+            return Err(format!(
+                "a split rename passes its own input ({import:?}): {class}"
+            ));
+        }
+    }
+    // Prose in a docstring is no import statement.
+    let class = header_class(
+        OLD,
+        NEW,
+        "import size\nfrom size import f\n\n\ndef call(n):\n    \"\"\"Call it.\n\n    import it lazily (see\n    \"\"\"\n    return size.f([1], n)\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n\n\ndef test_call():\n    assert call(3) == -1\n",
+    )?;
+    if class != "exposed" {
+        return Err(format!(
+            "a helper under a docstring passes its own input: {class}"
+        ));
+    }
+    // A method a base class calls: `json.dumps(o, cls=Enc)` runs `default`.
+    let old = "import json\n\n\nclass Enc(json.JSONEncoder):\n    def default(self, o):\n        return str(o)\n\n\ndef dumps(o):\n    return json.dumps(o, cls=Enc)\n";
+    let new = "import json\n\n\nclass Enc(json.JSONEncoder):\n    def default(self, o):\n        if isinstance(o, set):\n            return sorted(o)\n        return str(o)\n\n\ndef dumps(o):\n    return json.dumps(o, cls=Enc)\n";
+    let class = header_class(
+        old,
+        new,
+        "from size import Enc, dumps\n\n\ndef test_a():\n    assert Enc().default(1) == \"1\"\n\n\ndef test_b():\n    assert dumps({1}) == \"[1]\"\n",
+    )?;
+    if class != "exposed" {
+        return Err(format!(
+            "a base class calls the method with its own input: {class}"
+        ));
+    }
     // Another function of the module that calls the owner.
     let caller = "\n\ndef g(values):\n    return f(values, 3)\n";
     let class = header_class(
