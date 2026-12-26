@@ -239,8 +239,10 @@ Save as `.github/workflows/ripr-badge.yml`. It installs the released `ripr`
 with the `ripr-check` Action (checksum verified), writes and validates both
 artifacts with the commands above, and opens or updates one pull request from
 the branch `ripr-badge-refresh` when `badges/ripr.json` differs from the
-default branch. Pin the Action
-to a release tag or commit SHA.
+default branch. This job can push a branch and open a pull request, so pin
+both actions to full commit SHAs rather than tags. For `ripr-check`, use the
+commit of a release tag that carries `.github/actions/ripr-check/action.yml`
+with the `install-only` input; an older tag without it cannot run this job.
 
 ```yaml
 name: ripr badge refresh
@@ -257,10 +259,10 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@<commit SHA>
         with:
           ref: ${{ github.event.repository.default_branch }}
-      - uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
+      - uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<commit SHA of a release tag>
         with:
           install-only: true
       - name: Generate and validate the badge files
