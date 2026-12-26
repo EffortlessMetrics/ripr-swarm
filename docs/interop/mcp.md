@@ -922,7 +922,8 @@ or Python gap, `run_cli_repair` advises the separate gap-bound CLI before
 phase in `next.cli_repair_route` (`command`, `run_from`, `gap_id`, `base`,
 and `phase`). The `gap_id` is the id the CLI accepts; for a TypeScript-family
 item that is the projected `gap:typescript:...` id rather than the item's
-probe-shaped MCP canonical id. Prepare only
+probe-shaped MCP canonical id. The nested `mcp` follow-up keeps the item id
+MCP can resolve; it does not substitute the CLI-only projected id. Prepare only
 offers this hint when the CLI would still select committed history, not
 when saved tracked edits make it select the worktree. MCP does not run the
 command: `seam_not_found`, `repair_packet_ready: false` and `attempt: null`

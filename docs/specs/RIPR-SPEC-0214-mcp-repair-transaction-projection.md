@@ -225,8 +225,10 @@ read-only and without execution authority (ADR 0022):
   gap-packet admission; the CLI rechecks the live workspace. Its `gap_id` is
   the canonical id the CLI accepts: for a TypeScript-family item that is the
   projected `gap:typescript:...` id, not the item's probe-shaped MCP canonical
-  id. The refusal, `repair_packet_ready: false`, and `attempt: null` still
-  describe the MCP transaction. If no CLI gap route is available, the existing
+  id. The nested `mcp` follow-up keeps the item id MCP can resolve; it does not
+  substitute the CLI-only projected id. The refusal,
+  `repair_packet_ready: false`, and `attempt: null` still describe the MCP
+  transaction. If no CLI gap route is available, the existing
   manual next step and any stub route remain.
 - `ripr_get_repair_attempt` and the `ripr://repair-attempt/{attempt_id}`
   resource read one transaction by identity: session transactions answer

@@ -1214,6 +1214,10 @@ fn prepare_names_the_runnable_typescript_gap_route() -> Result<(), String> {
     assert_eq!(route["base"], "HEAD~1", "{route}");
     assert_eq!(route["phase"], "before", "{route}");
     assert_eq!(route["run_from"], "the repository root", "{route}");
+    assert_eq!(
+        prepare["next"]["mcp"]["arguments"]["canonical_id"], id,
+        "the MCP follow-up keeps the item id MCP can resolve: {prepare}"
+    );
     let quote = if cfg!(windows) { '"' } else { '\'' };
     assert_eq!(
         route["command"],

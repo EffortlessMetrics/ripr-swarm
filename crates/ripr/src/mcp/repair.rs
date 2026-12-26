@@ -1206,7 +1206,7 @@ fn refusal_next(
     next
 }
 
-fn cli_gap_repair_next(route: &GapRepairRoute) -> Value {
+fn cli_gap_repair_next(route: &GapRepairRoute, canonical_id: &str) -> Value {
     json!({
         "kind": "run_cli_repair",
         "reason": super::repair_admission::SEAM_NOT_FOUND,
@@ -1218,7 +1218,7 @@ fn cli_gap_repair_next(route: &GapRepairRoute) -> Value {
             "base": route.base,
             "phase": "before",
         },
-        "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": route.gap_id } },
+        "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": canonical_id } },
         "after_editing_tests": Value::Null,
     })
 }
@@ -1687,7 +1687,7 @@ impl WorkspaceSession {
                 .filter(|(captured, _)| Arc::ptr_eq(captured, snapshot))
                 .map(|(_, route)| route);
             let mut next = if let Some(route) = cli_gap_route {
-                cli_gap_repair_next(route)
+                cli_gap_repair_next(route, &item.canonical_id)
             } else {
                 refusal_next(
                     reason,
