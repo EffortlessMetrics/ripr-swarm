@@ -1076,7 +1076,7 @@ fn a_function_named_for_a_closure_is_called_with_each_part() {
         ),
         (
             "Vec::<i32>::new().into_iter().reduce(i32::max).map_or(a, |b| b)",
-            Data::Unit,
+            int(3),
         ),
         (
             "[a, 5].iter().take(0).copied().reduce(i32::max).unwrap_or(9)",
