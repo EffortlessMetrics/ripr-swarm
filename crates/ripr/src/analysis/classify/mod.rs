@@ -159,8 +159,8 @@ pub(in crate::analysis) use call_identity::{
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
 pub(in crate::analysis) use const_flow::{
-    ChangedConsts, ConstFlow, associated_const_binding, const_value_changes, evaluate_const_flow,
-    module_scopes, shares_module_scope,
+    ChangedConsts, ConstFlow, associated_const_binding, const_items_are_plain, const_value_changes,
+    evaluate_const_flow, mentions_call, module_scopes, shares_module_scope, test_calls_the_readers,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
 pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
