@@ -678,6 +678,34 @@ baseline as plain UTF-8; UTF-16 that cannot be decoded exactly is refused with
 the encoding named. The result is an ordinary unreviewed `gate_baseline` that
 warns it came from a check artifact, not a gate decision.
 
+#### The current side for these entries
+
+`baseline diff --current` and `baseline update --current` also accept that check
+artifact, under the same refusals (issue #21852). An entry whose `source` is
+`whole_repo_check` is judged only by such an artifact, and such an artifact
+judges only those entries. The reason is identity: a gate decision is built from
+seams, several ids the check prints have no seam of that name, and a seam can be
+`already_observed` where the check still reports the gap. On unchanged trees, 5
+of 25 entries (heck 0.5.0) and 12 of 47 (percent-encoding 2.3.2) were missing or
+already observed in a complete gap-ledger decision.
+
+An entry whose gap id has an open finding joins it by `canonical_gap_id` alone;
+no lower rule joins. Otherwise, first match wins:
+
+| The check | Entry |
+| --- | --- |
+| Reports the id only as `exposed` | `resolved`, whatever builds are recorded |
+| Reports the id with a class it could not decide | not evaluated |
+| Reports nothing in the entry's file, and the file is not on disk | `resolved` |
+| Reports nothing in the entry's file, and the file exists | not evaluated |
+| Does not print the id, and both sides record the same build | `resolved` |
+| Does not print the id, and the builds differ or one is unrecorded | not evaluated, naming both builds |
+
+"Not evaluated" is `stale_baseline_entry` with `evaluation: not_evaluated`, and
+`--remove-resolved` keeps the entry. When every kept entry's id was printed by
+the current check, `update` sets the ledger's `subject.analyzer_version` to the
+build of that check.
+
 ## Required Evidence
 
 The report must include:
@@ -762,6 +790,11 @@ The implementation adds tests for:
   discriminators.
 - `baseline create --from` refusing a `config_error` gate decision while a
   completed decision with no candidates still writes an empty baseline;
+- a whole-repository check as `--current`: `exposed` resolves whatever build is
+  recorded, open and unclassified gaps stay, a missing id resolves only within
+  one build, a file without findings only when it is deleted, each kind of
+  entry is judged only by its own producer, and a scoped, incomplete or bounded
+  check is refused, with delta and update agreeing on every row;
 - `baseline create --from-check`: gap-class-only entries with canonical
   identity, terse and full artifacts giving the same baseline, the entry
   joining on the identity a gate decision carries, refusal of scoped,

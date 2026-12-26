@@ -5,8 +5,8 @@ use super::{
     BaselineUpdateInput, baseline_update_after_entry_count, baseline_update_before_entry_count,
     baseline_update_ignored_new_current_count, baseline_update_migrated_count,
     baseline_update_preserved_stale_count, baseline_update_removed_resolved_count,
-    baseline_update_warning_count, build_baseline_update_remove_resolved,
-    render_baseline_update_json, unmatched_absence_is_build_discontinuity,
+    baseline_update_warnings, build_baseline_update_remove_resolved, render_baseline_update_json,
+    unmatched_absence_is_build_discontinuity,
 };
 
 #[test]
@@ -109,7 +109,7 @@ fn baseline_update_preserves_ambiguous_and_fallback_matches() -> Result<(), Stri
     })?;
     let rendered = render_baseline_update_json(&report)?;
     assert_eq!(baseline_update_removed_resolved_count(&report), 0);
-    assert_eq!(baseline_update_warning_count(&report), 2);
+    assert_eq!(baseline_update_warnings(&report).len(), 2);
     assert!(rendered.contains("src/fallback.rs:7:weakly_gripped"));
     assert!(rendered.contains("fallback path/line/static_class"));
     assert!(rendered.contains("matched 2 current decisions by fallback"));
@@ -186,7 +186,7 @@ fn baseline_update_uses_unique_seam_after_shared_canonical_gap_is_ambiguous() ->
     assert_eq!(baseline_update_after_entry_count(&report), 2);
     assert_eq!(baseline_update_removed_resolved_count(&report), 0);
     assert_eq!(baseline_update_ignored_new_current_count(&report), 0);
-    assert_eq!(baseline_update_warning_count(&report), 0);
+    assert_eq!(baseline_update_warnings(&report).len(), 0);
     Ok(())
 }
 

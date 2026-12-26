@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use super::{baseline_created_at, non_empty_path_arg, write_text_file};
 use crate::cli::parse::{expect_path_value, reconcile_root};
 
+/// Recovery route for a missing `--current` input: either producer (#21852).
+const CURRENT_EVIDENCE_RECOVERY: &str = "Run `ripr check --candidate-tree HEAD --format json > check.json` for a baseline made with `--from-check`, or `ripr gate evaluate --gap-ledger <gap-ledger> --out <gate-decision.json> --out-md <gate-decision.md>` otherwise, or pass the correct path";
+
 /// Recovery route for a missing gate-decision input, in the sibling commands'
 /// vocabulary (#9851): `baseline create --from` / `baseline update --current`
 /// consume the artifact `ripr gate evaluate` writes.
@@ -219,6 +222,13 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
     let mut reads = super::SuppliedInputReads::default();
     let baseline_json = reads.read_json("--baseline", "baseline", &options.baseline);
     let current_json = reads.read_json("--current", "current gate-decision", &options.current);
+    let current_json = current_json.and_then(|current| {
+        output::baseline_whole_check::prepare_current(
+            current,
+            baseline_json.as_deref().unwrap_or_default(),
+            &options.root,
+        )
+    });
     let report = output::baseline_delta::build_baseline_delta_report(
         output::baseline_delta::BaselineDeltaInput {
             root: options.root.display().to_string(),
@@ -292,8 +302,10 @@ fn baseline_update(args: &[String]) -> Result<(), String> {
     let current_json = crate::bounded_input::read_required_input(
         "read baseline update current gate-decision",
         &options.current,
-        Some(GATE_DECISION_RECOVERY),
+        Some(CURRENT_EVIDENCE_RECOVERY),
     )?;
+    let current_json =
+        output::baseline_whole_check::prepare_current(current_json, &baseline_json, &options.root)?;
     let report = output::baseline_update::build_baseline_update_remove_resolved(
         output::baseline_update::BaselineUpdateInput {
             baseline_path,
@@ -327,11 +339,19 @@ fn baseline_update(args: &[String]) -> Result<(), String> {
             output::baseline_update::baseline_update_migrated_count(&report)
         );
     }
-    if output::baseline_update::baseline_update_warning_count(&report) > 0 {
-        eprintln!(
-            "Warnings: {}",
-            output::baseline_update::baseline_update_warning_count(&report)
-        );
+    // One reason on screen, so a run that removed nothing says why (#21852);
+    // the ledger just written holds the rest.
+    let warnings = output::baseline_update::baseline_update_warnings(&report);
+    if let Some((first, rest)) = warnings.split_first() {
+        eprintln!("Warnings: {}", warnings.len());
+        eprintln!("Warning: {first}");
+        if !rest.is_empty() {
+            eprintln!(
+                "{} more under `warnings` in {}",
+                rest.len(),
+                output::path::human_path(&out)
+            );
+        }
     }
     Ok(())
 }

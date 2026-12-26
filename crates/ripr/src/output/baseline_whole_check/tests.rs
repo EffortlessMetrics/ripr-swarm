@@ -1,0 +1,289 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
+use super::prepare_current;
+use crate::output::baseline_delta::{
+    BaselineDeltaInput, build_baseline_delta_report, render_baseline_delta_json,
+};
+use crate::output::baseline_update::{
+    BaselineUpdateInput, baseline_update_warnings, build_baseline_update_remove_resolved,
+    render_baseline_update_json,
+};
+use serde_json::{Value, json};
+use std::path::Path;
+
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// A file that exists under the test root, so its entries are never read as
+/// belonging to deleted code.
+const FILE: &str = "Cargo.toml";
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn finding(class: &str, id: &str, file: &str, line: u64) -> Value {
+    json!({
+        "canonical_gap_id": id,
+        "classification": class,
+        "probe": {"file": format!("./{file}"), "line": line},
+    })
+}
+
+fn check(build: Option<&str>, findings: Vec<Value>) -> String {
+    json!({
+        "schema_version": "0.2",
+        "tool": "ripr",
+        "root": ".",
+        "subject": {"analyzer_version": build},
+        "analysis_outcome": {
+            "analysis_complete": true,
+            "outcome": {
+                "kind": "complete_with_findings",
+                "identity": {"git_candidate_subject": {"base_tree": EMPTY_TREE}},
+            },
+        },
+        "findings": findings,
+    })
+    .to_string()
+}
+
+fn baseline(build: Option<&str>, entries: Vec<Value>) -> String {
+    json!({
+        "schema_version": "0.1",
+        "kind": "gate_baseline",
+        "subject": {"analyzer_version": build},
+        "entries": entries,
+    })
+    .to_string()
+}
+
+fn entry(source: &str, id: &str, file: &str, line: u64) -> Value {
+    json!({
+        "identity": {
+            "canonical_gap_id": id,
+            "fallback": format!("{file}:{line}:weakly_exposed"),
+        },
+        "path": file,
+        "line": line,
+        "static_class": "weakly_exposed",
+        "source": source,
+    })
+}
+
+fn gap(id: &str) -> Value {
+    entry("whole_repo_check", id, FILE, 3)
+}
+
+/// What one update keeps, with its warnings and the build it records. The
+/// delta over the same inputs must call exactly the removed entries resolved.
+struct Shrunk {
+    kept: Vec<String>,
+    warnings: Vec<String>,
+    build: Value,
+}
+
+fn shrink(baseline: &str, current: &str) -> Result<Shrunk, String> {
+    let current = prepare_current(current.to_string(), baseline, root())?;
+    let report = build_baseline_update_remove_resolved(BaselineUpdateInput {
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "check.json".to_string(),
+        baseline_json: baseline.to_string(),
+        current_gate_decision_json: current.clone(),
+        remove_resolved: true,
+        migrate_legacy_identities: false,
+    })?;
+    let updated: Value = serde_json::from_str(&render_baseline_update_json(&report)?)
+        .map_err(|err| err.to_string())?;
+    let entries = |value: &Value| -> Vec<String> {
+        value["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry["identity"]["canonical_gap_id"].as_str()?.to_string()))
+            .collect()
+    };
+    let kept = entries(&updated);
+    let before: Value = serde_json::from_str(baseline).map_err(|err| err.to_string())?;
+
+    let delta = build_baseline_delta_report(BaselineDeltaInput {
+        root: root().display().to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "check.json".to_string(),
+        baseline_json: Ok(baseline.to_string()),
+        current_gate_decision_json: Ok(current),
+    });
+    let delta: Value = serde_json::from_str(&render_baseline_delta_json(&delta)?)
+        .map_err(|err| err.to_string())?;
+    assert_eq!(
+        delta["delta"]["resolved"].as_u64(),
+        Some((entries(&before).len() - kept.len()) as u64),
+        "the delta and the update disagree: {delta}"
+    );
+    Ok(Shrunk {
+        kept,
+        warnings: baseline_update_warnings(&report).to_vec(),
+        build: updated["subject"]["analyzer_version"].clone(),
+    })
+}
+
+#[test]
+fn a_gap_the_check_now_reports_as_exposed_leaves_the_baseline() -> Result<(), String> {
+    let current = check(
+        Some("b1"),
+        vec![
+            finding("exposed", "gap:fixed", FILE, 3),
+            finding("weakly_exposed", "gap:open", FILE, 9),
+        ],
+    );
+    // The id is positive evidence, so the recorded build does not matter: a
+    // baseline from before builds were recorded shrinks too.
+    for build in [Some("b1"), Some("b0"), None] {
+        let shrunk = shrink(
+            &baseline(build, vec![gap("gap:fixed"), gap("gap:open")]),
+            &current,
+        )?;
+        assert_eq!(shrunk.kept, ["gap:open"], "{build:?}");
+        assert!(shrunk.warnings.is_empty(), "{:?}", shrunk.warnings);
+        assert_eq!(shrunk.build, "b1", "every kept id is this build's own");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_gap_that_is_open_or_unclassified_stays() -> Result<(), String> {
+    let current = check(
+        Some("b1"),
+        vec![
+            finding("no_static_path", "gap:open", FILE, 3),
+            // One finding of a shared id is fixed, another is not.
+            finding("exposed", "gap:shared", FILE, 4),
+            finding("weakly_exposed", "gap:shared", FILE, 5),
+            finding("static_unknown", "gap:unknown", FILE, 6),
+            finding("exposed", "gap:half_unknown", FILE, 7),
+            finding("propagation_unknown", "gap:half_unknown", FILE, 8),
+        ],
+    );
+    let ids = ["gap:open", "gap:shared", "gap:unknown", "gap:half_unknown"];
+    let shrunk = shrink(&baseline(Some("b1"), ids.map(gap).to_vec()), &current)?;
+    assert_eq!(shrunk.kept, ids);
+    assert_eq!(shrunk.warnings.len(), 2, "{:?}", shrunk.warnings);
+    assert!(
+        shrunk
+            .warnings
+            .iter()
+            .all(|warning| warning.contains("could not classify this gap")),
+        "{:?}",
+        shrunk.warnings
+    );
+    Ok(())
+}
+
+#[test]
+fn an_id_the_check_no_longer_prints_resolves_only_within_one_build() -> Result<(), String> {
+    // Another gap now sits on the entry's old line; it is not the same gap.
+    let current = check(
+        Some("b1"),
+        vec![finding("weakly_exposed", "gap:other", FILE, 3)],
+    );
+    let same = shrink(&baseline(Some("b1"), vec![gap("gap:gone")]), &current)?;
+    assert!(same.kept.is_empty(), "{:?}", same.warnings);
+
+    for build in [Some("b0"), None] {
+        let other = shrink(&baseline(build, vec![gap("gap:gone")]), &current)?;
+        assert_eq!(other.kept, ["gap:gone"], "{build:?}");
+        assert!(
+            other.warnings[0].contains("not known to come from the same ripr build")
+                && other.warnings[0].contains("ripr baseline create --from-check"),
+            "{:?}",
+            other.warnings
+        );
+        assert_eq!(
+            other.build,
+            json!(build),
+            "an unexplained id keeps its build"
+        );
+    }
+    // Neither side recording a build does not make them the same.
+    let unrecorded = check(None, vec![finding("exposed", "gap:other", FILE, 3)]);
+    let none = shrink(&baseline(None, vec![gap("gap:gone")]), &unrecorded)?;
+    assert_eq!(none.kept, ["gap:gone"]);
+    Ok(())
+}
+
+#[test]
+fn a_file_without_findings_resolves_only_when_it_is_deleted() -> Result<(), String> {
+    let current = check(
+        Some("b1"),
+        vec![finding("exposed", "gap:other", "src/lib.rs", 3)],
+    );
+    let entries = vec![
+        gap("gap:unread"),
+        entry("whole_repo_check", "gap:deleted", "src/no_such_file.rs", 1),
+    ];
+    let shrunk = shrink(&baseline(Some("b1"), entries), &current)?;
+    assert_eq!(shrunk.kept, ["gap:unread"]);
+    assert!(
+        shrunk.warnings[0].contains("reports nothing in `Cargo.toml`"),
+        "{:?}",
+        shrunk.warnings
+    );
+    Ok(())
+}
+
+#[test]
+fn a_gate_decision_and_a_check_each_judge_only_their_own_entries() -> Result<(), String> {
+    let decision = json!({
+        "schema_version": "0.1",
+        "subject": {"analyzer_version": "b1"},
+        "analysis_scope": {
+            "scope": "diff_scoped_changed_files",
+            "changed_production_files": [FILE],
+            "cap_omitted_seams": 0,
+            "omitted_by_policy": 0,
+        },
+        "decisions": [],
+    })
+    .to_string();
+    let entries = vec![gap("gap:check"), entry("pr_guidance", "gap:gate", FILE, 3)];
+    let baseline = baseline(Some("b1"), entries);
+
+    let by_gate = shrink(&baseline, &decision)?;
+    assert_eq!(by_gate.kept, ["gap:check"]);
+    assert!(
+        by_gate.warnings[0].contains("--current check.json"),
+        "{:?}",
+        by_gate.warnings
+    );
+
+    let by_check = shrink(
+        &baseline,
+        &check(Some("b1"), vec![finding("exposed", "gap:check", FILE, 3)]),
+    )?;
+    assert_eq!(by_check.kept, ["gap:gate"]);
+    assert!(
+        by_check.warnings[0].contains("was not recorded by `ripr baseline create --from-check`"),
+        "{:?}",
+        by_check.warnings
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scoped_incomplete_or_shortened_check_is_refused() -> Result<(), String> {
+    let whole: Value =
+        serde_json::from_str(&check(Some("b1"), Vec::new())).map_err(|err| err.to_string())?;
+    let mut scoped = whole.clone();
+    scoped["analysis_outcome"]["outcome"]["identity"]["git_candidate_subject"] = Value::Null;
+    let mut partial = whole.clone();
+    partial["analysis_outcome"]["analysis_complete"] = json!(false);
+    let mut shortened = whole.clone();
+    shortened["analysis_outcome"]["document_complete"] = json!(false);
+    let refuse = |document: &Value| prepare_current(document.to_string(), "{}", root());
+    assert!(refuse(&whole).is_ok());
+    for document in [scoped, partial, shortened] {
+        assert!(refuse(&document).is_err(), "{document}");
+    }
+    // Everything that is not a check artifact goes to the consumer untouched.
+    for text in ["not json", r#"{"schema_version":"0.1","decisions":[]}"#] {
+        assert_eq!(prepare_current(text.to_string(), "{}", root())?, text);
+    }
+    Ok(())
+}
