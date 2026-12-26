@@ -1,0 +1,9 @@
+# The repo-exposure gap ledger holds one record per canonical gap, so the gate reads it (#21665).
+[[extend]]
+id = "RIPR-SPEC-0046"
+tests = [
+  "crates/ripr/tests/gap_ledger_shared_canonical_gap.rs::a_ledger_written_for_seams_sharing_a_canonical_gap_is_valid_gate_input",
+  "crates/ripr/tests/gap_ledger_shared_canonical_gap.rs::a_ledger_naming_two_seams_for_one_canonical_gap_is_still_refused",
+  "crates/ripr/tests/gap_ledger_shared_canonical_gap.rs::a_folded_ledger_beside_the_guidance_decides_as_the_guidance_alone",
+  "crates/ripr/src/output/gap_decision_ledger/tests.rs::seams_sharing_a_canonical_gap_fold_into_the_first_repairable_record",
+]

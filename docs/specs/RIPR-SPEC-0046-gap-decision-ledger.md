@@ -485,6 +485,16 @@ Missing artifacts:
 - Given a repo-exposure input with no `artifact` envelope, the ledger emits a
   warning that producer identity and currentness were not validated and names
   the regeneration command; the records are still projected.
+- Given a repo-exposure input in which several seams share one canonical gap
+  (the analyzer groups seams that one focused test would discriminate, for
+  example two identical changed predicates in one function), the ledger emits
+  one record for that gap: its first repairable seam in the report's seam
+  order (the analyzer writes seams in source order), else its first seam. The
+  seams folded into it stay named in the record's `evidence_ids`. They are not
+  dropped seams: the complete-run `analysis_coverage` statement still holds,
+  and its `records_total` counts records, one per canonical gap. The written ledger therefore never names two seam identities for
+  one canonical gap, which the gate refuses as a configuration error
+  (RIPR-SPEC-0067), so `ripr gate evaluate --gap-ledger` reads it (#21665).
 
 ## Test Mapping
 

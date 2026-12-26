@@ -1,0 +1,1 @@
+crates/ripr/tests/gap_ledger_shared_canonical_gap.rs|Command::new|1|cli-tests|Gap ledger shared-canonical-gap regression (#21665): one site invokes the built ripr for `pilot`, `reports gap-ledger` and `gate evaluate` in throwaway fixture repositories. Fixture Git uses the shared helper. No shell, network or writes to the user repository.
