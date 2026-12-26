@@ -90,6 +90,8 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
         &[LOST],
         failed("Required Rust tests (shard 1 of 2)"),
     );
+    let packed = "Required Rust tests (concurrent native partitions)";
+    let packed_failure = sample(119, "failure", &[LOST], failed(packed));
     let fixture = json!([
         zero_run,
         product_unassigned,
@@ -98,6 +100,7 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
         shard_over,
         shard_padded,
         shard_real,
+        packed_failure,
         product,
         interrupted,
         superseded,
@@ -130,7 +133,7 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
     let rows = body["lifecycle"]
         .as_array()
         .ok_or("missing lifecycle rows")?;
-    assert_eq!(rows.len(), 20);
+    assert_eq!(rows.len(), 21);
     for (id, category, evidence) in [
         (0, "unknown", "identity"),
         (
@@ -147,6 +150,7 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
         (116, "unknown", "outside recognized product steps"),
         (117, "unknown", "outside recognized product steps"),
         (118, "product_failed", "Required Rust tests (shard 1 of 2)"),
+        (119, "product_failed", packed),
         (100, "product_failed", "Required Rust tests"),
         (101, "runner_interruption_reported", LOST),
         (102, "supersession_reported", REPLACED),
@@ -187,7 +191,7 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
         );
     }
     assert_eq!(body["failure_classification"]["unknown"], 8);
-    assert_eq!(body["failure_classification"]["product"], 2);
+    assert_eq!(body["failure_classification"]["product"], 3);
     assert_eq!(
         body["failure_classification"]["runner_interruption_reported"],
         1

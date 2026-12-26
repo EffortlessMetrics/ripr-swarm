@@ -41,6 +41,7 @@ fn doctor(dir: &PathBuf) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn pyproject_tool_ripr_table_gets_a_hint() -> Result<(), String> {
     let dir = workspace(
@@ -85,6 +86,7 @@ fn package_json_ripr_key_gets_a_hint() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn no_ripr_settings_gets_no_hint() -> Result<(), String> {
     let dir = workspace(

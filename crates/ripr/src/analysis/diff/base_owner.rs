@@ -62,6 +62,10 @@ pub(crate) struct BaseOwner {
     /// [`ModuleDeclarations`]. Identity holds regardless; a claim decides
     /// whether a gated function may be credited.
     pub(crate) cfg_gated: bool,
+    /// #16197: [`Self::cfg_gated`] holds for no other reason than an
+    /// `include!` whose file its tokens do not spell. A claim that credits
+    /// still refuses it; one that only withholds credit may look past it.
+    pub(crate) gated_by_unread_include_alone: bool,
 }
 
 /// The base-side counterpart of the function `name` whose new-side summary
@@ -145,11 +149,18 @@ pub(crate) fn verified_base_owner(
         .join("\n");
     let old_parse = crate::analysis::syntax::parse_clean_source_file(&old_source)?;
     let old_root = old_parse.tree().syntax().clone();
+    // Compare offsets with the two lines' extents: numbering the lines of
+    // every function counted newlines from the file's start each time, for
+    // every changed function of the file (#17226).
+    let first_line = line_extent(&old_source, old_first)?;
+    let last_line = line_extent(&old_source, old_last)?;
     let mut spanning = old_root
         .descendants()
         .filter_map(ast::Fn::cast)
         .filter(|function| {
-            node_lines(&old_source, function.syntax()) == Some((old_first, old_last))
+            let range = function.syntax().text_range();
+            first_line.contains(&usize::from(range.start()))
+                && last_line.contains(&usize::from(range.end()))
         });
     let old_fn = spanning.next()?;
     if spanning.next().is_some()
@@ -161,15 +172,17 @@ pub(crate) fn verified_base_owner(
     {
         return None;
     }
+    let gated_beside_unread_include = cfg_gated(&new_fn)
+        || cfg_gated(&old_fn)
+        || modules.chain_gated_beside_unread_include(owner_file, &chain, &names)
+        || !modules.declares(owner_file);
     Some(BaseOwner {
         new_text: node_text(new_source, new_fn.syntax())?.to_string(),
         new_first_line: new_first,
         old_text: node_text(&old_source, old_fn.syntax())?.to_string(),
         old_first_line: old_first,
-        cfg_gated: cfg_gated(&new_fn)
-            || cfg_gated(&old_fn)
-            || modules.chain_gated(owner_file, &chain, &names)
-            || !modules.declares(owner_file),
+        cfg_gated: gated_beside_unread_include || modules.unread_include,
+        gated_by_unread_include_alone: modules.unread_include && !gated_beside_unread_include,
     })
 }
 
@@ -377,7 +390,21 @@ fn node_text<'a>(source: &'a str, node: &SyntaxNode) -> Option<&'a str> {
 }
 
 fn line_of(source: &str, offset: usize) -> Option<usize> {
+    #[cfg(test)]
+    LINE_NUMBERINGS.with(|count| count.set(count.get() + 1));
     Some(1 + source.get(..offset)?.matches('\n').count())
+}
+
+/// The offsets [`line_of`] puts on the 1-based `line`: from its first byte to
+/// its newline, or to the end of `source` on the last line. `None` when
+/// `source` has no such line.
+fn line_extent(source: &str, line: usize) -> Option<std::ops::RangeInclusive<usize>> {
+    let mut start = 0;
+    for _ in 1..line {
+        start += source.get(start..)?.find('\n')? + 1;
+    }
+    let len = source.get(start..)?.find('\n');
+    Some(start..=len.map_or(source.len(), |len| start + len))
 }
 
 /// 1-based first and last line of `node` in `source`.
@@ -743,9 +770,11 @@ pub(crate) struct ModuleDeclarations {
     modules: BTreeSet<String>,
     /// Where some `macro_rules!` or `macro` body may emit a module.
     macro_scopes: BTreeSet<MacroScope>,
-    /// Some declaration carries `#[path]` (directly or through `cfg_attr`),
-    /// or some `include!` names a file that cannot be read from its tokens.
+    /// Some declaration carries `#[path]` (directly or through `cfg_attr`).
     retargeted: bool,
+    /// Some `include!` names a file that cannot be read from its tokens. It
+    /// may compile any owner's file, so it reaches every owner.
+    unread_include: bool,
     /// Module and item names a gated `use` rooted at a sysroot crate would
     /// gate, which count only when [`Self::sysroot_shadowed`].
     sysroot_gated: BTreeSet<String>,
@@ -947,10 +976,7 @@ impl ModuleDeclarations {
         reading.gated_names.extend(gates.names);
         reading.gated_files.extend(gates.files);
         reading.sysroot_gated.extend(gates.sysroot);
-        // An `include!` naming a file its tokens do not spell may
-        // compile any owner's file, so it reaches every owner.
-        reading.retargeted |= gates.opaque_include;
-        reading.retarget_opaque |= gates.opaque_include;
+        reading.unread_include |= gates.opaque_include;
         reading.sysroot_shadowed |= gates.shadows_sysroot;
         if gates.defines_concat {
             reading.concat_shadowed.insert(concat_scope(file, source));
@@ -975,6 +1001,7 @@ impl ModuleDeclarations {
             modules,
             macro_scopes,
             retargeted,
+            unread_include,
             sysroot_gated,
             sysroot_shadowed,
             retarget_targets,
@@ -1004,6 +1031,7 @@ impl ModuleDeclarations {
         self.modules.extend(modules);
         self.macro_scopes.extend(macro_scopes);
         self.retargeted |= retargeted;
+        self.unread_include |= unread_include;
         self.sysroot_gated.extend(sysroot_gated);
         self.sysroot_shadowed |= sysroot_shadowed;
         self.retarget_targets.extend(retarget_targets);
@@ -1120,7 +1148,9 @@ impl ModuleDeclarations {
             .union(&reading.changed_concat_shadow)
             .cloned()
             .collect();
-        if (reading.retargeted || reading.changed_retarget) && !shadowed.is_empty() {
+        if (reading.retargeted || reading.unread_include || reading.changed_retarget)
+            && !shadowed.is_empty()
+        {
             shadowed.insert(MacroScope::Workspace);
             if !reading.changed_concat_shadow.is_empty() {
                 reading.changed_concat_shadow.insert(MacroScope::Workspace);
@@ -1339,7 +1369,7 @@ impl ModuleDeclarations {
     /// root is never such a child module), or the owner's path spells the
     /// declaration's name, whose default file it replaced.
     fn retarget_reaches(&self, owner_file: &Path, chain: &BTreeSet<String>) -> bool {
-        if self.retarget_opaque || !self.retarget_names.is_disjoint(chain) {
+        if self.retarget_opaque || self.unread_include || !self.retarget_names.is_disjoint(chain) {
             return true;
         }
         let Some(owner) = normalized(owner_file) else {
@@ -1378,6 +1408,16 @@ impl ModuleDeclarations {
     /// Whether a declaration on `chain`, `owner_file` itself, or a `use`
     /// naming one of the owner's `names`, may be compiled out or retargeted.
     fn chain_gated(
+        &self,
+        owner_file: &Path,
+        chain: &BTreeSet<String>,
+        names: &BTreeSet<String>,
+    ) -> bool {
+        self.unread_include || self.chain_gated_beside_unread_include(owner_file, chain, names)
+    }
+
+    /// [`Self::chain_gated`] for every reason but an unread `include!`.
+    fn chain_gated_beside_unread_include(
         &self,
         owner_file: &Path,
         chain: &BTreeSet<String>,
@@ -2803,6 +2843,10 @@ thread_local! {
     /// that it grows linearly with the file (#11738); asking each ancestor's
     /// children instead counts every top-level item once per node.
     static ATTR_GATE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test-only count of offsets [`line_of`] numbered, each by reading the
+    /// file from its start. A test pins that checking one function does not
+    /// number its siblings (#17226).
+    static LINE_NUMBERINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
