@@ -823,14 +823,14 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
             "use fx::*;\n#[cfg(any())]\ninclude!(\"tw.in\");\n",
         ),
         (
-            "paste of a computed path",
+            "paste of a computed path, which is not read",
             true,
-            "use fx::*;\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/ok.in\"));\n",
+            "use fx::*;\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/tw.in\"));\n",
         ),
         (
-            "paste beside an explicit import",
+            "include imported from another crate",
             true,
-            "use fx::scale;\ninclude!(\"ok.in\");\n",
+            "use outside::include;\nuse fx::*;\ninclude!(\"tw.in\");\n",
         ),
     ] {
         let test = with_test(imports);
@@ -838,11 +838,7 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
             case,
             wanted,
             reading(
-                &[
-                    ("tests/t.rs", &test),
-                    ("tests/tw.in", TWIN),
-                    ("tests/ok.in", "pub fn helper() -> u32 { 1 }\n"),
-                ],
+                &[("tests/t.rs", &test), ("tests/tw.in", TWIN)],
                 "src/lib.rs",
             )?,
         )?;
@@ -883,7 +879,7 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
     );
     let shim = format!("macro_rules! setup {{ () => {{ {TWIN} }} }}\n");
     confirm(
-        "macro name the file imports from the library",
+        "library macro whose local namesake is compiled out",
         true,
         reading(
             &[
