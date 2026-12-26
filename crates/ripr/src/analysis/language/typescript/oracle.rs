@@ -1,5 +1,6 @@
 //! Oracle analysis for the TypeScript preview adapter.
 
+use super::one_value_check::single_value_matcher;
 use super::*;
 
 mod unused_callback;
@@ -1835,6 +1836,29 @@ pub(crate) fn expect_assertion_from_expression(
             _ => expected_value_or_variant,
         };
 
+    // `toBeNull()` and `toBeUndefined()` name the one value they accept. Under
+    // `.rejects` that value is the reason, not the result.
+    let single_value = single_value_matcher(matcher, observed_expression.as_deref()).filter(|_| {
+        !negated
+            && async_modifier != Some("rejects")
+            && !bindings.registers_matchers
+            && outer_call.arguments.is_empty()
+            && matches!(oracle_kind, OracleKind::SmokeOnly)
+            && !has_spread_argument(expect_call)
+            && !expect_call
+                .arguments
+                .first()
+                .is_some_and(is_derived_property_observation)
+    });
+    let expected_value_or_variant = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            Some(expected.to_string())
+        }
+        None => expected_value_or_variant,
+    };
+
     // RIPR-SPEC-0243 rule 9b (#18871): a boolean projection compared with
     // `true` / `false` is not an exact check on the changed value.
     (oracle_kind, oracle_strength) = demote_boolean_projection(
@@ -1896,6 +1920,13 @@ fn ava_thrower_matches(thrower: &Argument<'_>, asynchronous: bool) -> bool {
         }
         _ => false,
     }
+}
+
+/// `check(...values)`: the first argument is not one expression.
+fn has_spread_argument(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    call.arguments
+        .iter()
+        .any(|argument| matches!(argument, Argument::SpreadElement(_)))
 }
 
 /// Match an AVA / `node:test`-style assertion `<receiver>.method(actual, expected?)`
@@ -2012,6 +2043,26 @@ pub(crate) fn ava_assertion_from_expression(
     } else {
         (oracle_kind, oracle_strength)
     };
+
+    // AVA's own `t.true` / `t.false` name the one value they accept. A second
+    // argument is the failure message.
+    let single_value = single_value_matcher(method, observed_expression.as_deref())
+        .filter(|_| ava_runner && !has_spread_argument(call));
+    let (oracle_kind, oracle_strength, expected_value_or_variant, has_dynamic_matcher_arg) =
+        match single_value {
+            Some(expected) => (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                Some(expected.to_string()),
+                false,
+            ),
+            None => (
+                oracle_kind,
+                oracle_strength,
+                expected_value_or_variant,
+                has_dynamic_matcher_arg,
+            ),
+        };
 
     // RIPR-SPEC-0243 rule 9b (#18871).
     let (oracle_kind, oracle_strength) = demote_boolean_projection(
@@ -3040,6 +3091,18 @@ fn assert_call_assertion(
         }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
+    // chai `assert.isTrue(x)`, `isFalse`, `isNull` and `isUndefined` compare
+    // with `===`.
+    let single_value = single_value_matcher(method, observed_expression.as_deref())
+        .filter(|_| flavor == AssertFlavor::Chai && !has_spread_argument(call));
+    let (expected_value_or_variant, has_dynamic_matcher_arg) = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            (Some(expected.to_string()), false)
+        }
+        None => (expected_value_or_variant, has_dynamic_matcher_arg),
+    };
     // RIPR-SPEC-0243 rule 9b (#18871).
     (oracle_kind, oracle_strength) = demote_boolean_projection(
         (oracle_kind, oracle_strength),
@@ -3394,8 +3457,17 @@ pub(crate) fn chai_expect_assertion_from_expression(
     let expected_arg = terminal_call
         .and_then(|call| call.arguments.first())
         .filter(|_| takes_expected);
-    let (expected_value_or_variant, has_dynamic_matcher_arg) =
-        expected_argument_metadata(expected_arg, source);
+    // `.to.be.true`, `.false`, `.null` and `.undefined` compare with `===`.
+    let single_value = single_value_matcher(terminal, observed_expression.as_deref())
+        .filter(|_| terminal_call.is_none() && !negated && !has_spread_argument(expect_call));
+    let (expected_value_or_variant, has_dynamic_matcher_arg) = match single_value {
+        Some(expected) => {
+            oracle_kind = OracleKind::ExactValue;
+            oracle_strength = OracleStrength::Strong;
+            (Some(expected.to_string()), false)
+        }
+        None => expected_argument_metadata(expected_arg, source),
+    };
     // The Jest builder's exact-value caps hold for a chai equality as well
     // (RIPR-SPEC-0243 rule 9 and the two partial-check caps beside it): a
     // self-comparing dynamic expected, a top-level asymmetric matcher, and an

@@ -282,6 +282,7 @@ t.equal / t.strictEqual             -> exact_value (strong)      # tape / node:t
 t.notEqual / t.notStrictEqual       -> relational_check (weak)   # tape / node:test
 t.deepEqual                         -> exact_value (strong)      # shared
 t.notDeepEqual                      -> relational_check (weak)   # shared
+t.true / t.false                    -> exact_value (strong) for AVA's own test import, else smoke_only (smoke)  # RIPR-SPEC-0243, other assertion tables
 t.truthy / t.falsy / t.pass / t.fail / t.assert / t.ok / t.notOk -> smoke_only (smoke)
 t.throws / t.throwsAsync / t.notThrows / t.notThrowsAsync -> broad_error (weak)  # except RIPR-SPEC-0243 rule 10 (AVA message object, optionally with instanceOf)
 t.regex / t.notRegex / t.like / t.notLike -> relational_check (weak)
