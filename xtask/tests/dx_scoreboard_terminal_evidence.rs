@@ -31,6 +31,19 @@ fi
 exec /bin/kill "$@"
 "#;
 
+/// After its marker, the pilot waits about two seconds, counted in its own
+/// short sleeps, for the stop request. A deadline enforced much later than the
+/// requested one therefore sees a completed producer. Counting sleeps means a
+/// stall of the whole machine does not consume the allowance. Once the request
+/// arrives, only the stop can end the pilot.
+const PILOT_UNTIL_STOPPED: &str = r#"i=0
+  until test -e "${0%/producer}/kill-requested"; do
+    i=$((i+1))
+    test "$i" -le 200 || exit 0
+    /bin/sleep 0.01
+  done
+  exec sleep 120"#;
+
 struct Fixture(PathBuf);
 
 impl Drop for Fixture {
@@ -330,20 +343,23 @@ fn failed_exit_preserves_order_and_unstarted_measured_slots() -> Result<(), Stri
 #[test]
 fn deadline_and_launch_failure_do_not_invent_evidence() -> Result<(), String> {
     // The deadline may expire before the shell is up; GATED_KILL holds the stop
-    // until the marker exists. The producer outlives any plausible stall, so
-    // only an enforced deadline can end it.
-    let (fixture, timed) = run_fixture("exec sleep 120", "printf '{}'; exit 0", false, 200)?;
-    assert!(
-        fixture.0.join("kill-requested").is_file(),
-        "the deadline stop must pass through the gated kill, or this control races the producer"
-    );
+    // until the marker exists. PILOT_UNTIL_STOPPED completes if the stop comes
+    // much later than the 200 ms requested here.
+    let (fixture, timed) = run_fixture(PILOT_UNTIL_STOPPED, "printf '{}'; exit 0", false, 200)?;
     assert!(
         fixture.0.join("target/ripr/pilot-ran").is_file(),
         "producer must run before timeout"
     );
     let row = &invocations(&timed)?[0];
-    assert_eq!(row["capture"], "timed_out");
+    assert_eq!(
+        row["capture"], "timed_out",
+        "the 200 ms deadline must stop the producer within its two-second allowance"
+    );
     assert_eq!(row["timed_out"], true);
+    assert!(
+        fixture.0.join("kill-requested").is_file(),
+        "the deadline stop must pass through the gated kill, or this control races the producer"
+    );
     assert_ne!(row["analysis"], "complete");
     let (_fixture, failed) = run_fixture("exit 0", "exit 0", true, HANG_GUARD_MS)?;
     let rows = invocations(&failed)?;

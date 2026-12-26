@@ -21,11 +21,9 @@ mod proc_stat;
 
 const CHILD: &str = "RIPR_KANI_PROBE_WATCHDOG_CHILD";
 const LANE_FAILURE_CODE: i32 = 1;
-/// Stops a wedged run. It is not a speed limit for the lane.
+/// Stops a wedged run. It is not a speed limit for the lane. It is shorter than
+/// the `timeout` probe in FAKE_CARGO, which therefore cannot end by itself.
 const HANG_GUARD: Duration = Duration::from_secs(120);
-/// How long the `timeout` probe and its descendant live if nothing stops them.
-/// FAKE_CARGO spells the same number.
-const PROBE_LIFETIME: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Driver polls, each at least POLL_INTERVAL, allowed between seeing the live
 /// probe and seeing the product's stop request. The one-second deadline needs
@@ -364,9 +362,8 @@ fn kani_availability_probe_deadline_prevents_a_verification_launch() -> Result<(
     for allow_empty in [false, true] {
         let fixture = Fixture::new(true)?;
         let observed = fixture.observe("timeout", allow_empty)?;
-        // The probe cannot have ended by itself, and the stop request came
-        // near the one-second budget rather than the ten-second ceiling.
-        assert!(observed.elapsed < PROBE_LIFETIME, "{:?}", observed.elapsed);
+        // The stop request came near the one-second budget rather than the
+        // ten-second ceiling.
         assert!(
             observed
                 .polls_until_kill_requested
@@ -547,8 +544,6 @@ fn kani_probe_watchdog_stops_a_hung_probe_and_pipe_inheriting_descendant() -> Re
     assert!(observed.watchdog_timed_out);
     assert_eq!(observed.owned_descendants_observed, 2);
     assert_eq!(observed.live_descendants_before_driver_cleanup, 2);
-    // Stopped, not finished: the probe would have lived longer than this.
-    assert!(observed.elapsed < PROBE_LIFETIME, "{:?}", observed.elapsed);
     assert!(!observed.output.status.success());
     assert_eq!(observed.calls, ["kani --version"]);
     // The lane publishes a non-success marker before discovery, so a terminated
