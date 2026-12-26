@@ -47,7 +47,7 @@ pub(super) fn redefined_later(suite: &[Stmt]) -> Vec<bool> {
             continue;
         };
         redefined[index] = later_defs.contains(name);
-        if !matches!(stmt, Stmt::ClassDef(_)) {
+        if matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)) {
             later_defs.insert(name);
         }
     }
