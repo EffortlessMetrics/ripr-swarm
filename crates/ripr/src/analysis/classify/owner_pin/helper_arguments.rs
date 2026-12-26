@@ -69,7 +69,7 @@ pub(super) fn substituted_operands(
                 if matches!(argument, "true" | "false") {
                     Some(argument.to_string())
                 } else if is_plain_identifier(argument) {
-                    bound_owner_initializer(test, argument, owner)
+                    bound_owner_initializer(test, argument, owner, *line)
                         .map(|init| init.trim().to_string())
                 } else {
                     Some(argument.to_string())

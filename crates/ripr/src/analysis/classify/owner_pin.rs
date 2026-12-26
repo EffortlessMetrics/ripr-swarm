@@ -47,6 +47,7 @@ mod call_term_fold;
 mod display_field;
 mod loop_range_bound;
 mod offset_core;
+mod own_variable;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
@@ -8857,7 +8858,7 @@ impl OwnerReturnPin {
                                     operands[at],
                                     operands[other],
                                 )?;
-                                let call = bound_owner_initializer(test, rendered, &self.name)
+                                let call = bound_owner_initializer(test, rendered, &self.name, assertion.line)
                                     .unwrap_or(rendered);
                                 let shape =
                                     self.awaited_call_shape(poll_context, call, &self.name)?;
@@ -8915,7 +8916,8 @@ impl OwnerReturnPin {
                     };
                     Some((expected, call))
                 });
-            payloads = operands.map(|operand| payload_call(test, operand, unwrap_wrapper?));
+            payloads = operands
+                .map(|operand| payload_call(test, operand, unwrap_wrapper?, assertion.line));
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
                 let shape = |at: usize| {
                     unwrap_read(operands[at])
@@ -9012,15 +9014,23 @@ impl OwnerReturnPin {
                             let whole_field =
                                 matches!(self.path, ReturnPathGate::WholeValueField(_));
                             let bound_whole = |at: usize| {
-                                let Some(initializer) =
-                                    bound_owner_initializer(test, operands[at], &self.name)
-                                else {
+                                let Some(initializer) = bound_owner_initializer(
+                                    test,
+                                    operands[at],
+                                    &self.name,
+                                    assertion.line,
+                                ) else {
                                     // #21781: a pattern that names the payload.
                                     // #21782: or the unwrapped name of the result.
                                     let bound = unwrap_wrapper
                                         .and(unwrap_read(operands[at]))
                                         .and_then(|result| {
-                                            bound_owner_initializer(test, result, &self.name)
+                                            bound_owner_initializer(
+                                                test,
+                                                result,
+                                                &self.name,
+                                                assertion.line,
+                                            )
                                         });
                                     let call = payloads[at].as_deref().or(bound)?;
                                     let shape =
@@ -9036,8 +9046,9 @@ impl OwnerReturnPin {
                                     .or_else(|| {
                                         let inner = unwrap_wrapper.and(unwrap_read(initializer))?;
                                         // `let v = r.unwrap();` of a bound result.
+                                        let line = line_of_text(test, inner)?;
                                         let inner =
-                                            bound_owner_initializer(test, inner, &self.name)
+                                            bound_owner_initializer(test, inner, &self.name, line)
                                                 .unwrap_or(inner);
                                         self.awaited_call_shape(poll_context, inner, &self.name)
                                             .map(|call| (call, true, inner))
@@ -11794,7 +11805,25 @@ fn binding_read_by_assertions(masked: &str, name: &str) -> Option<usize> {
 /// and mentions nowhere else but in assertions, once in each (#21782): any other
 /// use could borrow it mutably, shadow it, write through it or copy a field of
 /// it into the expected value. A macro that may bind the name refuses it too.
+/// A name that the test binds again stands for the variable that `line` reads
+/// (#21783).
 fn bound_owner_initializer<'a>(
+    test: &'a TestSummary,
+    operand: &str,
+    owner: &str,
+    line: usize,
+) -> Option<&'a str> {
+    match own_variable::own_variable(test, operand.trim(), line) {
+        Some(own) => {
+            let initializer = once_bound_owner_initializer(&own, operand, owner)?;
+            own_variable::in_whole_test(test, &own, initializer)
+        }
+        None => once_bound_owner_initializer(test, operand, owner),
+    }
+}
+
+/// [`bound_owner_initializer`] for a name that the test binds once.
+fn once_bound_owner_initializer<'a>(
     test: &'a TestSummary,
     operand: &str,
     owner: &str,
@@ -12024,8 +12053,10 @@ fn claims_payload_call(operand: &str) -> Option<(&'static str, &str)> {
 /// pattern that fails the test on any other value (`let Ok(v) = f() else {
 /// panic!() }`). The mentions of the name are those that
 /// [`bound_owner_initializer`] allows.
-fn payload_call(test: &TestSummary, operand: &str, wrapper: &str) -> Option<String> {
+fn payload_call(test: &TestSummary, operand: &str, wrapper: &str, line: usize) -> Option<String> {
     let name = operand.trim();
+    let own = own_variable::own_variable(test, name, line);
+    let test = own.as_ref().unwrap_or(test);
     if !is_plain_identifier(name) || !test.body.contains(&format!("{wrapper}({name})")) {
         return None;
     }
@@ -12038,6 +12069,12 @@ fn payload_call(test: &TestSummary, operand: &str, wrapper: &str) -> Option<Stri
     let function = functions.find_map(ast::Fn::cast)?;
     let (variant, value) = payload_initializer(&function, name)?;
     (variant == wrapper).then_some(value)
+}
+
+/// The line of `text`, a part of the test's body.
+fn line_of_text(test: &TestSummary, text: &str) -> Option<usize> {
+    let at = (text.as_ptr() as usize).checked_sub(test.body.as_ptr() as usize)?;
+    Some(test.start_line + test.body.get(..at)?.matches('\n').count())
 }
 
 /// RIPR-SPEC-0225 decision 6: the call `operand` unwraps, when it is
@@ -18602,7 +18639,43 @@ fn receiver_let_binding_ranges(body: &str, receiver: &str) -> Option<Vec<(usize,
 /// after the `let` (`assert!(b > 3); assert_eq!(b, 12);`), and statements
 /// may stand between the `let` and the assertion. Every use still lies in
 /// an assertion, so no item, pattern or macro outside one can rebind it.
+///
+/// A name that the test binds again stands for the variable that the assertion
+/// reads (#21783).
 pub(super) fn let_bound_owner_call<'a>(
+    test: &'a TestSummary,
+    assertion: &OracleFact,
+    operand: &str,
+    projection: &str,
+    name: &str,
+    scalar: bool,
+    bare_condition: bool,
+) -> Option<&'a str> {
+    let Some(own) = own_variable::own_variable(test, operand.trim(), assertion.line) else {
+        return once_bound_owner_call(
+            test,
+            assertion,
+            operand,
+            projection,
+            name,
+            scalar,
+            bare_condition,
+        );
+    };
+    let call = once_bound_owner_call(
+        &own,
+        assertion,
+        operand,
+        projection,
+        name,
+        scalar,
+        bare_condition,
+    )?;
+    own_variable::in_whole_test(test, &own, call)
+}
+
+/// [`let_bound_owner_call`] for a name that the test binds once.
+fn once_bound_owner_call<'a>(
     test: &'a TestSummary,
     assertion: &OracleFact,
     operand: &str,

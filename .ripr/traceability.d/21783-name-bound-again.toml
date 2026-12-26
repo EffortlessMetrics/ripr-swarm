@@ -1,0 +1,10 @@
+# One variable per `let` when a test reuses the name of its result (#21783).
+[[extend]]
+id = "RIPR-SPEC-0225"
+tests = [
+  "crates/ripr/tests/name_bound_again_21783.rs::each_check_reads_the_variable_of_its_own_let",
+  "crates/ripr/tests/name_bound_again_21783.rs::a_check_of_another_variable_earns_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/own_variable.rs",
+]
