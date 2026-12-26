@@ -242,7 +242,11 @@ declarations that `build.rs` generates and a dynamic `include!`
 (`concat!(env!("OUT_DIR"), ...)`) pulls in; that include leaves the walk
 incomplete and the credit is kept. The target-key readings need `cargo
 metadata --offline` to accept the package; when it does not (for example a
-package inside a workspace that does not list it), the credit is kept.
+package inside a workspace that does not list it), the credit is kept. The repo
+seam cache does not key on a non-`.rs` `include!` fragment the walk reads: after
+an edit to such a fragment that declares or drops a test module, a cached repo
+result keeps its earlier reading until the cache is cleared or another keyed
+input changes.
 
 A literal `#[path] mod` declared in a block (a function body, a `const` or
 `static` initializer, a closure) compiles its file, but libtest cannot name
