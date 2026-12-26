@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/tests.rs::a_nested_item_in_a_dispatcher_body_refuses_it",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;

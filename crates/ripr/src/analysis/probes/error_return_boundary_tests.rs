@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! #6914: repository inventory keeps one error_variant seam per error
 //! constructor, while diff synthesis still reaches the error path from a
 //! change to only the `return` line of a multi-line `return`, or only its

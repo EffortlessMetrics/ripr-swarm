@@ -65,7 +65,7 @@ jobs:
           for name in $(jq -r '.packages[].name' "$corpus"); do
             pkg() { jq -r --arg n "$name" ".packages[]|select(.name==\$n).$1" "$corpus"; }
             url=$(pkg url); sha=$(pkg sha); glob=$(pkg mutate); prepare=$(pkg prepare_script); prepare=${prepare#null}
-            dir="$RUNNER_TEMP/corpus/$name"; rc=0; base=0
+            dir="$RUNNER_TEMP/corpus/$name"; rc=0; base=not_run
             { [[ $sha =~ ^[0-9a-f]{40}$ ]] && mkdir "$dir" && cd "$dir" \
               && git init -q && git remote add origin "$url" \
               && git fetch -q --depth 1 origin "$sha" && git checkout -q FETCH_HEAD \
@@ -73,17 +73,16 @@ jobs:
               && npm install --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps \
               && { [ -z "$prepare" ] || { [[ $prepare =~ ^[a-z][a-z:_-]*$ ]] && npm run "$prepare"; }; } \
               && npm install --no-save --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps "@stryker-mutator/core@$stryker" "@stryker-mutator/vitest-runner@$stryker"; } || rc=$?
-            [ "$rc" -ne 0 ] || npx vitest run || base=$?
-            [ "$rc" -ne 0 ] || [ "$base" -ne 0 ] || npx stryker run --testRunner vitest --plugins @stryker-mutator/vitest-runner --reporters json --mutate "$glob" --concurrency 4 || rc=$?
+            [ "$rc" -ne 0 ] || { base=0; npx vitest run || base=$?; }
+            [ "$base" != 0 ] || { rm -rf reports/mutation; npx stryker run --testRunner vitest --plugins @stryker-mutator/vitest-runner --reporters json --mutate "$glob" --concurrency 4 || rc=$?; }
             cd "$GITHUB_WORKSPACE"
             printf '%s\t%s\n' "$name" "$rc" >> "$status"; printf '%s\t%s\n' "$name" "$base" >> "$baseline"
-            if [ -f "$dir/reports/mutation/mutation.json" ]; then
-              printf -- '--repo %s=%s --stryker-report %s=%s/reports/mutation/mutation.json ' "$name" "$dir" "$name" "$dir" >> "$RUNNER_TEMP/xtask-args"
-            fi
           done
 
       - name: Validate and retain the Stryker reports
         # Per-package failures become receipt limitations; the final step is red.
+        # Only a report written after this run's passing baseline and a Stryker
+        # exit 0 is read; a report already in the checkout is never scored.
         continue-on-error: true
         shell: bash
         run: |
@@ -92,21 +91,22 @@ jobs:
           score_status="$reports/typescript-stryker-score-status.tsv"
           mkdir -p "$reports/stryker"; : > "$score_status"; : > "$RUNNER_TEMP/xtask-args"
           for name in $(jq -r '.packages[].name' benchmarks/mutation_spot_check/corpus-typescript.json); do
-            report="$RUNNER_TEMP/corpus/$name/reports/mutation/mutation.json"
-            score_rc=0
-            base=$(awk -F'\t' -v n="$name" '$1 == n {print $2}' "$reports/typescript-baseline-status.tsv")
-            if [ "${base:-0}" -ne 0 ] || [ ! -f "$report" ]; then
+            report="$RUNNER_TEMP/corpus/$name/reports/mutation/mutation.json"; score_rc=0
+            row() { awk -F'\t' -v n="$name" '$1 == n {print $2}' "$reports/$1"; }
+            base=$(row typescript-baseline-status.tsv); ran=no
+            if [ "$base" = 0 ] && [ "$(row typescript-stryker-status.tsv)" = 0 ] && [ -f "$report" ]; then ran=yes; fi
+            if [ "$ran" = no ]; then
               score_rc=1
             else
               cp "$report" "$reports/stryker/$name.json"
               cargo xtask mutation-spot-check --validate-stryker-report "$report" || score_rc=$?
             fi
             printf '%s\t%s\n' "$name" "$score_rc" >> "$score_status"
-            if [ "${base:-0}" -ne 0 ]; then
+            if [[ $base =~ ^[1-9][0-9]*$ ]]; then
               printf -- '--limitation %s=instrument_baseline_failed ' "$name" >> "$RUNNER_TEMP/xtask-args"
             elif [ "$score_rc" -eq 0 ]; then
               printf -- '--repo %s=%s --stryker-report %s=%s ' "$name" "$RUNNER_TEMP/corpus/$name" "$name" "$report" >> "$RUNNER_TEMP/xtask-args"
-            elif [ -f "$report" ]; then
+            elif [ "$ran" = yes ]; then
               printf -- '--limitation %s=invalid_stryker_report ' "$name" >> "$RUNNER_TEMP/xtask-args"
             else
               printf -- '--limitation %s=missing_stryker_report ' "$name" >> "$RUNNER_TEMP/xtask-args"
@@ -145,7 +145,7 @@ jobs:
           [ -f "$status" ] || { echo "no per-package Stryker status was recorded"; exit 1; }
           bad=$(awk -F'\t' '$2 != 0 {print $1 " (exit " $2 ")"}' "$status")
           [ -z "$bad" ] || { echo "Stryker or setup failed for: $bad"; exit 1; }
-          failed_baseline=$(awk -F'\t' '$2 != 0 {print $1 " (exit " $2 ")"}' target/ripr/reports/typescript-baseline-status.tsv)
+          failed_baseline=$(awk -F'\t' '$2 != 0 && $2 != "not_run" {print $1 " (exit " $2 ")"}' target/ripr/reports/typescript-baseline-status.tsv)
           [ -z "$failed_baseline" ] || { echo "The unmutated tests failed for: $failed_baseline; the receipt names these limitations"; exit 1; }
           [ -f "$score_status" ] || { echo "no per-package Stryker score status was recorded"; exit 1; }
           unscored=$(awk -F'\t' '$2 != 0 {print $1 " (exit " $2 ")"}' "$score_status")

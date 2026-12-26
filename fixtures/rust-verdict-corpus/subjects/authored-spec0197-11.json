@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-spec0197-11",
+  "origin": "authored",
+  "version_label": "authored 2026-12-21 for RIPR-SPEC-0197 example 11, a table that zeroes the owner result (#19523, #20011)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "df349f82d74b981d5ec79337a829ec3e34936060f528619c8854bfc167a53934"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "4b6da2bf82ac437250c2dc81c4c6064c216acd9be72a7c896f34a14878e33b2d"
+    }
+  ]
+}

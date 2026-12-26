@@ -1,0 +1,1 @@
+crates/ripr/tests/javascript_node_test_selection.rs|Command::new|1|typescript-preview|#17986: integration test runs the worktree-built ripr binary against isolated temporary JavaScript fixtures to compare a node:test file the package test script does not select with selected files and unread scripts; no shell, network, or user-repository mutation.

@@ -1,4 +1,4 @@
-use super::pr_causal_delta::write_canonical_delta;
+use super::pr_causal_delta::{CanonicalDeltaSide, write_canonical_delta};
 use super::write_parented_file;
 use crate::run::{
     capture_output_with_timeout, capture_process_output, run_output_owned,
@@ -218,10 +218,16 @@ fn write_pr_evidence_with_preparer(
     ) -> Result<String, String>,
 ) -> Result<(), String> {
     remove_stale_check_artifact(repo)?;
-    verify_revision(repo, &options.base)?;
-    verify_revision(repo, &options.head)?;
-    let changed_files = changed_files(repo, options)?;
-    write_diff(repo, options)?;
+    // Pin both revisions before any inventory or snapshot (#18061): the
+    // canonical delta records these commits, so every stage must compare
+    // them, not whatever a spelling names by the time it runs.
+    let pinned = PrEvidenceOptions {
+        base: verify_revision(repo, &options.base)?,
+        head: verify_revision(repo, &options.head)?,
+        ..options.clone()
+    };
+    let changed_files = changed_files(repo, &pinned)?;
+    write_diff(repo, &pinned)?;
     let default_cache = default_pr_cache_dir(
         repo,
         &options.root,
@@ -239,8 +245,8 @@ fn write_pr_evidence_with_preparer(
     );
     write_canonical_delta(
         repo,
-        &options.base,
-        &options.head,
+        CanonicalDeltaSide::new(&options.base, &pinned.base),
+        CanonicalDeltaSide::new(&options.head, &pinned.head),
         &changed_files,
         &options.root,
         binary.as_deref().map_err(String::as_str),
@@ -418,10 +424,11 @@ fn check_pr_evidence(repo: &Path, options: &PrEvidenceOptions) -> Result<(), Str
     ))
 }
 
-fn verify_revision(repo: &Path, rev: &str) -> Result<(), String> {
+/// Resolve `rev` to the commit it names now, so later stages cannot drift.
+fn verify_revision(repo: &Path, rev: &str) -> Result<String, String> {
     let commit = format!("{rev}^{{commit}}");
     run_git_output(repo, &["rev-parse", "--verify", commit.as_str()])
-        .map(|_| ())
+        .map(|stdout| stdout.trim().to_string())
         .map_err(|err| format!("bad base/head revision {rev:?}: {err}"))
 }
 
@@ -2852,6 +2859,58 @@ mod tests {
         assert_eq!(canonical["head"]["available"], false);
         assert_eq!(canonical["coverage"]["complete"], false);
         assert_eq!(canonical["coverage"]["low_coverage_disclosed"], true);
+        // #18061: the artifact names the commits it compared, even when the
+        // snapshots were unavailable, so consumers can bind it to their run.
+        for (side, revision) in [("base", &options.base), ("head", &options.head)] {
+            let commit = run_git_output(&repo, &["rev-parse", &format!("{revision}^{{commit}}")])?;
+            assert_eq!(canonical[side]["commit"], commit.trim(), "{side} commit");
+        }
+        fs::remove_dir_all(repo).map_err(|err| err.to_string())
+    }
+
+    /// #18061: the delta records the commits its stages compared. A commit
+    /// landing while the binary builds moves `HEAD` and `HEAD~1`; the
+    /// artifact must still name the commits pinned before that.
+    #[test]
+    fn canonical_delta_records_commits_pinned_before_the_run_moves() -> Result<(), String> {
+        let (repo, options) = two_commit_repo("ripr-pr-pinned-commits")?;
+        let pinned_base = run_git_output(&repo, &["rev-parse", "HEAD~1"])?;
+        let pinned_head = run_git_output(&repo, &["rev-parse", "HEAD"])?;
+        let fake = fake_ripr_binary(&repo, "pinned-ripr", MINIMAL_CHECK_JSON, "", 0, None)?
+            .display()
+            .to_string();
+        let mut preparations = 0;
+        write_pr_evidence_with_preparer(
+            &repo,
+            &options,
+            |repo| {
+                preparations += 1;
+                if preparations == 1 {
+                    run_git(
+                        repo,
+                        &["commit", "--no-gpg-sign", "--allow-empty", "-m", "mid-run"],
+                    )?;
+                    Err("first preparation unavailable".to_string())
+                } else {
+                    Ok(fake.clone())
+                }
+            },
+            run_ripr_check,
+        )?;
+        let moved_head = run_git_output(&repo, &["rev-parse", "HEAD"])?;
+        assert_ne!(
+            moved_head.trim(),
+            pinned_head.trim(),
+            "fixture must move HEAD"
+        );
+        let canonical: Value = serde_json::from_str(
+            &fs::read_to_string(repo.join(super::super::pr_causal_delta::CANONICAL_DELTA_JSON))
+                .map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| err.to_string())?;
+        assert_eq!(canonical["base"]["commit"], pinned_base.trim());
+        assert_eq!(canonical["head"]["commit"], pinned_head.trim());
+        assert_eq!(canonical["head"]["revision"], "HEAD", "spelling is kept");
         fs::remove_dir_all(repo).map_err(|err| err.to_string())
     }
 

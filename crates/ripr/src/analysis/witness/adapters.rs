@@ -14,6 +14,9 @@ use crate::domain::{
 };
 use std::sync::Arc;
 
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(super) mod preview_parity_tests;
+
 /// Declared adapter input identity. Completeness is never inferred from
 /// producer facts that do not carry it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +83,7 @@ pub(crate) fn retain_classified_seams(seams: &[ClassifiedSeam], input: AdapterIn
             valid,
             "behavior evidence witness digest must match canonical bytes"
         );
-        retain_test_grip_summary(&seam.evidence);
+        retain_test_grip_summary(&seam.seam, &seam.evidence, input.subject_set);
         let _ = valid;
     });
 }

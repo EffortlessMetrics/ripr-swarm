@@ -1,0 +1,12 @@
+# The owner pin's both-versions comparison reads a module integer const the owner names (#19662).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_module_const_clamp_folds_on_both_versions_once_the_const_is_read",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_module_const_the_diff_also_changes_gives_no_both_versions_comparison",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_const_reading_comparison_credits_only_a_call_it_evaluates_as_separating",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_plain_comparison_keeps_a_call_it_cannot_evaluate",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::an_expected_integer_neither_version_returns_is_recognized",
+  "crates/ripr/src/analysis/classify/owner_pin/value_collapse/tests.rs::a_bare_owner_call_is_read_only_when_a_path_alone_precedes_the_name",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin/value_collapse.rs"]

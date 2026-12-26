@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::source_role_corpus"))]
 //! #3534 source-role conformance corpus driver.
 //!
 //! Each case under `fixtures/source-role-corpus/cases/<name>/` pins the

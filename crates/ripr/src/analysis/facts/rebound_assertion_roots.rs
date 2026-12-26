@@ -94,7 +94,7 @@ const TARGET_DEPENDENCY_TABLES: &[&str] = &["dependencies", "dev-dependencies", 
 /// platform or optional dependency may be inactive for a given build; the
 /// assertion then reads `unknown`, which states that uncertainty without
 /// making the seam actionable. An unparsable nearest manifest decides nothing.
-fn manifest_rebinds_root(root: &Path, file: &Path, krate: &str) -> bool {
+pub(crate) fn manifest_rebinds_root(root: &Path, file: &Path, krate: &str) -> bool {
     let Some(directory) = root.join(file).parent().map(Path::to_path_buf) else {
         return false;
     };

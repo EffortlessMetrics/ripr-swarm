@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,5 +7,5 @@ pub fn similarity(a: &str, b: &str) -> usize {
+     if len == 0 {
+         return 100;
+     }
+-    100 - dist(a, b) * 100 / len
++    100 - dist(a, b) * 90 / len
+ }

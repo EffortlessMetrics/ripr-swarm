@@ -15,7 +15,7 @@ Analysis outcome: findings below (analysis complete; complete_with_findings)
 
 Shared evidence and guidance
   E1 [findings 1, 2]: reach yes: Related tests appear to reach origin_shift: shift_left
-  E2 [findings 1, 2]: infection weak: Every related test calls the owner with arguments that select another branch than the changed line
+  E2 [findings 1, 2]: infection weak: Every related test that can run the owner calls it with arguments that select another branch than the changed line
   E3 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
   E4 [findings 1, 2]: discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion
   E5 [findings 1, 2]: related test src/lib.rs:20 shift_left uses strong exact value oracle: assert_eq!(origin_shift(-1).y, 9);

@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/fstring_call_tests.rs::opening_line_fields_and_format_widths_are_calls",
+  "crates/ripr/src/analysis/language/python/related_tests/fstring_call_tests.rs::single_line_literal_and_format_text_are_not_calls",
+  "crates/ripr/src/analysis/language/python/related_tests/fstring_call_tests.rs::field_comments_and_nested_triples_hide_only_their_own_text",
+  "crates/ripr/src/analysis/language/python/related_tests/fstring_call_tests.rs::only_a_field_expression_relates_the_changed_helper",
+]

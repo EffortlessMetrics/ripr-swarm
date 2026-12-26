@@ -110,12 +110,19 @@ head it analyzed.
   A `--candidate-tree` human header names the base tree and candidate tree.
   `--diff` file and stdin runs carry no revisions ripr can verify, so their
   output is unchanged; badge and repo-scope formats have no diff header.
-  When a committed-history run leaves untracked routed files out
-  (`unanalyzed_working_tree` with untracked paths), the human header adds one
-  `untracked: N file(s) not analyzed (<up to three paths, then `and N more`>); run
-  `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH``
-  line directly after `head:` (#11159). It is display-only and absent on a
-  working-tree read and when no untracked routed file was left out.
+  When a live comparison excludes untracked routed files, bounded human output
+  names their count and up to three paths directly after `head:`. It gives
+  one intent-to-add command. For an empty range the command is the safe next
+  action in Start here. Otherwise it follows the path list, before any
+  general guidance about the comparison base. A working-tree read can rerun
+  plain `ripr check` after intent-to-add. For committed history the command
+  names `ripr check --worktree`, which includes any tracked edits as well.
+  When the same empty run also deleted files, that safe next action keeps the
+  deleted-files disclosure: it is not an all-clear for the deleted behavior
+  (#17931).
+  Gitignored files keep their separate force intent-to-add recovery.
+  Human-full retains the detailed disclosure and committed-history header
+  introduced by #11159.
 - **Gitignored routed files.** Gitignored routed files are excluded from
   analysis and disclosed in the human and GitHub notes and the JSON
   `ignored_working_tree_source_paths` list, with the `git add -f -N` repair.
@@ -467,12 +474,14 @@ that untracked source was analyzed.
     empty default working-tree read (a staged edit reverted in the working
     tree) describes the working-tree diff in human and JSON output, not
     `main...HEAD`.
-    The untracked-only human header carries the `untracked:` line directly
-    after `head:`; the working-tree reads do not (#11159).
+    Both live inputs put the `untracked:` line directly after `head:`; the
+    recovery reflects the actual diff source.
 - `crates/ripr/src/output/human.rs::tests::header_names_untracked_files_left_out_of_a_committed_history_run`
   - renders the `untracked:` header line (plural, singular, capped listing)
-    and omits it when nothing was left out or on a working-tree read.
+    and omits it when nothing was left out.
 - `crates/ripr/src/output/human.rs::tests::empty_working_tree_read_describes_the_working_tree_and_names_untracked_files`
+- `crates/ripr/src/output/human.rs::tests::explicit_empty_range_puts_the_untracked_repair_under_start_here_once`
+- `crates/ripr/tests/check_deletion_only_scope_17931.rs::deletion_with_untracked_file_keeps_both_repairs`
 - `crates/ripr/src/output/human.rs::tests::candidate_tree_header_names_base_and_candidate_trees`
 - `crates/ripr/src/output/github.rs::tests::render_leads_with_analyzed_base_and_head_notice`
 - `crates/ripr/src/output/github.rs::tests::working_tree_read_warns_on_untracked_files_and_describes_its_range`

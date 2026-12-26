@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -48,6 +49,7 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
         "`unanalyzed=`: `git add -N` a file only if your change needs it",
+        "Never force-add ignored generated files.",
         "the change may be unintended",
         "exits 2 or 3",
         "ripr repair",
@@ -189,6 +191,7 @@ const PYTHON: AgentLanguages = AgentLanguages {
     python: true,
     typescript: false,
     python_not_enabled: false,
+    detection_partial: false,
     typescript_not_enabled: false,
 };
 const TYPESCRIPT: AgentLanguages = AgentLanguages {
@@ -196,6 +199,7 @@ const TYPESCRIPT: AgentLanguages = AgentLanguages {
     python: false,
     typescript: true,
     python_not_enabled: false,
+    detection_partial: false,
     typescript_not_enabled: false,
 };
 const ALL_ENABLED: [LanguageId; 3] = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
@@ -345,6 +349,7 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
         "`unanalyzed=`: `git add -N` a file only if your change needs it",
+        "Never force-add ignored generated files.",
         "the change may be unintended",
         "after 3 exact-assert tests",
         "exits 2 or 3",
@@ -448,6 +453,7 @@ fn detected_but_not_enabled_languages_are_not_promised() {
         rust_only,
         AgentLanguages {
             python_not_enabled: true,
+            detection_partial: false,
             typescript_not_enabled: true,
             ..AgentLanguages::RUST
         }
@@ -480,6 +486,7 @@ fn detected_but_not_enabled_languages_are_not_promised() {
     assert_eq!(
         python_only,
         AgentLanguages {
+            detection_partial: false,
             typescript_not_enabled: true,
             ..PYTHON
         }

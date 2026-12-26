@@ -1331,7 +1331,7 @@ fn metadata_warnings(metadata: &MetadataCounts) -> Vec<String> {
 fn warn_for_metadata(metadata: MetadataCounts, warnings: &mut Vec<String>) {
     if metadata.missing_metadata > 0 {
         warnings.push(format!(
-            "{} baseline entries are missing review metadata",
+            "{} baseline entries are missing review metadata; set owner and review_after (YYYY-MM-DD) under each entry's `review` object in the baseline file (docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata)",
             metadata.missing_metadata
         ));
     }

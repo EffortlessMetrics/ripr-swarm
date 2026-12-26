@@ -39,6 +39,15 @@ def step_block(source: str, name: str) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def bash_file_argv(script: str, directory: str) -> list[str]:
+    """Run a workflow step from a file, as `test_trusted_bundle.script_argv`
+    does. Passing a multi-line step as one `bash -c` argument is re-parsed by
+    the Windows/MSYS command line and loses quoting (#19603)."""
+    path = Path(directory) / 'workflow-step.sh'
+    path.write_bytes(script.encode('utf-8'))  # LF: CRLF breaks bash
+    return ['bash', '--noprofile', '--norc', '-e', path.as_posix()]
+
+
 def execute(script: str, values: dict[str, str]) -> tuple[int, str, str]:
     if shutil.which('bash') is None:
         raise RuntimeError('Bash is required for executed workflow controls')
@@ -50,9 +59,10 @@ def execute(script: str, values: dict[str, str]) -> tuple[int, str, str]:
                'LANG': 'C.UTF-8', 'GITHUB_OUTPUT': str(output),
                'GITHUB_STEP_SUMMARY': str(summary)}
         env.update(values)
-        done = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-c', script],
-                              cwd=root, env=env, text=True, capture_output=True,
-                              timeout=10, check=False)
+        with tempfile.TemporaryDirectory(prefix='ripr-sync-step-') as steps:
+            done = subprocess.run(bash_file_argv(script, steps),
+                                  cwd=root, env=env, text=True, capture_output=True,
+                                  timeout=10, check=False)
         text = summary.read_text() if summary.exists() else ''
         text += output.read_text() if output.exists() else ''
         return done.returncode, text, done.stdout + done.stderr
@@ -90,6 +100,7 @@ class WorkflowFixture(unittest.TestCase):
                       GITHUB_PR_EVIDENCE='generated',
                       ADMISSION_HISTORY_SYNC='not_requested', ADMISSION_HEAD=HEAD,
                       HISTORY_SYNC_LIVE_RESULT='skipped',
+                      ADMISSION_POLICY_RESULT='skipped',
                       WORKFLOW_REF='refs/pull/42/merge')
         receipt = f'rustfmt-v1:EffortlessMetrics/ripr-swarm:{HEAD}:100:1:1.100.0'
         values['EXPECTED_FORMATTING_RECEIPT'] = receipt
@@ -278,7 +289,7 @@ class NativeAdmissionTests(WorkflowFixture):
                       GITHUB_RESULT='skipped', GITHUB_TESTS_RESULT='skipped',
                       DOCS_GATE_RESULT='skipped', VSCODE_SELECT_RESULT='skipped',
                       VSCODE_E2E_RESULT='skipped', VSCODE_CHECK_RESULT='skipped',
-                      GITHUB_PR_EVIDENCE='')
+                      GITHUB_PR_EVIDENCE='', ADMISSION_POLICY_RESULT='success')
         values.update(overrides)
         return self.results(**values)
 
@@ -427,6 +438,24 @@ class NativeAdmissionTests(WorkflowFixture):
             self.assert_result(self.admitted(DOCS_ONLY=scope), False, 'scope is missing or unknown')
             self.assert_result(self.results(EVENT_NAME='merge_group', DOCS_ONLY=scope),
                                False, 'scope is missing or unknown')
+
+    def test_h_policy_preflight_is_required_on_h_and_absent_elsewhere(self) -> None:
+        # #17438: H admission needs its repository policy preflight to pass;
+        # every qualification needs that H-only job to have been skipped, so
+        # a blank, successful or failed row there is refused, not ignored.
+        self.assert_result(self.admitted(), True, 'pass')
+        for value in ('failure', 'skipped', 'cancelled', ''):
+            with self.subTest(phase='admission', value=value):
+                self.assert_result(self.admitted(ADMISSION_POLICY_RESULT=value), False,
+                                   'repository policy preflight')
+        self.assert_result(self.results(), True, 'pass')
+        for value in ('success', 'failure', 'cancelled', ''):
+            with self.subTest(phase='qualification', value=value):
+                self.assert_result(self.results(ADMISSION_POLICY_RESULT=value), False,
+                                   'outside an H admission request')
+                self.assert_result(self.results(EVENT_NAME='merge_group',
+                                                ADMISSION_POLICY_RESULT=value), False,
+                                   'outside an H admission request')
 
     def test_h_cannot_claim_allocated_or_borrowed_product_evidence(self) -> None:
         for name in ('GITHUB_RESULT', 'GITHUB_TESTS_RESULT', 'DOCS_GATE_RESULT',
@@ -705,9 +734,10 @@ class DocsGateBaseTests(unittest.TestCase):
     def execute_gate(self, **overrides):
         self.outputs.unlink(missing_ok=True)
         script = step_block(WORKFLOW.read_text(), 'Freeze docs qualification identities')
-        return subprocess.run(['bash', '--noprofile', '--norc', '-e', '-c', script],
-                              cwd=self.root, env={**self.env, **overrides}, text=True,
-                              capture_output=True, timeout=10)
+        with tempfile.TemporaryDirectory(prefix='ripr-sync-step-') as steps:
+            return subprocess.run(bash_file_argv(script, steps),
+                                  cwd=self.root, env={**self.env, **overrides}, text=True,
+                                  capture_output=True, timeout=10)
 
     def test_stale_main_does_not_select_inherited_rust_changes(self):
         result = self.execute_gate()
@@ -732,7 +762,7 @@ class DocsGateBaseTests(unittest.TestCase):
         job = source.split('  docs-gate:\n', 1)[1].split('\n  result:', 1)[0]
         self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}', job)
         self.assertIn('EXPECTED_G: ${{ github.sha }}', job)
-        self.assertIn('timeout-minutes: 45', job)
+        self.assertIn('timeout-minutes: 90', job)
         self.assertLess(job.index('Freeze docs qualification identities'), job.index('cargo fetch'))
         self.assertEqual(job.count('RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul'), 4)
         for binding in ('RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}',

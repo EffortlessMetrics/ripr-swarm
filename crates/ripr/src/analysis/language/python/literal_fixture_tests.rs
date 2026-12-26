@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A conftest fixture that returns a fresh literal-built instance of the
 //! method owner's class resolves the `unresolved_pytest_fixture` limit
 //! (#9619, `py-fixtures-deposit`). Every other fixture shape, and any way the

@@ -255,3 +255,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_pointer_scope_escape (22)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_pointer_scope_escape --reason "..."`
+
+Updated:
+- `expected/human.txt`

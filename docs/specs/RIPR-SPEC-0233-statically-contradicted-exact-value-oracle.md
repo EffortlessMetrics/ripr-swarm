@@ -82,6 +82,13 @@ The verdict is decided per related-test assertion against the seam owner:
   literals with optional suffixes), folds to one integer value.
 - Division or remainder by zero, arithmetic overflow, or any shape outside
   that grammar leaves the pair not evaluable — today's credit is retained.
+- Arithmetic inside a comparison runs in its operands' own type, not the
+  return type (#17022). When the owner's parameters and return type are not
+  one integer type, every result read for a comparison's operands must also
+  fit the intersection of the result width, each parameter's declared width
+  and `i32`; a parameter whose width is not recognized (an alias, a generic,
+  a receiver field) leaves any such comparison not evaluable. So
+  `if a + 250 > 5` at `a: u8 = 10` is not evaluable under an `i32` return.
 - A fold that contradicts the asserted relation (`!=` for `assert_eq!`,
   `==` for `assert_ne!`) downgrades that assertion to at most `weak`
   strength everywhere the credit is consumed (best-oracle selection,
@@ -235,12 +242,17 @@ Source: the issue #6026 crate — `discounted_total` with an
   disclosures. The RC rehearsal
   (`crates/ripr/tests/cli_smoke.rs::agent_repair_after_a_failing_test_says_the_test_was_not_run`)
   pins the agent-repair surfaces under the corrected unchanged movement.
-- Not pinned by the existing honesty corpora: the RIPR-SPEC-0108 corpus
-  asserts diff-scoped finding classifications and the actionable-gap corpus
-  joins hand-authored receipts, while this rule is the repo-scope seam
-  credit. Graduating the wrongval shape into a pinned corpus first needs a
-  grip-scoped corpus surface (or the diff-scope counterpart of this rule);
-  until then the discriminating tests above are the pinned proof.
+- The RIPR-SPEC-0108 honesty corpus pins the diff-scoped readings with the
+  expected value written first:
+  `rust_reversed_operand_contradicted_pin` (a pin written expected-first that
+  fails on both versions stays `infection_unknown`) and
+  `rust_tuple_guard_literal_first` (a literal-first pin of a call that takes
+  the other tuple-field guard branch stays `weakly_exposed`) (#18248).
+- The repo-scope seam credit is not pinned by an honesty corpus: the
+  RIPR-SPEC-0108 corpus asserts diff-scoped finding classifications and the
+  actionable-gap corpus joins hand-authored receipts. Graduating the wrongval
+  seam-credit shape into a pinned corpus first needs a grip-scoped corpus
+  surface; until then the discriminating tests above are the pinned proof.
 
 ## Implementation Mapping
 

@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"raise InvalidVersion(\"invalid version\")","line":7}
       ],
-      "evidence": ["owner: parse_release", "owner_kind: function", "missing_discriminator: pytest.raises(InvalidVersion) on a class distinct from ValueError", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_version.py", "suggested_test_name: test_parses_digits", "suggested_test_node_id: tests/test_version.py::test_parses_digits", "suggested_verify_command: python -m pytest tests/test_version.py::test_parses_digits", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_parses_digits)", "test_verify_command: python -m pytest tests/test_version.py::test_parses_digits (test_parses_digits)", "related_test_relation: syntactic_call (test_parses_digits)", "test_oracle_shape: no_error_path_relevant_assertion (test_parses_digits)", "test_framework: pytest (test_rejects_letters)", "test_verify_command: python -m pytest tests/test_version.py::test_rejects_letters (test_rejects_letters)", "related_test_relation: syntactic_call (test_rejects_letters)", "test_oracle: exact_error_variant strong (test_rejects_letters)", "test_oracle_shape: exception_assertion (test_rejects_letters)"],
+      "evidence": ["owner: parse_release", "owner_kind: function", "missing_discriminator: pytest.raises(InvalidVersion) on a class distinct from ValueError", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_version.py", "suggested_test_name: test_rejects_letters", "suggested_test_node_id: tests/test_version.py::test_rejects_letters", "suggested_verify_command: python -m pytest tests/test_version.py::test_rejects_letters", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_parses_digits)", "test_verify_command: python -m pytest tests/test_version.py::test_parses_digits (test_parses_digits)", "related_test_relation: syntactic_call (test_parses_digits)", "test_oracle_shape: no_error_path_relevant_assertion (test_parses_digits)", "test_framework: pytest (test_rejects_letters)", "test_verify_command: python -m pytest tests/test_version.py::test_rejects_letters (test_rejects_letters)", "related_test_relation: syntactic_call (test_rejects_letters)", "test_oracle: exact_error_variant strong (test_rejects_letters)", "test_oracle_shape: exception_assertion (test_rejects_letters)"],
       "missing": ["A strong Python oracle reaches `parse_release`, but the raised class changed from `ValueError` to `InvalidVersion` and a strong related error assertion expects `InvalidVersion` exactly, though static evidence cannot show that its defining module binds `InvalidVersion` as a class of its own over builtin exceptions (the module was not read, the name is not bound by one class statement, or a base is imported or unread), so it cannot show that the old raise fails that assertion (an alias such as `InvalidVersion = ValueError` accepts both). Check that the new class is a class of its own; an alias of the old class raises the same class before and after, and no test can tell those raises apart."],
       "assertion_texts": {
       },
@@ -107,9 +107,9 @@
       ],
       "repair_placement": {
         "suggested_test_file": "tests/test_version.py",
-        "suggested_test_name": "test_parses_digits",
-        "suggested_test_node_id": "tests/test_version.py::test_parses_digits",
-        "verify_command": "python -m pytest tests/test_version.py::test_parses_digits",
+        "suggested_test_name": "test_rejects_letters",
+        "suggested_test_node_id": "tests/test_version.py::test_rejects_letters",
+        "verify_command": "python -m pytest tests/test_version.py::test_rejects_letters",
         "verify_command_confidence": "high"
        },
       "python_repair_card": {
@@ -122,17 +122,17 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "parse_release",
         "changed_behavior": "exception_path changed at src/verlib/version.py:7: `raise InvalidVersion(\"invalid version\")`",
-        "current_test_evidence": "tests/test_version.py:12 test_parses_digits currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_version.py:7 test_rejects_letters currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(InvalidVersion, match=\"invalid version\")",
         "missing_discriminator": "pytest.raises(InvalidVersion) on a class distinct from ValueError",
         "recommended_test_shape": "Strengthen the existing pytest exception assertion for `pytest.raises(InvalidVersion) on a class distinct from ValueError`.",
         "suggested_assertion": "with pytest.raises(<expected exception>): ...",
         "suggested_location": {
           "test_file": "tests/test_version.py",
-          "test_name": "test_parses_digits",
-          "pytest_node_id": "tests/test_version.py::test_parses_digits"
+          "test_name": "test_rejects_letters",
+          "pytest_node_id": "tests/test_version.py::test_rejects_letters"
          },
         "verify": {
-          "command": "python -m pytest tests/test_version.py::test_parses_digits",
+          "command": "python -m pytest tests/test_version.py::test_rejects_letters",
           "confidence": "high"
          },
         "receipt": {

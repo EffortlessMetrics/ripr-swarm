@@ -82,7 +82,7 @@ pub(crate) struct MatchObjectConst {
 
 /// The test body's [`MatchObjectConst`]s.
 pub(crate) fn match_object_consts(
-    statements: &oxc_allocator::Vec<'_, Statement<'_>>,
+    statements: &[Statement<'_>],
     source: &str,
 ) -> Vec<MatchObjectConst> {
     let (Some(first), Some(last)) = (statements.first(), statements.last()) else {
@@ -163,9 +163,18 @@ pub(crate) fn match_object_const_argument(
     else {
         return None;
     };
+    literal_object_before(consts, ident.name.as_str(), call.span.start)
+}
+
+/// The once-used literal object bound to `name` before this use.
+pub(super) fn literal_object_before(
+    consts: &[MatchObjectConst],
+    name: &str,
+    at: u32,
+) -> Option<String> {
     consts
         .iter()
-        .find(|known| known.name == ident.name.as_str() && known.declared_end <= call.span.start)
+        .find(|known| known.name == name && known.declared_end <= at)
         .map(|known| known.text.clone())
 }
 
@@ -395,7 +404,12 @@ pub(crate) fn ts_match_object_pin_assertion(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
 ) -> bool {
+    // #17983: a `toEqual` / `toStrictEqual` whose expected literal leaves
+    // part of the value unpinned carries its literal keys the same way.
+    let partial_equal = matches!(assertion.matcher.as_str(), "toEqual" | "toStrictEqual")
+        && assertion.expected_object_const.is_some();
     (assertion.matcher == "toMatchObject"
+        || partial_equal
         || (assertion.matcher == "like" && ts_test_file_imports_ava(test)))
         && matches!(assertion.oracle_kind, OracleKind::RelationalCheck)
         && assertion.error_payload.is_none()

@@ -1,0 +1,4 @@
+# List-index selectors, selector scan cost, repo-mode parity, setattr comma scan (#18735).
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = []

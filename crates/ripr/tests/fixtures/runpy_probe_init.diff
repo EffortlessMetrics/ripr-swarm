@@ -1,0 +1,9 @@
+--- a/probe/__init__.py
++++ b/probe/__init__.py
+@@ -1,2 +1,6 @@
+ def main():
+     print("entry reached")
++
++
++if __name__ == "__main__":
++    main()

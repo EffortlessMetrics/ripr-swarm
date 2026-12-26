@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     DRAFTED_ASSERTION_NOTE, FILL_IN_NOTE, fill_in_note_line, has_placeholders,
     push_drafted_terminal_assertion, push_fill_in_note, push_terminal_assertion,

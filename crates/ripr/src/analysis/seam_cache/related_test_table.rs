@@ -25,7 +25,7 @@ use crate::{
 use serde::de::Error as _;
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -103,6 +103,8 @@ struct EvidenceRef<'a> {
     unresolved_reach_limit: Option<&'a StaticLimitKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_test_target: Option<&'a NewTestTargetAdmission>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repair_target_spelled_function_names: &'a BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +139,8 @@ struct EvidenceOwned {
     unresolved_reach_limit: Option<StaticLimitKind>,
     #[serde(default)]
     new_test_target: Option<NewTestTargetAdmission>,
+    #[serde(default)]
+    repair_target_spelled_function_names: BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
 /// A cached observed value. [`ValueFact::file`] is `serde(skip)` so check
@@ -317,6 +321,7 @@ fn seam_ref(classified: &ClassifiedSeam, related_tests: Vec<u32>) -> SeamRef<'_>
         missing_discriminators,
         statically_contradicted_related_tests,
         new_test_target,
+        repair_target_spelled_function_names,
     } = evidence;
     SeamRef {
         seam,
@@ -333,6 +338,7 @@ fn seam_ref(classified: &ClassifiedSeam, related_tests: Vec<u32>) -> SeamRef<'_>
             statically_contradicted_related_tests: *statically_contradicted_related_tests,
             unresolved_reach_limit: unresolved_reach_limit.as_ref(),
             new_test_target: new_test_target.as_ref(),
+            repair_target_spelled_function_names,
         },
         class,
     }
@@ -563,6 +569,7 @@ fn expand_table<E: serde::de::Error>(table: TableOwned) -> Result<Vec<Classified
             statically_contradicted_related_tests,
             unresolved_reach_limit,
             new_test_target,
+            repair_target_spelled_function_names,
         } = evidence;
         let mut related_tests = Vec::with_capacity(indices.len());
         for index in indices {
@@ -594,6 +601,7 @@ fn expand_table<E: serde::de::Error>(table: TableOwned) -> Result<Vec<Classified
                 missing_discriminators,
                 statically_contradicted_related_tests,
                 new_test_target,
+                repair_target_spelled_function_names,
             },
             class,
         });

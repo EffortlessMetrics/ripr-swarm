@@ -186,10 +186,10 @@ support.
 
 ## Test Mapping
 
-- `xtask/src/issue_lifecycle_attempt.rs::tests` — row validation: counting
+- Test module `xtask/src/issue_lifecycle_attempt.rs::tests` — row validation: counting
   law, digest binding, shared-fact vocabulary, intake gate, spec-decision
   gate, unchanged suppression, merge-versus-closeout gates, fixture loader.
-- `xtask/src/reports/issue_lifecycle.rs::tests` — scorecard projection:
+- Test module `xtask/src/reports/issue_lifecycle.rs::tests` — scorecard projection:
   honest empty rate, synthetic separation, negative-disposition success
   exclusion, deduplication, conflicting-observation rejection, corpus
   identity stability, deterministic JSON/Markdown.

@@ -140,8 +140,10 @@ refusal is the honest resolution.
 - A `--seam-id` stub resolves a seam past the workspace seam cap (#14369),
   but `ripr agent repair --phase before` reads the capped inventory and
   refuses that seam. Such a stub stands and omits `next_repair`; a seam
-  inside the cap keeps its pointer, and the pointed-to start runs. The
-  same gap on `--at FILE:LINE` is tracked by #14377.
+  inside the cap keeps its pointer, and the pointed-to start runs. An
+  `--at FILE:LINE` stub of the same seam follows the same rule (#14377):
+  the seam is placed by the uncapped seam walk, and a seam past the cap,
+  or one the walk cannot place, keeps its stub without `next_repair`.
 - `agent stub --write` on a seam whose placement diverges from the packet
   surface refuses before writing, names both files and the supported
   route, and leaves the tree untouched.

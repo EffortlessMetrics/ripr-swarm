@@ -38,7 +38,11 @@ pub mod analysis_outcome;
 pub mod cache_integrity;
 pub mod config;
 pub mod core_error;
+pub mod diff_scope_guard;
 pub mod domain;
 pub mod path_identity;
 mod path_unicode;
 pub mod value_origins;
+
+#[cfg(test)]
+mod test_activation_tests;

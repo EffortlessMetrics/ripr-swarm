@@ -1,0 +1,48 @@
+{
+  "case_id": "spec0197-ex10-for-each-literal-table",
+  "subject_id": "authored-spec0197-10",
+  "diff": "cases/spec0197-ex10-for-each-literal-table.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 2
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "literal_row_for_each_table",
+  "hard_case": "The rows run through `.iter().for_each(..)` rather than a `for` loop; the closure runs once per row of a non-empty literal array.",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "qty > 10",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests::boundary_rows_pin_the_threshold",
+        "equivalence_review": "not equivalent: `over(10)` becomes false and the row `(10, true)` fails. Run under rustc 1.100.0 with `cargo test` on the edited subject: tests_failed in tests::boundary_rows_pin_the_threshold."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "RIPR-SPEC-0197 example 10 (#14215): a literal-row `for_each` table on both sides of the changed boundary reads like the equivalent `for` table. Authored for #20011, which found the example in scope with no case.",
+  "labeling_observation": {
+    "ripr_commit": "606496c2",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0197#10"
+  ]
+}

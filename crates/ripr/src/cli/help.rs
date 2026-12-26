@@ -61,6 +61,7 @@ const REGISTERED_COMMAND_PATHS: &[&str] = &[
     "calibrate cargo-mutants",
     "check",
     "completions",
+    "config show",
     "config validate",
     "context",
     "continue",
@@ -146,6 +147,7 @@ pub(super) fn help_text_for(command: &str) -> Option<&'static str> {
         "capabilities" => CAPABILITIES_HELP,
         "check" => CHECK_HELP,
         "completions" => COMPLETIONS_HELP,
+        "config show" => CONFIG_SHOW_HELP,
         "config validate" => CONFIG_HELP,
         "context" => CONTEXT_HELP,
         "continue" => CONTINUE_HELP,
@@ -306,6 +308,10 @@ pub(super) fn catalog_example(path: &str) -> Option<&'static str> {
 
 pub(super) fn print_config_help() {
     println!("{}", render_command_help(CONFIG_HELP, &[]));
+}
+
+pub(super) fn print_config_show_help() {
+    println!("{}", render_command_help(CONFIG_SHOW_HELP, &[]));
 }
 
 pub(super) fn print_diff_help() {

@@ -3,6 +3,15 @@
 use super::*;
 use crate::domain::EvidenceState;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6489-bun-shadow: consumer cutover follows separately in #6434"
+    )
+)]
+pub(super) mod shadow;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TypeScriptBunArrayBufferFact {
     pub(crate) kind: TypeScriptBunArrayBufferFactKind,

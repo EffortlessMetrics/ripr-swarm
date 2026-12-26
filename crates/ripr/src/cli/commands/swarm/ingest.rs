@@ -75,12 +75,13 @@ pub(super) fn run(options: Options) -> Result<(), String> {
         )
     })?;
     let result_path = validate_result_path(&root, &options.result)?;
-    let contents = crate::bounded_input::read_artifact_text(&result_path).map_err(|err| {
-        format!(
-            "read swarm ingest --result {} failed: {err}",
-            options.result.display()
-        )
-    })?;
+    let contents =
+        crate::bounded_input::read_regular_artifact_text(&result_path).map_err(|err| {
+            format!(
+                "read swarm ingest --result {} failed: {err}",
+                options.result.display()
+            )
+        })?;
     let rendered = output::swarm_ingest::render_swarm_ingest_json(
         &contents,
         &output::outcome::display_path(&options.result),

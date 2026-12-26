@@ -117,6 +117,73 @@ pub(crate) fn is_detectable_excluded_python_path(path: &Path) -> bool {
     })
 }
 
+/// Directory components whose Python files are type-checker examples, not
+/// runtime code: mypy/pyright fixtures such as attrs' `typing_tests/`
+/// (#17404). Nothing runs them under a test runner, so "add a test that
+/// calls it" is wrong advice.
+const PYTHON_TYPE_CHECK_EXAMPLE_DIRS: &[&str] = &["typing_tests"];
+
+/// File names that configure a build or task runner rather than ship
+/// product behavior (#17404). `setup.py` is run by packaging tools and
+/// `noxfile.py` by nox; no test imports either. Only the repository-root
+/// file counts: packages ship runtime modules with these names (Home
+/// Assistant's `homeassistant/setup.py`, `src/<pkg>/setup.py` helpers), and
+/// a path alone cannot tell a nested project's build script from such a
+/// module, so a nested one stays a finding subject.
+const PYTHON_BUILD_SCRIPT_NAMES: &[&str] = &["setup.py", "noxfile.py"];
+
+/// Directory names that hold a Sphinx documentation project, whose
+/// `conf.py` is read by the docs build (#17404).
+const PYTHON_DOCS_DIRS: &[&str] = &["docs", "doc"];
+
+/// Whether a changed Python file is refused as a finding subject while
+/// staying in the workspace walk (#17404): a Sphinx `conf.py` under a
+/// `docs`/`doc` directory, a file under a type-check example directory
+/// ([`PYTHON_TYPE_CHECK_EXAMPLE_DIRS`]), or a repository-root build script
+/// ([`PYTHON_BUILD_SCRIPT_NAMES`]).
+///
+/// Like the TypeScript docs-site and tool-config rule (#13088, #15947) this
+/// is diff-only: the workspace walk keeps reading these files. The diff loop
+/// and the pipeline's admitted-diff measure share this one answer; each
+/// applies the `[languages.python] handwritten_files` opt-in, so a script
+/// with real, tested logic can be admitted again. Near-misses stay ordinary
+/// source: `src/conf.py`, `docs/api.py`, `typing_tests_helpers/x.py`,
+/// `my_setup.py`, and any `setup.py`/`noxfile.py` below the root.
+pub(crate) fn is_python_non_product_path(path: &Path) -> bool {
+    let file_name = path.file_name().and_then(|name| name.to_str());
+    if file_name.is_some_and(|name| PYTHON_BUILD_SCRIPT_NAMES.contains(&name))
+        && is_repository_root_file(path)
+    {
+        return true;
+    }
+    let mut directories = path.components().rev().skip(1);
+    if file_name == Some("conf.py")
+        && directories.clone().any(|component| {
+            component
+                .as_os_str()
+                .to_str()
+                .is_some_and(|name| PYTHON_DOCS_DIRS.contains(&name))
+        })
+    {
+        return true;
+    }
+    directories.any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| PYTHON_TYPE_CHECK_EXAMPLE_DIRS.contains(&name))
+    })
+}
+
+/// Whether a repository-relative path names a file directly in the root:
+/// one normal component after any leading `./`.
+fn is_repository_root_file(path: &Path) -> bool {
+    let mut normal = path
+        .components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir));
+    matches!(normal.next(), Some(std::path::Component::Normal(_))) && normal.next().is_none()
+}
+
 /// Whether an exact normalized repository-relative declaration admits this
 /// path past the built-in excluded-directory conventions (#7386).
 ///
@@ -159,6 +226,20 @@ pub(crate) fn detect_python_project(root: &Path) -> bool {
             .any(|marker| dir_contains_python_source(&root.join(marker), true))
 }
 
+/// [`detect_python_project`] with every filesystem entry charged to `step`
+/// (entry budget plus cancellation), so a caller that already bounds its
+/// walk is not exposed to an unbounded preflight walk first (#16387). The
+/// project-marker check itself reads no directory entries and stays free.
+fn detect_python_project_bounded(root: &Path, step: &mut impl FnMut() -> bool) -> bool {
+    PYTHON_PROJECT_MARKERS
+        .iter()
+        .any(|marker| root.join(marker).is_file())
+        || dir_contains_python_source_bounded(root, false, step)
+        || PYTHON_SOURCE_DIR_MARKERS
+            .iter()
+            .any(|marker| dir_contains_python_source_bounded(&root.join(marker), true, step))
+}
+
 /// Project-marker files that make a nested directory a Python package root.
 /// Narrower than [`PYTHON_PROJECT_MARKERS`]: `requirements.txt`, `tox.ini` and
 /// `noxfile.py` appear in docs and tooling directories that are not packages.
@@ -172,12 +253,22 @@ const NESTED_PYTHON_PACKAGE_MAX_REPORTED: usize = 8;
 /// build directories are skipped, and a package root is not descended into.
 /// Empty when `root` itself is already a Python project, so the hint never
 /// competes with root detection. Presence-only: no file content is read.
+#[cfg(test)]
 pub(super) fn nested_python_package_roots(root: &Path) -> Vec<std::path::PathBuf> {
-    if detect_python_project(root) {
+    nested_python_package_roots_bounded(root, &mut || {
+        crate::analysis::cancellation::checkpoint().is_ok()
+    })
+}
+
+pub(super) fn nested_python_package_roots_bounded(
+    root: &Path,
+    step: &mut impl FnMut() -> bool,
+) -> Vec<std::path::PathBuf> {
+    if detect_python_project_bounded(root, step) {
         return Vec::new();
     }
     let mut found = Vec::new();
-    collect_nested_python_roots(root, Path::new(""), 1, &mut found);
+    collect_nested_python_roots(root, Path::new(""), 1, &mut found, step);
     found.sort();
     found.truncate(NESTED_PYTHON_PACKAGE_MAX_REPORTED);
     found
@@ -188,11 +279,15 @@ fn collect_nested_python_roots(
     relative: &Path,
     depth: usize,
     found: &mut Vec<std::path::PathBuf>,
+    step: &mut impl FnMut() -> bool,
 ) {
     let Ok(entries) = std::fs::read_dir(base.join(relative)) else {
         return;
     };
     for entry in entries.flatten() {
+        if !step() {
+            return;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -200,7 +295,11 @@ fn collect_nested_python_roots(
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !file_type.is_dir() || name.starts_with('.') || is_python_excluded_dir_everywhere(name) {
+        if !file_type.is_dir()
+            || name.starts_with('.')
+            || is_python_excluded_dir_everywhere(name)
+            || super::language_detection::is_skipped_walk_dir_name(name)
+        {
             continue;
         }
         let child = relative.join(name);
@@ -210,7 +309,7 @@ fn collect_nested_python_roots(
         {
             found.push(child);
         } else if depth < NESTED_PYTHON_PACKAGE_MAX_DEPTH {
-            collect_nested_python_roots(base, &child, depth + 1, found);
+            collect_nested_python_roots(base, &child, depth + 1, found, step);
         }
     }
 }
@@ -274,10 +373,21 @@ pub(crate) fn root_contains_detectable_python(root: &Path) -> bool {
 }
 
 fn dir_contains_python_source(dir: &Path, recursive: bool) -> bool {
+    dir_contains_python_source_bounded(dir, recursive, &mut || true)
+}
+
+fn dir_contains_python_source_bounded(
+    dir: &Path,
+    recursive: bool,
+    step: &mut impl FnMut() -> bool,
+) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
     for entry in entries.flatten() {
+        if !step() {
+            return false;
+        }
         let path = entry.path();
         let name = path
             .file_name()
@@ -290,7 +400,7 @@ fn dir_contains_python_source(dir: &Path, recursive: bool) -> bool {
             if is_python_excluded_dir_everywhere(name) {
                 continue;
             }
-            if dir_contains_python_source(&path, true) {
+            if dir_contains_python_source_bounded(&path, true, step) {
                 return true;
             }
         } else if file_type.is_file() && is_detectable_python_source_path(&path, name) {

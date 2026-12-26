@@ -32,7 +32,7 @@ use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
     owner_spy_call_fabricated,
 };
-use super::{TypeScriptOwner, TypeScriptTest};
+use super::{TypeScriptOwner, TypeScriptTest, ts_mask_literals_and_comments};
 
 /// Entry in [`replaced_function_member_names`]: every member of every object
 /// may be replaced (a whole-object stub or a computed member name on a target
@@ -165,6 +165,7 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
 pub(crate) fn owner_function_replaced_in_file(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    graph: &super::ReExportIndex,
 ) -> bool {
     let names_owner =
         |member: &str| member == owner.name || (owner.exported_as_default && member == "default");
@@ -176,6 +177,7 @@ pub(crate) fn owner_function_replaced_in_file(
             None => names_owner(entry),
             Some((local, member)) => {
                 (member == "*" || names_owner(member))
+                    && !(member == "default" && graph.is_other_default_spy(test, owner, local))
                     && (test
                         .imports_in_file
                         .iter()
@@ -260,8 +262,19 @@ fn object_literal_keys(argument: &str) -> Option<Vec<&str>> {
 /// `true` when the file assigns an entry of the CommonJS module table
 /// (`require.cache[key] = ...`) or replaces the loader
 /// (`Module.prototype.require = ...`). A `delete require.cache[key]` only
-/// forces a fresh load of the real module and is not a write.
+/// forces a fresh load of the real module and is not a write. Text inside
+/// a string, template or comment is not code and is not read.
 fn writes_module_table_or_loader(source: &str) -> bool {
+    // Read code only: a string or comment that spells a table write
+    // (`const example = "require.cache[id] = stub"`) writes nothing. When
+    // the mask cannot keep offsets, the raw text is read, which only
+    // withholds.
+    let masked = ts_mask_literals_and_comments(source);
+    let source = if masked.len() == source.len() {
+        masked.as_str()
+    } else {
+        source
+    };
     const TABLE: &str = "require.cache[";
     let table_write = source.match_indices(TABLE).any(|(idx, _)| {
         if in_comment_line(source, idx) {
@@ -342,7 +355,7 @@ fn replacement_entry(target: Option<&str>, member: Option<&str>) -> String {
 /// parentheses, an `as` cast and a non-null `!` are removed: `d` for `d`,
 /// `(d as any)` and `d!`, `a` for `a.b`. `None` for a call result, an index
 /// or any other expression.
-fn root_identifier(argument: &str) -> Option<&str> {
+pub(crate) fn root_identifier(argument: &str) -> Option<&str> {
     let mut text = argument.trim();
     while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
         text = inner.trim();
@@ -409,7 +422,7 @@ fn assignment_follows(after: &str) -> bool {
 
 /// The top-level arguments of a call's argument text, string-aware. A
 /// trailing comma adds no argument.
-fn top_level_arguments(arguments: &str) -> Vec<&str> {
+pub(crate) fn top_level_arguments(arguments: &str) -> Vec<&str> {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;

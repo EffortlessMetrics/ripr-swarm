@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 //! #3727 Slice A: the parser-produced body facts must decide the shared
 //! shadow authority EXACTLY like the lexical scanners decide the same
 //! masked body, so switching consumers between the two authorities
@@ -80,7 +81,20 @@ fn let_inside_macro_token_tree_is_recorded_as_a_shadow() -> Result<(), String> {
     )?;
     assert!(
         field.iter().any(|binding| binding.name == "score"),
-        "a struct-field pattern's `:` must not end the pattern: {field:?}"
+        "a field pattern's binding name must be recorded: {field:?}"
+    );
+    let (_, label_only) =
+        parser_facts("fn probe() {\n    assert_eq!({ let Foo { a: score } = f(); }, 1);\n}\n")?;
+    assert!(
+        label_only.iter().any(|binding| binding.name == "score"),
+        "shorthand `a: score` binds `score`: {label_only:?}"
+    );
+    let (_, renamed_field) = parser_facts(
+        "fn probe() {\n    assert_eq!({ let Foo { a: renamed } = f(); renamed(1) }, 1);\n}\n",
+    )?;
+    assert!(
+        !renamed_field.iter().any(|binding| binding.name == "a"),
+        "struct field labels are not bindings: {renamed_field:?}"
     );
     Ok(())
 }
@@ -94,6 +108,12 @@ fn battery_plain_fn_and_let_shadows_are_equivalent() -> Result<(), String> {
         "fn probe() {\n    let result = parse_summary(\"@bad\");\n    let try_parse_summary = build();\n    let r = try_parse_summary;\n}\n",
     )?;
     assert_scanner_equivalent("fn probe() {\n    score(1);\n}\n")?;
+    assert_scanner_equivalent(
+        "fn probe(x: i32) -> i32 {\n    let score = score(x);\n    score\n}\n",
+    )?;
+    assert_scanner_equivalent(
+        "struct Config { score: i32 }\nfn probe() -> i32 {\n    let Config { score: value } = Config { score: 0 };\n    score(value)\n}\n",
+    )?;
     Ok(())
 }
 

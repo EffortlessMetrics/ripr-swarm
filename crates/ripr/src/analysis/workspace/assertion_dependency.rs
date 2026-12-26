@@ -7,7 +7,7 @@ pub(crate) use provider_pass::ProviderPass;
 mod registry;
 #[cfg(test)]
 use registry::eligible_json_root;
-pub(crate) use registry::locked_at_audited_version;
+pub(crate) use registry::locked_audited_version;
 #[cfg(test)]
 pub(crate) use registry::verified_bolero_identity;
 #[cfg(all(test, unix))]
@@ -19,7 +19,7 @@ use registry::{
 };
 
 #[cfg(test)]
-pub(crate) use registry::verified_proptest_identity;
+pub(crate) use registry::{locked_at_audited_version, verified_proptest_identity};
 
 /// Previously parsed manifests, scoped to a drop-in authority. Every query
 /// still reads the current bounded bytes; only the pure parses are reusable.

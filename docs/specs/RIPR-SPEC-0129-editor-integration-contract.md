@@ -296,14 +296,14 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
 
 - `capabilities.rs` tests verify the capability advertisement shape
   (pull diagnostics, code action kinds, riprAgent capability).
-- `tests/lsp_lifecycle.rs::initialize_advertises_incremental_sync_with_save_notifications`
+- `crates/ripr/tests/lsp_lifecycle.rs::initialize_advertises_incremental_sync_with_save_notifications`
   verifies over the real wire that the document-sync advertisement requests
   incremental changes and `didSave` without resending the document (#1746).
 - `lsp/state.rs::tests::incremental_line_past_end_clamps_to_document_end`
   verifies that a line past the last line resolves to the document end in
   every negotiated encoding, while reversed and mid-surrogate ranges stay
   refused (#15430).
-- `tests/lsp_lifecycle.rs::dollar_request_is_answered_method_not_found`
+- `crates/ripr/tests/lsp_lifecycle.rs::dollar_request_is_answered_method_not_found`
   verifies over the real wire that a `$/` request gets `-32601` naming the
   method, while the same `$/` notification gets no response.
 - `tests.rs` code-action tests verify the negotiated client-command filter
@@ -354,7 +354,7 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   `lsp_lifecycle.rs::real_seam_start_prints_no_commit_during_a_merge` pins
   the merge advisory on the inert start and the hover and that `MERGE_HEAD`
   and the staged resolution are untouched (#16440).
-- `tests.rs::retained_code_actions_disclose_health_on_the_public_handler`
+- `crates/ripr/src/lsp/tests.rs::retained_code_actions_disclose_health_on_the_public_handler`
   verifies inert action identity/diagnostic preservation across shared health
   states, kind filtering, active refresh recovery and fail-closed resolve.
   `tests.rs::retained_code_actions_preserve_client_root_and_item_gates`
@@ -363,7 +363,7 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   `tests.rs::framed_retained_code_actions_survive_changed_config_failure`
   observes a real configuration-file failure over standard framed LSP and
   requires the retained diagnostic's menu to disclose the failure inert.
-- `tests.rs::push_and_pull_delivery_yield_identical_code_action_availability`
+- `crates/ripr/src/lsp/tests.rs::push_and_pull_delivery_yield_identical_code_action_availability`
   verifies push/pull action-availability parity end-to-end (#1628
   residual): two in-process sessions per negotiated profile (generic,
   VS Code, disabled-support) must deliver identical diagnostics and produce
@@ -383,7 +383,7 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   missing or foreign payload.
   `capabilities.rs::tests::initialize_result_advertises_code_action_resolve_provider`
   pins the advertisement.
-- `tests.rs::capabilities_advertise_code_lens_provider` plus
+- `crates/ripr/src/lsp/tests.rs::capabilities_advertise_code_lens_provider` plus
   `code_lens_refresh_is_not_attempted_for_unsupported_clients` and
   `code_lens_refresh_tracks_semantic_view_changes_for_supported_clients`
   verify the cached advisory codeLens surface and its refresh negotiation.
@@ -398,7 +398,7 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   `hover_for_position_adds_snapshot_status_to_seam_hover`) verify hover
   falls back to snapshot status and never fabricates content without a
   snapshot.
-- `tests.rs::retained_hover_discloses_analysis_health_without_changing_evidence`
+- `crates/ripr/src/lsp/tests.rs::retained_hover_discloses_analysis_health_without_changing_evidence`
   verifies retained-hover lifecycle disclosure, recovery, and unchanged
   diagnostic payload/result identity.
 - Hover reaches line-level diagnostics: a line-level range (zero-width or
@@ -411,12 +411,12 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   `tests.rs::hover_for_position_prefers_a_precise_diagnostic_over_a_coarse_one_on_its_line`
   and `tests.rs::diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one`
   verify it.
-- `tests.rs::initialize_result_exposes_existing_lsp_capabilities` pins
+- `crates/ripr/src/lsp/tests.rs::initialize_result_exposes_existing_lsp_capabilities` pins
   the base advertisement: full text-document sync, position encoding, and
   workspace-folder support. Their deeper semantics are owned by the
   linked child issues (#1625 saved-workspace sync, #1626 positions,
   RIPR-SPEC-0139 workspace roots), not re-specified here.
-- `tests.rs::framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save`
+- `crates/ripr/src/lsp/tests.rs::framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save`
   is the saved-workspace end-to-end fixture (#1622): one framed session
   chains initialize → didOpen → didChange (dirty) → didSave → pull
   diagnostic-or-disclosed-limitation → hover → refresh → shutdown/exit

@@ -23,9 +23,10 @@ Start here:
     Static evidence suggests the changed behavior is observed under an exact-value or
     exact-error-variant check
   Related test: tests/cache.test.ts:3 dispatchAction calls the named handler
-  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect
-    the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before
-    issuing a repair packet.; no actionable repair packet is emitted
+  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Check by hand that a
+    test pins the dispatched result for the key this change selects, or confirm it with real
+    mutation testing; a test cannot clear this limit, because it comes from the changed line's
+    computed call; no actionable repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `dispatchAction`

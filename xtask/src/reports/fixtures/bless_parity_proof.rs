@@ -10,7 +10,10 @@ const SURFACES: [&str; 6] = [
     "github.txt",
     "CHANGELOG.md",
 ];
-const BASH: &str = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+const BASH: &str = concat!(
+    "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+    "  Verify confidence: high\n"
+);
 const MANUAL: &str = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
 
 fn setup(windows_output: bool) -> Result<(PathBuf, PathBuf, FixtureRun), String> {
@@ -18,6 +21,7 @@ fn setup(windows_output: bool) -> Result<(PathBuf, PathBuf, FixtureRun), String>
     for surface in ["human.txt", "human-full.txt", "github.txt"] {
         let golden = if surface == "human-full.txt" {
             BASH.replace("Verify command", "verify")
+                .replace("Verify confidence", "verify confidence")
         } else {
             BASH.to_string()
         };

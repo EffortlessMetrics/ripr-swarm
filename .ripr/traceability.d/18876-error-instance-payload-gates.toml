@@ -1,0 +1,27 @@
+# A built-in error instance payload follows the same two gates as a message object: no other throw in the owner may throw the pinned message, and the payload's own callback must call the owner (#18876).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::another_site_that_may_throw_the_pinned_message_withholds_the_credit",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call/tests.rs::a_builtin_error_instance_payload_follows_the_same_owner_call_rule",
+]
+fixtures = [
+  "fixtures/javascript_node_assert_error_instance_duplicate_throw",
+  "fixtures/javascript_node_assert_error_instance_distinct_throw",
+  "fixtures/javascript_node_assert_error_instance_other_function",
+  "fixtures/javascript_node_assert_error_instance_owner_call_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_node_assert_error_instance_duplicate_throw",
+  "fixtures/javascript_node_assert_error_instance_distinct_throw",
+  "fixtures/javascript_node_assert_error_instance_other_function",
+  "fixtures/javascript_node_assert_error_instance_owner_call_exposed",
+]

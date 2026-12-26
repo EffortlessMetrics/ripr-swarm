@@ -876,6 +876,9 @@ const PORTABLE_TESTS: &[&str] = &[
     "help_route_typos_name_the_route_that_works",
 ];
 
+/// Total budget for the packaged help-harness test's child steps (#19806).
+const HELP_HARNESS_BUDGET: std::time::Duration = std::time::Duration::from_mins(20);
+
 /// The rendered-help harness is a development test: the published package
 /// carries none of `tests/` (#15216). Qualification compiles the same files
 /// standalone against the installed candidate
@@ -884,10 +887,15 @@ const PORTABLE_TESTS: &[&str] = &[
 #[test]
 fn help_harness_stays_out_of_the_package_and_runs_every_case_standalone() -> Result<(), String> {
     use ripr_help::{
-        Scratch, compile_portable, extracted_package, require_success, run, workspace,
+        Scratch, StepDeadline, candidate_binary_using, compile_portable, extracted_package,
+        require_success, workspace,
     };
+    // #19806: the five child steps share one total budget, well under what a
+    // test shard has left after its other tests, so a stall fails here with
+    // the step named instead of cancelling the shard at the job limit.
+    let mut deadline = StepDeadline::new(HELP_HARNESS_BUDGET);
     let scratch = Scratch::new("packaged-help-contract")?;
-    let extracted = extracted_package(&scratch.0)?;
+    let extracted = extracted_package(&scratch.0, deadline.runner("package creation"))?;
     if extracted.join("tests").exists() {
         return Err(format!(
             "the published ripr package carries development tests under {}",
@@ -911,13 +919,17 @@ fn help_harness_stays_out_of_the_package_and_runs_every_case_standalone() -> Res
     let executable = scratch
         .0
         .join(format!("help-tests{}", std::env::consts::EXE_SUFFIX));
+    candidate_binary_using(deadline.runner("candidate build"))?;
     require_success(
-        compile_portable(&package, &executable)?,
+        compile_portable(&package, &executable, deadline.runner("standalone compile"))?,
         "standalone help compile",
     )?;
     let mut list = std::process::Command::new(&executable);
     list.arg("--list").current_dir(&scratch.0);
-    let inventory = require_success(run(list)?, "standalone help inventory")?;
+    let inventory = require_success(
+        deadline.run("standalone inventory", list)?,
+        "standalone help inventory",
+    )?;
     let inventory = String::from_utf8(inventory.stdout).map_err(|error| error.to_string())?;
     let actual = inventory
         .lines()
@@ -934,7 +946,10 @@ fn help_harness_stays_out_of_the_package_and_runs_every_case_standalone() -> Res
     }
     let mut execute = std::process::Command::new(&executable);
     execute.arg("--test-threads=1").current_dir(&scratch.0);
-    let result = require_success(run(execute)?, "standalone help execution")?;
+    let result = require_success(
+        deadline.run("standalone execution", execute)?,
+        "standalone help execution",
+    )?;
     let text = String::from_utf8(result.stdout).map_err(|error| error.to_string())?;
     if !text.contains(&format!(
         "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
@@ -954,7 +969,7 @@ fn help_harness_stays_out_of_the_package_and_runs_every_case_standalone() -> Res
     let broken = scratch
         .0
         .join(format!("broken-tests{}", std::env::consts::EXE_SUFFIX));
-    let output = compile_portable(&package, &broken)?;
+    let output = compile_portable(&package, &broken, deadline.runner("broken-helper compile"))?;
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     if output.status.success() || broken.exists() || !diagnostic.contains("help_contract.rs") {
         return Err(format!(

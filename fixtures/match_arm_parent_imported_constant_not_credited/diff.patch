@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -12,7 +12,7 @@
+ pub fn pick(kind: Kind) -> u32 {
+     match kind {
+         Kind::Alpha => 1,
+-        Kind::Beta => 6,
++        Kind::Beta => 7,
+         Kind::Gamma => 3,
+     }
+ }

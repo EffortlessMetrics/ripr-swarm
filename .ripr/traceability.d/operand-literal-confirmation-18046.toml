@@ -1,0 +1,20 @@
+# #18046: a numeric literal that is one operand of a changed arithmetic value
+# confirms an owner-bound assertion only as an input passed to the owner call,
+# never as the expected value; a literal-only expression's folded value does.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::literal_value_tokens_name_the_expression_value_not_its_operands",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::only_arithmetic_values_withhold_their_operand_literals",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::an_operand_literal_confirms_only_as_an_owner_input_never_as_the_expected_value",
+]
+fixtures = [
+  "fixtures/rust_operand_literal_early_return",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
+outputs = [
+  "fixtures/rust_operand_literal_early_return/expected/check.json",
+  "fixtures/rust_operand_literal_early_return/expected/human.txt",
+]

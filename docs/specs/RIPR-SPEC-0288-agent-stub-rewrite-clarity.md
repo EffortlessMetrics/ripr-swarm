@@ -216,7 +216,7 @@ Second `--write` for the same seam, human output (excerpt):
 ```text
 seam <id> is strongly_gripped: existing tests already discriminate it, so this stub is an optional scaffold for the location you named, not evidence of a missing discriminator
 Stub already written at src/lib.rs:14 (existing inline module).
-Run it: cargo test --manifest-path Cargo.toml clamp_to_boundary_discriminator
+Run it: cargo test --manifest-path Cargo.toml clamp_to_boundary_test
 ```
 
 Same run under `--json` (excerpt):
@@ -234,8 +234,8 @@ Same run under `--json` (excerpt):
 }
 ```
 
-A user test named `price_boundary_discriminator` with different body
-content still yields `test_name: "price_boundary_discriminator_2"` and a
+A user test named `price_boundary_test` with different body
+content still yields `test_name: "price_boundary_test_2"` and a
 normal write.
 
 While the stub's expected value is still an unfilled `todo!()`, the seam is
@@ -245,7 +245,7 @@ empty:
 
 ```text
 Stub already written at src/lib.rs:16 (existing inline module).
-Run it: cargo test --manifest-path Cargo.toml clamp_to_boundary_discriminator
+Run it: cargo test --manifest-path Cargo.toml clamp_to_boundary_test
 ```
 
 With `weakly_gripped = "off"` in `ripr.toml`, a weakly gripped seam's stub

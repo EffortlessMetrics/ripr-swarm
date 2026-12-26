@@ -62,7 +62,11 @@ that path with enough identity/reach/oracle proof to promote the finding.
 After direct related-test classification returns `no_static_path` with no
 related tests, and after the RIPR-SPEC-0114 bounded transitive witness check
 returns a witness, the Rust adapter chooses the limitation kind from the
-witnessing test path:
+witnessing test path. A test that relates through a same-file assertion
+helper's receiver call to an inherent method entry (RIPR-SPEC-0159, #19010)
+is a related test, so classification is not `no_static_path` and this
+limitation is not emitted for it; a helper whose receiver is not established
+as the entry's impl type still reads `no_static_path` with this limitation:
 
 1. If `TransitiveWitness.test_file` is an integration test path
    (`tests/...` or contains `/tests/` after path normalization), set
@@ -194,6 +198,11 @@ origin witnesses.
    changed owner `matches_greater`. Result: `no_static_path` plus
    `static_limit_kind: rust_integration_public_api_path_unresolved`.
    Fixture: `fixtures/rust_transitive_reach_test_helper_chain/`.
+   Since #19010 (RIPR-SPEC-0159) a helper whose plain `assert!` checks a
+   receiver call on a parameter declared as the entry method's own type
+   relates the test instead: the verdict-corpus row
+   `spec0118-semver-shaped-greater` now reads `infection_unknown`, not this
+   limitation. It still abstains, because no boundary input is established.
 3. [abstain] **Pinned external semver launch point**: the semver boundary patch emits
    `rust_integration_public_api_path_unresolved`, discloses the exact witness
    and limitation detail, and stays non-actionable.
@@ -290,10 +299,14 @@ origin witnesses.
 ## Limited-finding journey (#10192)
 
 The next step for a transitive/public-API path limitation with retained edge
-evidence must explain that tests cannot close the static-analysis limitation,
-name that edge, and retain its analyzer route. Tests through the public entry
-may already observe the change; do not prescribe a direct private-helper call
-or promise that repeating the public assertion resolves the path. Exact indexed
+evidence must explain that tests through the public API cannot close the
+static-analysis limitation, name that edge, and retain its analyzer route. The
+qualifier is load-bearing (#17789): a test that can name the changed owner and
+calls it directly gives ripr a traceable path (the limitation's own recovery
+says so), so the next step must not claim that no test can close it. Tests
+through the public entry may already observe the change; do not prescribe a
+direct private-helper call or promise that repeating the public assertion
+resolves the path. Exact indexed
 function identity and declaration visibility may name the private-helper/public
 entry boundary without promoting the candidate path to confirmed reach.
 The annotation requires exactly one indexed owner identity and one indexed

@@ -89,11 +89,17 @@ macro_rules! cache_layers {
     };
 }
 
+/// On-disk layers from builds that no longer read or write them. Cache clear
+/// and root status inspection still own them so stale entries can be removed
+/// without treating them as foreign (#19764).
+pub const RETIRED_CACHE_LAYER_NAMES: &[&str] = &[
+    "repo-compact-classified-seams",
+    "repo-compact-classified-seams-sharded",
+];
+
 cache_layers! {
     SeamFacts => "repo-seam-facts",
     SeamFactsSharded => "repo-seam-facts-sharded",
-    CompactClassifiedSeams => "repo-compact-classified-seams",
-    CompactClassifiedSeamsSharded => "repo-compact-classified-seams-sharded",
     CorpusFingerprint => "repo-corpus-fingerprint",
     FileFacts => "repo-file-facts",
     // TypeScript preview per-file facts (#10725): content-keyed envelopes the
@@ -103,6 +109,9 @@ cache_layers! {
     // conventions, one content-keyed envelope per workspace file.
     PythonFileFacts => "python-file-facts",
     ModuleTreeScans => "repo-module-tree-scans",
+    // Per-file workspace macro-site scans with their recorded context
+    // questions (#11613): content-keyed, written once.
+    MacroSiteScans => "repo-macro-site-scans",
     ScopedClassifiedSeams => "repo-scoped-classified-seams",
     // Test-only producer: `RepoSeamCountCache` is constructed only under
     // `#[cfg(test)]`. It stays registered so `cache clear` still removes
@@ -113,24 +122,29 @@ cache_layers! {
 #[derive(Clone, Copy)]
 enum ClassifiedCacheFamily {
     SeamFacts,
-    CompactClassifiedSeams,
 }
 
 impl ClassifiedCacheFamily {
     const fn layers(self) -> (CacheLayer, CacheLayer) {
         match self {
             Self::SeamFacts => (CacheLayer::SeamFacts, CacheLayer::SeamFactsSharded),
-            Self::CompactClassifiedSeams => (
-                CacheLayer::CompactClassifiedSeams,
-                CacheLayer::CompactClassifiedSeamsSharded,
-            ),
         }
     }
 }
 
-/// The product cache layer inventory, shared with cache maintenance in xtask.
+/// Every top-level cache directory ripr owns on disk, including retired families
+/// that older builds may still have written (#19764). Active writers remain
+/// listed only in [`CACHE_LAYER_NAMES`].
 pub fn cache_layer_names() -> &'static [&'static str] {
-    CACHE_LAYER_NAMES
+    static NAMES: OnceLock<&'static [&'static str]> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let names: Vec<&'static str> = CACHE_LAYER_NAMES
+            .iter()
+            .copied()
+            .chain(RETIRED_CACHE_LAYER_NAMES.iter().copied())
+            .collect();
+        Box::leak(names.into_boxed_slice())
+    })
 }
 
 pub(crate) fn cache_layer_dir(workspace_root: &Path, layer: CacheLayer) -> PathBuf {
@@ -158,14 +172,6 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
         RepoSeamFactCache::at_base(base, ClassifiedCacheFamily::SeamFacts, CACHE_SCHEMA_VERSION)
             .entry_dirs(),
     );
-    dirs.extend(
-        RepoSeamFactCache::at_base(
-            base,
-            ClassifiedCacheFamily::CompactClassifiedSeams,
-            COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION,
-        )
-        .entry_dirs(),
-    );
     dirs.push(RepoCorpusFingerprintCache::at_base(base).entry_dir());
     dirs.push(RepoFileFactCache::at_base(base).entry_dir());
     #[cfg(feature = "lang-typescript")]
@@ -173,6 +179,7 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
     #[cfg(feature = "lang-python")]
     dirs.push(PythonFileFactStore::at_base(base).entry_dir());
     dirs.push(RepoModuleTreeScanCache::at_base(base).entry_dir());
+    dirs.push(RepoMacroSiteScanCache::at_base(base).entry_dir());
     dirs.push(RepoScopedInventoryCache::at_base(base).entry_dir());
     dirs
 }
@@ -884,7 +891,12 @@ pub(crate) struct CachedSeamLimitInfo {
 /// is claimed in flight (#17103).
 /// `1.248`: a changed binding returned as one tuple element is evaluated
 /// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
+/// `1.253`: an exported assertion wrapper imported inside the inline test
+/// module that calls it names the macro-wrapped limit (#12886); 1.249 to
+/// 1.252 are claimed in flight.
+/// `1.254`: repair packets carry every target-file function name for suggested
+/// test uniquification (#19135).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1158,283 +1170,9 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
-
-/// Compact-classified seam cache schema. This cache stores the same
-/// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
-/// under a separate directory because the evidence payload is intentionally
-/// compact and must never satisfy full repo-exposure consumers.
-/// `0.3` → `0.4`: compact evidence derives from the same facts as the full
-/// cache — the #3273 source-role and #3286 helper-evidence changes
-/// invalidate prior compact entries at package `0.10.0`.
-/// `0.4` → `0.5`: #3284 changes guard oracle facts and repo probe seeding.
-/// `0.5` -> `0.6`: target evidence authority fields changed (#3410).
-/// `0.6` -> `0.7`: manifest-less package identity semantics changed (#3410).
-/// `0.7` -> `0.8`: test-second `cfg(all(...))` helpers now carry evidence
-/// role, changing compact classified-seam content.
-/// `0.8` -> `0.9`: nested `test` conjunctions in `cfg(all(...))` now carry
-/// evidence role (#3530), changing compact classified-seam content.
-/// `0.9` -> `0.10`: source roles now compose across include and module edges
-/// (#3533); out-of-line `#[cfg(test)]` module helpers flip out of the
-/// production inventory, changing compact classified-seam content.
-/// `0.10` -> `0.11`: #3603 trial evidence parity and #3608 harness-target
-/// validation change the facts and production inventory the compact
-/// classified-seam entries derive from.
-/// `0.11` -> `0.12`: #3634 metadata-sourced harness validation flips
-/// verdicts for workspaces the manifest emulation approximated.
-/// `0.12` -> `0.13`: #3636 excludes unreachable harness trial
-/// constructions from the executable-test denominator, changing the
-/// facts the compact classified-seam entries derive from.
-/// `0.13` -> `0.14`: the guarded-Result-match review fixes (#3731) change
-/// the oracle facts and confirmation gates the compact classified-seam
-/// entries derive from — same semantic transition as the outer
-/// classified-seam cache.
-/// `0.14` -> `0.15`: the #3731 review round-4 fixes change the guarded
-/// facts and gates again — same semantic transition as the outer
-/// classified-seam cache.
-/// `0.15` -> `0.16`: the #3731 review round-5 fixes change the guarded
-/// facts and gates again — same semantic transition as the outer
-/// classified-seam cache.
-/// `0.16` -> `0.17`: the #3731 review round-6 fixes change the guarded
-/// facts and gates again — same semantic transition as the outer
-/// classified-seam cache.
-/// `0.17` -> `0.18`: the guarded facts gain the Ok-arm observation
-/// decision (RIPR-SPEC-0175) — same semantic transition as the outer
-/// classified-seam cache.
-/// `0.18` -> `0.19`: the parser-backed shadow facts (#3727 Slice A) change
-/// which shadow defeats the classification sees — same semantic transition
-/// as the outer classified-seam cache.
-/// `0.19` -> `0.20`: match-arm pattern literals exclude quoted comment
-/// text (#3766) — same semantic transition as the outer classified-seam
-/// cache.
-/// `0.20` -> `0.21`: named-constant boundary resolution — same semantic
-/// transition as the outer classified-seam cache.
-/// `0.21` -> `0.22`: Rust nesting budget refusal — same semantic
-/// transition as the outer classified-seam cache.
-/// 0.22 -> 0.23: typed semantic-body integrity (#4382); unsigned generations cold-recompute.
-/// `0.23` -> `0.24`: BOM and non-UTF-8 Rust source decoding — same semantic
-/// transition as the outer classified-seam cache.
-/// `0.24` -> `0.25`: function impl context (#4558) — same semantic
-/// transition as the outer classified-seam cache.
-/// `0.25` -> `0.26`: owner-return pins (#4478) — same semantic transition
-/// as the outer classified-seam cache.
-/// `0.27` was reserved by the unmerged owner-execution admission draft.
-/// `0.28`: diagnostic-free extraction/ErrorPath confirmation (#4748).
-/// `0.28` -> `0.29`: shared return-oracle admission (#4478), same outer transition.
-/// `0.30`/`0.31`: #5027 execution/pairing admission, preserved in this combination.
-/// `0.32`: quarantine unresolved property macros.
-/// `0.33`: property-only call/fallback admission and package-scoped mentions.
-/// `0.35`: same postmerge opaque-boundary transition as full `1.29` (#5131).
-/// `0.34` remains a separate, unaccepted integration proposal.
-/// `0.36`: same related-test table body as full `1.30`.
-/// `0.37`: same unresolved-reach transition as full `1.31` (#5411).
-/// `0.38`: same weak-grip activation transition as full `1.32` (#5946).
-/// `0.39`: same bool-owner pin transition as full `1.33`.
-/// `0.40`: same combined terminal-guard transition as full `1.34` (#5713).
-/// `0.41`: same balanced terminal-guard transition as full `1.35` (#5713).
-/// `0.42`: published intermediate matcher/failure facts as full `1.36`.
-/// `0.43`: same Err-only divergence authority as full `1.37`.
-/// `0.39` -> `0.40`: same statically-contradicted exact-value assertion
-/// transition as full `1.34` (#6026).
-/// `0.44`: same combined #5713/#6701 transition as full `1.38`.
-/// `0.45`: same #6633 match-arm confirmation transition as full `1.39`.
-/// `0.46`: seams gain optional span geometry (#5336), same semantic
-/// transition as full `1.40`.
-/// `0.47`: same asserted-Err/`ok_or?` transition as full `1.41`.
-/// `0.48`: same unresolved-boundary-input transition as full `1.42`.
-/// `0.49`: same single error_variant transition as full `1.43`.
-/// `0.50`: same wrapper twin transition as full `1.44`.
-/// `0.51`: same never-true-cfg test transition as full `1.45` (#6293).
-/// `0.52`: same owner call shape and constant label as full `1.46` (#5357).
-/// `0.53`: same constant-row table transition as full `1.47` (#5328).
-/// `0.54`: same table-row boundary input transition as full `1.48`.
-/// `0.55`: same macro-generated test transition as full `1.49` (#5334).
-/// `0.56`: same contradiction-activation transition as full `1.50` (#7007).
-/// `0.57`: same producer-owned contradiction count as full `1.51`.
-/// `0.58`: same consumed-call transition as full `1.52` (#6677).
-/// `0.59`: same whole-value field transition as full `1.53` (RIPR-SPEC-0225).
-/// `0.60`: same check-helper transition as full `1.54` (#6482).
-/// `0.61`: same line-ending-normalized seam-ID transition as full `1.55`
-/// (#7203); CRLF-checkout entries carry shifted IDs and must miss.
-/// `0.62`: same integration-target check-helper transition as full `1.56`
-/// (#7125).
-/// `0.63`: same nested-member autotest-root transition as full `1.57`
-/// (#7125).
-/// `0.64`: same nested-package membership gate as full `1.58` (#7125).
-/// `0.65`: same `harness = false` refusal as full `1.59` (#7125).
-/// `0.66`: same `test = false` refusal as full `1.60` (#7125).
-/// `0.67`: same `assert_eq!`-only Production helper gate as full `1.61`
-/// (#7125).
-/// `0.68`: same partial returned-ledger evidence as full `1.62`.
-/// `0.69`: same literal-check receipt transition as full `1.63` (#4478).
-/// `0.70`: same trait-dispatch scoping transition as full `1.64` (#5577).
-/// `0.71`: same `#[tokio::test]` admission as full `1.65` (#5040).
-/// `0.72`: same `#[rstest]` case-table admission as full `1.66`.
-/// `0.73`: same `#[rstest]` fixture admission as full `1.67`.
-/// `0.74`: same literal JSON admission as full `1.68`.
-/// `0.75`: same expect-test and `format!` tail evidence as full `1.69`
-/// (`0.74` is #7828's).
-/// `0.76`: same composed evidence as full `1.70`.
-/// `0.77`: same unchanged-closure tail evidence as full `1.71`.
-/// `0.78`: same string-colon probe boundary as full `1.72`.
-/// `0.79`: same composed match-head coverage as full `1.73` (#5604).
-/// `0.80`: same accepted-Err guarded-match pins as full `1.74`.
-/// `0.81`: same variant-field pattern evidence as full `1.75`.
-/// `0.82`: same composed helper/pattern evidence as full `1.76`.
-/// `0.83`: same returned-comparison transition as full `1.77` (#8042).
-/// `0.84`: same golden-file pin evidence as full `1.78`.
-/// `0.85`: same early error-variant pins as full `1.79` (#7063).
-/// `0.86`: same composed golden-file, early error-variant and
-/// returned-element field pins as full `1.80`.
-/// `0.87`: direct test-required helper source roles (#3213).
-/// `0.88`: same field-selector limitation metadata as full `1.82` (#8479).
-/// `0.89`: same direct-record field selectors as full `1.83`.
-/// `0.90`: same check-helper argument pins as full `1.84`.
-/// `0.91`: same call-fact budget withholding as full `1.85` (#8600).
-/// `0.92`: same cached observed-value test file as full `1.86` (#8948).
-/// `0.93`: same module-motion target and private relation evidence as full `1.87`.
-/// `0.94`: the cache body carries `statically_contradicted_related_tests`.
-/// `0.95`: same `debug_` assertion limit as full `1.88` (#8051).
-/// `0.96`: same mock call-count evidence as full `1.89`.
-/// `0.97`: same spawned-task assertion pins as full `1.90`.
-/// `0.98`: same skip-guarded table rows as full `1.91`.
-/// `0.99`: same caller-loop selector limit as full `1.92`.
-/// `0.100`: same Display string pin as full `1.93`.
-/// `0.101`: same fixture-receiver and recording-double limits as full `1.94`.
-/// `0.102`: same local-macro wrapper limit as full `1.95`.
-/// `0.103`: same pinned-shape limit as full `1.96` (#9440).
-/// `0.104`: same effect-assertion execution admission as full `1.97` (#8927).
-/// `0.105`: same typed function-pointer pins as full `1.98` (#9478).
-/// `0.106`: same one-line ladder tail as full `1.99`.
-/// `0.107`: same equal-arm sink limit as full `1.100`.
-/// `0.108`: same macro table tests as full `1.101`.
-/// `0.109`: same multi-line equal-arm sink limit as full `1.102`.
-/// `0.110`: same cross-file macro table tests as full `1.103`.
-/// `0.111`: same loop-accumulator update as full `1.104` (#6485).
-/// `0.112`: same exported-macro table tests as full `1.105`.
-/// `0.113`: same table-driven loop-accumulator pin as full `1.106` (#6485).
-/// `0.114`: same `crate::name!` generator registration as full `1.107` (#10298).
-/// `0.115`: same `#[test_case]` row and generated-assertion limit as full
-/// `1.108` (#10190).
-/// `0.116`: same indirect-owner limit and `cfg_attr` test reading as full `1.109`.
-/// `0.118`: same polling-helper owner pin as full `1.111` (#9478).
-/// `0.119`: same arrow-row table splitting as full `1.112` (#10298).
-/// `0.120`: same arrow-row oracle as full `1.113` (#9619).
-/// `0.121`: same call-in-term accumulator as full `1.114` (#9478).
-/// `0.122`: same row-input oracle as full `1.115` (#10797).
-/// `0.123`: same rebound-let rule as full `1.116` (#10819).
-/// `0.124`: same suffixed decimal argument values as full `1.117` (#10839).
-/// `0.125`: same scope-end carrier as full `1.118` (#10814).
-/// `0.126`: same boolean boundary grip as full `1.119` (#8610).
-/// `0.127`: same literal fold and sole-glob reach as full `1.120` (#10479).
-/// `0.128`: same Display placeholder-edit refusal as full `1.121` (#9836).
-/// `0.130`: same matches! execution admission as full `1.123`.
-/// `0.131`: same nested expected-macro limitation as full `1.124` (#9644).
-/// `0.132`: same `verus!` region limit and prelude-glob credit as full `1.125`
-/// (RIPR-SPEC-0369).
-/// `0.133`: same self-closed `if` rule as full `1.126` (#10880).
-/// `0.133`: same imported-variant receiver as full `1.127` (#8782).
-/// `0.135`: same identical-arms propagation rule as full `1.129` (#12053).
-/// `0.136`: same by-value receiver field-write rule as full `1.132` (#12061).
-/// `0.137`: same proximity-pins-another-function rule as full `1.133` (#12060).
-/// `0.138`: same inline `unwrap_err` variant pin as full `1.136` (#12266).
-/// `0.139`: same indirect-owner item scope decisions as full `1.137` (#10162).
-/// `0.140`: same adapter-fed `Err(..)` refusal as full `1.138` (#12359).
-/// `0.141`: same table-row quoted-word rule as full `1.139` (#12253).
-/// `0.142`: same claims payload-equality pin as full `1.140` (#12304).
-/// `0.143`: same table-callback comment rule as full `1.141` (#12494).
-/// `0.144`: same default-feature doctest rule as full `1.142` (#12230).
-/// `0.145`: same adapter-fed `Err(..)` relation as full `1.143` (#12610).
-/// `0.146`: same missing-committed-snapshot rule as full `1.144` (#12189).
-/// `0.147`: same returned-value other-function refusal as full `1.145` (#12671).
-/// `0.148`: same shadowed-snapshot-macro rule as full `1.146` (#12720).
-/// `0.149`: same multi-line claims nomination as full `1.147` (#12394).
-/// `0.150`: same error-pin refusal as full `1.148` (#12722).
-/// `0.151`: same enclosing-cfg doctest rule as full `1.149` (#12453).
-/// `0.152`: same neither-version literal refusal as full `1.150` (#12716).
-/// `0.153`: same renamed-assertion-import limit as full `1.151` (#12779).
-/// `0.154`: same tuple-projection pin as full `1.152` (#12796).
-/// `0.155`: same path-value `.map(owner)` crediting as full `1.153` (#9478).
-/// `0.156`: same unplaced `assert_matches!` withhold as full `1.154` (#10666).
-/// `0.157`: same generated-test invocation-scope rule as full `1.155` (#12320).
-/// `0.158`: same different-arm error-pin rule as full `1.156` (#12733, #12734).
-/// `0.159`: same audit claims-payload crediting as full `1.157` (#12394).
-/// `0.160`: same all-input `.map(owner)` visibility rule as full `1.158` (#12841).
-/// `0.161`: same cloned-callback withholding as full `1.159` (#13219).
-/// `0.162`: same assertion call-kind refusal as full `1.160` (#12234).
-/// `0.163`: same field-snapshot and panic marker authority as full `1.161`.
-/// `0.164`: same computed-local boundary rule as full `1.162` (#12981).
-/// `0.165`: same sibling-variant error-pin grade as full `1.163` (#12836).
-/// `0.166`: same placed `assert_matches!` limit as full `1.164` (#12829).
-/// `0.167`: same sibling-variant guarded-match grade as full `1.165` (#12897).
-/// `0.168`: same drafted-boundary-assertion transition as full `1.166`.
-/// `0.169`: same drop-in import limit as full `1.167` (#12886).
-/// `0.170`: same typed missing-discriminator shape as full `1.168` (#12414).
-/// `0.171`: same plain `assert_eq!` literal withhold as full `1.169` (#13005).
-/// `0.172`: same positive Err-enclosing rule as full `1.170` (#12474).
-/// `0.173`: same cross-file wrapper limit as full `1.171` (#12886).
-/// `0.174`: same multiline receiver binding refusal as full `1.172` (#9992).
-/// `0.175`: same `#[async_std::test]` admission as full `1.173` (#5040).
-/// `0.176`: same local-bound proximity pin as full `1.174` (#12264).
-/// `0.177`: same adapter-replaced error-read refusal as full `1.175` (#12610).
-/// `0.178`: same claims field-construction pin as full `1.176` (#12394, #12864).
-/// `0.179`: same multiline receiver binding refusal as full `1.177` (#9992).
-/// `0.180`: same slice-counter boundary credit as full `1.178` (#5346, #12641).
-/// `0.182`: same logical-or field witness as full `1.180` (#14326).
-/// `0.183`: same failure-seam success-only refusal as full `1.181` (#12757).
-/// `0.184`: same module-const reader entry as full `1.182` (#13592).
-/// `0.185`: same typed boundary-input summary as full `1.183` (#14951).
-/// `0.186`: same invocation-scope refusal as full `1.184` (#12852).
-/// `0.187`: same explicit Cargo harness target identity as full `1.185` (#15846).
-/// `0.189`: same attribute-macro scope refusal as full `1.187` (#12857).
-/// `0.191`: same std-rooted import exemption as full `1.189` (#12876).
-/// `0.193`: same env!-reading wrapper forwarding as full `1.191` (#10357).
-/// `0.194`: same manifest-rebound assertion root as full `1.192` (#10150).
-/// `0.195`: same macro-held owner call as full `1.193` (#16188).
-/// `0.196`: same non-empty array loop execution as full `1.194` (#14116).
-/// `0.197`: same macro-held owner-result local as full `1.195` (#16192).
-/// `0.198`: same propagated fallible check helper as full `1.196` (#14116).
-/// `0.199`: same chained owner-result local as full `1.197` (#16219).
-/// `0.200`: same discarded owner call as full `1.198` (#16258).
-/// `0.201`: same include-reading wrapper forwarding as full `1.199` (#10357).
-/// `0.202`: same or-pattern oracle reading as full `1.200` (#16286).
-/// `0.203`: same file-module nested-block rename as full `1.201` (#16277).
-/// `0.204`: same compared-pattern oracle reading as full `1.202` (#16290).
-/// `0.206`: same local-binder refusal as full `1.204` (#14552).
-/// `0.207`: same compared-bool-local oracle reading as full `1.205` (#16296).
-/// `0.208`: same audited logging-wrapper forwarding as full `1.206` (#10357).
-/// `0.209`: same constructed trait receiver reading as full `1.207` (#15956).
-/// `0.210`: same audited value-macro wrapper forwarding as full `1.208` (#10357).
-/// `0.211`: same standard trait rival reading as full `1.209` (#16040).
-/// `0.212`: same imported json! wrapper forwarding as full `1.210` (#10357).
-/// `0.213`: same imported anyhow! wrapper forwarding as full `1.211` (#10357).
-/// `0.214`: same block-arm parameter reading as full `1.212` (#10357).
-/// `0.215`: same type-parameter-shadowed helper reading as full `1.213` (#12891).
-/// `0.216`: same bare logging import route as full `1.214` (#16420).
-/// `0.217`: same json item-macro refusal as full `1.215` (#16388).
-/// `0.218`: same provider-failure limitation as full `1.216` (#10864).
-/// `0.219`: same rootless-group and body-scope reading as full `1.217` (#16388).
-/// `0.220`: same receiver kind reading after generics as full `1.218` (#16352).
-/// `0.221`: same transparent-context scan as full `1.219` (#16462).
-/// `0.222`: same unselected match-arm activation reading as full `1.220`
-/// (#15359).
-/// `0.226`: same expect-test fallback classification as full `1.224` (#7878).
-/// `0.227`: same producer-owned reach `unresolved_reach_limit` as full `1.225` (#5492).
-/// `0.228`: same binary-root macro visibility as full `1.226` (#10298).
-/// `0.230`: same whole-value repo field discrimination as full `1.228` (#7894).
-/// `0.231`: same manifest-named-root macro visibility as full `1.229` (#10298).
-/// `0.232`: same path-qualified pin and peeled bool payload reading as full
-/// `1.230` (#16400).
-/// `0.233`: same bare-name return tail rule as full `1.231` (#13037).
-/// `0.235`: same type-qualified import-path affinity as full `1.233` (#16523).
-/// `0.239`: same enclosing-arm activation reading as full `1.237` (#15401).
-/// `0.240`: same ignored-test arm reading as full `1.238` (#16942).
-/// `0.241`: same check-helper arm selection as full `1.239` (#16469).
-/// `0.242`: same cast and record-field fold as full `1.240` (#14840).
-/// `0.243`: same seam-column arm reading as full `1.241` (#16945).
-/// `0.245`: same variant-arm repair start as full `1.243` (#11111).
-/// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+/// `0.256`: same target-file function-name authority as full `1.254` (#19135).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1681,7 +1419,17 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.71`: stored test assertions admit single-bracket and spaced expect-test
 /// comparisons only with their parsed macro receiver, outside closures (#7878);
 /// `1.70` facts keep the old snapshot oracle kinds.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
+/// `1.72`: the sole argument call of an `Err(..)` construction carries an
+/// `error_path` probe shape whatever its type is named (#18664); `1.71` facts
+/// give one only to payloads whose text contains `Error::`.
+/// `1.73`: only [`macro_binding_candidates`] skips method-shaped `.expect(..)`
+/// tokens; [`macro_binding_ambiguities`] keeps opaque `).expect(` captures
+/// uncertain (#7901); `1.72` facts may carry the stale binding.
+/// `1.74`: a literal `#[path] mod` in a block is a module declaration with
+/// `block_level` set and the inline modules around the block recorded
+/// (#19920, #19984, #19985); `1.73` facts lack such declarations, so a warm
+/// hit would keep crediting tests libtest never runs.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.74";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -1689,9 +1437,6 @@ pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
 /// remaining audit budget on full-evidence JSON serialization.
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 20_000;
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str = "RIPR_REPO_SEAM_CACHE_LIMIT";
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 100_000;
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str =
-    "RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS";
 /// Ordinary encoded single-entry or shard ceiling. Named store-path bound for
 /// #4999 / #3794; not a process-RSS guarantee and not a load/decode bound.
 pub(crate) const CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES: usize = 8 * 1024 * 1024;
@@ -1714,6 +1459,10 @@ pub(crate) use build_retention::{
     BuildRetention, analyzer_version_from_entry_prefix, integer_schema_rank,
 };
 mod export;
+mod macro_site_scans;
+pub(crate) use macro_site_scans::{
+    PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
+};
 pub(crate) mod path_dependencies;
 mod scoped_inventory;
 #[cfg(test)]
@@ -1799,13 +1548,13 @@ pub(crate) fn inspect_cache_dir(cache_dir: &Path) -> CacheStatus {
 }
 
 /// Inspect a cache root, splitting the counts the way `cache clear` removes
-/// (#5987): files under a recognized top-level layer in `CACHE_LAYER_NAMES`
+/// (#5987): files under a recognized top-level layer in [`cache_layer_names`]
 /// are owned entries; every other file — foreign layers, stray notes, stale
 /// schemas — is disclosed separately as foreign. Clear's preserve-siblings
 /// design stays the authority; this report just stops counting files clear
 /// will never remove as cache entries.
 pub(crate) fn inspect_cache_root(cache_dir: &Path) -> CacheStatus {
-    inspect_cache_dir_attributed(cache_dir, Some(CACHE_LAYER_NAMES))
+    inspect_cache_dir_attributed(cache_dir, Some(cache_layer_names()))
 }
 
 fn inspect_cache_dir_attributed(
@@ -1915,22 +1664,6 @@ fn classified_seam_cache_store_limit_from_env(
         value,
         CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV,
         CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
-    )
-}
-
-pub(crate) fn compact_classified_seam_cache_store_limit() -> Result<usize, String> {
-    compact_classified_seam_cache_store_limit_from_env(std::env::var(
-        COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV,
-    ))
-}
-
-fn compact_classified_seam_cache_store_limit_from_env(
-    value: Result<String, std::env::VarError>,
-) -> Result<usize, String> {
-    seam_cache_store_limit_from_env(
-        value,
-        COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV,
-        COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
     )
 }
 
@@ -2319,17 +2052,21 @@ pub(crate) struct WorkspaceKeyContext<'a> {
 impl WorkspaceKeyContext<'_> {
     #[cfg(test)]
     pub(crate) fn cache_key(&self, files_content_hash: String) -> RepoSeamCacheKey {
-        self.cache_key_for_pass(
+        self.cache_key_and_portable_inputs_for_pass(
             files_content_hash,
             &super::workspace::ProviderPass::new(self.workspace_root),
         )
+        .0
     }
 
-    pub(crate) fn cache_key_for_pass(
+    /// The key plus the in-tree intermediates it computed on the way (#10166),
+    /// so the portable identity is folded from the very bytes the key hashed
+    /// and never re-walks the workspace.
+    pub(crate) fn cache_key_and_portable_inputs_for_pass(
         &self,
         files_content_hash: String,
         providers: &super::workspace::ProviderPass,
-    ) -> RepoSeamCacheKey {
+    ) -> (RepoSeamCacheKey, PortableKeyInputs) {
         let workspace_root_hash = hash_str(&self.workspace_root.to_string_lossy());
 
         // Encode the effective seam limit into the key so capped runs and
@@ -2340,6 +2077,7 @@ impl WorkspaceKeyContext<'_> {
         let seam_limit_key = seam_limit_key_for(repo_exposure_seam_limit());
 
         let mut workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
+        let manifests_identity = workspace_manifests_hash.clone();
         // An eligible provider changes the domain even on refusal: old entries
         // could pair a key and evidence from different verifications (#16445).
         for (provider, outcome) in [
@@ -2372,34 +2110,52 @@ impl WorkspaceKeyContext<'_> {
         // snapshot assertion can fail, so adding, deleting or (un)tracking
         // one must move the key. Existence and tracking are the inputs;
         // content is not.
+        let snapshots_identity =
+            super::rust_snapshot_files::SnapshotListing::read(self.workspace_root).identity();
         let workspace_manifests_hash = hash_str(&format!(
-            "{workspace_manifests_hash}:rust-snapshot-files:{}",
-            super::rust_snapshot_files::SnapshotListing::read(self.workspace_root).identity()
+            "{workspace_manifests_hash}:rust-snapshot-files:{snapshots_identity}"
         ));
         // #15040 (also before the Cargo identity): a workspace member outside
         // the root is read by classification (its crate name and the trait
         // names it declares) but is never walked by discovery, so the corpus
         // content hash does not see it. Fold what is read into the key. A
         // workspace with every member below the root keeps its key.
-        let workspace_manifests_hash =
-            match super::classify::out_of_root_member_identity(self.workspace_root) {
-                Some(identity) => hash_str(&format!(
-                    "{workspace_manifests_hash}:out-of-root-members:{identity}"
-                )),
-                None => workspace_manifests_hash,
-            };
+        let out_of_root_members = super::classify::out_of_root_member_identity(self.workspace_root);
+        let has_out_of_root_members = out_of_root_members.is_some();
+        let workspace_manifests_hash = match out_of_root_members {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:out-of-root-members:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // #16045 review: a symlinked crate root (`src -> real`,
         // `src/lib.rs -> ../real/lib.rs`) decides which files the repo
         // inventory lists, and the link can move with no manifest or Rust
         // file changing (discovery skips links). Fold where each built root
         // lands into the key. A workspace without linked roots keeps its key.
-        let workspace_manifests_hash =
-            match declared_root_identity(self.workspace_root, self.rust_config) {
-                Some(identity) => hash_str(&format!(
-                    "{workspace_manifests_hash}:linked-crate-roots:{identity}"
-                )),
-                None => workspace_manifests_hash,
-            };
+        let linked_roots_identity = declared_root_identity(self.workspace_root, self.rust_config);
+        let workspace_manifests_hash = match &linked_roots_identity {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:linked-crate-roots:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
+        // #17734: the bounded workspace listing answers negative questions
+        // (no other manifest owns a binary's macros, no Cargo target compiles
+        // a stray file, nothing else reaches an orphan) only while no symlink
+        // can hide an owner, and a link can appear, move or go with no
+        // manifest or Rust file changing. Fold each link and where it lands
+        // into the key. A workspace without symlinks keeps its key, and one
+        // without a Cargo manifest is not walked: only the Rust path asks.
+        let symlinks_identity = (!workspace_manifest_dir_prefixes(self.workspace_root).is_empty())
+            .then(|| super::workspace::workspace_symlink_identity(self.workspace_root))
+            .flatten();
+        let workspace_manifests_hash = match &symlinks_identity {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:workspace-symlinks:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.
@@ -2420,7 +2176,15 @@ impl WorkspaceKeyContext<'_> {
                 .as_str(),
         );
 
-        RepoSeamCacheKey {
+        let portable_inputs = PortableKeyInputs {
+            manifests: manifests_identity,
+            snapshots: snapshots_identity,
+            linked_roots: linked_roots_identity,
+            symlinks: symlinks_identity,
+            lockfile: lockfile_hash.clone(),
+            has_out_of_root_members,
+        };
+        let key = RepoSeamCacheKey {
             schema_version: CACHE_SCHEMA_VERSION.to_string(),
             analyzer_version: crate::build_identity::cache_identity().to_string(),
             workspace_root_hash,
@@ -2433,7 +2197,8 @@ impl WorkspaceKeyContext<'_> {
             lockfile_hash,
             toolchain_hash,
             seam_limit_key,
-        }
+        };
+        (key, portable_inputs)
     }
 }
 
@@ -2748,6 +2513,15 @@ impl RepoCorpusFingerprintCache {
         fingerprint: &str,
         files_content_hash: &str,
     ) -> Result<(), String> {
+        // `dir` is `<base>/<layer>/<schema>`.
+        let base = self
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(&self.dir);
+        if let Some(reason) = cache_store_dir_escape_reason(base, &self.dir) {
+            return Err(reason);
+        }
         std::fs::create_dir_all(&self.dir)
             .map_err(|err| format!("create corpus fingerprint cache dir failed: {err}"))?;
         let envelope = CorpusFingerprintEnvelope {
@@ -2769,7 +2543,13 @@ impl RepoCorpusFingerprintCache {
 }
 
 /// Schema generation of the persisted module-tree scan bundle.
-pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.1";
+/// `0.2`: a literal `#[path] mod` in a block is a `BlockPath` edge carrying
+/// the inline modules around the block (#19920, #19984); a `0.1` scan of the
+/// same text is incomplete and has no such edge.
+/// `0.3`: an item-level `#[path] mod` inside inline modules is an
+/// `InlinePath` edge carrying those modules (#19984); a `0.2` scan of the
+/// same text is incomplete and has no such edge.
+pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.3";
 
 /// Most scans one bundle keeps. A workspace holds a few thousand Rust files;
 /// the bound stops a long-lived cache directory from growing with every
@@ -2912,6 +2692,7 @@ impl RepoModuleTreeScanCache {
     pub(crate) fn store(&self, scans: &BTreeMap<String, RustModuleTreeScan>) -> Result<(), String> {
         if let Some(reason) = cache_dir_not_a_directory_reason(&self.base)
             .or_else(|| cache_base_untrusted_reason(&self.base))
+            .or_else(|| cache_store_dir_escape_reason(&self.base, &self.dir))
         {
             return Err(reason);
         }
@@ -2977,18 +2758,6 @@ impl RepoSeamFactCache {
             CACHE_SCHEMA_VERSION,
         )
     }
-
-    /// Construct the separate compact-classified cache (published alongside
-    /// the full family; no production format reads it since #18294). It deliberately does not share entries with full repo
-    /// exposure because compact evidence omits the large related-test payload.
-    pub(crate) fn at_compact_classified(workspace_root: &Path) -> Self {
-        Self::at_named(
-            workspace_root,
-            ClassifiedCacheFamily::CompactClassifiedSeams,
-            COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION,
-        )
-    }
-
     /// Cheap cache-presence probe for invocation-time cost disclosure (#12505).
     ///
     /// Every cache-backed format, the repo-exposure summary included
@@ -3134,33 +2903,6 @@ impl RepoSeamFactCache {
             envelope.lexical_fallback_files,
         )))
     }
-
-    #[cfg(test)]
-    pub(crate) fn store_compact_classified_seams_with_limit(
-        &self,
-        key: &RepoSeamCacheKey,
-        seams: &[ClassifiedSeam],
-        store_limit: usize,
-    ) -> Result<CacheStoreStatus, String> {
-        self.store_compact_classified_seams_with_limit_and_fallback(key, seams, &[], store_limit)
-    }
-
-    pub(crate) fn store_compact_classified_seams_with_limit_and_fallback(
-        &self,
-        key: &RepoSeamCacheKey,
-        seams: &[ClassifiedSeam],
-        lexical_fallback_files: &[PathBuf],
-        store_limit: usize,
-    ) -> Result<CacheStoreStatus, String> {
-        self.store_classified_seams_with_limit_and_fallback(
-            key,
-            seams,
-            None,
-            lexical_fallback_files,
-            store_limit,
-        )
-    }
-
     /// Store classified seams with the given cache-store limit.
     ///
     /// `limit_info` is `Some(...)` when this is a truncated run (seam limit
@@ -3625,6 +3367,9 @@ pub(crate) struct RepoFileFactCache {
     /// corrupt-ignored with that reason so the once-per-build warning
     /// fires while the build re-parses in memory.
     unusable_base_reason: OnceLock<Option<String>>,
+    /// [`cache_store_dir_escape_reason`] for `dir`, judged once per instance
+    /// rather than once per stored file (#17514).
+    store_dir_escape_reason: OnceLock<Option<String>>,
 }
 
 /// Positive probe of the cache base: `Some` with a reason naming the
@@ -3678,6 +3423,21 @@ pub(crate) fn cache_base_untrusted_reason(base: &Path) -> Option<String> {
             base.display()
         )),
     }
+}
+
+/// Refusal reason when a store's entry directory resolves outside the cache
+/// `base` (#17514). The default containment guard judges only `target`,
+/// `target/ripr` and its direct children, so a link committed one level lower
+/// (a layer such as `repo-file-facts`, or its schema directory) would let
+/// `create_dir_all` and the write that follows land wherever the link points.
+/// Judged against `base` rather than the workspace so an explicit
+/// `RIPR_CACHE_DIR` keeps working. `None` for a missing base: nothing below it
+/// exists yet, so nothing below it can be a link.
+pub(crate) fn cache_store_dir_escape_reason(base: &Path, dir: &Path) -> Option<String> {
+    if !base.is_dir() {
+        return None;
+    }
+    crate::atomic_file::ensure_path_within_root(base, dir, "cache entry").err()
 }
 
 /// The stable phrase that marks the tracked-cache-base reason produced by
@@ -3847,6 +3607,7 @@ impl RepoFileFactCache {
             base,
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3858,6 +3619,7 @@ impl RepoFileFactCache {
                 .join(CacheLayer::FileFacts.name())
                 .join(FILE_FACT_CACHE_SCHEMA_VERSION),
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3874,6 +3636,7 @@ impl RepoFileFactCache {
             base: dir.clone(),
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -4061,6 +3824,15 @@ impl RepoFileFactCache {
         key: &RepoFileFactCacheKey,
         facts: &FileFacts,
     ) -> Result<(), FileFactStoreError> {
+        if let Some(message) = self
+            .store_dir_escape_reason
+            .get_or_init(|| cache_store_dir_escape_reason(&self.base, &self.dir))
+        {
+            return Err(FileFactStoreError {
+                stage: FileFactStoreStage::CreateDir,
+                message: message.clone(),
+            });
+        }
         std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
             stage: FileFactStoreStage::CreateDir,
             message: format!("create file fact cache dir failed: {err}"),
@@ -5137,6 +4909,236 @@ fn declared_root_identity(
     (!lines.is_empty()).then(|| hash_str(&lines.into_iter().collect::<Vec<_>>().join("\n")))
 }
 
+/// The in-tree values the cache key computes while it is built (#10166): the
+/// Cargo manifests and language markers, the `.snap` listing, linked crate
+/// roots, workspace symlinks, `Cargo.lock` and whether a workspace member lies
+/// outside the root. [`Self::fold`] turns them into the checkout-path
+/// independent workspace identity, so the producer pays no further workspace
+/// walk and the identity describes the same bytes as the key.
+pub(crate) struct PortableKeyInputs {
+    manifests: String,
+    snapshots: String,
+    linked_roots: Option<String>,
+    symlinks: Option<String>,
+    lockfile: String,
+    has_out_of_root_members: bool,
+}
+
+impl PortableKeyInputs {
+    /// Read the same values the key reads, for a caller with no key in hand
+    /// (the gate, which runs only on a machine-bound mismatch).
+    fn read(root: &Path, rust_config: &crate::config::RustLanguageConfig) -> Self {
+        Self {
+            manifests: hash_workspace_manifests(root),
+            snapshots: super::rust_snapshot_files::SnapshotListing::read(root).identity(),
+            linked_roots: declared_root_identity(root, rust_config),
+            symlinks: (!workspace_manifest_dir_prefixes(root).is_empty())
+                .then(|| super::workspace::workspace_symlink_identity(root))
+                .flatten(),
+            lockfile: hash_named_workspace_files(root, "Cargo.lock"),
+            has_out_of_root_members: super::classify::out_of_root_member_identity(root).is_some(),
+        }
+    }
+
+    /// The checkout-path independent workspace identity (#10166), disclosed
+    /// beside the machine-bound `workspace_manifests_hash` and never part of
+    /// any cache key.
+    ///
+    /// What is hashed is only what the tree holds: the values this struct
+    /// carries, the in-root `.cargo/config*` and `rust-toolchain*` bytes, and
+    /// one boolean, the value of
+    /// [`super::workspace::cargo_configuration_may_select_a_target`], which
+    /// decides the native-host default test features. That boolean is the only
+    /// machine-level fact folded in; computing it reads ancestor and Cargo-home
+    /// configuration and `CARGO_BUILD_TARGET`, but those bytes and values are
+    /// not hashed, so a producer and a gate that disagree on it never agree on
+    /// the identity while byte-identical trees at different paths otherwise do.
+    ///
+    /// `None` (the route stays closed) when the tree cannot be described by
+    /// itself: a member outside the root, an in-root manifest or Cargo
+    /// configuration naming a path outside the root (#19616), a symlink that
+    /// leaves the root or an
+    /// incomplete symlink listing, an unreadable in-root configuration file, or
+    /// a root whose Cargo inputs may come from a parent directory
+    /// ([`super::workspace::root_depends_on_ancestor_cargo_inputs`], which
+    /// consults the ancestor directories only to decide that withholding).
+    pub(crate) fn fold(&self, root: &Path) -> Option<String> {
+        self.fold_with(
+            root,
+            super::workspace::cargo_configuration_may_select_a_target(root),
+        )
+    }
+
+    fn fold_with(&self, root: &Path, may_select_a_target: bool) -> Option<String> {
+        if self.has_out_of_root_members
+            || super::workspace::root_depends_on_ancestor_cargo_inputs(root)
+            || names_a_path_outside_root(root)
+        {
+            return None;
+        }
+        let symlinks = match self.symlinks.as_deref() {
+            None => "none",
+            Some(identity) if identity == "incomplete" || identity.contains("\0out\0") => {
+                return None;
+            }
+            Some(identity) => identity,
+        };
+        let configuration = super::workspace::in_root_configuration_identity(root)?;
+        Some(hash_str(&format!(
+            "portable-workspace-v2\nmay-select-a-target={may_select_a_target}\nmanifests={}\nlockfile={}\nsnapshots={}\nlinked-roots={}\nsymlinks={symlinks}\ncargo-configuration={configuration}",
+            self.manifests,
+            self.lockfile,
+            self.snapshots,
+            self.linked_roots.as_deref().unwrap_or_default(),
+        )))
+    }
+}
+
+/// #19616: whether an in-root Cargo manifest or in-root Cargo configuration
+/// names a path that resolves outside `root`. Such a path (a `path`
+/// dependency, a `[patch]`/`[replace]` path, a target path, `package.build`,
+/// or a configuration `paths`/`directory`/`local-registry` value, or
+/// a `file:` registry `index`/`registry` URL) brings sources the
+/// portable identity never hashes, and at another checkout path it can name a
+/// different crate entirely, so the identity is withheld (like an
+/// out-of-root member). Any configuration `include` also withholds it: the
+/// included file is neither scanned here nor hashed by the in-root
+/// configuration identity. The check is lexical and fails closed: an absolute
+/// path, a path that climbs above the root, or a manifest or configuration
+/// file that cannot be read or parsed all count as leaving the root.
+fn names_a_path_outside_root(root: &Path) -> bool {
+    let mut manifests = Vec::new();
+    collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
+    let manifest_leaves = manifests.iter().any(|(relative, bytes)| {
+        let Some(table) = parse_toml_bytes(bytes) else {
+            return true;
+        };
+        let directory = relative.parent().unwrap_or_else(|| Path::new(""));
+        // `package.build` (a string, or an array of scripts) and
+        // `package.workspace` (a member naming its workspace root) are paths
+        // under keys of their own.
+        let package_leaves = table.get("package").is_some_and(|package| {
+            ["build", "workspace"]
+                .iter()
+                .any(|key| match package.get(*key) {
+                    Some(toml::Value::String(path)) => relative_path_leaves_root(directory, path),
+                    Some(toml::Value::Array(paths)) => paths.iter().any(|path| {
+                        path.as_str()
+                            .is_none_or(|path| relative_path_leaves_root(directory, path))
+                    }),
+                    _ => false,
+                })
+        });
+        package_leaves || toml_paths_leave_root(&table, directory, &["path"])
+    });
+    if manifest_leaves {
+        return true;
+    }
+    // Cargo resolves configuration `paths` and source directories against the
+    // directory that holds `.cargo/` (the root itself). An `include` brings in
+    // another configuration file that neither this scan nor the in-root
+    // configuration identity reads, so any `include` withholds the identity.
+    [".cargo/config", ".cargo/config.toml"].iter().any(|name| {
+        let path = root.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+            Ok(_) => std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| parse_toml_bytes(&bytes))
+                .is_none_or(|table| {
+                    table.contains_key("include")
+                        || toml_paths_leave_root(
+                            &table,
+                            Path::new(""),
+                            &["path", "paths", "directory", "local-registry"],
+                        )
+                        || toml_names_a_file_url(&table, &["index", "registry"])
+                }),
+        }
+    })
+}
+
+fn parse_toml_bytes(bytes: &[u8]) -> Option<toml::Table> {
+    std::str::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()
+}
+
+/// Any string (or array-of-strings, or `{ path = .. }` table) value under one
+/// of `keys`, at any depth of `table`, that resolves outside the root.
+fn toml_paths_leave_root(table: &toml::Table, directory: &Path, keys: &[&str]) -> bool {
+    fn value_leaves(value: &toml::Value, directory: &Path, keys: &[&str], keyed: bool) -> bool {
+        match value {
+            toml::Value::String(path) => keyed && relative_path_leaves_root(directory, path),
+            toml::Value::Array(items) => items
+                .iter()
+                .any(|item| value_leaves(item, directory, keys, keyed)),
+            // A `path` key inside a keyed value (`include = [{ path = .. }]`)
+            // is read like the keyed value itself.
+            toml::Value::Table(table) => table.iter().any(|(key, value)| {
+                let keyed = keys.contains(&key.as_str()) || (keyed && key == "path");
+                value_leaves(value, directory, keys, keyed)
+            }),
+            _ => false,
+        }
+    }
+    table
+        .iter()
+        .any(|(key, value)| value_leaves(value, directory, keys, keys.contains(&key.as_str())))
+}
+
+/// Any string under one of `keys`, at any depth of `table`, that is a
+/// `file:` URL (a registry index or source read from the filesystem). Its
+/// target is an absolute path, so it always counts as outside the root.
+fn toml_names_a_file_url(table: &toml::Table, keys: &[&str]) -> bool {
+    table.iter().any(|(key, value)| match value {
+        toml::Value::String(url) => {
+            keys.contains(&key.as_str())
+                && url.trim_start().to_ascii_lowercase().starts_with("file:")
+        }
+        toml::Value::Table(inner) => toml_names_a_file_url(inner, keys),
+        _ => false,
+    })
+}
+
+/// Lexically: `path`, read from root-relative `directory`, is absolute or
+/// climbs above the root.
+fn relative_path_leaves_root(directory: &Path, path: &str) -> bool {
+    use std::path::Component;
+    // A `\` is a separator on Windows only; read it as one everywhere, so a
+    // manifest written on Windows withholds the same way on every host.
+    let path = path.replace('\\', "/");
+    // A path that starts with a drive letter and a colon is absolute or
+    // drive-relative on Windows and a plain name on Unix; read it as leaving
+    // everywhere.
+    if matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic()) {
+        return true;
+    }
+    let mut depth = 0usize;
+    for component in directory.components().chain(Path::new(&path).components()) {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return true,
+            },
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
+/// The identity read standalone, walking the workspace itself: the gate side,
+/// which runs only after a machine-bound mismatch. The producer folds the
+/// same value from the inputs its cache key already computed, and the two are
+/// equal for the same tree (`producer_fold_equals_the_standalone_identity`).
+pub(crate) fn portable_workspace_identity(
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+) -> Option<String> {
+    PortableKeyInputs::read(root, rust_config).fold(root)
+}
+
 fn hash_named_workspace_files(root: &Path, file_name: &str) -> String {
     workspace_named_file_identity(root, file_name)
         .unwrap_or_else(|| hash_str("<no matching workspace files>"))
@@ -5513,6 +5515,9 @@ fn provider_cache_identity(
 
 #[cfg(test)]
 mod failure_merge_tests;
+
+#[cfg(test)]
+mod portable_workspace_identity_tests;
 
 #[cfg(test)]
 mod tests;

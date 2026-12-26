@@ -181,6 +181,56 @@ In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
 limit at the default job count and once at two jobs (#13705).
 `CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
 
+### Lib unit tests on a small host
+
+The `ripr` lib test target is one rustc unit that peaks near 14 GB, so a 15 GB
+container cannot build it whole without help (#12726, #17707). Two routes fit.
+
+**One area, no swap (fastest).** Name the area you changed in
+`RIPR_LIB_TEST_AREAS`. The build then compiles the library, the shared test
+helpers and only that area's test modules:
+
+```bash
+RIPR_LIB_TEST_AREAS=lsp CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib -- lsp::
+RIPR_LIB_TEST_AREAS=analysis::language::python,output CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib
+```
+
+A value is a module path. It selects every area inside it (`analysis` selects
+all `analysis::..` areas, which may not fit) or the area containing it
+(`lsp::diagnostics` selects `lsp`). An area is a test file's module path cut to
+one segment, two under `analysis` and three under `analysis::language` and
+`analysis::classify`. `none` builds only the shared helpers. An unknown value
+is a build error. Cargo prints a `partial lib tests` warning on every such
+build: it is focused proof of the named areas, not the whole lib suite, which
+still runs unset in hosted CI and the merge queue. Changing the variable
+rebuilds only `ripr`, not its dependencies.
+
+**Whole suite, with swap.** For the full lib suite, or a step that builds it
+(`cargo xtask check-file-policy`, full `precommit`), add an 8 GB swap file
+first. It uses 8 GB of the session's disk allowance, and it does not survive a
+session restart (run `swapon /swapfile` again):
+
+```bash
+fallocate -l 8G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib
+```
+
+Measured on a 4-core, 15 GB container at `-j1`, warm dependencies:
+
+| Build | rustc peak | Build time | Tests |
+| --- | --- | --- | --- |
+| whole target, no swap | stopped at 13.1 GB | (killed) | none |
+| whole target, 8 GB swap | 13.9 GB, about 2.3 GB swapped | about 7 min | 22,414 in about 3.5 min |
+| one area (`output`, the largest) | 10.1 GB | about 4 min | 3,428 in 8 s |
+| shared helpers only (`none`) | 8.8 GB | about 3.5 min | 1,963 |
+
+Give a new `#[cfg(test)]` module file its area gate as its first line. Without
+it the file still compiles, but in every partial build, so it adds memory to
+all of them. `cargo xtask check-architecture` prints a note with the exact line
+for each ungated file. It refuses a gate with the wrong area, and a gate on a
+file that is not a test module. A helper that other areas use goes in
+`policy/lib-test-area-shared.txt` instead.
+
 ### Local mirror of the required hosted gate
 
 Hosted CI is requested late (merge-ready), so the coding session carries the
@@ -196,10 +246,10 @@ PR-native continuation record's `Validation:` line (see
 | Evidence promotion honesty | `cargo xtask check-evidence-promotion-honesty` | Before push, `cargo xtask proof preflight` checks committed evidence against the selected target. Run the full gate when evidence promotion changes. Before requesting `merge-ready` for a corpus or analyzer schema change, run the [composed-PR currentness check](../MERGE_FLOW.md#installed-label-request-procedure). |
 | Strict all-features RIPR Clippy | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` | Lints optional-feature code as well as type-checking it. The default workspace pass below retains disabled-feature branches. The hosted run has no separate `cargo check --workspace --all-targets` step; Strict Clippy builds the same units (#10341). |
 | Strict workspace Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | Hosted always runs the full workspace. |
-| Strict Rust-only ripr library Clippy | `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings` | Run when a change adds or gates code used only by a preview language (#14263). The hosted run carries it in shard 2 of `rust-test-shards.yml`; routes that run tests in `rust-gates.yml` run it there. Library only: Rust-only test targets still warn. |
+| Strict Rust-only ripr library Clippy | `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings` | `cargo xtask precommit` runs it whenever it lints `ripr` (#19956); run it by hand after `check-fast`, which does not. It catches code used only by a preview language (#14263). The hosted run carries it in shard 2 of `rust-test-shards.yml`; routes that run tests in `rust-gates.yml` run it there. Library only: Rust-only test targets still warn. |
 | Required Rust tests | `cargo nextest run -p <impacted package>` | Hosted runs `cargo nextest run --workspace --profile ci`. A `-p` run is focused proof, not that run; `cargo-nextest` may need installing, and `.config/nextest.toml` lists `--skip` filters for the slow LSP tests. Its default profile ends a hung test as a named `TIMEOUT` after ten minutes. |
 | Doctests | `cargo test --workspace --doc` | Nextest does not run doctests. |
-| Golden, fixture, verdict contracts | `cargo xtask goldens check-with-fixtures`, `cargo xtask verdict-corpus check-all` | The combined command runs both golden and fixture obligations from one evaluation and retains both reports. Run when output, fixtures or analysis change. |
+| Golden, fixture, verdict contracts | `cargo xtask goldens check-with-fixtures`, `cargo xtask verdict-corpus check-all` | The combined command runs both golden and fixture obligations from one evaluation and retains both reports. Run when output, fixtures or analysis change. `cargo xtask precommit` runs `goldens check` when the diff touches an output surface, a fixture expectation or production analysis source (#19956). |
 | User-text plain-language gate | `cargo xtask check-user-text` | Runs inside `precommit` and the hosted gate (`--tree`). Run it with `main` fetched: a red `new path, 0 at the merge-base` on a new fixture golden is a dependency, not a fixture bug — see [PR automation](../PR_AUTOMATION.md#user-text-ordering-rule-for-new-fixture-goldens). |
 
 Do not report a row as passed unless it ran to a zero native exit status on the

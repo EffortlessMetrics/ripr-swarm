@@ -814,3 +814,27 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_transitive_reach_test_helper_chain (63)
+
+Reason:
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_test_helper_chain --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_transitive_reach_test_helper_chain (64)
+
+Reason:
+RIPR-SPEC-0088: a reach-family static limitation's Next replaces the generic transitive_reach_unresolved Next (#18905)
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_test_helper_chain --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

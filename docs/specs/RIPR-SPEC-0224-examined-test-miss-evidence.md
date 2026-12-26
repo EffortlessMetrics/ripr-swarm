@@ -169,7 +169,7 @@ unsupported state as unknown and fabricates no reason conforms.
 | `weak_assertion` | yes | yes (weak and smoke only) | yes (weak and smoke only) | no |
 | `missing_input` | yes | yes (predicate boundary, row-owned) | yes (row-owned `MissedBoundary` fact only, hedged "seen" wording, #10040) | no (#4061, perl-lsp-swarm#17237, #5562) |
 | `missing_exact_assertion` | yes | no (no row-owned fact) | no (no row-owned fact) | no |
-| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row) | yes | yes |
+| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row; a reach-only `helper_owner_call`, `cross_module_caller_call` or `route_helper_call` row showing its caller-side assertion, #17855) | yes | yes |
 
 Rust "yes" means the reason is emitted; it does not claim conformance with every
 law above (see Current Rust conformance gaps).
@@ -212,8 +212,11 @@ a capability difference, not a parity failure.
 Python (#5491) writes a miss only on a `weakly_exposed` finding without a
 static limit, one row at a time, in `python/row_miss.rs`:
 
-- `weak_assertion`: the family-selected assertion is weak or smoke. A medium
-  assertion (a mock that may pin the changed call) keeps no miss.
+- `weak_assertion`: the family-selected assertion is weak or smoke. A bare
+  assertion calling the changed owner can distinguish a compound range
+  predicate through the truthiness of its return. If the selected assertion
+  remains smoke and the predicate contains multiple order comparisons, the
+  row reports `observation_unconfirmed`. A medium assertion (a mock that may pin the changed call) keeps no miss.
 - `missing_input`: a strong family-selected assertion on a predicate change
   whose own owner calls all bind, resolve both compared operands and place
   neither on the boundary. The row-owned part is the omission computed in
@@ -239,7 +242,7 @@ static limit, one row at a time, in `python/row_miss.rs`:
   The row guard is a closed-world allowlist: a callee read from a subscript
   or call result (a subscripted or called value that is then called), a test decorator other than an inert
   `pytest.mark.*` or skip mark, a `pytest_*` function in the test module, or a
-  rebound import alias keeps no miss, as does a star import into the test module, an `assert*`/`check*`/`verify*` helper or any non-test method defined in the module, or a relational change that reverses direction (`>` to `<`) instead of moving only inclusivity. A keyword argument binds an operand only when it names a declared parameter; one captured by `**kwargs` never stands for a body local of the same name. The changed line must be identical on both sides once the one relational operator is blanked (an `and` to `or` edit keeps no miss), and an equality change must be the whole condition. An owner that calls its own name, another project function, or a same-class callee keeps no miss (recursion can reach the boundary); the self-call read is textual and covers `name(`, `self.name(` and `module.name(`. A builtin counts as inert only while the test and its module do not rebind it (import alias, assignment, `def`, parameter), and a framework API name is trusted only on an established receiver: `self` in a `unittest.TestCase` class, or the real `pytest` import for `raises`/`warns`/`approx`; any other receiver is unknown. The arguments of a trusted call may only be literals, unshadowed builtins and builtin exceptions, plain locals (assigned once, on one balanced physical line, from such expressions, and otherwise used only as bare operands: never indexed, attributed, called, augmented, unpacked or stored through) and nested calls: a project callable passed by reference (`pytest.raises(E, probe)`, `sorted(x, key=probe)`, an attribute or an import-bound local) keeps no miss, as does a test that mentions or imports `builtins`. A test may call only the real `unittest.TestCase` assertion API and `pytest.raises`/`warns`/`approx` besides the owner. An instance method is never claimed,
+  rebound import alias keeps no miss, as does a star import into the test module, an `assert*`/`check*`/`verify*` helper or any non-test method defined in the module when the test can run a definition of its own file (the file names one of its non-test functions outside every function body, or the test takes a parameter, carries a decorator other than `pytest.mark.parametrize`, or its source from `def` on spells a name the file binds, a dynamic lookup such as `getattr`, or any non-ASCII character; a helper no test can name reaches no test, #19567), or a relational change that reverses direction (`>` to `<`) instead of moving only inclusivity. A keyword argument binds an operand only when it names a declared parameter; one captured by `**kwargs` never stands for a body local of the same name. The changed line must be identical on both sides once the one relational operator is blanked (an `and` to `or` edit keeps no miss), and an equality change must be the whole condition. An owner that calls its own name, another project function, or a same-class callee keeps no miss (recursion can reach the boundary); the self-call read is textual and covers `name(`, `self.name(` and `module.name(`. So does an owner that makes any call in its body or a parameter default other than a method of a literal (`", ".join(..)`) or an inert builtin it neither binds nor takes as a parameter and hands no callable as `key=` or through a `**` spread (`sorted(xs, key=score)` counts; a lambda key's body is read like other code): any method call (`registry.retry(cls, qty)`, `type(cls).retry(..)`, `self.store.retry(..)`, `super().retry(..)`, `math.floor(..)`, `cls.max(..)`), a call of a parameter, local, subscript or call result, and any owner with a nested `def`, `class` or `match`. Such a call may run project code that calls the owner back with inputs no test names (#19501). The owner's own decorators, lambda parameter defaults and the dunder methods builtins and operators run on its arguments (`qty + other`, `len(items)`) are not read. A builtin counts as inert only while the test and its module do not rebind it (import alias, assignment, `def`, parameter), and a framework API name is trusted only on an established receiver: `self` in a `unittest.TestCase` class, or the real `pytest` import for `raises`/`warns`/`approx`; any other receiver is unknown. The arguments of a trusted call may only be literals, unshadowed builtins and builtin exceptions, plain locals (assigned once, on one balanced physical line, from such expressions, and otherwise used only as bare operands: never indexed, attributed, called, augmented, unpacked or stored through) and nested calls: a project callable passed by reference (`pytest.raises(E, probe)`, `sorted(x, key=probe)`, an attribute or an import-bound local) keeps no miss, as does a test that mentions or imports `builtins`. A test may call only the real `unittest.TestCase` assertion API and `pytest.raises`/`warns`/`approx` besides the owner. An instance method is never claimed,
   because its constructor (`__init__`, `__new__`, `__post_init__`) is unread;
   a classmethod or staticmethod called on its class can be. Decorators of an
   unnamed shape (`@registry['x']`) are another invisible limit. Compared parameters must be
@@ -435,8 +438,16 @@ not yet satisfy all of it, and these gaps are tracked rather than claimed away:
   navigation retain their own eligibility and ranking. The TypeScript repair
   preview can still identify a place to add the missing assertion when no
   existing assertion supplies a headline.
-  For a modeled Python predicate, the credited assertion must contain the
-  located call at the edited boundary. A name-only or file-only preview
+  For a modeled Python predicate, the credited assertion must observe the
+  located call at the edited boundary directly or through a once-bound
+  result local (#17225). Parameter cases from a
+  single source call share its original statement, even when the boundary
+  value appears in a later case. Multiple calls on one line remain ambiguous.
+  A lone test that discards the located boundary call and asserts on a
+  different input cannot supply the headline. For Python namesakes, qualify
+  an uncertain relation with the file and test start line so it affects only
+  the corresponding row. Legacy name-only evidence remains conservative.
+  A name-only or file-only preview
   relation remains navigational even when the legacy row omits a domain
   relation. Artifact replay preserves a unique observer’s source identity
   and abstains when that identity is ambiguous.
@@ -630,7 +641,8 @@ changed line, not its strongest assertion overall (#5572):
    effects admit every shape, with one exception (#17974): when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
-   `yield` or `await` in that text, and the statement is not inside a loop,
+   unpacking target such as `a, b = value`, `yield` or `await` in that text,
+   and the statement is not inside a loop,
    `try`, `with` or `match`), an exception assertion pins a raise that ended
    the call before the changed statement ran, and is not kept. A changed
    line outside a function, or source that does not parse, keeps every
@@ -639,7 +651,12 @@ changed line, not its strongest assertion overall (#5572):
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
    value over a `len(...)` aggregate, then shape, then the later source line,
-   then text. Extractor traversal order never decides.
+   then text. Extractor traversal order never decides. For a predicate or
+   return-value finding, resolve a tie between inline exact value
+   assertions using that row's own sink credit (#6910). If the selected
+   assertion passes no credit branch and the row credits a tied assertion,
+   show the latest such observer. RIPR-SPEC-0238 rule 4 still decides the
+   finding's observed sink, independently of that tie.
 3. The row, the `test_oracle` evidence, sink alignment, the error-path,
    boundary and changed-default gates, and test-side static limits all read
    that one selection. A strong assertion of another family never suppresses
@@ -708,14 +725,20 @@ identity gates when the candidate is built (#5523):
 2. Unknown: `owner_name_call_unanchored`, `heuristic_only` (proximity or
    name evidence, no owner-name call), and `unresolved_alias_or_reexport` (an
    import or `require` specifier the resolver cannot place).
-3. Affirmative mismatch: `rejected_local_shadow`,
+3. Affirmative mismatch: `rejected_local_shadow` (a declaration of the owner
+   name in the test body or in an enclosing `describe` scope, #6940),
    `rejected_unrelated_import_or_destructure`, `rejected_owner_module_mock`
    and `rejected_spy_fabrication`. An affirmative mismatch wins over an
    unresolved binding in the same test.
 
 `candidate_observes_owner_call` is a projection of the disposition, not a
-second gate run. The disposition is not serialized, promotes no relation, and
-changes no rank, confidence, class, stage, actionability or rendered output.
+second gate run. The disposition is not serialized and promotes no relation.
+Its only effect is that projection: a rejected disposition stops counting the
+test's assertion as owner-call oracle evidence. That can lower the class (for
+example `exposed` to `weakly_exposed`) and the actionability derived from it,
+but it never raises credit or promotes a relation. Since #6940 this covers an
+enclosing `describe`-scope shadow, so that test's assertion is no longer read
+as an oracle for the changed owner.
 
 ### Predicate-boundary activation (TypeScript)
 
@@ -786,6 +809,27 @@ stage, missing text, actionability or rendered output: the finding-wide
 witness it reduces to is the RIPR-SPEC-0027 boundary witness, so only a
 change to the witness rules (such as the owner-call spellings in state 2,
 #16452) moves a class.
+
+### Exact discriminator coverage (TypeScript)
+
+Each ordinary TypeScript candidate retains its owner path, complete assertion
+inventory, family selection and predicate activation together (#5504).
+The public row and the changed-sink check read that same selection. A strong
+assertion on a different surface cannot donate its observation to the selected
+one. Aggregate classification continues to consider all eligible assertions.
+
+For a concrete gap, the selected assertion can establish exact coverage of
+a returned literal, the changed field's literal, a built-in error class swap
+or a credited mock call's literal argument (#5529). A direct relational check,
+a broad throw check or an unchanged class check across a message edit can
+observe the surface without pinning its changed value. Only that latter
+coverage state carries a reference to the changed discriminator. A sibling
+field retains its other-sink result. Dynamic operands and unresolved targets
+cannot claim exact coverage. Predicates keep their own boundary activation,
+and TypeScript produces no match-arm discriminator.
+
+This internal evidence leaves the verdict, public miss vocabulary and
+finding-wide missing discriminators unchanged.
 
 ## Required Evidence
 
@@ -911,3 +955,14 @@ change to the witness rules (such as the owner-call spellings in state 2,
 - `trust.self_contradictions` (dx-scoreboard rule R3): target 0.
 - Share of gap findings whose listed tests carry a reason: 141 of 195 on the
   fast tier at this slice.
+
+## Abstaining headline for an exposed finding (#17145)
+
+When an exposed finding's headline abstains because no single row is
+identified as the observer, the report must not say that no discriminating
+test was identified, because the exposed class comes from related-test
+evidence. It states that the exposed verdict rests on related-test evidence
+but that the retained rows do not say which test observes the change, or that
+the retained rows are only name or file matches. Findings of any other class keep the
+`No discriminating test identified` wording. Class and JSON fields are
+unchanged.

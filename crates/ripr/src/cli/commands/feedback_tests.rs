@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use crate::app::feedback::FEEDBACK_DIRECTORY;
 use std::fs;

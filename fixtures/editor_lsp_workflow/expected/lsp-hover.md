@@ -23,7 +23,7 @@ Kind: `predicate_boundary`
 
 ## Suggested test shape
 - file: `tests/pricing.rs`
-- name: `discounted_total_boundary_discriminator`
+- name: `discounted_total_boundary_test`
 - candidate value: `discount_threshold (equality boundary)`
 - assertion shape: assert_eq!(discounted_total(100, 100), 90)
 

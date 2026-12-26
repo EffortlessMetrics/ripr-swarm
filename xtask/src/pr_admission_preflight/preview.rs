@@ -38,7 +38,32 @@ fn oid(value: &Value) -> Result<&str, String> {
         .ok_or_else(|| "missing or malformed commit ID".into())
 }
 
-fn compare(first: &Value, last: &Value, pr: &Value) -> Result<(), String> {
+/// Whether `commit` is a commit on the base branch, read the way the hosted
+/// admission reads it (#17147): one compare of the commit against the base
+/// branch tip, where `ahead` and `identical` mean the commit is on the
+/// branch and `behind` or `diverged` mean it is not.
+fn commit_on_base_branch(base_tip: &str, commit: &str) -> Result<bool, String> {
+    let status = gh(&[
+        "api",
+        &format!("repos/{{owner}}/{{repo}}/compare/{commit}...{base_tip}"),
+        "--jq",
+        ".status",
+    ])?;
+    match status.trim() {
+        "ahead" | "identical" => Ok(true),
+        "behind" | "diverged" => Ok(false),
+        other => Err(format!(
+            "base comparison unavailable for {commit} against {base_tip}: {other}"
+        )),
+    }
+}
+
+fn compare(
+    first: &Value,
+    last: &Value,
+    pr: &Value,
+    on_base_branch: &dyn Fn(&str, &str) -> Result<bool, String>,
+) -> Result<(), String> {
     let observed = &last["pullRequest"];
     if first != last {
         for (name, path) in [
@@ -85,10 +110,28 @@ fn compare(first: &Value, last: &Value, pr: &Value) -> Result<(), String> {
         .map(|parent| oid(&parent["oid"]))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("merge preview parents unavailable: {e}"))?;
-    if ids != [base, head] {
+    if ids.len() != 2 {
         return Err(format!(
-            "stale or invalid merge preview {sha} has observed parents [{}]; expected destination {base} then candidate {head}",
-            ids.join(", ")
+            "stale or invalid merge preview {sha} has {} parents; expected a destination parent then the candidate parent",
+            ids.len()
+        ));
+    }
+    let (destination, candidate) = (ids[0], ids[1]);
+    if candidate != head {
+        return Err(format!(
+            "stale or invalid merge preview {sha} names candidate {candidate}, not the pull request head {head}"
+        ));
+    }
+    // The first parent is the base the preview was minted against. GitHub
+    // does not re-mint that preview when the base branch moves, so for
+    // every pull request whose head predates the newest landing it names a
+    // former tip of the base branch. The preview is therefore compared as a
+    // commit ON the base branch, not as the live base tip (#18733): a
+    // preview minted against a former tip is still the merge this pull
+    // request names, and the hosted admission accepts exactly these.
+    if destination != base && !on_base_branch(base, destination)? {
+        return Err(format!(
+            "stale or invalid merge preview {sha} names destination {destination}, which is not a commit on the {base} base branch"
         ));
     }
     Ok(())
@@ -105,6 +148,7 @@ pub(super) fn finding(
             &first.map_err(|e| format!("initial preview read unavailable: {e}"))?,
             &last.map_err(|e| format!("final preview read unavailable: {e}"))?,
             pr,
+            &commit_on_base_branch,
         )
     };
     compare_reads().err().map(|problem| Finding {
@@ -131,21 +175,47 @@ mod tests {
                "object":{"oid":preview,"parents":{"nodes":[{"oid":parent},{"oid":head}]}}})
     }
 
+    /// The base branch history the stubbed comparison reports: the current
+    /// tip and the former tip the preview was minted against.
+    fn probe(_base_tip: &str, commit: &str) -> Result<bool, String> {
+        Ok(matches!(commit, BASE | OLD_BASE))
+    }
+
+    /// #18733: GitHub does not re-mint a merge preview when the base branch
+    /// moves, so the first parent names a former tip of the base branch for
+    /// every pull request whose head predates the newest landing. Such a
+    /// preview is the merge the pull request names, and the hosted admission
+    /// accepts it after #17147.
     #[test]
-    fn reproduces_hosted_stale_and_refreshed_parent_pairs() -> Result<(), String> {
-        let stale = snapshot(
-            "f97da1736c58a9262a1cdcf513c374c753df40f5",
-            OLD_BASE,
-            OLD_HEAD,
-        );
-        let failure = compare(&stale, &stale, &stale["pullRequest"])
+    fn accepts_a_preview_minted_against_a_former_base_tip() -> Result<(), String> {
+        let stale = snapshot(PREVIEW, OLD_BASE, HEAD);
+        compare(&stale, &stale, &stale["pullRequest"], &probe)
+    }
+
+    #[test]
+    fn refuses_a_preview_whose_destination_is_not_on_the_base_branch() -> Result<(), String> {
+        let mut snapshot = snapshot(PREVIEW, OLD_HEAD, HEAD);
+        snapshot["object"]["parents"]["nodes"] = [json!({"oid": OLD_HEAD}), json!({"oid": HEAD})]
+            .into_iter()
+            .collect();
+        let failure = compare(&snapshot, &snapshot, &snapshot["pullRequest"], &probe)
             .err()
-            .ok_or("stale preview accepted")?;
-        for sha in [OLD_BASE, BASE, OLD_HEAD] {
-            assert!(failure.contains(sha));
-        }
-        let fresh = snapshot(PREVIEW, BASE, HEAD);
-        compare(&fresh, &fresh, &fresh["pullRequest"])
+            .ok_or("a destination off the base branch was accepted")?;
+        assert!(failure.contains(OLD_HEAD));
+        assert!(failure.contains(BASE));
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_an_unreadable_base_comparison() -> Result<(), String> {
+        let snapshot = snapshot(PREVIEW, OLD_BASE, HEAD);
+        let failure = compare(&snapshot, &snapshot, &snapshot["pullRequest"], &|_, _| {
+            Err("base comparison unavailable".to_string())
+        })
+        .err()
+        .ok_or("an unreadable base comparison was accepted")?;
+        assert!(failure.contains("base comparison unavailable"));
+        Ok(())
     }
 
     #[test]
@@ -160,7 +230,7 @@ mod tests {
         ] {
             snapshot["object"]["parents"]["nodes"] =
                 parents.iter().map(|p| json!({"oid":p})).collect();
-            assert!(compare(&snapshot, &snapshot, &snapshot["pullRequest"]).is_err());
+            assert!(compare(&snapshot, &snapshot, &snapshot["pullRequest"], &probe).is_err());
         }
     }
 
@@ -176,16 +246,21 @@ mod tests {
         ] {
             let mut moved = snapshot.clone();
             *moved.pointer_mut(path).ok_or("missing fixture field")? = json!(OLD_HEAD);
-            assert!(compare(&snapshot, &moved, pr).is_err_and(|e| e.contains("changed during")));
+            assert!(
+                compare(&snapshot, &moved, pr, &probe).is_err_and(|e| e.contains("changed during"))
+            );
         }
         let mut moved_pr = pr.clone();
         moved_pr["headRefOid"] = json!(OLD_HEAD);
         assert!(
-            compare(&snapshot, &snapshot, &moved_pr).is_err_and(|e| e.contains("changed during"))
+            compare(&snapshot, &snapshot, &moved_pr, &probe)
+                .is_err_and(|e| e.contains("changed during"))
         );
         let mut absent = snapshot.clone();
         absent["object"] = Value::Null;
-        assert!(compare(&absent, &absent, pr).is_err_and(|e| e.contains("preview unavailable")));
+        assert!(
+            compare(&absent, &absent, pr, &probe).is_err_and(|e| e.contains("preview unavailable"))
+        );
         let refused = finding(17355, Ok(snapshot.clone()), Err("API failure".into()), pr)
             .ok_or("API failure accepted")?;
         assert!(refused.problem.contains("final preview read unavailable"));

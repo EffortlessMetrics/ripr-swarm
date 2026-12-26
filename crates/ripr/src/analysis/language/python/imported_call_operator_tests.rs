@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! An operator swap around a call to an imported workspace function (#9619):
 //! credited only through an exact assertion the new operator provably fails,
 //! and only for certain bindings.

@@ -14,6 +14,8 @@ use super::tests_extract::{identifier_occurrences, word_occurrences};
 use super::*;
 use oxc_ast::ast::{Argument, Expression, Function, Statement};
 
+mod callback_wrapper;
+
 /// Calls expanded per file, so a file of many calls cannot multiply its test
 /// index without bound.
 const MAX_EXPANSIONS: usize = 8;
@@ -25,11 +27,14 @@ pub(crate) struct SuiteFactoryExpansion {
     /// `(first line of an appended expansion, line of the call it came from)`,
     /// ascending. A test found on an appended line reports the call's line.
     pub(crate) call_lines: Vec<(usize, usize)>,
-    /// Byte spans of the factory declarations every one of whose calls was
-    /// expanded. Their own registrations read `impl(...)` and are never
-    /// extracted; the appended copies stand for them.
+    /// Byte spans represented by the appended copies: fully covered factory
+    /// declarations and expanded callback-wrapper call statements.
     #[serde(with = "range_vec")]
     pub(crate) covered: Vec<std::ops::Range<usize>>,
+    /// Appended starts whose tests have already had their assertions withheld
+    /// by the time the extraction is cached.
+    #[serde(skip)]
+    pub(crate) reach_only_starts: Vec<usize>,
 }
 
 /// `std::ops::Range<usize>` serializes as an inclusive-looking `(start, end)`
@@ -62,7 +67,17 @@ impl SuiteFactoryExpansion {
         call_line_in(&self.call_lines, line)
     }
 
-    /// The expanded source with each covered factory declaration blanked, so
+    pub(crate) fn is_reach_only(&self, line: usize) -> bool {
+        !self.reach_only_starts.is_empty()
+            && self
+                .call_lines
+                .iter()
+                .rev()
+                .find(|(start, _)| *start <= line)
+                .is_some_and(|(start, _)| self.reach_only_starts.contains(start))
+    }
+
+    /// The expanded source with each covered span blanked, so
     /// a count of the calls the file's tests contain finds each factory call
     /// once per expansion and the declaration's own text not at all.
     pub(crate) fn snapshot_source(&self) -> String {
@@ -93,14 +108,20 @@ pub(crate) fn expand_suite_factories(
     source: &str,
 ) -> Option<SuiteFactoryExpansion> {
     // An escaped spelling of a name is invisible to the mention count below.
-    if source.contains("\\u") {
+    // Inside a string, template or regex literal an escape spells no name
+    // (#10439: pathe's glob suite holds `"\u{5}"` in a test's data).
+    if escape_outside_literals(program, source) {
         return None;
     }
     let lines = SourceText::new(source);
     let mut expanded = source.to_string();
     let mut call_lines = Vec::new();
     let mut covered = Vec::new();
+    let mut reach_only_starts = Vec::new();
     for stmt in program {
+        if call_lines.len() >= MAX_EXPANSIONS {
+            break;
+        }
         let Statement::FunctionDeclaration(function) = stmt else {
             continue;
         };
@@ -134,11 +155,82 @@ pub(crate) fn expand_suite_factories(
             covered.push(function.span.start as usize..function.span.end as usize);
         }
     }
+    let remaining = MAX_EXPANSIONS.saturating_sub(call_lines.len());
+    if remaining != 0 {
+        let mut helper_uses = std::collections::BTreeMap::<(u32, u32), usize>::new();
+        for expansion in callback_wrapper::expansions(program, source).take(remaining) {
+            expanded.push('\n');
+            let start = expanded.matches('\n').count() + 1;
+            expanded.push_str(&expansion.text);
+            call_lines.push((start, lines.line_for_offset(expansion.call.start as usize)));
+            if expansion.reach_only {
+                reach_only_starts.push(start);
+            }
+            covered.push(expansion.call.start as usize..expansion.call.end as usize);
+            covered.extend(
+                expansion
+                    .covered
+                    .into_iter()
+                    .map(|span| span.start as usize..span.end as usize),
+            );
+            if let Some((span, uses)) = expansion.shared_helper {
+                let read = helper_uses.entry((span.start, span.end)).or_default();
+                *read += 1;
+                if *read == uses {
+                    covered.push(span.start as usize..span.end as usize);
+                }
+            }
+        }
+    }
     (!call_lines.is_empty()).then_some(SuiteFactoryExpansion {
         source: expanded,
         call_lines,
         covered,
+        reach_only_starts,
     })
+}
+
+/// Spans of the literals whose text spells no identifier.
+#[derive(Default)]
+struct LiteralSpans(Vec<(usize, usize)>);
+
+impl<'a> oxc_ast_visit::Visit<'a> for LiteralSpans {
+    fn visit_string_literal(&mut self, literal: &oxc_ast::ast::StringLiteral<'a>) {
+        self.0
+            .push((literal.span.start as usize, literal.span.end as usize));
+    }
+    fn visit_template_element(&mut self, element: &oxc_ast::ast::TemplateElement<'a>) {
+        self.0
+            .push((element.span.start as usize, element.span.end as usize));
+    }
+    fn visit_reg_exp_literal(&mut self, literal: &oxc_ast::ast::RegExpLiteral<'a>) {
+        self.0
+            .push((literal.span.start as usize, literal.span.end as usize));
+    }
+}
+
+/// `\u` anywhere but inside a string, template or regex literal: in an
+/// identifier (or a comment, which is not told apart and refuses as well).
+fn escape_outside_literals(program: &[Statement<'_>], source: &str) -> bool {
+    if !source.contains("\\u") {
+        return false;
+    }
+    let mut literals = LiteralSpans::default();
+    for stmt in program {
+        oxc_ast_visit::Visit::visit_statement(&mut literals, stmt);
+    }
+    literals.0.sort_unstable();
+    let mut at = 0;
+    for (start, end) in literals.0 {
+        if start < at {
+            continue;
+        }
+        if source.get(at..start).is_none_or(|gap| gap.contains("\\u")) {
+            return true;
+        }
+        at = end;
+    }
+    source.get(at..).is_none_or(|rest| rest.contains("\\u"))
 }
 
 /// A function whose parameters are plain names and whose body is only call
@@ -207,7 +299,7 @@ fn factory_call<'s, 'a>(
     let Expression::Identifier(callee) = &call.callee else {
         return None;
     };
-    (callee.name == name && call.type_arguments.is_none()).then_some(&**call)
+    (callee.name == name && !call.optional && call.type_arguments.is_none()).then_some(&**call)
 }
 
 /// The factory body with each parameter replaced by its argument, or `None`

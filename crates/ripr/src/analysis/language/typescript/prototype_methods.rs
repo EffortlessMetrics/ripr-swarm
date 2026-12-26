@@ -29,7 +29,15 @@
 //!   the construction yields an instance of `Ctor`;
 //! - the file defines no member indirectly (`defineProperty`,
 //!   `setPrototypeOf`, `__proto__`, `Reflect.`, `Object.assign(this, ...)`,
-//!   `this[key] = ...`), which could shadow the method on an instance.
+//!   `this[key] = ...`), which could shadow the method on an instance;
+//! - the file reaches a prototype only as `Name.prototype.KEY` (#18227). A
+//!   computed key on any prototype (`module.exports.prototype[k] = ...`), a
+//!   prototype taken from the export object, `this`, a call result or an
+//!   index (`exports.Negotiator.prototype`, `require('./n').prototype`), any
+//!   `.constructor` read (`Negotiator.prototype.constructor.prototype =
+//!   {...}`), `getPrototypeOf`, a `delete` of a prototype member or a
+//!   `prototype` that is not a member name (`var { prototype } = ...`) can
+//!   replace the method without spelling `Negotiator.prototype.name =`.
 //!
 //! Anything else keeps the `member-assigned function` disclosure.
 
@@ -199,6 +207,7 @@ fn constructor_admitted(
     };
     returns_only_own_instance(body, class_name)
         && !may_define_members_indirectly(code)
+        && !reaches_a_prototype_indirectly(code)
         && super::tests_extract::identifier_occurrences(code, class_name)
             .all(|at| constructor_use_keeps_prototype(code, at, class_name))
 }
@@ -222,6 +231,71 @@ fn may_define_members_indirectly(code: &str) -> bool {
     ]
     .iter()
     .any(|needle| compact.contains(needle))
+}
+
+/// `true` when the masked file may reach the constructor's prototype
+/// without spelling `Ctor.prototype.KEY` (#18227), so a method can be
+/// replaced by a write `member_written_once` and
+/// `constructor_use_keeps_prototype` never see:
+///
+/// - `getPrototypeOf` or any `.constructor` read
+///   (`Ctor.prototype.constructor.prototype = {...}`,
+///   `this.constructor.prototype[k] = ...`);
+/// - a `delete` of a prototype member;
+/// - a `prototype` that is not a member name (`var { prototype } = Ctor`),
+///   that takes a computed key (`X.prototype[k] = ...`), or whose object is
+///   a call result, an index, `this` or the export object
+///   (`module.exports.prototype`, `exports.Ctor.prototype`,
+///   `require('./self').prototype`): the constructor leaves the module only
+///   through its export writes, so those are the chains that can name it.
+///
+/// `Name.prototype.KEY` and `ns.Name.prototype.KEY` on other objects
+/// (`Array.prototype.slice`, `http.IncomingMessage.prototype`) stay plain.
+fn reaches_a_prototype_indirectly(code: &str) -> bool {
+    let is_identifier = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    if code.contains("getPrototypeOf") {
+        return true;
+    }
+    // Whole-word occurrences, member positions included.
+    let words = |word: &'static str| {
+        code.match_indices(word).filter_map(move |(at, _)| {
+            let inside_a_word = code[..at].ends_with(is_identifier)
+                || code[at + word.len()..].starts_with(is_identifier);
+            (!inside_a_word).then_some(at)
+        })
+    };
+    if words("constructor").any(|at| code[..at].trim_end().ends_with('.')) {
+        return true;
+    }
+    words("prototype").any(|at| {
+        let after = code[at + "prototype".len()..].trim_start();
+        if after.starts_with('[') || after.starts_with("?.[") {
+            return true;
+        }
+        let Some(object) = code[..at].trim_end().strip_suffix('.') else {
+            return true;
+        };
+        let object = object.trim_end();
+        let chain_len = object
+            .chars()
+            .rev()
+            .take_while(|ch| is_identifier(*ch) || *ch == '.')
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let chain = &object[object.len() - chain_len..];
+        if chain
+            .split('.')
+            .any(|segment| matches!(segment, "" | "exports" | "this"))
+        {
+            // A call result, an index, an optional chain, `this` or the
+            // export object.
+            return true;
+        }
+        let before = object[..object.len() - chain_len].trim_end();
+        before
+            .strip_suffix("delete")
+            .is_some_and(|rest| !rest.ends_with(is_identifier))
+    })
 }
 
 /// One use of the constructor binding that cannot replace or re-point its

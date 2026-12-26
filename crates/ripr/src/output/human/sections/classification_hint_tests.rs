@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 fn classification_hint(class: &ExposureClass, ripr: &RiprEvidence) -> Option<String> {
     super::classification_hint(class, ripr, None)
 }

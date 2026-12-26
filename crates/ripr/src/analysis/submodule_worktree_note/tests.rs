@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::submodule_worktree_note"))]
 use super::*;
 
 fn listing(entries: &[&str]) -> Vec<u8> {

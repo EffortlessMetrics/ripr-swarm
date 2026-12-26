@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use serde_json::json;
 use std::fs;
@@ -110,10 +111,15 @@ fn bind_portable_command_binds_only_the_top_level_root() -> Result<(), String> {
             "ripr agent verify --note 'a --root . b' --root . --json".to_string(),
             format!("ripr agent verify --note 'a --root . b' --root {bound} --json"),
         ),
-        // No portable root: unchanged.
+        // `./` is the same portable root as `.` (#17999).
         (
-            "ripr agent verify --root ./sub --json".to_string(),
-            "ripr agent verify --root ./sub --json".to_string(),
+            "ripr agent verify --root ./ --json".to_string(),
+            format!("ripr agent verify --root {bound} --json"),
+        ),
+        // No `--root`: workspace-relative by producer contract, unchanged.
+        (
+            "ripr outcome --before a.json --after b.json --format json".to_string(),
+            "ripr outcome --before a.json --after b.json --format json".to_string(),
         ),
         // A whole quoted `'.'` is the same root once the shell unquotes it.
         (
@@ -235,11 +241,66 @@ fn bind_portable_command_withholds_a_route_it_cannot_bind() {
         bind_portable_command(&root, "ripr agent verify --root . --note '#1' --json")
             .is_some_and(|bound| !bound.contains("--root . "))
     );
-    // Without a portable root there is nothing to withhold.
-    assert_eq!(
-        bind_portable_command(&control_root, "ripr agent verify --root ./sub --json"),
-        Some("ripr agent verify --root ./sub --json".to_string())
-    );
+}
+
+/// #17999: a relative-but-not-`.` root, a foreign absolute root and every
+/// `--root=<path>` spelling are withheld, on the same unquoted tokens
+/// `command_payload_is_safe` reads. The selected workspace root itself (a
+/// re-read bound command), `.`/`./` and a rootless command are kept.
+#[test]
+fn bind_portable_command_decides_every_root_spelling() -> Result<(), String> {
+    let root = std::env::temp_dir().join("ripr-root-spellings");
+    let inside = root.join("sub");
+    let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+        &root.to_string_lossy(),
+    ));
+    for spelling in [".", "./", "'.'", "'./'"] {
+        let command = format!("ripr agent verify --root {spelling} --json");
+        assert_binds(
+            &root,
+            &command,
+            &format!("ripr agent verify --root {bound} --json"),
+        )?;
+    }
+    for command in [
+        "ripr agent verify --root ./sub --json".to_string(),
+        "ripr agent verify --root sub --json".to_string(),
+        "ripr agent verify --root 'sub' --json".to_string(),
+        "ripr agent verify --root=./sub --json".to_string(),
+        "ripr agent verify --root=sub --json".to_string(),
+        "ripr agent verify --root=./ --json".to_string(),
+        "ripr agent verify '--root=./' --json".to_string(),
+        // A native absolute path, quoted with the product's `shell_arg`: a bare
+        // Windows path would lose its backslashes to the console tokenizer
+        // (#19516). The product itself binds slash-form roots (`bound_root`).
+        format!(
+            "ripr agent verify --root {} --json",
+            crate::agent::loop_commands::shell_arg(&inside.to_string_lossy())
+        ),
+        // A backslash elsewhere must not skip the decision.
+        "ripr agent verify --note 'p\\q' --root ./sub --json".to_string(),
+        "ripr agent verify --note 'p\\q' --root=sub --json".to_string(),
+        "ripr agent verify --root ./sub --json > target/ripr/agent/v.json".to_string(),
+    ] {
+        assert!(
+            command_payload_is_safe(&root, &command),
+            "{command:?} must be payload-safe so withhold is the binder"
+        );
+        assert_eq!(bind_portable_command(&root, &command), None, "{command:?}");
+    }
+    // Rootless commands and quoted `--root ./sub` data stay as written.
+    for command in [
+        "ripr agent verify --json",
+        "cargo test -p ripr gap",
+        "ripr receipt write --gap G --verify-command 'ripr check --root ./sub' --status not_run",
+    ] {
+        assert_eq!(
+            bind_portable_command(&root, command).as_deref(),
+            Some(command),
+            "{command:?}"
+        );
+    }
+    Ok(())
 }
 
 /// #7054: mixed-quote `--root .` spellings unquote to a portable root in
@@ -271,15 +332,14 @@ fn bind_portable_command_withholds_mixed_quote_root_spellings() -> Result<(), St
         );
         assert_eq!(bind_portable_command(&root, command), None, "{command:?}");
     }
-    // `--root ./sub` contains the substring `--root .`, so use a relative
-    // root that is not `.` to show the backslash path still passes through
-    // when unquoted tokens are not a portable pair.
+    // A relative root that is not `.` is withheld too (#17999), even beside
+    // a backslash data argument.
     assert_eq!(
         bind_portable_command(
             &root,
             "ripr agent verify --note 'path\\file' --root sub --json",
         ),
-        Some("ripr agent verify --note 'path\\file' --root sub --json".to_string()),
+        None,
     );
     Ok(())
 }
@@ -559,6 +619,27 @@ fn no_action_gap_record() -> Value {
             }
         }
     })
+}
+
+#[test]
+#[cfg(feature = "lang-python")]
+fn gap_artifact_carries_nested_verify_cwd_for_top_packet() -> Result<(), String> {
+    let mut nested = unstamped_preview_gap_ledger();
+    nested["records"][0]["verify_cwd"] = json!("py");
+    let validated = validate_gap_artifact(
+        &stamped(nested),
+        &context(&[LanguageId::Rust, LanguageId::Python]),
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(validated.verify_cwd(), Some("py"));
+
+    let root_level = validate_gap_artifact(
+        &preview_gap_ledger(),
+        &context(&[LanguageId::Rust, LanguageId::Python]),
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(root_level.verify_cwd(), None);
+    Ok(())
 }
 
 #[test]
@@ -2572,6 +2653,43 @@ fn command_tokens_for_windows_agrees_with_the_recovery_parser() -> Result<(), St
     Ok(())
 }
 
+/// #8153: the fallback walk (taken when the recovery parser withholds a
+/// quoted comparison operator) reads the same console shape, so an unquoted
+/// pasted native root stays one token there too. The bash walk is untouched.
+#[test]
+fn windows_console_fallback_keeps_an_unquoted_native_root_one_token() -> Result<(), String> {
+    use crate::agent::command_specs::shell_words_for;
+
+    // A pasted native root, not a rendered one: `shell_arg_for` would quote
+    // the separators, so only this unquoted spelling reaches the rule.
+    let value = format!("{}:\\repo\\fallback", 'C');
+    // A quoted `>` is data for gap identities but makes the recovery parser
+    // withhold, so `command_tokens_for(..., true)` uses the fallback walk.
+    let command = format!(
+        "ripr receipt write --gap 'gap:amount > threshold' --root {value} --status not_run"
+    );
+    if shell_words_for(&command, true).is_some() {
+        return Err(format!(
+            "premise: the recovery parser must withhold {command}"
+        ));
+    }
+    let words = command_tokens_for(&command, true);
+    if !words
+        .windows(2)
+        .any(|pair| pair == ["--root", value.as_str()])
+    {
+        return Err(format!("fallback walk dropped a native root: {words:?}"));
+    }
+    // A foreign native root is still visible to the same walk, so the
+    // literal-separator rule does not hide a pasted command bound elsewhere.
+    let foreign_value = format!("{}:\\elsewhere", 'D');
+    let foreign = command.replace(value.as_str(), &foreign_value);
+    if !command_names_foreign_root(Path::new(value.as_str()), &foreign, true) {
+        return Err(format!("fallback walk lost the foreign root: {foreign}"));
+    }
+    Ok(())
+}
+
 /// #8153: `items.len()` is `shell_arg_for`-quoted on Windows (`"...()"`),
 /// which the bash-only metacharacter walk refused. The same double-quoted
 /// form stays refused on the bash core.
@@ -2695,11 +2813,20 @@ fn bind_portable_command_for_withholds_apostrophe_escape_on_both_hosts() {
             "windows={windows}"
         );
     }
-    let plain = "ripr agent verify --note 'path\\file' --root sub --json";
+    // The plain separator keeps binding; the route uses the portable root
+    // because any other `--root` is withheld (#17999).
+    let plain = "ripr agent verify --note 'path\\file' --root . --json";
+    let bound_root = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
+    let expected = format!(
+        "ripr agent verify --note 'path\\file' --root {} --json",
+        crate::agent::loop_commands::shell_arg_for(&bound_root, true)
+    );
     assert_eq!(
         bind_portable_command_for(&root, plain, true),
-        Some(plain.to_string())
+        Some(expected)
     );
+    let foreign = "ripr agent verify --note 'path\\file' --root sub --json";
+    assert_eq!(bind_portable_command_for(&root, foreign, true), None);
 }
 
 /// #8153: substring decode of a simple Windows console token; `""`

@@ -1,0 +1,24 @@
+{
+  "id": "python_constructor_empty_base_off_boundary",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_constructor_empty_base_off_boundary",
+  "vector": "empty_base_class_must_not_abstain_into_sink_token_credit",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

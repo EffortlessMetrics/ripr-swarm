@@ -422,18 +422,25 @@ fn namespace_repair_verifies_the_spied_receiver_and_live_export()
         }
         let private = price.replace("export function", "function");
         let private_patch = patch.replace("export function", "function");
-        for exports in [
-            "export { discount as publicPrice };",
-            "const other = Math.round; export { other as discount };",
+        // The exported name `discount` binds `other` in the second module, so
+        // the test never calls the edited private function: no test path
+        // (#17992), where the first module keeps the weak reading.
+        for (exports, class) in [
+            ("export { discount as publicPrice };", "weakly_exposed"),
+            (
+                "const other = Math.round; export { other as discount };",
+                "no_static_path",
+            ),
         ] {
             fs::write(root.join("src/price.ts"), format!("{private}\n{exports}\n"))?;
             fs::write(root.join("diff.patch"), &private_patch)?;
-            check(
-                "import {discount as candidate} from '../src/price';",
-                "",
-                "candidate(200)",
-                None,
+            fs::write(
+                root.join("test/price.test.ts"),
+                format!(
+                    "{alias}\nimport {{ it, expect, vi }} from 'vitest';\nimport {{discount as candidate}} from '../src/price';\nit('checks price', () => {{  expect(candidate(200)).toBe(180); }});\n"
+                ),
             )?;
+            assert_repair_reading(&root, "candidate(200)", None, class)?;
         }
     }
     Ok(())
@@ -914,6 +921,15 @@ fn assert_repair(
     expression: &str,
     expected: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    assert_repair_reading(root, expression, expected, "weakly_exposed")
+}
+
+fn assert_repair_reading(
+    root: &std::path::Path,
+    expression: &str,
+    expected: Option<&str>,
+    class: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let check = |format| {
         run_command(
             env!("CARGO_BIN_EXE_ripr"),
@@ -939,7 +955,7 @@ fn assert_repair(
     let findings = report["findings"].as_array().ok_or("missing findings")?;
     assert_eq!(findings.len(), 1);
     let finding = &findings[0];
-    assert_eq!(finding["classification"], "weakly_exposed", "{expression}");
+    assert_eq!(finding["classification"], class, "{expression}");
     assert_eq!(
         finding["preview_actionability"]["repair_packet_ready"],
         expected.is_some(),

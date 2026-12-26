@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 use super::*;
 
 /// An earlier unpaired quote must not hide a real `#[path]` literal.
@@ -87,6 +88,128 @@ fn seed_macros_index_main_files_once_and_match_the_full_scan() -> Result<(), Str
         BTreeSet::from(["call_owner".to_string(), "late".to_string()])
     );
     assert_eq!(MAIN_TOKEN_BUILDS.with(std::cell::Cell::get) - before, 1);
+    Ok(())
+}
+
+fn main_token_scope() -> NarrowedScope {
+    NarrowedScope {
+        root: PathBuf::new(),
+        all_files: Vec::new(),
+        main_files: Vec::new(),
+        withheld: Vec::new(),
+        tokens: WithheldTokens::default(),
+        closures: std::collections::BTreeMap::new(),
+        reach_index: Vec::new(),
+        widened_builds: 0,
+        full_declined: false,
+        full_reach: None,
+        test_harnesses: Vec::new(),
+        consumed: ConsumedRustSources::default(),
+        widen: true,
+        main_tokens: None,
+        main_callers: None,
+    }
+}
+
+/// More main files than two scan batches: files on both sides of each batch
+/// boundary, and the last file, spell the owner beside their own macro.
+fn many_file_main_index() -> RustIndex {
+    use crate::analysis::facts::{FileFacts, OwnedRustIndex};
+    let count = 2 * ADMISSION_BATCH_FILES + 3;
+    let spelling = [
+        0,
+        ADMISSION_BATCH_FILES - 1,
+        ADMISSION_BATCH_FILES,
+        2 * ADMISSION_BATCH_FILES - 1,
+        2 * ADMISSION_BATCH_FILES,
+        count - 1,
+    ];
+    RustIndex::from_owned(OwnedRustIndex {
+        files: (0..count)
+            .map(|n| {
+                let path = PathBuf::from(format!("src/f{n:03}.rs"));
+                let source = if spelling.contains(&n) {
+                    format!("macro_rules! m{n} {{ () => {{ owner() }} }}\n")
+                } else if n % 7 == 0 {
+                    format!("// “größe”\nmacro_rules! u{n} {{ () => {{ größe }} }}\n")
+                } else {
+                    format!("macro_rules! other{n} {{ () => {{}} }}\nfn owner_{n}() {{}}\n")
+                };
+                let facts = FileFacts {
+                    path: path.clone(),
+                    source: source.into(),
+                    ..FileFacts::default()
+                };
+                (path, facts)
+            })
+            .collect(),
+        ..Default::default()
+    })
+}
+
+/// The batched scan keeps one file id sequence across batches: with more
+/// files than two batches hold, every owner still gets the macros the
+/// per-owner scan of every file finds, from one build.
+#[test]
+fn seed_macros_keep_file_ids_across_scan_batches() -> Result<(), String> {
+    let index = many_file_main_index();
+    let mut scope = main_token_scope();
+    let before = MAIN_TOKEN_BUILDS.with(std::cell::Cell::get);
+    for owner in ["owner", "größe", "owner_64", "missing"] {
+        let full_scan = index
+            .files()
+            .values()
+            .filter(|facts| {
+                spells_any_slow(
+                    facts.source.as_bytes(),
+                    &byte_names(&BTreeSet::from([owner.to_string()])),
+                )
+            })
+            .flat_map(|facts| macro_rules_names(facts.source.as_bytes()))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            scope.main_macros_spelling(owner, &index)?,
+            full_scan,
+            "{owner}"
+        );
+    }
+    let last = 2 * ADMISSION_BATCH_FILES + 2;
+    assert_eq!(
+        scope.main_macros_spelling("owner", &index)?,
+        [
+            0,
+            ADMISSION_BATCH_FILES - 1,
+            ADMISSION_BATCH_FILES,
+            2 * ADMISSION_BATCH_FILES - 1,
+            2 * ADMISSION_BATCH_FILES,
+            last,
+        ]
+        .into_iter()
+        .map(|n| format!("m{n}"))
+        .collect::<BTreeSet<_>>()
+    );
+    assert_eq!(MAIN_TOKEN_BUILDS.with(std::cell::Cell::get) - before, 1);
+    Ok(())
+}
+
+/// A cancelled analysis stops the scan with the cancellation error and
+/// keeps no partial postings, so a later run builds them whole.
+#[test]
+fn seed_macros_scan_stops_on_cancellation_and_keeps_no_partial_postings() -> Result<(), String> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+    let index = many_file_main_index();
+    let mut scope = main_token_scope();
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    let cancelled = with_token(&token, || scope.main_macros_spelling("owner", &index));
+    assert!(
+        cancelled
+            .as_ref()
+            .is_err_and(|err| cancellation::is_cancellation_error(err)),
+        "{cancelled:?}"
+    );
+    assert!(scope.main_tokens.is_none());
+    assert_eq!(scope.main_macros_spelling("owner", &index)?.len(), 6);
     Ok(())
 }
 
@@ -646,4 +769,62 @@ fn scope_mode_reads_the_override() {
             "{DEPENDENT_SCOPE_ENV} must be `auto`, `named` or `full`, got `all`; set one of those, or unset it to use `auto`"
         ))
     );
+}
+
+/// #19570: the batched composition pass (reads in order on this thread,
+/// readings on the rayon workers) leaves exactly what noting each readable
+/// file in turn leaves, across batch boundaries and past a missing file.
+#[test]
+fn batched_composition_notes_match_one_note_per_file() -> Result<(), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|err| err.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-19570-composition-{stamp}"));
+    let mut files = Vec::new();
+    for id in 0..(ADMISSION_BATCH_FILES * 2 + 7) {
+        let source = match id % 5 {
+            0 => format!("#[path = \"gen/m{id}.rs\"]\nmod m{id};\npub fn f{id}() {{}}\n"),
+            1 => format!("include!(\"inc{id}.rs\");\n"),
+            2 => format!("// path\n#[path = concat!(\"a\", \"b\")]\nmod odd{id};\n"),
+            3 => format!("#[path = \"../up{id}.rs\"]\nmod up{id};\nfn broken( {{\n"),
+            _ => format!("pub fn plain{id}() -> u32 {{ {id} }}\n"),
+        };
+        files.push(write_rel(
+            &root,
+            &format!("crates/c{}/src/f{id}.rs", id % 3),
+            &source,
+        )?);
+    }
+    // A file that is absent at the selected snapshot is skipped by both. The
+    // overlay also keeps the reads on the calling thread honest: a read moved
+    // to a worker would not see it and would report the file unreadable.
+    files.insert(40, PathBuf::from("crates/c0/src/absent.rs"));
+    let overlay = std::sync::Arc::new(
+        crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &root,
+            [("crates/c0/src/absent.rs", None)],
+        ),
+    );
+    let noted = crate::analysis::committed_source::with_overlay(Some(overlay), || {
+        let mut one_by_one = ComposedTargets::default();
+        for file in &files {
+            if let Some(bytes) = read_source(&root, file)? {
+                one_by_one.note(file, &bytes);
+            }
+        }
+        let mut batched = ComposedTargets::default();
+        batched.note_all(&root, &files)?;
+        Ok::<_, String>((one_by_one, batched))
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    let (one_by_one, batched) = noted?;
+    assert_eq!(batched.binary_names, one_by_one.binary_names);
+    assert_eq!(batched.literal_modules, one_by_one.literal_modules);
+    // Fixture controls: literal targets, spelled names and the `*` of a
+    // composition with no readable literal all occur.
+    assert!(batched.literal_modules.len() > ADMISSION_BATCH_FILES / 4);
+    assert!(batched.binary_names.contains("inc1.rs"));
+    assert!(batched.binary_names.contains("*"));
+    Ok(())
 }

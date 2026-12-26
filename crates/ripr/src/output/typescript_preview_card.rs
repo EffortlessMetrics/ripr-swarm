@@ -1,6 +1,6 @@
 use crate::domain::{
     ExposureClass, Finding, LanguageId, LanguageStatus, OracleKind, OracleStrength, ProbeFamily,
-    RelatedTest, STRONG_CHECK_UNTIED_NEXT_STEP, StaticLimitKind,
+    RelatedTest, STRONG_CHECK_UNTIED_NEXT_STEP, StageState, StaticLimitKind,
 };
 use crate::output::preview_actionability::{
     PreviewActionability, PreviewRawEvidenceRef, preview_actionability_for,
@@ -27,6 +27,9 @@ pub(crate) struct TypeScriptPreviewCard {
     pub(crate) suggested_assertion_shape: String,
     pub(crate) static_limits: Vec<String>,
     pub(crate) verify_command: Option<String>,
+    /// Root-relative package directory the verify command runs from (#18019);
+    /// `None` for a root-level package.
+    pub(crate) verify_cwd: Option<String>,
     pub(crate) why_not_actionable: String,
     pub(crate) repair_route: String,
     pub(crate) repair_packet_ready: bool,
@@ -103,6 +106,19 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
     pub(crate) mutation_execution: bool,
     pub(crate) miri_execution: bool,
     pub(crate) proof_claim: bool,
+}
+
+/// The adapter established that the observed inputs never exercise the edit.
+/// Its infection summary names the missed guard or default and the calls read.
+pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
+    let infect = &finding.ripr.infect;
+    (matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) && finding.class == ExposureClass::ReachableUnrevealed
+        && infect.state == StageState::No
+        && !infect.summary.is_empty())
+    .then_some(infect.summary.as_str())
 }
 
 pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPreviewCard> {
@@ -182,10 +198,16 @@ pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPre
             strongest.map(|test| &test.oracle_strength),
             missing_discriminator.as_deref(),
             &static_limits,
+            strongest
+                .and_then(|test| test.oracle.as_deref())
+                .is_none_or(oracle_text_is_jest_matcher_form),
         ),
         static_limits,
         verify_command: evidence_value(finding, "typescript_verify_command: ")
             .map(ToString::to_string),
+        // A cwd qualifies a command; it is never carried without one.
+        verify_cwd: evidence_value(finding, "typescript_verify_command: ")
+            .and_then(|_| typescript_nested_verify_cwd(finding)),
         why_not_actionable: actionability.why_not_actionable,
         repair_route: actionability.repair_route,
         repair_packet_ready: actionability.repair_packet_ready,
@@ -212,6 +234,12 @@ pub(crate) fn typescript_preview_card_json_value(card: &TypeScriptPreviewCard) -
         );
     }
 
+    let mut verify = serde_json::Map::new();
+    verify.insert("command".to_string(), json!(card.verify_command.as_deref()));
+    if let Some(cwd) = &card.verify_cwd {
+        verify.insert("cwd".to_string(), json!(cwd));
+    }
+
     json!({
         "card_version": card.card_version.as_str(),
         "source": card.source.as_str(),
@@ -233,9 +261,7 @@ pub(crate) fn typescript_preview_card_json_value(card: &TypeScriptPreviewCard) -
         "missing_discriminator": card.missing_discriminator.as_deref(),
         "suggested_assertion_shape": card.suggested_assertion_shape.as_str(),
         "static_limits": &card.static_limits,
-        "verify": {
-            "command": card.verify_command.as_deref(),
-        },
+        "verify": verify,
         "why_not_actionable": card.why_not_actionable.as_str(),
         "repair_route": card.repair_route.as_str(),
         "repair_packet_ready": card.repair_packet_ready,
@@ -266,12 +292,27 @@ fn related_test_card(test: &RelatedTest) -> TypeScriptPreviewCardRelatedTest {
     }
 }
 
+/// Whether a related test's rendered oracle is a Jest-style matcher call:
+/// `expect(...)` followed by a `toXxx` matcher. A chai chain
+/// (`expect(...).to.equal(...)`), `assert.ok(...)` and AVA's `t.truthy(...)`
+/// are not, so advice must not name `toBe` for them (#17786).
+fn oracle_text_is_jest_matcher_form(oracle: &str) -> bool {
+    oracle.starts_with("expect(")
+        && oracle.match_indices(".to").any(|(at, matched)| {
+            oracle[at + matched.len()..]
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_uppercase())
+        })
+}
+
 fn suggested_assertion_shape(
     finding: &Finding,
     oracle_kind: Option<&OracleKind>,
     oracle_strength: Option<&OracleStrength>,
     missing_discriminator: Option<&str>,
     static_limits: &[String],
+    jest_matcher_form: bool,
 ) -> String {
     if evidence_value(finding, "actionability_category: ") == Some("private_member_reach_unknown") {
         return evidence_value(finding, "repair_route: ")
@@ -281,6 +322,10 @@ fn suggested_assertion_shape(
     if !static_limits.is_empty() {
         return "Resolve the named static limitation before selecting an assertion shape."
             .to_string();
+    }
+
+    if let Some(reason) = unactivated_typescript_input(finding) {
+        return format!("{reason} Add a test input that exercises the changed behavior.");
     }
 
     if finding.recommended_next_step.as_deref() == Some(crate::domain::TERNARY_COMPARISON_NEXT_STEP)
@@ -308,6 +353,16 @@ fn suggested_assertion_shape(
     }
 
     match oracle_kind {
+        // #17786: `toBe` is advice only for a test written with Jest-style
+        // matchers; a `node:assert`, chai or AVA test has no such call.
+        Some(OracleKind::Snapshot) if !jest_matcher_form => {
+            "Add an exact-value equality assertion from the test's own assertion library alongside the snapshot."
+                .to_string()
+        }
+        Some(OracleKind::SmokeOnly) if !jest_matcher_form => {
+            "Replace or augment the truthiness check with an exact-value equality assertion from the test's own assertion library."
+                .to_string()
+        }
         Some(OracleKind::Snapshot) => {
             "Add an exact-value toBe/toEqual/toStrictEqual assertion alongside the snapshot."
                 .to_string()
@@ -327,6 +382,18 @@ fn suggested_assertion_shape(
             "Name the mock callee and payload before suggesting a repair shape.".to_string()
         }
         Some(OracleKind::BroadError) => {
+            // Name Jest's matchers only for a Jest/Vitest `expect(...)`
+            // check: a `node:assert` or AVA suite pins the error through its
+            // own assertion's second argument (#17576).
+            let non_jest = crate::output::related_test_miss::typescript_script_preview_related_test(
+                finding,
+            )
+            .and_then(|test| test.oracle.as_deref())
+            .is_some_and(|oracle| !oracle.trim_start_matches("await ").starts_with("expect"));
+            if non_jest {
+                return "Pass the exact expected error (its literal message, or its class and message) to the related error assertion; broad error checks stay weak."
+                    .to_string();
+            }
             "Use literal toThrow/rejects.toThrow or rejects.toMatchObject payload evidence; broad error checks stay weak."
                 .to_string()
         }
@@ -361,6 +428,25 @@ fn suggested_assertion_shape(
             _ => "Add an exact assertion for the changed behavior.".to_string(),
         },
     }
+}
+
+/// The root-relative directory a nested TypeScript package's verify command
+/// runs from (#18019): the package root the producer already resolved
+/// (`typescript_package_root`, #5439), reused as-is. `None` for a root-level
+/// package (`.`), so root-level output stays unchanged. A root that is not a
+/// plain relative path is never rooted: it yields `None`, not a `cd` outside
+/// the selected root. The rooted `(cd -- <dir> && ...)` form is POSIX shell
+/// syntax, so Windows keeps the root-relative route, as nested Python does.
+pub(crate) fn typescript_nested_verify_cwd(finding: &Finding) -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
+    let dir = evidence_value(finding, "typescript_package_root: ")?;
+    let path = std::path::Path::new(dir);
+    let plain = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    (!dir.is_empty() && dir != "." && plain).then(|| dir.to_string())
 }
 
 fn evidence_value<'a>(finding: &'a Finding, prefix: &str) -> Option<&'a str> {

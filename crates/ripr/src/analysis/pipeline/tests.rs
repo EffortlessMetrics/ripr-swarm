@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::pipeline"))]
 use super::*;
 use crate::analysis::language_outcome::{DiffCompleteness, LanguageOutcomeStatus};
 use std::env::VarError;
@@ -5,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::super::AnalysisMode;
-use super::super::language::{is_diff_scope_oversized, with_forced_diff_limit_env};
+use super::super::language::with_forced_diff_limit_env;
 use crate::config::OraclePolicy;
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
@@ -1267,9 +1268,12 @@ fn genuinely_empty_diff_stays_complete_no_scope() -> Result<(), String> {
 #[test]
 fn binary_only_diff_is_named_not_called_malformed_advice() -> Result<(), String> {
     for diff in [
-        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
-        // A binary section beside a mode-only one still carries unread bytes.
-        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        "diff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\n",
+        // A binary source section beside a mode-only one still carries
+        // unread bytes.
+        "diff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        // So does an asset beside a binary source section.
+        "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\ndiff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\n",
     ] {
         let root = temp_root("analysis-outcome-non-text-diff")?;
         let result = run_pipeline_for_diff_text(
@@ -1305,6 +1309,13 @@ fn mode_only_diff_is_a_complete_empty_scope() -> Result<(), String> {
         "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
         "diff --git a/src/lib.rs b/src/lib.rs\r\nold mode 100755\r\nnew mode 100644\r\n",
         "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\ndiff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n",
+        // #17362: bytes of an asset no adapter routes are no more unread
+        // than a `.md` file's lines: sentinel, `--binary` patch, a quoted
+        // path, and an asset beside a mode change.
+        "diff --git a/logo.png b/logo.png\nindex 6666666..7777777 100644\nBinary files a/logo.png and b/logo.png differ\n",
+        "diff --git a/logo.png b/logo.png\nindex 8352675..1592e5c 100644\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n",
+        "diff --git \"a/my logo.png\" \"b/my logo.png\"\nBinary files \"a/my logo.png\" and \"b/my logo.png\" differ\n",
+        "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
     ] {
         let root = temp_root("analysis-outcome-mode-only-diff")?;
         let result = run_pipeline_for_diff_text(
@@ -1332,25 +1343,51 @@ fn non_text_shape_separates_binary_bytes_from_mode_only() {
         Some(NonTextShape::ModeOnly)
     );
     assert_eq!(
-        non_text_only_shape(
-            "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n"
-        ),
+        non_text_only_shape("diff --git a/x.rs b/x.rs\nBinary files a/x.rs and b/x.rs differ\n"),
         Some(NonTextShape::CarriesBinary)
     );
     // A mode change carried with a complete binary patch changes bytes too.
     assert_eq!(
         non_text_only_shape(
-            "diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n"
+            "diff --git a/x.py b/x.py\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n"
         ),
         Some(NonTextShape::CarriesBinary)
     );
     // Order does not matter: a later binary section marks the whole diff.
     assert_eq!(
         non_text_only_shape(
-            "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n"
+            "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.ts b/x.ts\nBinary files a/x.ts and b/x.ts differ\n"
         ),
         Some(NonTextShape::CarriesBinary)
     );
+    // #17362: an asset no adapter routes changes no source byte, with or
+    // without a mode change beside it.
+    for asset in [
+        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
+        "diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n",
+        "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
+        "diff --git logo.png logo.png\nBinary files logo.png and logo.png differ\n",
+    ] {
+        assert_eq!(
+            non_text_only_shape(asset),
+            Some(NonTextShape::ModeOnly),
+            "{asset}"
+        );
+    }
+    // Fail closed: a rename or copy that names a routed path, a rename
+    // between two names, or a header that does not split into one path
+    // keeps the refusal.
+    for source in [
+        "diff --git a/x.bin b/x.bin\nsimilarity index 90%\nrename from x.rs\nrename to x.bin\nBinary files a/x.rs and b/x.bin differ\n",
+        "diff --git a/old.png b/new.png\nsimilarity index 90%\nrename from old.png\nrename to new.png\nBinary files a/old.png and b/new.png differ\n",
+        "diff --git a/x.png b/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n",
+    ] {
+        assert_eq!(
+            non_text_only_shape(source),
+            Some(NonTextShape::CarriesBinary),
+            "{source}"
+        );
+    }
     assert_eq!(non_text_only_shape("this is not a unified diff\n"), None);
     assert_eq!(
         non_text_only_shape(
@@ -6359,7 +6396,8 @@ fn run_scoped(
             scope: &scope,
         },
         diff_text,
-    ))
+    )
+    .map_err(|error| error.to_string()))
 }
 
 /// #9331 fixture: one real edit plus more vendored sections than the
@@ -6936,6 +6974,41 @@ fn excluded_path_skip_kinds_name_typescript_only_rules_for_typescript_only() {
     assert!(!python.contains("docs sites"));
     assert!(!python.contains("tool configuration"));
     assert!(python.contains("build-output and cache directories"));
+    // #17404: the Python adapter's own non-product rule is named.
+    assert!(python.contains("`docs/conf.py`"));
+    assert!(python.contains("`typing_tests/`"));
+    assert!(python.contains("`setup.py`"));
+    assert!(!typescript.contains("typing_tests"));
+}
+
+#[test]
+fn changed_python_line_count_ignores_non_product_paths_unless_declared() -> Result<(), String> {
+    // #17404: Sphinx config, type-check examples and build scripts are not
+    // finding subjects, so their lines do not count; a `handwritten_files`
+    // declaration admits one back.
+    let files = vec![
+        changed_line_file("src/attr/_make.py", 2, 1),
+        changed_line_file("docs/conf.py", 2_001, 0),
+        changed_line_file("typing_tests/strict_test.py", 2_001, 0),
+        changed_line_file("setup.py", 7, 0),
+        // A package module named `setup.py` is product code and counts.
+        changed_line_file("homeassistant/setup.py", 4, 0),
+    ];
+    let plain = changed_language_line_count(&files, LanguageId::Python, &Default::default());
+    if plain != 7 {
+        return Err(format!(
+            "expected only src/attr/_make.py and homeassistant/setup.py to count, got {plain}"
+        ));
+    }
+    let mut declared = crate::config::LanguagesConfig::default();
+    declared.python.handwritten_files = vec!["setup.py".to_string()];
+    let count = changed_language_line_count(&files, LanguageId::Python, &declared);
+    if count != 14 {
+        return Err(format!(
+            "expected the declared setup.py to count again, got {count}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -6975,13 +7048,12 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
     let message = match enforce_changed_language_line_limit(
         &files,
         LanguageId::Python,
-        "Python",
-        DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
     ) {
         Ok(()) => return Err("three changed Python lines should exceed limit two".to_string()),
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed oversized refusal: {other}")),
     };
 
     for needle in [
@@ -6996,10 +7068,8 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
             return Err(format!("missing `{needle}` in message: {message}"));
         }
     }
-    if !is_diff_scope_oversized(&message) {
-        return Err(format!(
-            "refusal must match is_diff_scope_oversized: {message}"
-        ));
+    if !message.starts_with("diff_scope_oversized:") {
+        return Err(format!("unexpected refusal text: {message}"));
     }
     Ok(())
 }
@@ -7007,14 +7077,12 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
 #[test]
 fn changed_python_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_line_file("pkg/mod.py", 1, 1)];
-    enforce_changed_language_line_limit(
+    Ok(enforce_changed_language_line_limit(
         &files,
         LanguageId::Python,
-        "Python",
-        DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7025,15 +7093,14 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
     let message = match enforce_changed_language_line_limit(
         &files,
         LanguageId::TypeScript,
-        "TypeScript",
-        DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
     ) {
         Ok(()) => {
             return Err("three changed TypeScript lines should exceed limit two".to_string());
         }
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed oversized refusal: {other}")),
     };
 
     for needle in [
@@ -7048,10 +7115,8 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
             return Err(format!("missing `{needle}` in message: {message}"));
         }
     }
-    if !is_diff_scope_oversized(&message) {
-        return Err(format!(
-            "refusal must match is_diff_scope_oversized: {message}"
-        ));
+    if !message.starts_with("diff_scope_oversized:") {
+        return Err(format!("unexpected refusal text: {message}"));
     }
     Ok(())
 }
@@ -7059,14 +7124,12 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
 #[test]
 fn changed_typescript_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_line_file("web/app.ts", 1, 1)];
-    enforce_changed_language_line_limit(
+    Ok(enforce_changed_language_line_limit(
         &files,
         LanguageId::TypeScript,
-        "TypeScript",
-        DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7074,11 +7137,11 @@ fn preview_line_limits_pass_an_at_limit_diff() -> Result<(), String> {
     // An at-limit diff with every guard evaluated: no refusal, so the
     // dispatch-level check stays silent on ordinary diffs.
     let files = vec![changed_line_file("pkg/mod.py", 1, 1)];
-    enforce_changed_preview_line_limits(
+    Ok(enforce_changed_preview_line_limits(
         &[LanguageId::Rust, LanguageId::Python],
         &files,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7442,7 +7505,7 @@ fn raised_typescript_limit_never_runs_over_limit_files_as_full_scope() -> Result
     )
     .err()
     .ok_or("every file over its limit must refuse, never run as full scope")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     assert!(
         refusal.contains(DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV),
         "{refusal}"
@@ -7582,7 +7645,7 @@ fn oversized_python_diff_is_refused_before_python_analysis() -> Result<(), Strin
     )
     .err()
     .ok_or("an oversized Python diff must be refused")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     // #13641: no file fits, so the explicit nothing-fits refusal names
     // the Python limit (the `--json` basis follows it).
     assert!(
@@ -7612,7 +7675,7 @@ fn oversized_typescript_diff_is_refused_before_typescript_analysis() -> Result<(
     )
     .err()
     .ok_or("an oversized TypeScript diff must be refused")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     assert!(
         refusal.contains("2100 changed lines over the RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES"),
         "{refusal}"

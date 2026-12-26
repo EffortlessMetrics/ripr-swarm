@@ -244,6 +244,11 @@ fn json_of(output: &crate::app::CheckOutput) -> Result<Value, String> {
 #[test]
 fn real_repo_fixtures_carry_scope_led_reason_on_every_surface() -> Result<(), String> {
     const SPECIFIC: &str = "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
+    // The fixture's only call, `applyDiscount(100, 100)`, takes the early
+    // return, so the line after it is not run by any test (#17978) and its
+    // finding names the missing target instead.
+    const NOT_RUN: &str = "TypeScript preview found related test evidence but cannot name a safe target check or observer shape";
+    let specific = |text: &str| text.contains(SPECIFIC) || text.contains(NOT_RUN);
     for (ext, language) in [("ts", "typescript"), ("js", "javascript")] {
         let output = run_output(&format!("surf-{ext}"), true, ext)?;
         let prefix = format!(
@@ -273,13 +278,22 @@ fn real_repo_fixtures_carry_scope_led_reason_on_every_surface() -> Result<(), St
                     .collect()
             })
             .unwrap_or_default();
+        if !findings.iter().any(|finding| {
+            finding["preview_actionability"]["why_not_actionable"]
+                .as_str()
+                .is_some_and(|why| why.contains(SPECIFIC))
+        }) {
+            return Err(format!(
+                "{ext}: no finding carries the packet-contract reason"
+            ));
+        }
         for finding in &findings {
             if finding["analysis_scope"] != "repo" {
                 return Err(format!("{ext}: typed scope not emitted: {finding}"));
             }
             let a = &finding["preview_actionability"];
             let why = a["why_not_actionable"].as_str().unwrap_or_default();
-            if !why.starts_with(&want) || !why.contains(SPECIFIC) || ready(finding) != Some(false) {
+            if !why.starts_with(&want) || !specific(why) || ready(finding) != Some(false) {
                 return Err(format!("{ext}: actionability why/ready wrong: {a}"));
             }
             if let Some(card) = finding
@@ -322,7 +336,7 @@ fn real_repo_fixtures_carry_scope_led_reason_on_every_surface() -> Result<(), St
                     || !r.static_limits.iter().any(|l| {
                         l["detail"]
                             .as_str()
-                            .is_some_and(|d| d.starts_with(&want) && d.contains(SPECIFIC))
+                            .is_some_and(|d| d.starts_with(&want) && specific(d))
                     })
             })
         {

@@ -1,0 +1,1 @@
+export function parse() { throw new Error('new'); }

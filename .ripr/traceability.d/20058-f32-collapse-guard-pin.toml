@@ -1,0 +1,15 @@
+# Registers the f32-collapse withhold for float guard-return pins (#20058) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/early_return_literal_guard.rs::a_guard_the_literal_arguments_take_is_exposed_in_both_pin_directions",
+  "crates/ripr/tests/early_return_literal_guard.rs::every_other_shape_keeps_the_reading_it_had",
+  "crates/ripr/src/analysis/classify/owner_value/str_guard_tests.rs::float_literals_that_collapse_at_f32_do_not_discriminate",
+  "crates/ripr/src/analysis/classify/owner_value/int_guard_tests.rs::float_literals_that_collapse_at_f32_do_not_discriminate_int_guard",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_value.rs",
+]
+fixtures = [
+  "fixtures/rust_str_guard_early_return_exposed",
+]

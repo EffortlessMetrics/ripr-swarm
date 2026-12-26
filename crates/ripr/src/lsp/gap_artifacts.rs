@@ -33,6 +33,9 @@ pub(super) struct ValidatedGapArtifactCommon {
     pub(super) related_paths: Vec<String>,
     pub(super) static_limit_kinds: Vec<String>,
     pub(super) has_text_static_limit: bool,
+    /// Root-relative directory the first verify command runs from for a
+    /// nested project (#18020); absent when it runs from the selected root.
+    pub(super) verify_cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -184,6 +187,10 @@ impl ValidatedGapArtifact {
 
     pub(super) fn related_paths(&self) -> &[String] {
         &self.common().related_paths
+    }
+
+    pub(super) fn verify_cwd(&self) -> Option<&str> {
+        self.common().verify_cwd.as_deref()
     }
 
     pub(super) fn verify_commands(&self) -> &[String] {
@@ -811,6 +818,7 @@ fn validate_first_useful_action(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: verify_cwd_from_sources(&[selected, target, Some(artifact)]),
             },
             identity,
             verify_commands,
@@ -842,6 +850,7 @@ fn validate_gap_decision_ledger(
     let mut language_status = None;
     let mut has_actionable_record = false;
     let mut no_action_records = 0usize;
+    let mut verify_cwd = None;
     for record in records {
         identities.push(
             identity_from_sources(&[Some(record)]).ok_or(GapArtifactRejection::MissingIdentity)?,
@@ -874,6 +883,11 @@ fn validate_gap_decision_ledger(
             .get("verification_commands")
             .and_then(Value::as_array)
         {
+            // The top packet prints the first verify command, so it carries
+            // the cwd of the first record that contributes one (#18020).
+            if verify_cwd.is_none() && commands.iter().any(Value::is_string) {
+                verify_cwd = verify_cwd_from_sources(&[Some(record)]);
+            }
             verify_commands.extend(
                 commands
                     .iter()
@@ -909,6 +923,7 @@ fn validate_gap_decision_ledger(
             related_paths,
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd,
         },
         identities,
         verify_commands,
@@ -946,6 +961,7 @@ fn validate_actionable_gaps(
     let mut language_status = None;
     let mut has_actionable_packet = false;
     let mut no_action_packets = 0usize;
+    let mut verify_cwd = None;
 
     for packet in packets {
         let packet_language = language_from_actionable_packet(packet)?;
@@ -1014,6 +1030,9 @@ fn validate_actionable_gaps(
         related_paths.extend(actionable_packet_related_paths(packet));
         if let Some(command) = path_value(Some(packet), &["verify_command"]).and_then(Value::as_str)
         {
+            if verify_cwd.is_none() {
+                verify_cwd = verify_cwd_from_sources(&[Some(packet)]);
+            }
             verify_commands.push(command.to_string());
         }
         if let Some(receipt) = path_value(Some(packet), &["receipt_command_or_path"])
@@ -1060,6 +1079,7 @@ fn validate_actionable_gaps(
             related_paths,
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd,
         },
         identities,
         verify_commands,
@@ -1501,6 +1521,7 @@ fn validate_evidence_record(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: verify_cwd_from_sources(&[canonical_item, Some(artifact)]),
             },
             identity,
             verify_commands,
@@ -1535,6 +1556,7 @@ fn validate_agent_receipt(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: None,
             },
             identity,
         },
@@ -1846,6 +1868,19 @@ fn string_values(values: &[Option<&Value>]) -> Vec<String> {
         .collect()
 }
 
+/// The nested-project directory a record's verify command runs from, in the
+/// spellings producers use: a top-level `verify_cwd` (gap ledger, seam
+/// packets), a repair card's `verify_cwd`, or a card's `verify.cwd` (#18020).
+fn verify_cwd_from_sources(sources: &[Option<&Value>]) -> Option<String> {
+    [
+        &["verify_cwd"][..],
+        &["repair_card", "verify_cwd"][..],
+        &["verify", "cwd"][..],
+    ]
+    .iter()
+    .find_map(|path| string_from_sources(sources, path))
+}
+
 fn string_from_sources(sources: &[Option<&Value>], path: &[&str]) -> Option<String> {
     sources
         .iter()
@@ -1947,13 +1982,45 @@ fn command_payload_is_safe_for(root: &Path, command: &str, windows: bool) -> boo
 /// display names the selected workspace instead: `--root .` becomes the bound
 /// root and a relative redirect target is anchored under it, like every other
 /// editor command (#3948). A command that is not a safe payload, or carries
-/// no top-level `--root .`, is returned unchanged so the validator still sees
-/// it as written. A `--root .` route that cannot be bound, including a
-/// mixed-quote spelling `command_tokens` still reads as `--root .`, is
-/// withheld (`None`) rather than shown portable, since a pasted portable
+/// no `--root` at all, is returned unchanged so the validator still sees it
+/// as written (producer commands without `--root` are workspace-relative test
+/// runners or `ripr outcome`). `--root ./` binds like `--root .`; any other
+/// root (`./sub`, `sub`, a foreign absolute path) and any `--root=<path>`
+/// spelling is withheld (#17999). A `--root .` route that cannot be bound,
+/// including a mixed-quote spelling `command_tokens` still reads as
+/// `--root .`, is withheld (`None`) rather than shown portable, since a pasted portable
 /// route analyzes whatever directory the terminal is in.
 pub(super) fn bind_portable_command(root: &Path, command: &str) -> Option<String> {
     bind_portable_command_for(root, command, cfg!(windows))
+}
+
+/// The workspace root as a command may name it, or `None` when the editor
+/// could not copy it. These are the characters the VS Code client refuses in a
+/// selected root (`selectedCommandRoots`): `'` and `\` need escapes that read
+/// differently across shells, and the rest end or alter a quoted span.
+fn copyable_bound_root(root: &Path) -> Option<String> {
+    let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
+    let refused = bound.chars().any(|ch| {
+        crate::agent::loop_commands::needs_terminal_escape(ch)
+            || matches!(
+                ch,
+                '\'' | '"' | '\\' | '`' | '\n' | '\r' | '\0' | '\u{2018}'..='\u{201f}'
+            )
+    });
+    (!refused).then_some(bound)
+}
+
+/// `--root <workspace>` for a next-step command the server prints itself
+/// (#18179), shell-quoted for `windows`. `None` withholds the flag when the
+/// root is one the editor could not copy; the caller then names the workspace
+/// root in words instead of printing a portable `--root .` that an editor
+/// terminal opened elsewhere would resolve against the wrong directory.
+pub(super) fn workspace_root_flag_for(root: &Path, windows: bool) -> Option<String> {
+    let bound = copyable_bound_root(root)?;
+    Some(format!(
+        "--root {}",
+        crate::agent::loop_commands::shell_arg_for(&bound, windows)
+    ))
 }
 
 /// Pure host-parameterised core of [`bind_portable_command`]. `windows`
@@ -1961,22 +2028,38 @@ pub(super) fn bind_portable_command(root: &Path, command: &str) -> Option<String
 /// the existing tokenizer so a Linux run can prove both hosts (#8153).
 fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Option<String> {
     let trimmed = command.trim();
+    // The `'\''` apostrophe escape is a bash quoting construct no Windows
+    // console reads either, and the token scan cannot follow it on any
+    // host, so a command carrying it is withheld rather than guessed at
+    // (#8509). Detect it on the raw spelling, ahead of the safety check:
+    // under Windows literal-`\` tokenization the idiom unbalances the quote
+    // walk (its closer reads as an opener), so the token scan cannot be
+    // the detector there.
+    if trimmed.contains("'\\''") {
+        return None;
+    }
     if !command_payload_is_safe_for(root, trimmed, windows) {
         return Some(command.to_string());
     }
     let (body, redirect) = split_producer_stdout_redirect(trimmed)?;
+    // Any root other than the portable `.` / `./` or the selected workspace
+    // root itself (a re-read bound command) would run a pasted command against
+    // a different directory, so the route is withheld (#17999).
+    if command_names_foreign_root(root, body, windows) {
+        return None;
+    }
     // Only a top-level `--root .` pair is the route's root; the same text
     // inside a quoted argument (a recorded `--verify-command '...'`) is data.
     // A whole token written `'.'` is the same root once the shell unquotes it.
     // The bash token scan does not decode `\` escapes (a producer's `'\''` for
-    // an apostrophe reopens a quote), so a body carrying one is not split: its
-    // `--root .` route, if any, is withheld rather than guessed at. The
-    // Windows console form treats `\` as a literal separator, so a plain
-    // separator backslash does not trigger this withhold there (#8153). The
-    // `'\''` apostrophe escape is a bash quoting construct no Windows console
-    // reads either, and the scan cannot follow it on any host, so a body
-    // carrying it is withheld on both (#8509).
-    if body.contains('\\') && (!windows || body.contains("'\\''")) {
+    // an apostrophe reopens a quote), so a bash body carrying one is not
+    // split here: its `--root .` route, if any, is withheld rather than
+    // guessed at. Windows bodies skip this branch and read the same
+    // literal-`\` tokens in the dot scan below (#8153); the `'\''`
+    // apostrophe escape is a bash quoting construct no Windows console
+    // reads either, and it is withheld up front on the raw spelling (#8509),
+    // so this branch needs no idiom clause.
+    if body.contains('\\') && !windows {
         // Literal forms catch producer `--root .` / simply quoted `.`. Mixed-quote
         // spellings such as `"--root"'' .` are not those substrings, so also
         // consult the same unquoted tokens `command_payload_is_safe` uses.
@@ -1985,7 +2068,7 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
             .any(|form| body.contains(form))
             || command_tokens_for(body, windows)
                 .windows(2)
-                .any(|pair| pair[0] == "--root" && pair[1] == ".");
+                .any(|pair| pair[0] == "--root" && is_portable_root_value(&pair[1]));
         return (!portable).then(|| command.to_string());
     }
     let spans = top_level_token_spans(body);
@@ -1999,11 +2082,14 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
         let flag = &body[pair[0].clone()];
         let value = &body[pair[1].clone()];
         if !token_unquotes_to_for(flag, "--root", windows)
-            || !token_unquotes_to_for(value, ".", windows)
+            || !(token_unquotes_to_for(value, ".", windows)
+                || token_unquotes_to_for(value, "./", windows))
         {
             continue;
         }
-        if literal_token(flag) == Some("--root") && literal_token(value) == Some(".") {
+        if literal_token(flag) == Some("--root")
+            && literal_token(value).is_some_and(is_portable_root_value)
+        {
             dots.push(pair[1].clone());
         } else {
             unreadable_portable_root = true;
@@ -2039,20 +2125,7 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
         return None;
     }
     let dot = dot.clone();
-    // A root the editor cannot copy is withheld. These are the characters the
-    // VS Code client refuses in a selected root (`selectedCommandRoots`): `'`
-    // and `\` need escapes that read differently across shells, and the rest
-    // end or alter a quoted span.
-    let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
-    if bound.chars().any(|ch| {
-        crate::agent::loop_commands::needs_terminal_escape(ch)
-            || matches!(
-                ch,
-                '\'' | '"' | '\\' | '`' | '\n' | '\r' | '\0' | '\u{2018}'..='\u{201f}'
-            )
-    }) {
-        return None;
-    }
+    let bound = copyable_bound_root(root)?;
     let bound_arg = crate::agent::loop_commands::shell_arg_for(&bound, windows);
     let (before, after) = (&body[..dot.start], &body[dot.end..]);
     let mut display = format!("{before}{bound_arg}{after}");
@@ -2072,6 +2145,33 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
         probe.push_str(&anchored);
     }
     command_payload_is_safe_for(root, &probe, windows).then_some(display)
+}
+
+/// The two spellings of the portable root a producer's command may carry.
+fn is_portable_root_value(value: &str) -> bool {
+    matches!(value, "." | "./")
+}
+
+/// Whether the command's top-level tokens name a root the binder must not
+/// pass through: a `--root=<path>` spelling (never rewritten; the CLI takes
+/// `--root <path>`), or a `--root <path>` value that is neither the portable
+/// `.` / `./` nor the selected workspace root (`./sub`, `sub`, another
+/// absolute path). A pasted command would analyze that other directory while
+/// the editor display claims the selected workspace (#17999). A command with
+/// no `--root` is workspace-relative by producer contract (test runners,
+/// `ripr outcome`) and is not a foreign root.
+fn command_names_foreign_root(root: &Path, body: &str, windows: bool) -> bool {
+    let tokens = command_tokens_for(body, windows);
+    tokens.iter().enumerate().any(|(index, token)| {
+        if token.starts_with("--root=") {
+            return true;
+        }
+        token == "--root"
+            && tokens.get(index + 1).is_some_and(|value| {
+                !is_portable_root_value(value)
+                    && normalize_path(Path::new(value)) != normalize_path(root)
+            })
+    })
 }
 
 /// Whether a command read back from editor data is safe to offer: either a
@@ -2424,6 +2524,12 @@ fn windows_console_words_allowing_quoted_operators(command: &str) -> Vec<String>
                 current.push('"');
                 let _ = chars.next();
             }
+            // This walk is Windows-only (see `command_tokens_for`): the
+            // console keeps an unquoted backslash literal, matching
+            // `shell_words_for(..., true)`, so a pasted native path stays
+            // one token. The `escaped` state survives only for parity with
+            // that parser's shape; no arm sets it on this host.
+            (None, '\\') => current.push(character),
             (_, '\\') => escaped = true,
             (Some(active), value) if value == active => quote = None,
             (Some(_), value) => current.push(value),
@@ -2618,6 +2724,7 @@ fn known_static_limit_kind(kind: &str) -> bool {
         StaticLimitKind::ActivationBoundaryInputUnresolved,
         StaticLimitKind::RustGatedDoctestUnread,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved,
+        StaticLimitKind::TestActivationUnresolved,
     ]
     .iter()
     .any(|known| known.as_str() == kind)

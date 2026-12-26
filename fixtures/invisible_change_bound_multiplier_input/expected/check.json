@@ -1,0 +1,202 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/invisible_change_bound_multiplier_input/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:2fd82e28ab0b4ba99325674702b5e00b20a8cf9806f0e58ec22ba615b23ae1c1","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":4,"candidate_line_count":2,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:a9afd9ea",
+      "canonical_gap_id": "gap:rust:src/lib.rs:scale_units:return_value:return_value:units*3",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:scale_units:return_value:return_value:units*3",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "scale_units",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "units*3"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:a9afd9ea",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "units * 3"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach scale_units: zero_units"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Every asserted multiplier input is zero, so the changed expression and its baseline evaluate to the same value"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: units * 3"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach scale_units: zero_units", "infection weak: Every asserted multiplier input is zero, so the changed expression and its baseline evaluate to the same value", "propagation yes: Complete propagation witness reaches returned value: units * 3", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: units * 3 (line 2)", "related test tests/scaling.rs:4 zero_units uses strong exact value oracle: assert_eq!(scale_units(input), expected);", "source table row value 0 at line 5", "source function argument value units = 0 at line 6"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"units * 3","line":2}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: units * 3", "Every asserted multiplier input is zero, so the changed expression and its baseline evaluate to the same value", "Related tests appear to reach scale_units: zero_units", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "5": "for (input, expected) in [(0, 0), (0, 0)] {",
+        "6": "assert_eq!(scale_units(input), expected);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "0",
+            "context": "table_row"
+          },
+          {
+            "line": 6,
+            "value": "units = 0",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "0",
+          "context": "table_row"
+        },
+        {
+          "line": 6,
+          "value": "units = 0",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "zero_units",
+          "file": "tests/scaling.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(scale_units(input), expected);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "The related test `zero_units` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "suggested_next_action": "The related test `zero_units` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:ecb4fd42",
+      "canonical_gap_id": "gap:rust:src/lib.rs:scale_fee:return_value:return_value:fee*3",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:scale_fee:return_value:return_value:fee*3",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "scale_fee",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "fee*3"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.66,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:ecb4fd42",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 6,
+        "expression": "fee * 3"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach scale_fee: computed_fee"},
+        "infect": {"state":"weak","confidence":"low","summary":"A zero input hides the changed multiplier. No asserted input was established to distinguish the two versions"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: fee * 3"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach scale_fee: computed_fee", "infection weak: A zero input hides the changed multiplier. No asserted input was established to distinguish the two versions", "propagation yes: Complete propagation witness reaches returned value: fee * 3", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: fee * 3 (line 6)", "related test tests/scaling.rs:15 computed_fee uses strong exact value oracle: assert_eq!(scale_fee(input), 0);", "source assertion argument value 0 at line 17"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"fee * 3","line":6}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "A zero input hides the changed multiplier. No asserted input was established to distinguish the two versions", "Complete propagation witness reaches returned value: fee * 3", "Related tests appear to reach scale_fee: computed_fee", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "17": "assert_eq!(scale_fee(input), 0);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 17,
+            "value": "0",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 17,
+          "value": "0",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "computed_fee",
+          "file": "tests/scaling.rs",
+          "line": 15,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(scale_fee(input), 0);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "The related test `computed_fee` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "suggested_next_action": "The related test `computed_fee` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

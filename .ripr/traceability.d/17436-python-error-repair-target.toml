@@ -1,0 +1,9 @@
+# An error-path repair targets the related test that already expects an exception (#17436).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::error_path_repair_targets_the_test_that_asserts_an_exception",
+]
+fixtures = [
+  "fixtures/python_error_message_repair_targets_exception_test",
+]

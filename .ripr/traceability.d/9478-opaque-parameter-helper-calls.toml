@@ -1,0 +1,19 @@
+# Registers the opaque parameter-call helper controls (#9478) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::function_value_parameter_lends_the_helpers_own_owner_call_and_its_assertion",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::call_making_closure_keeps_the_opaque_route_closed",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::assertion_on_a_parameter_result_is_not_lent",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::called_local_binding_that_is_not_a_parameter_keeps_the_helper_closed",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::opaque_callable_param_names_admit_mut_and_refuse_rebound_or_ref_patterns",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::assertion_comparing_a_parameter_fed_binding_with_the_owner_is_not_lent",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::assertion_reading_a_mutably_borrowed_argument_is_not_lent",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::lendable_names_admit_immutable_uncalled_parameters_and_for_bindings_over_them",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::a_value_stored_in_a_helper_local_is_never_lent",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::a_parameter_written_through_its_type_is_never_read",
+]
+code = [
+  "crates/ripr/src/analysis/facts/test_helpers.rs",
+  "crates/ripr/src/analysis/syntax/ra/closure_callbacks.rs",
+]

@@ -6,8 +6,9 @@
 //! check the gap asks for, even though `toThrow` alone reads as a broad
 //! error check.
 //!
-//! The credit is deliberately narrow. The changed line must be a single
-//! `if (<one comparison>) throw ...` line, the owner must contain no other
+//! A one-line `if (<one comparison>) throw ...` can be read directly.
+//! With an operator-only edit and a parsed first statement, the throw
+//! may also stand alone in a block. The owner must contain no other
 //! `throw`, the test must call the owner with literal arguments only, and no
 //! assertion in that test may be negated. The literal argument for the
 //! compared parameter must equal the boundary literal, so a throw test at
@@ -179,11 +180,190 @@ fn observed_always_rejects(body_text: &str, observed: &str) -> bool {
     seen > 0
 }
 
+struct ChangedThrow {
+    class: Option<String>,
+    // A broad throw check alone cannot distinguish another exception once
+    // an integer size of zero is accepted by the owner.
+    integer_snapshot: Option<(String, String)>,
+}
+
+/// At zero, the integer check is false and only the edited comparison can
+/// enter this throw. Require its literal Vitest error rendering. For example,
+/// an allocation after the guard can still throw a RangeError (#18988).
+fn integer_error_snapshot(
+    branch: &oxc_ast::ast::LogicalExpression<'_>,
+    thrown: &Expression<'_>,
+    source: &str,
+) -> Option<(String, String)> {
+    use oxc_ast::ast::{BinaryOperator, LogicalOperator};
+    let Expression::BinaryExpression(test) = &branch.right else {
+        return None;
+    };
+    let (Expression::Identifier(param), Expression::NumericLiteral(bound)) =
+        (&test.left, &test.right)
+    else {
+        return None;
+    };
+    if branch.operator != LogicalOperator::Or
+        || test.operator != BinaryOperator::LessThan
+        || bound.value != 0.0
+        || branch.left.span().source_text(source) != format!("!Number.isInteger({})", param.name)
+    {
+        return None;
+    }
+    let Expression::NewExpression(new) = thrown else {
+        return None;
+    };
+    let [Argument::StringLiteral(message)] = new.arguments.as_slice() else {
+        return None;
+    };
+    if !matches!(&new.callee, Expression::Identifier(class) if class.name == "Error")
+        || message.value.is_empty()
+        || message.value.contains(['\r', '\n', '\\'])
+    {
+        return None;
+    }
+    Some((
+        param.name.to_string(),
+        format!("[Error: {}]", message.value),
+    ))
+}
+
+/// For the additional block, array and snapshot cases, require a one-line
+/// replacement that removes the equality from the owner's first guard.
+/// The sole throw must belong to that guard, not a later or nested branch.
+fn changed_throw_guard(
+    owner: &TypeScriptOwner,
+    current: &str,
+    (line, old): (usize, &str),
+) -> Option<ChangedThrow> {
+    let source = owner.source_text.as_deref()?;
+    let offset = line.checked_sub(owner.source_start_line())?;
+    if source.lines().nth(offset)?.trim() != current.trim() {
+        return None;
+    }
+    // Retain the position as well as the spelling. A comparison inside
+    // another expression or the throw's message cannot stand for this edit.
+    let change = [("<=", "<"), (">=", ">")]
+        .into_iter()
+        .find_map(|(before, after)| {
+            let column = old.trim().find(before)?;
+            (old.trim().replacen(before, after, 1) == current.trim()).then_some(column)
+        })?;
+    parse_on_worker(&owner.file, source, move |file, source, allocator| {
+        let expression = Parser::new(allocator, source, source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        let (body, params) = match &expression {
+            Expression::FunctionExpression(function)
+                if !function.r#async && !function.generator =>
+            {
+                (function.body.as_ref()?, &function.params)
+            }
+            Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => {
+                (&arrow.body, &arrow.params)
+            }
+            _ => return None,
+        };
+        let Statement::IfStatement(branch) = body.statements.first()? else {
+            return None;
+        };
+        let test = match &branch.test {
+            Expression::BinaryExpression(test) => test,
+            Expression::LogicalExpression(join) => {
+                let Expression::BinaryExpression(test) = &join.right else {
+                    return None;
+                };
+                test
+            }
+            _ => return None,
+        };
+        let operator = branch.span.start as usize + change;
+        if !source
+            .get(test.left.span().end as usize..operator)?
+            .trim()
+            .is_empty()
+            || operator >= test.right.span().start as usize
+        {
+            return None;
+        }
+        if params.rest.is_some()
+            || params.items.iter().any(|item| {
+                item.initializer.is_some()
+                    || !matches!(
+                        item.pattern,
+                        oxc_ast::ast::BindingPattern::BindingIdentifier(_)
+                    )
+            })
+            || branch.alternate.is_some()
+            || source[..branch.span.start as usize].matches('\n').count() != offset
+            || !matches!(
+                test.operator,
+                oxc_ast::ast::BinaryOperator::LessThan | oxc_ast::ast::BinaryOperator::GreaterThan
+            )
+            || !(matches!(test.left, Expression::NumericLiteral(_))
+                || matches!(test.right, Expression::NumericLiteral(_)))
+        {
+            return None;
+        }
+        let statement = match &branch.consequent {
+            Statement::BlockStatement(block) if block.body.len() == 1 => block.body.first()?,
+            other => other,
+        };
+        let Statement::ThrowStatement(throw) = statement else {
+            return None;
+        };
+        let class = match &throw.argument {
+            Expression::NewExpression(new) => match &new.callee {
+                Expression::Identifier(name) => Some(name.name.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let integer_snapshot = match &branch.test {
+            Expression::LogicalExpression(join) => {
+                Some(integer_error_snapshot(join, &throw.argument, source)?)
+            }
+            _ => None,
+        };
+        Some(ChangedThrow {
+            class,
+            integer_snapshot,
+        })
+    })
+    .ok()
+    .flatten()
+}
+
+/// Read the complete list, including arguments after a spread. A dynamic
+/// neighbor could itself throw before the owner runs.
+fn literal_call(file: &Path, text: &str) -> bool {
+    parse_on_worker(file, text, |file, text, allocator| {
+        let Ok(Expression::CallExpression(call)) =
+            Parser::new(allocator, text, source_type_for(file)).parse_expression()
+        else {
+            return false;
+        };
+        call.arguments
+            .iter()
+            .all(|arg| is_scalar_literal_argument(arg) || is_literal_array_argument(arg))
+    })
+    .unwrap_or(false)
+}
+
+fn throw_snapshot(assertion: &TypeScriptAssertion) -> bool {
+    matches!(
+        assertion.matcher.as_str(),
+        "toThrowErrorMatchingSnapshot" | "toThrowErrorMatchingInlineSnapshot"
+    ) && assertion.oracle_kind == OracleKind::BroadError
+}
+
 /// Throw assertions on a literal call to the owner, where the changed line is
 /// a guarded `throw` and the owner has no other `throw`.
 pub(crate) fn ts_throw_boundary_pin_facts(
     probe_family: &ProbeFamily,
     line_text: &str,
+    replacement: Option<(usize, &str)>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
@@ -202,32 +382,83 @@ pub(crate) fn ts_throw_boundary_pin_facts(
     {
         return facts;
     }
-    let Some(thrown_class) = guarded_throw_class(line_text) else {
-        return facts;
+    let changed = replacement.and_then(|edit| changed_throw_guard(owner, line_text, edit));
+    let expanded = changed.is_some();
+    let (thrown_class, integer_snapshot) = match changed {
+        Some(guard) => (guard.class, guard.integer_snapshot),
+        None => match guarded_throw_class(line_text) {
+            Some(class) => (class, None),
+            None => return facts,
+        },
     };
-    let Some((boundary_index, boundary_value)) = guard_boundary(line_text, owner) else {
+    let boundary = if let Some((param, _)) = &integer_snapshot {
+        if owner
+            .params
+            .iter()
+            .any(|p| matches!(p.as_str(), "Number" | "Error"))
+            || owner
+                .imports
+                .iter()
+                .any(|i| matches!(i.local.as_str(), "Number" | "Error"))
+        {
+            return facts;
+        }
+        owner
+            .params
+            .iter()
+            .position(|p| p == param)
+            .map(|index| (index, "0".to_owned()))
+    } else {
+        guard_boundary(line_text, owner)
+    };
+    let Some((boundary_index, boundary_value)) = boundary else {
         return facts;
     };
     let pins = |assertion: &TypeScriptAssertion| {
-        THROW_MATCHERS.contains(&assertion.matcher.as_str())
-            && match (&assertion.error_payload, assertion.argument_count) {
-                (None, 0) => true,
-                // The class the guard throws, written as a bare identifier.
-                (Some(payload), 1) => {
-                    matches!(
-                        payload.kind,
-                        TypeScriptErrorPayloadKind::ThrowsClass
-                            | TypeScriptErrorPayloadKind::RejectsThrowClass
-                    ) && thrown_class.as_deref() == Some(payload.expected.as_str())
+        if let Some((_, expected)) = &integer_snapshot {
+            return throw_snapshot(assertion)
+                && assertion.matcher == "toThrowErrorMatchingInlineSnapshot"
+                && assertion
+                    .expected_value_or_variant
+                    .as_deref()
+                    .is_some_and(|literal| {
+                        ['\'', '"', '`'].into_iter().any(|quote| {
+                            literal
+                                .strip_prefix(quote)
+                                .and_then(|text| text.strip_suffix(quote))
+                                == Some(expected.as_str())
+                        })
+                    });
+        }
+        (expanded && throw_snapshot(assertion))
+            || THROW_MATCHERS.contains(&assertion.matcher.as_str())
+                && match (&assertion.error_payload, assertion.argument_count) {
+                    (None, 0) => true,
+                    // The class the guard throws, written as a bare identifier.
+                    (Some(payload), 1) => {
+                        matches!(
+                            payload.kind,
+                            TypeScriptErrorPayloadKind::ThrowsClass
+                                | TypeScriptErrorPayloadKind::RejectsThrowClass
+                        ) && thrown_class.as_deref() == Some(payload.expected.as_str())
+                    }
+                    _ => false,
                 }
-                _ => false,
-            }
     };
     for candidate in candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
     {
         let test = candidate.test;
+        if integer_snapshot.is_some()
+            && !test.imports_in_file.iter().any(|import| {
+                import.source == "vitest"
+                    && import.local == "expect"
+                    && import.imported.as_deref() == Some("expect")
+            })
+        {
+            continue;
+        }
         if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
             continue;
         }
@@ -236,7 +467,10 @@ pub(crate) fn ts_throw_boundary_pin_facts(
         let compact_body: String = ts_mask_literals_and_comments(&test.body_text)
             .split_whitespace()
             .collect();
-        if compact_body.contains(".not.") {
+        if compact_body.contains(".not.")
+            || (expanded
+                && (compact_body.contains(".resolves.") || compact_body.contains(".rejects.")))
+        {
             continue;
         }
         let receivers =
@@ -261,24 +495,27 @@ pub(crate) fn ts_throw_boundary_pin_facts(
                     None => continue,
                 },
                 // `expect(f(0)).rejects.toThrow()`: no callback.
-                None if observed_always_rejects(&test.body_text, observed) => observed,
+                None if !expanded && observed_always_rejects(&test.body_text, observed) => observed,
                 None => continue,
             };
             let mut call = assertion.clone();
             call.observed_expression = Some(call_text.to_string());
-            // Every argument is a scalar literal and the one the guard
+            // Every argument is a literal and the one the guard
             // compares equals the boundary literal: a throw test at another
             // input is not the check for this change.
             let at_boundary =
                 ts_observed_owner_call_arguments(test, &call, &names, owner, &receivers)
                     .is_some_and(|arguments| {
-                        arguments
-                            .iter()
-                            .all(|argument| is_scalar_literal(argument.trim()))
-                            && arguments.get(boundary_index).is_some_and(|argument| {
-                                numeric_literal_value(argument.trim()).as_deref()
-                                    == Some(boundary_value.as_str())
-                            })
+                        (if expanded {
+                            literal_call(&test.file, call_text)
+                        } else {
+                            arguments
+                                .iter()
+                                .all(|argument| is_scalar_literal(argument.trim()))
+                        }) && arguments.get(boundary_index).is_some_and(|argument| {
+                            numeric_literal_value(argument.trim()).as_deref()
+                                == Some(boundary_value.as_str())
+                        })
                     });
             if at_boundary
                 && observes_imported_owner_result(

@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/classify/conditional_default.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/conditional_default/tests.rs::omitted_in_range_and_explicit_out_of_range_do_not_combine",
+  "crates/ripr/src/analysis/language/python/classify/conditional_default/tests.rs::omitted_out_of_range_or_unconditional_return_keeps_credit",
+  "crates/ripr/src/analysis/language/python/classify/conditional_default/tests.rs::next_islice_requires_the_omitting_call_to_be_exhausted",
+]

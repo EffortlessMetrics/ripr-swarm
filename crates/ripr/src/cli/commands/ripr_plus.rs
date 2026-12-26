@@ -1,9 +1,10 @@
 //! `ripr plus` argv adapter (#5193): parses flags and help, then calls the
 //! application use case in `app::ripr_plus`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::app::ripr_plus::{PLUS_HELP, RiprPlusOptions, execute_ripr_plus};
+use crate::cli::parse::reconcile_root;
 use crate::cli::suggest::unknown_argument;
 
 pub(crate) fn ripr_plus(args: &[String]) -> Result<(), String> {
@@ -11,7 +12,26 @@ pub(crate) fn ripr_plus(args: &[String]) -> Result<(), String> {
         print_help();
         return Ok(());
     }
-    execute_ripr_plus(parse_options(args)?)
+    let mut options = parse_options(args)?;
+    // #18180: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept) and write the receipt under it. The artifact paths are
+    // read as typed from the current directory.
+    let explicit = options.root.is_some();
+    let mut root = options.root.take().unwrap_or_else(|| PathBuf::from("."));
+    super::check::resolve_implicit_command_root(&mut root, explicit)?;
+    crate::cli::commands_context::ensure_command_root(&root, "plus")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &root,
+        &[
+            ("--gap-ledger", options.gap_ledger.as_deref()),
+            (
+                "--repo-exposure-summary",
+                options.repo_exposure_summary.as_deref(),
+            ),
+        ],
+    );
+    options.root = Some(root);
+    execute_ripr_plus(options)
 }
 
 pub(crate) fn parse_options(args: &[String]) -> Result<RiprPlusOptions, String> {
@@ -20,6 +40,15 @@ pub(crate) fn parse_options(args: &[String]) -> Result<RiprPlusOptions, String> 
     while index < args.len() {
         match args[index].as_str() {
             "--check" => options.check = true,
+            "--root" => {
+                index += 1;
+                options.root = Some(reconcile_root(
+                    options.root.as_deref().unwrap_or(Path::new(".")),
+                    options.root.is_some(),
+                    non_empty_arg(args, index, "--root")?,
+                    "plus",
+                )?);
+            }
             "--gap-ledger" => {
                 index += 1;
                 options.gap_ledger =

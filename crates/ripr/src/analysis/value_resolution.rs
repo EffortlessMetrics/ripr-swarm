@@ -848,26 +848,49 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
 /// has no literal `let` binding, is declared `mut`, or is declared by more
 /// than one `let` in the body (a shadow may rebind it to a computed value).
 pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> {
-    let cleaned = strip_comments_and_strings(body);
-    let mut declarations = find_all(&cleaned, "let ").into_iter().filter_map(|start| {
-        let after_let = &cleaned[start + 4..];
+    if !test_has_one_immutable_let_before(body, ident, body.len()) {
+        return None;
+    }
+    extract_let_bindings(body).remove(ident)
+}
+
+/// Start offsets of a `let` keyword followed by whitespace in masked source.
+pub(crate) fn let_keyword_offsets(source: &str) -> impl Iterator<Item = usize> + '_ {
+    source.match_indices("let").filter_map(|(at, keyword)| {
+        let before = source[..at].chars().next_back();
+        let rest = &source[at + keyword.len()..];
+        (!before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            && rest.starts_with(char::is_whitespace))
+        .then_some(at)
+    })
+}
+
+/// Whether the only possible binding at `at` is a plain immutable `let`.
+pub(crate) fn test_has_one_immutable_let_before(body: &str, ident: &str, at: usize) -> bool {
+    let Some(prefix) = body.get(..at) else {
+        return false;
+    };
+    let cleaned = strip_comments_and_strings(prefix);
+    let mut declarations = let_keyword_offsets(&cleaned).filter_map(|start| {
+        let after_let = &cleaned[start + "let".len()..];
         let stmt = &after_let[..top_level_semicolon(after_let).unwrap_or(after_let.len())];
         let lhs = &stmt[..first_single_eq(stmt).unwrap_or(stmt.len())];
         let_binding_ident(lhs).filter(|(name, _)| *name == ident)
     });
-    let (_, is_mut) = declarations.next()?;
-    if is_mut || declarations.next().is_some() {
-        return None;
+    if !matches!(declarations.next(), Some((_, false))) || declarations.next().is_some() {
+        return false;
     }
     // A tuple or struct `let` pattern, a `for`, `if let`, closure or match
     // binding of the same name is a second binding the simple-`let` scan above
     // cannot see: `let n = 10; let (n, _) = (9, 1); owner(n)` calls with 9.
     // The parser counts every pattern; the lexical scan covers macro bodies.
-    let source = if body.trim_start().starts_with("fn ") || body.trim_start().starts_with("#[") {
-        body.to_string()
-    } else {
-        format!("fn __test() {{\n{body}\n}}")
-    };
+    let (source, at) =
+        if body.trim_start().starts_with("fn ") || body.trim_start().starts_with("#[") {
+            (body.to_string(), at)
+        } else {
+            let wrapper = "fn __test() {\n";
+            (format!("{wrapper}{body}\n}}"), wrapper.len() + at)
+        };
     // `has_match_arm_binding` is not used: it reads a one-line `match n { .. }`
     // scrutinee as an arm pattern, and the parser already counts real arms.
     let lexical_rebind = cleaned.lines().any(|line| {
@@ -876,13 +899,9 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
             || has_let_pattern_binding(line, "while let ", ident)
             || has_closure_param_binding(line, ident)
     });
-    if crate::analysis::syntax::fn_name_binding_count(&source, ident) != Some(1)
-        || !non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
-        || lexical_rebind
-    {
-        return None;
-    }
-    extract_let_bindings(body).remove(ident)
+    crate::analysis::syntax::fn_name_binding_count_before(&source, ident, at) == Some(1)
+        && non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
+        && !lexical_rebind
 }
 
 /// What one source file says about a named constant, for consumers that

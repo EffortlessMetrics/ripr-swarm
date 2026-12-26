@@ -201,6 +201,22 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
         }
         out.push('\n');
     }
+    // #10166: coverage accepted on in-tree inputs only says so in plain words.
+    if let Some(note) = report
+        .analysis_scope
+        .as_ref()
+        .filter(|scope| {
+            scope
+                .get("workspace_inputs_compared")
+                .and_then(Value::as_str)
+                == Some("in_tree_only")
+        })
+        .and_then(|scope| scope.get("workspace_inputs_note").and_then(Value::as_str))
+    {
+        out.push_str("## Workspace inputs compared\n\n");
+        out.push_str(&inline_prose(note));
+        out.push_str("\n\n");
+    }
     out.push_str("## Limits\n\n");
     out.push_str(LIMITS_NOTE);
     out.push('\n');

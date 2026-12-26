@@ -1,0 +1,421 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.effortlessmetrics.dev/ripr/repo-exposure-summary.schema.json",
+  "title": "ripr repo-exposure summary",
+  "description": "The bounded repository exposure summary written by `ripr check --format repo-exposure-summary-json`, including the analysis refusal that format renders (`run_status: \"refused\"`). It carries aggregate counts and at most `limits.top_files_limit` top files, never per-seam evidence. Argv usage errors print the shared CLI refusal envelope instead (schemas/ripr/cli-refusal.schema.json). `metadata.root` and `metadata.base` echo the invocation, so an empty `--root` or `--base` appears as an empty string.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "format",
+    "tool",
+    "ripr_version",
+    "scope",
+    "basis",
+    "metadata",
+    "metrics",
+    "reason_breakdown",
+    "limits",
+    "top_files"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.1"
+    },
+    "format": {
+      "const": "repo-exposure-summary-json"
+    },
+    "tool": {
+      "const": "ripr"
+    },
+    "ripr_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scope": {
+      "const": "repo"
+    },
+    "basis": {
+      "const": "canonical_actionable_gap"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "base",
+        "head",
+        "mode"
+      ],
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head": {
+          "const": "HEAD"
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "raw_seams",
+        "headline_eligible_seams",
+        "canonical_gap_records",
+        "raw_actionable_seam_records",
+        "unsuppressed_exposure_gaps",
+        "suppressed_exposure_gaps",
+        "grip_class"
+      ],
+      "properties": {
+        "raw_seams": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "headline_eligible_seams": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "canonical_gap_records": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "raw_actionable_seam_records": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsuppressed_exposure_gaps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed_exposure_gaps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "grip_class": {
+          "$ref": "#/$defs/grip_class_counts"
+        }
+      }
+    },
+    "reason_breakdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "actionability",
+        "gap_state",
+        "seam_kind",
+        "grip_class"
+      ],
+      "properties": {
+        "actionability": {
+          "$ref": "#/$defs/token_counts"
+        },
+        "gap_state": {
+          "$ref": "#/$defs/token_counts"
+        },
+        "seam_kind": {
+          "$ref": "#/$defs/token_counts"
+        },
+        "grip_class": {
+          "$ref": "#/$defs/grip_class_counts"
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "top_files_limit",
+        "top_files_total",
+        "top_files_truncated"
+      ],
+      "properties": {
+        "top_files_limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "top_files_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "top_files_truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "top_files": {
+      "type": "array",
+      "maxItems": 25,
+      "items": {
+        "$ref": "#/$defs/top_file"
+      }
+    },
+    "owner_opt_outs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "withheld",
+        "reason",
+        "seam_ids",
+        "owners"
+      ],
+      "properties": {
+        "withheld": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "enum": [
+            "owner_mutants_skip"
+          ]
+        },
+        "seam_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "owners": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "run_status": {
+      "const": "refused"
+    },
+    "limitations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "category",
+          "repair_route",
+          "message"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "minLength": 1
+          },
+          "repair_route": {
+            "type": "string",
+            "minLength": 1
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "dependentRequired": {
+    "run_status": [
+      "limitations"
+    ],
+    "limitations": [
+      "run_status"
+    ]
+  },
+  "$defs": {
+    "grip_class_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "strongly_gripped",
+        "weakly_gripped",
+        "ungripped",
+        "reachable_unrevealed",
+        "activation_unknown",
+        "propagation_unknown",
+        "observation_unknown",
+        "discrimination_unknown",
+        "opaque",
+        "intentional",
+        "suppressed"
+      ],
+      "properties": {
+        "strongly_gripped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weakly_gripped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ungripped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reachable_unrevealed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "activation_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "propagation_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "observation_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "discrimination_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "opaque": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "intentional": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "file_grip_class_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "strongly_gripped": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "weakly_gripped": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ungripped": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reachable_unrevealed": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "activation_unknown": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "propagation_unknown": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "observation_unknown": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "discrimination_unknown": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "opaque": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "intentional": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "token_counts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "top_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "raw_seams",
+        "headline_eligible_seams",
+        "canonical_gap_records",
+        "unsuppressed_exposure_gaps",
+        "suppressed_exposure_gaps",
+        "reason_breakdown"
+      ],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "raw_seams": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "headline_eligible_seams": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "canonical_gap_records": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsuppressed_exposure_gaps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed_exposure_gaps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason_breakdown": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "actionability",
+            "grip_class"
+          ],
+          "properties": {
+            "actionability": {
+              "$ref": "#/$defs/token_counts"
+            },
+            "grip_class": {
+              "$ref": "#/$defs/file_grip_class_counts"
+            }
+          }
+        }
+      }
+    }
+  }
+}

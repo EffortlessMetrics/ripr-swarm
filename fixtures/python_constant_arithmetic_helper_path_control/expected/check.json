@@ -55,7 +55,7 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `months`", "infection yes: Changed Python return expression can alter the owner return value: `return round(days / 30.4)`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches returned value: return round(days / 30.4) (line 2)", "related test tests/test_lib.py:8 test_months uses strong exact value oracle: assert twice(137) == 10"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `months`", "infection yes: Changed Python return expression can alter the owner return value: `return round(days / 30.4)`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches returned value: return round(days / 30.4) (line 2)", "related test tests/test_lib.py:8 test_months uses strong exact value oracle: assert months(31) == 1"],
       "flow_sinks": [
         {"kind":"return_value","text":"return round(days / 30.4)","line":2}
       ],
@@ -81,7 +81,7 @@
           "line": 8,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert twice(137) == 10"
+          "oracle": "assert months(31) == 1"
         }
       ],
       "stop_reasons": [],

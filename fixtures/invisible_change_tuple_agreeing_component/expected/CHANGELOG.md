@@ -66,3 +66,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — invisible_change_tuple_agreeing_component (7)
+
+Reason:
+RIPR-SPEC-0197: tuple-tail predicate reaches returned tuple; weakly_exposed not propagation_unknown (#16006 item 1)
+
+Command:
+`cargo xtask goldens bless invisible_change_tuple_agreeing_component --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

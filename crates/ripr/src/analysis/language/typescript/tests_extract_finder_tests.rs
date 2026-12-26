@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Finder contract for withheld shadowed-`undefined` registrations (#6631).
 //!
 //! The extractor already withholds a `skip`/`todo`/`fails`/`expectFailure`

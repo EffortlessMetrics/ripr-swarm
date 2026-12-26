@@ -1,0 +1,4 @@
+[package]
+name = "rust_moved_threshold_strong_oracle_at_new_bound_fixture"
+version = "0.0.0"
+edition = "2024"

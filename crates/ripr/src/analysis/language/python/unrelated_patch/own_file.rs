@@ -1,0 +1,343 @@
+//! Whether an owner runs only code of its own file (#9098).
+//!
+//! A patch of `config.rate` changes `fee` when `fee` calls `surcharge` from
+//! another file and `surcharge` calls `config.rate`. The owner's file never
+//! names `config`, so comparing names cannot see that. This read credits an
+//! owner only when nothing in it, or in the functions of its file that it
+//! names, can leave the file: a call must be of such a function or of a
+//! builtin. An attribute, an imported name, a decorator, a `with`, a nested
+//! definition and any other shape refuse.
+//!
+//! Builtins and operators also run code a value brings along: `map(fs, [x])`
+//! calls `fs`, and `t[x]` calls `t.__getitem__`. So every value must start as
+//! a literal: the test passes literals, defaults are literals, and a module
+//! variable is bound once, at the top level, to an immutable literal.
+
+use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
+use super::super::source_facts::parse_module_result;
+use super::{PythonOwner, PythonTest, expr_full_name};
+use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Stmt};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Builtins that can bind or change a name no statement shows.
+const REBINDING_BUILTINS: &[&str] = &[
+    "__import__",
+    "delattr",
+    "eval",
+    "exec",
+    "globals",
+    "locals",
+    "setattr",
+    "vars",
+];
+
+/// Builtins that run no code of their own beyond their arguments' operators.
+/// An exception class is recognized by its name.
+const BUILTINS: &[&str] = &[
+    "abs",
+    "all",
+    "any",
+    "bin",
+    "bool",
+    "chr",
+    "dict",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "frozenset",
+    "hex",
+    "int",
+    "isinstance",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "oct",
+    "ord",
+    "pow",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "sorted",
+    "str",
+    "sum",
+    "tuple",
+    "zip",
+];
+
+/// Whether `owner`, a function at the top level of `source`, runs only code
+/// written in `source` and builtins, on values the file itself writes. A test
+/// file that assigns one of the file's names from outside refuses.
+pub(super) fn stays_in_own_file(owner: &PythonOwner, source: &str, test: &PythonTest) -> bool {
+    let Ok(ast::Mod::Module(module)) = parse_module_result(&owner.file, source) else {
+        return false;
+    };
+    let assigned = &test.constant_rebinding.attributes;
+    File::read(&module.body).is_some_and(|file| {
+        !assigned.iter().any(|name| file.bound.contains_key(name))
+            && file.function_stays(&owner.name, &mut BTreeSet::new())
+    })
+}
+
+/// Whether the test's body calls `owner` by its name, and only with literals:
+/// any other argument can carry code of another file into the owner.
+pub(super) fn called_with_literals(owner: &PythonOwner, test: &PythonTest, body: &[Stmt]) -> bool {
+    // The name an alias gives the owner would hide a call.
+    if test
+        .imports
+        .iter()
+        .any(|import| import.imported == owner.name && import.alias != owner.name)
+    {
+        return false;
+    }
+    let (mut uses, mut calls) = (0_usize, 0_usize);
+    let mut literal = true;
+    visit_exprs_in_statements(body, &mut |expr| match expr {
+        Expr::Name(node) if node.id.as_str() == owner.name => uses += 1,
+        Expr::Attribute(node) if node.attr.as_str() == owner.name => uses += 1,
+        Expr::Call(call)
+            if expr_full_name(&call.func)
+                .is_some_and(|name| name.rsplit('.').next() == Some(owner.name.as_str())) =>
+        {
+            calls += 1;
+            literal &= call.args.iter().all(is_literal)
+                && call
+                    .keywords
+                    .iter()
+                    .all(|keyword| keyword.arg.is_some() && is_literal(&keyword.value));
+        }
+        _ => {}
+    });
+    literal && calls > 0 && uses == calls
+}
+
+/// A number, string, bool or `None`, or a container of those.
+fn is_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::List(node) => node.elts.iter().all(is_literal),
+        Expr::Set(node) => node.elts.iter().all(is_literal),
+        Expr::Tuple(node) => node.elts.iter().all(is_literal),
+        Expr::Dict(node) => {
+            node.keys
+                .iter()
+                .all(|key| key.as_ref().is_some_and(is_literal))
+                && node.values.iter().all(is_literal)
+        }
+        _ => is_immutable_literal(expr),
+    }
+}
+
+fn is_immutable_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_) => true,
+        Expr::UnaryOp(node) => matches!(
+            node.operand.as_ref(),
+            Expr::Constant(value) if matches!(
+                value.value,
+                Constant::Int(_) | Constant::Float(_) | Constant::Complex { .. }
+            )
+        ),
+        Expr::Tuple(node) => node.elts.iter().all(is_immutable_literal),
+        _ => false,
+    }
+}
+
+struct File<'a> {
+    /// The functions defined at the top level.
+    functions: BTreeMap<&'a str, &'a ast::StmtFunctionDef>,
+    /// The variables one plain top-level assignment sets to an immutable
+    /// literal.
+    constants: BTreeSet<&'a str>,
+    /// How often any scope of the file binds a name, parameters included.
+    bound: BTreeMap<String, usize>,
+}
+
+impl<'a> File<'a> {
+    /// `None` when the file may bind a name in a way this does not read.
+    fn read(body: &'a [Stmt]) -> Option<Self> {
+        let mut file = Self {
+            functions: BTreeMap::new(),
+            constants: BTreeSet::new(),
+            bound: BTreeMap::new(),
+        };
+        for stmt in body {
+            let (target, value) = match stmt {
+                Stmt::FunctionDef(function) => {
+                    file.functions.insert(function.name.as_str(), function);
+                    continue;
+                }
+                Stmt::Assign(node) => match node.targets.as_slice() {
+                    [target] => (target, node.value.as_ref()),
+                    _ => continue,
+                },
+                Stmt::AnnAssign(node) => match &node.value {
+                    Some(value) => (node.target.as_ref(), value.as_ref()),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if let Expr::Name(target) = target
+                && is_immutable_literal(value)
+            {
+                file.constants.insert(target.id.as_str());
+            }
+        }
+        let mut opaque = false;
+        let mut bound: Vec<String> = Vec::new();
+        visit_statements(body, &mut |stmt| match stmt {
+            Stmt::FunctionDef(node) => {
+                bound.push(node.name.to_string());
+                bound.extend(parameters(&node.args));
+            }
+            Stmt::AsyncFunctionDef(node) => {
+                bound.push(node.name.to_string());
+                bound.extend(parameters(&node.args));
+            }
+            Stmt::ClassDef(node) => bound.push(node.name.to_string()),
+            Stmt::Import(node) => bound.extend(node.names.iter().map(|alias| {
+                alias.asname.as_ref().map_or_else(
+                    || alias.name.split('.').next().unwrap_or_default().to_owned(),
+                    ToString::to_string,
+                )
+            })),
+            Stmt::ImportFrom(node) => {
+                for alias in &node.names {
+                    opaque |= alias.name.as_str() == "*";
+                    bound.push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                }
+            }
+            Stmt::Try(node) => {
+                for ast::ExceptHandler::ExceptHandler(handler) in &node.handlers {
+                    bound.extend(handler.name.iter().map(ToString::to_string));
+                }
+            }
+            // A case pattern binds names no expression shows.
+            Stmt::Match(_) | Stmt::TryStar(_) => opaque = true,
+            _ => {}
+        });
+        visit_exprs_in_statements(body, &mut |expr| match expr {
+            Expr::Name(node) if node.ctx == ExprContext::Store => bound.push(node.id.to_string()),
+            Expr::Name(node) => opaque |= REBINDING_BUILTINS.contains(&node.id.as_str()),
+            Expr::Lambda(node) => bound.extend(parameters(&node.args)),
+            _ => {}
+        });
+        for name in bound {
+            *file.bound.entry(name).or_default() += 1;
+        }
+        (!opaque).then_some(file)
+    }
+
+    fn function_stays(&self, name: &str, seen: &mut BTreeSet<String>) -> bool {
+        if !seen.insert(name.to_owned()) {
+            return true;
+        }
+        let Some(function) = self.functions.get(name) else {
+            return false;
+        };
+        if self.bound.get(name) != Some(&1)
+            || !function.decorator_list.is_empty()
+            || !defaults(&function.args).all(is_literal)
+        {
+            return false;
+        }
+        let mut stays = true;
+        visit_statements(&function.body, &mut |stmt| {
+            stays &= matches!(
+                stmt,
+                Stmt::Return(_)
+                    | Stmt::Assign(_)
+                    | Stmt::AugAssign(_)
+                    | Stmt::AnnAssign(_)
+                    | Stmt::For(_)
+                    | Stmt::While(_)
+                    | Stmt::If(_)
+                    | Stmt::Raise(_)
+                    | Stmt::Try(_)
+                    | Stmt::Assert(_)
+                    | Stmt::Expr(_)
+                    | Stmt::Pass(_)
+                    | Stmt::Break(_)
+                    | Stmt::Continue(_)
+            );
+        });
+        let mut locals: BTreeSet<String> = parameters(&function.args).into_iter().collect();
+        let mut exprs: Vec<Expr> = Vec::new();
+        visit_exprs_in_statements(&function.body, &mut |expr| {
+            match expr {
+                Expr::Name(node) if node.ctx == ExprContext::Store => {
+                    locals.insert(node.id.to_string());
+                }
+                Expr::Lambda(node) => locals.extend(parameters(&node.args)),
+                _ => {}
+            }
+            exprs.push(expr.clone());
+        });
+        stays
+            && exprs
+                .iter()
+                .all(|expr| self.expr_stays(expr, &locals, seen))
+    }
+
+    /// Whether this one node keeps to the file; the walk visits its parts.
+    fn expr_stays(
+        &self,
+        expr: &Expr,
+        locals: &BTreeSet<String>,
+        seen: &mut BTreeSet<String>,
+    ) -> bool {
+        match expr {
+            Expr::Call(call) => match call.func.as_ref() {
+                Expr::Name(func) => {
+                    let name = func.id.as_str();
+                    self.functions.contains_key(name) || self.is_builtin(name)
+                }
+                _ => false,
+            },
+            Expr::Name(node) if node.ctx == ExprContext::Load => {
+                let name = node.id.as_str();
+                if self.functions.contains_key(name) {
+                    return self.function_stays(name, seen);
+                }
+                locals.contains(name)
+                    || (self.constants.contains(name) && self.bound.get(name) == Some(&1))
+                    || self.is_builtin(name)
+            }
+            Expr::Lambda(node) => defaults(&node.args).all(is_literal),
+            Expr::Attribute(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
+            _ => true,
+        }
+    }
+
+    fn is_builtin(&self, name: &str) -> bool {
+        !self.bound.contains_key(name)
+            && (BUILTINS.contains(&name) || name.ends_with("Error") || name.ends_with("Exception"))
+    }
+}
+
+/// The default values of the parameters.
+fn defaults(args: &ast::Arguments) -> impl Iterator<Item = &Expr> {
+    args.posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .filter_map(|arg| arg.default.as_deref())
+}
+
+fn parameters(args: &ast::Arguments) -> Vec<String> {
+    args.posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .map(|arg| arg.def.arg.to_string())
+        .chain(
+            args.vararg
+                .iter()
+                .chain(&args.kwarg)
+                .map(|arg| arg.arg.to_string()),
+        )
+        .collect()
+}

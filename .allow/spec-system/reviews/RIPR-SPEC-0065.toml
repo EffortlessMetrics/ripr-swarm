@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0065"
+spec_path = "docs/specs/RIPR-SPEC-0065-evidence-to-repair-use-case-roadmap.md"
+content_digest = "sha256:41dda045f4732f2f42e8a04471be380b7571030b7a8418fe4393e646f61e62ec"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "Nine documents are registered in the spec index and document ledger. All eight child contracts contain reject lists. The badge, gate and LSP specs now link their defaults to 0009, and all command names cited across the family resolve in the command catalog. Historical plan 0061 identifies active successor plan 0062 and live GitHub work. This review covers the roadmap."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:f08e8f21c17cf275fa76e54509e9389a91ee46d644b734819ab2d010374b3f19"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

@@ -1,0 +1,13 @@
+diff --git a/app/view.py b/app/view.py
+index 1111111..2222222 100644
+--- a/app/view.py
++++ b/app/view.py
+@@ -1,7 +1,7 @@
+ class View:
+     def build(self):
+-        mode = "strict"
++        mode = "loose"
+         return {"policy": (
+             "fixed"
+         ),
+         "other": mode}

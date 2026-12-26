@@ -18,9 +18,18 @@ class = "shared-state"
 status = "fixed"
 issue = 11702
 first_seen = "2026-10-31"
-evidence = ["run 41195638303 (main 3371ea49)", "run 41190928102 (main 049bd0a6)", "run 41188789260 (main 404a80d0)"]
-symptom = "parse_worker_failed limitation appears in an unrelated TypeScript test; the main coverage lane was red on 3 of 4 completed runs."
-root_cause = "(Fixed independently on main by #11338 while this ledger was in review.) The #11132 fault injection keyed an armed panic by a relative path (src/calc.ts) that many tests share. Under cargo test the other test's parse hit the armed path and its worker died. nextest runs one process per test, so the required lane never showed it."
+# The ts-partial-summary-collapse-recurrence reports from #11299 and the
+# main runs below all predate #11338 (2026-10-31 12:27 UTC). The other
+# two failures from #11299 have separate entries below.
+evidence = [
+    "run 41146565122 (#11299, jobs 124372933286 and 124378398121, ecf9d40f7)",
+    "run 41154350372 (#11299, job 124397950004, 8f57eda39)",
+    "run 41188789249 (main 404a80d0, job 124505573937)",
+    "run 41190928060 (main 049bd0a6, job 124508901422)",
+    "run 41195638310 (main 3371ea49, job 124521399355)",
+]
+symptom = "The summary assertion received parse_worker_failed for src/calc.ts in all six cited rust-coverage jobs."
+root_cause = "The #11132 fault injection keyed an armed panic by a relative path (src/calc.ts) that many tests shared. Under cargo test another test could hit that path and lose its parse worker. nextest runs one process per test. #11338 scoped the injection to the initiating thread and path. #11858 moved the summary test to synthetic gaps and unique paths."
 guard = "parse_worker_injection_is_scoped_to_the_arming_analysis"
 
 [[flake]]
@@ -52,12 +61,13 @@ id = "windows-issued-history-already-exists"
 test = "agent::artifact::issued_history_tests::issued_history_preserves_structure_completeness_root_and_commitment_refusals"
 lane = "Windows Advisory nightly (cargo test --workspace)"
 class = "create-race"
-status = "open"
+status = "fixed"
 issue = 12805
 first_seen = "2026-11-03"
-evidence = ["run 41583153155 (dfa023b8, failed run 2 of 2)", "#11444 records the sibling issued_history_accepts_recorded_producer_without_live_git failing with the same os error 183"]
+evidence = ["run 41583153155 (dfa023b8, failed run 2 of 2)", "#11444 records the sibling issued_history_accepts_recorded_producer_without_live_git failing with the same os error 183", "PR #16697 (merged 2026-12-04)"]
 symptom = "Cannot create a file when that file already exists. (os error 183) fails one workspace pass; the same suite passes in the other and in the Nov 2 advisory run 41311936942."
-root_cause = "An exclusive create in the issued-history flow collides with an existing name (ERROR_ALREADY_EXISTS). The exact colliding site (test root, sealed record, or nested output) is not established yet; the open issue owns the fix."
+root_cause = "Each issued-history fixture root was named from the pid and wall-clock nanoseconds, so two test threads reading the same clock tick could create the same directory and fail the exclusive create with ERROR_ALREADY_EXISTS. #16697 reproduces that allocator collision mode (6/384 collisions with the old allocator under load, 0/384 with the fix) and gives every fixture an exclusively created tempfile::TempDir; the guard keeps two live roots and checks that closing one leaves the other intact. The historical CI failure was never instrumented, so its exact call site is not established."
+guard = "issued_history_roots_are_exclusively_owned_until_close"
 
 [[flake]]
 id = "windows-cache-export-input-witness"
@@ -133,18 +143,6 @@ first_seen = "2026-10-31"
 evidence = ["run 41146565100 (job 124372933546)"]
 symptom = "Failed at 5.0 s on a test-only PR while 16770 other tests passed."
 root_cause = "Not established. #11299 owns the investigation."
-
-[[flake]]
-id = "ts-partial-summary-collapse-recurrence"
-test = "analysis::language::typescript::tests::analyze_diff_collapses_test_extraction_partial_into_one_summary"
-lane = "rust-coverage (cargo test)"
-class = "shared-state"
-status = "open"
-issue = 11299
-first_seen = "2026-10-31"
-evidence = ["run 41146565122 (job 124372933286)"]
-symptom = "Failed in ripr --lib on a test-only PR; 16226 others passed. Same test as the fixed ts-parse-worker-armed-panic-leak row."
-root_cause = "Not established whether this occurrence predates the #11338 fix; #11299 owns the check."
 
 [[flake]]
 id = "twin-check-deep-chain-growth"
@@ -295,12 +293,13 @@ id = "lsp-did-save-retries-windows-load"
 test = "lsp::tests::did_save_retries_unchanged_content_after_a_failed_refresh_over_the_wire"
 lane = "Windows full-suite run (cargo test -p ripr --lib lsp::)"
 class = "wall-clock-load"
-status = "open"
+status = "fixed"
 issue = 9804
 first_seen = "2026-10-22"
-evidence = ["#9804 report: two failing full-suite runs while validating #9803 (no run id recorded)"]
+evidence = ["#9804 report: two failing full-suite runs while validating #9803 (no run id recorded)", "PR #10038 (merged 2026-10-24, fixes duplicate #10033)"]
 symptom = "Error: \"expected the first refresh to fail\" with only queued and started refresh notices observed; passes standalone and fails identically on a clean base."
-root_cause = "Not established: the test is #[serial] but its over-the-wire refresh-failure window is wall-clock sensitive under CPU contention with about 128 non-serial tests."
+root_cause = "The test waited on a wall-clock window for the failed refresh, which CPU contention from the non-serial tests could outlast. #10038 (tracked as #10033, of which #9804 is a duplicate) makes it wait on log events through read_logs_until instead of a time window. No Windows saturation rerun is recorded."
+guard = "did_save_retries_unchanged_content_after_a_failed_refresh_over_the_wire"
 
 [[flake]]
 id = "lsp-disk-equality-shared-cache-reset"
@@ -358,12 +357,13 @@ id = "harness-registry-helper-guard-lost-subject"
 test = "analysis::facts::harness_registry::tests::helper_trial_terminal_guard_literal_brace_keeps_wildcard_twin"
 lane = "Ripr Rust Small tests on GitHub Hosted (shard 4 of 4)"
 class = "shared-state"
-status = "open"
+status = "fixed"
 issue = 14269
 first_seen = "2026-11-11"
-evidence = ["run 42988798763 (job 130432839447, PR #14121 merge 271e1bf8)"]
+evidence = ["run 42988798763 (job 130432839447, PR #14121 merge 271e1bf8)", "PR #14426 (merged 2026-11-21)", "PR #15767 (merged 2026-11-21)"]
 symptom = "Two helper_trial_terminal_guard tests failed 17 ms apart with \"guard-boundary control lost its one registered subject\"; the same head and base passed 90 minutes earlier."
-root_cause = "Not established. The fixture directory name had no pid or counter; it is now created exclusively under a pid and sequence (temp_dir_collision_never_claims_or_removes_existing_root), and the assertion prints the subjects it found, so a recurrence names whether zero or two subjects registered. No recurrence check is recorded."
+root_cause = "Two leads, both fixed: the fixture directory had no pid or counter, so concurrent trials could share or remove one root (#14426 creates it exclusively under a pid and sequence; its forced-collision control fails with the old create_dir_all), and guard and matcher-twin trials shared one registration (#15767 gives each trial its own and keeps both twins registered while each is indexed). The original failure was never instrumented beyond these two leads."
+guard = "temp_dir_collision_never_claims_or_removes_existing_root"
 
 [[flake]]
 id = "python-source-fact-extraction-growth"
@@ -383,12 +383,13 @@ id = "windows-progress-shadowed-eprintln-slot-race"
 test = "cli::progress::tests::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink"
 lane = "native Windows lib tests (developer host)"
 class = "shared-state"
-status = "open"
+status = "fixed"
 issue = 16463
 first_seen = "2026-11-27"
-evidence = ["PR #16421 head 38bd6919 native-Windows lane, 2026-11-27"]
+evidence = ["PR #16421 head 38bd6919 native-Windows lane, 2026-11-27", "PR #18368 (merged 2026-12-12)"]
 symptom = "The shadowed eprintln notice was missing from the captured buffer; try_emit_notice found no active sink and fell back to real stderr."
-root_cause = "The shadow routes through the process-global ACTIVE_STDERR_SINK slot; a concurrent test installing or dropping its own guard between this test's install and its eprintln steals or clears the slot. PR #18368 serializes the slot in lib tests."
+root_cause = "The shadow routes through the process-global ACTIVE_STDERR_SINK slot; a concurrent lib test installing or dropping its own for_stderr owner between this test's install and its eprintln stole or cleared the slot. #18368 holds a test-build serial lock from owner install through uninstall, restores the in-process shadowed-notice test, and adds a peer-thread regression that blocks a second install until the first owner drops."
+guard = "parallel_stderr_owner_install_blocks_until_drop"
 
 [[flake]]
 id = "vscode-cancel-active-tree-esrch"
@@ -407,13 +408,14 @@ id = "hostile-repos-memory-guard-fixed-wall"
 test = "ripr::hostile_repos package_over_the_narrowing_threshold_runs_until_the_memory_guard"
 lane = "native Windows e2e (developer host, five concurrent cargo lanes)"
 class = "wall-clock-bound"
-status = "open"
+status = "fixed"
 issue = 16395
 timing_dependent = true
 first_seen = "2026-11-27"
-evidence = ["PR #16242 native-Windows review rerun (25 passed, 1 failed, 305.88 s)"]
+evidence = ["PR #16242 native-Windows review rerun (25 passed, 1 failed, 305.88 s)", "PR #16766 (merged 2026-12-03)"]
 symptom = "ripr [\"check\"] exceeded 120s and was terminated; the analysis itself returned no wrong result."
-root_cause = "A fixed 120 s wall bounds a spawned ripr check whose purpose is to reach the memory guard; under parallel cargo load on the host the analysis legitimately needs longer."
+root_cause = "The 120 s kill-and-reap deadline bounded a ripr check over 1,250 unchanged modules, which needed longer under parallel cargo load. #16766 reaches the same narrowing threshold with 25 modules and RIPR_DIFF_NARROW_INDEX_FILES=20, keeping both oracles (one changed behavior found at cap 100; exit-2 diff_scope_oversized naming all 27 indexed files at cap 20), so the same deadline now covers a fraction of the work."
+guard = "package_over_the_narrowing_threshold_runs_until_the_memory_guard"
 
 [[flake]]
 id = "windows-terminate-tree-unrelated-same-name"

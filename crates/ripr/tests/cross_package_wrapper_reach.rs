@@ -5,7 +5,9 @@
 //! wrapper in the owner's own package that a test calls is a tested caller
 //! chain: the proximity-only tests beside the owner are no evidence the change
 //! goes unnoticed, so that finding reads `weakly_exposed`, not an actionable
-//! gap (#12900). It is never `exposed`.
+//! gap (#12900). Where the helper-transfer route reads that wrapper, a member's
+//! chain reads as the same crate would as a root package, `exposed` included
+//! (#20001).
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -67,6 +69,10 @@ fn findings_with(
         scratch.write(path, content)?;
     }
     scratch.write("change.diff", &DIFF.replace("tally/src/lib.rs", owner_path))?;
+    changed_line_findings(&scratch)
+}
+
+fn changed_line_findings(scratch: &Scratch) -> Result<Vec<Finding>, String> {
     let output = check_workspace(CheckInput {
         root: scratch.0.clone(),
         diff_file: Some(scratch.0.join("change.diff")),
@@ -118,23 +124,109 @@ fn a_test_through_a_wrapper_in_another_package_names_the_reach_limit() -> Result
 }
 
 #[test]
-fn a_wrapper_in_the_owners_own_package_reads_weakly_exposed() -> Result<(), String> {
-    assert_tested_caller_chain(&findings(&[
+fn a_plain_wrapper_in_the_owners_own_package_reads_as_the_root_package_does() -> Result<(), String>
+{
+    // `heavy(5) == 15` fails when the owner stops tripling, so the member
+    // reads `exposed`, as the same crate does as a root package (#20001).
+    let member = member_wrapper_findings("assert_eq!(tally::heavy(5), 15);")?;
+    let root = root_package_findings("assert_eq!(tally::heavy(5), 15);")?;
+    assert_every_class(&root, ExposureClass::Exposed)?;
+    assert_every_class(&member, ExposureClass::Exposed)
+}
+
+#[test]
+fn a_plain_wrapper_behind_a_broad_assertion_is_not_exposed() -> Result<(), String> {
+    // Any nonzero multiple passes `> 0`, so the wrapper route earns no
+    // confirmation in either layout.
+    let member = member_wrapper_findings("assert!(tally::heavy(5) > 0);")?;
+    let root = root_package_findings("assert!(tally::heavy(5) > 0);")?;
+    assert_every_class(&root, ExposureClass::WeaklyExposed)?;
+    assert_every_class(&member, ExposureClass::WeaklyExposed)
+}
+
+/// `ledger::heavy` forwards to `tally::weight`, so the pin does catch the
+/// change, but the step between the two members carries no result here. The
+/// finding keeps the named reach limit; it must not read as a missing
+/// assertion (the corpus case `shop-discount-path-dependent-test`). The
+/// control, the same entry in the owner's own package, is
+/// `a_plain_wrapper_in_the_owners_own_package_reads_as_the_root_package_does`.
+#[test]
+fn a_member_entry_that_crosses_into_another_member_keeps_the_reach_limit() -> Result<(), String> {
+    for (dependent, assertion) in [
         (
-            "tally/src/lib.rs",
-            "pub fn weight(count: u32) -> u32 {\n    3 * count\n}\npub fn heavy(count: u32) -> u32 {\n    weight(count)\n}\n",
+            "pub fn heavy(count: u32) -> u32 {\n    tally::weight(count)\n}\n",
+            "assert_eq!(ledger::heavy(5), 15);",
         ),
         (
-            "tally/tests/tally.rs",
-            "#[test]\nfn heavy_triples_the_count() {\n    assert_eq!(tally::heavy(5), 15);\n}\n",
+            "use tally::weight;\n\npub fn heavy(count: u32) -> u32 {\n    weight(count)\n}\n",
+            "assert_eq!(ledger::heavy(5), 15);",
         ),
+    ] {
+        let found = findings(&[
+            ("tally/src/lib.rs", TALLY_LIB),
+            ("ledger/src/lib.rs", dependent),
+            ("ledger/tests/ledger.rs", &wrapper_test(assertion)),
+        ])?;
+        let summary: Vec<_> = found
+            .iter()
+            .map(|finding| (finding.class.as_str(), limit(finding)))
+            .collect();
+        if found.is_empty()
+            || found.iter().any(|finding| {
+                limit(finding) != Some("rust_integration_public_api_path_unresolved")
+                    || finding.class == ExposureClass::Exposed
+            })
+        {
+            return Err(format!(
+                "expected the reach limit for `{dependent}`, got {summary:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const TALLY_WRAPPER_LIB: &str = "pub fn weight(count: u32) -> u32 {\n    3 * count\n}\npub fn heavy(count: u32) -> u32 {\n    weight(count)\n}\n";
+
+fn wrapper_test(assertion: &str) -> String {
+    format!("#[test]\nfn heavy_triples_the_count() {{\n    {assertion}\n}}\n")
+}
+
+/// The wrapper crate as the workspace member `tally`.
+fn member_wrapper_findings(assertion: &str) -> Result<Vec<Finding>, String> {
+    findings(&[
+        ("tally/src/lib.rs", TALLY_WRAPPER_LIB),
+        ("tally/tests/tally.rs", &wrapper_test(assertion)),
         ("ledger/src/lib.rs", "pub fn unrelated() {}\n"),
-    ])?)
+    ])
+}
+
+/// The same crate as the only package, at the analysis root.
+fn root_package_findings(assertion: &str) -> Result<Vec<Finding>, String> {
+    let scratch = Scratch::create()?;
+    scratch.write("Cargo.toml", TALLY_MANIFEST)?;
+    scratch.write("src/lib.rs", TALLY_WRAPPER_LIB)?;
+    scratch.write("tests/tally.rs", &wrapper_test(assertion))?;
+    scratch.write(
+        "change.diff",
+        &DIFF.replace("tally/src/lib.rs", "src/lib.rs"),
+    )?;
+    changed_line_findings(&scratch)
+}
+
+fn assert_every_class(found: &[Finding], class: ExposureClass) -> Result<(), String> {
+    let summary: Vec<_> = found
+        .iter()
+        .map(|finding| (finding.class.as_str(), limit(finding)))
+        .collect();
+    if found.is_empty() || found.iter().any(|finding| finding.class != class) {
+        return Err(format!("expected {}, got {summary:?}", class.as_str()));
+    }
+    Ok(())
 }
 
 /// Asserts a same-package tested caller chain: the finding reads
-/// `weakly_exposed`, not the actionable `reachable_unrevealed` gap and never
-/// `exposed` (#12900). The test does reach the owner through its package's
+/// `weakly_exposed`, not the actionable `reachable_unrevealed` gap and not
+/// `exposed`, for a chain the helper-transfer route does not read (#12900). The test does reach the owner through its package's
 /// own wrapper, so the integration-test limit it names stays.
 fn assert_tested_caller_chain(found: &[Finding]) -> Result<(), String> {
     let summary: Vec<_> = found

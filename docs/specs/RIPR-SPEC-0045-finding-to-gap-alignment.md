@@ -516,7 +516,11 @@ Policy overlay:
 
 ## Test Mapping
 
-Follow-up implementation should include:
+- `xtask/src/tests.rs::dogfood_finding_alignment_scenarios_have_checked_receipts`
+- `xtask/src/tests.rs::dogfood_finding_alignment_validation_reports_actionable_drift`
+- `xtask/src/tests.rs::evidence_quality_scorecard_uses_audit_canonical_item_alignment_summary`
+
+The original coverage plan called for the following cases.
 
 - benchmark cases for declaration plus literal grouping;
 - benchmark cases showing unrelated constants do not group;
@@ -535,7 +539,10 @@ This spec PR does not add analyzer behavior or public output fields.
 
 ## Implementation Mapping
 
-Planned Lane 1 slices:
+- `xtask/src/evidence_audit.rs` ingests and summarizes finding alignment.
+- `xtask/src/dogfood.rs` checks the retained scenarios.
+
+The Lane 1 plan grouped this work into the following slices.
 
 - `docs/spec-finding-to-gap-alignment` defines this contract.
 - `fixtures/finding-alignment-benchmark` pins raw-to-canonical examples and

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 /// #14499: the hand-written refusal envelope escapes the message.
 #[test]
 fn refusal_json_escapes_the_message() -> Result<(), String> {

@@ -8,7 +8,9 @@
 //! The `*_extended` entry points (the binding-return tuple flow, #17430) also
 //! read radix integer and byte literals, a byte string, `&` `|` `^` `>>`, a
 //! widening `as` cast, indexing and tuple literals. Every other entry point
-//! keeps the base grammar, so their readings cannot change.
+//! keeps the base grammar, so their readings cannot change. #17825 adds a
+//! struct literal `Name { field: value, .. }` and a `&[u8; N]` parameter type
+//! to the extended grammar only.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +23,10 @@ pub(in crate::analysis::classify) enum Value {
     Bytes(Vec<u8>),
     /// A tuple of two or more values (extended grammar only).
     Tuple(Vec<Value>),
+    /// A struct value (extended grammar only, #17825): the type name and its
+    /// fields ordered by name, so equality does not depend on the order the
+    /// literal wrote them in.
+    Struct(String, Vec<(String, Value)>),
 }
 
 impl Value {
@@ -39,6 +45,14 @@ impl Value {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::Struct(name, fields) => format!(
+                "{name} {{ {} }}",
+                fields
+                    .iter()
+                    .map(|(field, value)| format!("{field}: {}", value.render()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
 
@@ -52,6 +66,16 @@ impl Value {
                         .iter()
                         .zip(right)
                         .all(|(left, right)| left.same_type(right))
+            }
+            (Self::Struct(left_name, left), Self::Struct(right_name, right)) => {
+                left_name == right_name
+                    && left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|((left_field, left), (right_field, right))| {
+                            left_field == right_field && left.same_type(right)
+                        })
             }
             (Self::Bytes(_), _) | (_, Self::Bytes(_)) => false,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
@@ -70,9 +94,14 @@ impl Value {
 /// `i64`: a value outside it is unreadable rather than wrapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::analysis::classify) enum Ty {
-    Int { min: i64, max: i64 },
+    Int {
+        min: i64,
+        max: i64,
+    },
     Bool,
     Str,
+    /// `&[u8; N]` (extended grammar only, #17825): a byte table parameter.
+    Bytes(usize),
 }
 
 impl Ty {
@@ -80,6 +109,7 @@ impl Ty {
         match (self, value) {
             (Self::Int { min, max }, Value::Int(v)) => (min..=max).contains(v),
             (Self::Bool, Value::Bool(_)) | (Self::Str, Value::Str(_)) => true,
+            (Self::Bytes(len), Value::Bytes(bytes)) => bytes.len() == len,
             _ => false,
         }
     }
@@ -363,6 +393,10 @@ pub(in crate::analysis::classify) enum Expr {
     Index(Box<Expr>, Box<Expr>),
     /// Extended grammar only: `value as T` for an integer `T`.
     Cast(Box<Expr>, Ty),
+    /// Extended grammar only (#17825): `Name { field: value, .. }`, fields
+    /// ordered by name. A field's declared type, when the caller read the
+    /// struct declaration, must admit the field's value.
+    Struct(String, Vec<(String, Expr, Option<Ty>)>),
 }
 
 struct Parser<'a> {
@@ -534,10 +568,40 @@ impl Parser<'_> {
                 if name == "format" && self.eat("!") {
                     return self.format_macro();
                 }
+                if self.extended
+                    && !self.trait_body
+                    && name.starts_with(|ch: char| ch.is_ascii_uppercase())
+                    && self.eat("{")
+                {
+                    return self.struct_literal(name);
+                }
                 Some(Expr::Var(name))
             }
             _ => None,
         }
+    }
+
+    /// The rest of a struct literal whose `Name {` is consumed: `field: value`
+    /// or the shorthand `field`, comma separated. A functional update
+    /// (`..base`), a repeated field and an empty literal are unreadable.
+    fn struct_literal(&mut self, name: String) -> Option<Expr> {
+        let mut fields = Vec::new();
+        while !self.eat("}") {
+            let Some(Token::Ident(field)) = self.peek().cloned() else {
+                return None;
+            };
+            self.at += 1;
+            let value = if self.eat(":") {
+                self.expression(1)?
+            } else {
+                Expr::Var(field.clone())
+            };
+            if !self.eat(",") && self.peek() != Some(&Token::Punct("}")) {
+                return None;
+            }
+            fields.push((field, value, None));
+        }
+        Expr::structure(name, fields)
     }
 
     /// The rest of an `if` whose keyword is consumed: `cond { a } else { b }`,
@@ -614,6 +678,20 @@ fn parse_tokens_with(tokens: &[Token], trait_body: bool, extended: bool) -> Opti
 }
 
 impl Expr {
+    /// A struct literal with its fields ordered by name. `None` for no field
+    /// or a field named twice.
+    pub(in crate::analysis::classify) fn structure(
+        name: String,
+        mut fields: Vec<(String, Expr, Option<Ty>)>,
+    ) -> Option<Self> {
+        fields.sort_by(|left, right| left.0.cmp(&right.0));
+        let repeated = fields.windows(2).any(|pair| match pair {
+            [left, right] => left.0 == right.0,
+            _ => false,
+        });
+        (!fields.is_empty() && !repeated).then_some(Self::Struct(name, fields))
+    }
+
     /// Whether a reader body stays inside what `eval` computes: no calls, and
     /// only the methods it knows.
     fn is_closed(&self) -> bool {
@@ -632,6 +710,7 @@ impl Expr {
                 condition.is_closed() && then.is_closed() && otherwise.is_closed()
             }
             Self::Tuple(elements) => elements.iter().all(Self::is_closed),
+            Self::Struct(_, fields) => fields.iter().all(|(_, value, _)| value.is_closed()),
             Self::Index(base, index) => base.is_closed() && index.is_closed(),
             Self::Cast(inner, _) => inner.is_closed(),
         }
@@ -652,6 +731,7 @@ impl Expr {
             }
             Self::Call(..) | Self::Format(..) | Self::If(..) => false,
             Self::Tuple(elements) => elements.iter().all(Self::is_value_closed),
+            Self::Struct(_, fields) => fields.iter().all(|(_, value, _)| value.is_value_closed()),
             Self::Index(base, index) => base.is_value_closed() && index.is_value_closed(),
             Self::Cast(inner, _) => inner.is_value_closed(),
         }
@@ -699,6 +779,13 @@ impl Expr {
                 Self::Index(Box::new(base.subst(vars)), Box::new(index.subst(vars)))
             }
             Self::Cast(inner, ty) => Self::Cast(Box::new(inner.subst(vars)), *ty),
+            Self::Struct(name, fields) => Self::Struct(
+                name.clone(),
+                fields
+                    .iter()
+                    .map(|(field, value, ty)| (field.clone(), value.subst(vars), *ty))
+                    .collect(),
+            ),
         }
     }
 
@@ -741,6 +828,15 @@ impl Expr {
             Self::Cast(inner, ty) => {
                 Some(Self::Cast(Box::new(inner.inline_helpers(helpers)?), *ty))
             }
+            Self::Struct(name, fields) => {
+                let fields: Option<Vec<(String, Expr, Option<Ty>)>> = fields
+                    .iter()
+                    .map(|(field, value, ty)| {
+                        Some((field.clone(), value.inline_helpers(helpers)?, *ty))
+                    })
+                    .collect();
+                Some(Self::Struct(name.clone(), fields?))
+            }
             Self::Format(..) | Self::If(..) => None,
         }
     }
@@ -763,6 +859,7 @@ impl Expr {
             Self::Tuple(elements) => elements.iter().find_map(Self::first_call),
             Self::Index(base, index) => base.first_call().or_else(|| index.first_call()),
             Self::Cast(inner, _) => inner.first_call(),
+            Self::Struct(_, fields) => fields.iter().find_map(|(_, value, _)| value.first_call()),
         }
     }
 
@@ -780,6 +877,7 @@ impl Expr {
             Self::Tuple(elements) => elements.iter().all(Self::is_literal_only),
             Self::Index(base, index) => base.is_literal_only() && index.is_literal_only(),
             Self::Cast(inner, _) => inner.is_literal_only(),
+            Self::Struct(_, fields) => fields.iter().all(|(_, value, _)| value.is_literal_only()),
         }
     }
 
@@ -833,6 +931,9 @@ impl Expr {
                 index.call_names(names);
             }
             Self::Cast(inner, _) => inner.call_names(names),
+            Self::Struct(_, fields) => fields
+                .iter()
+                .for_each(|(_, value, _)| value.call_names(names)),
         }
     }
 }
@@ -852,8 +953,16 @@ fn int_type(word: &str) -> Option<Ty> {
     Some(Ty::Int { min, max })
 }
 
-fn parse_type(tokens: &[Token]) -> Option<Ty> {
+fn parse_type(tokens: &[Token], extended: bool) -> Option<Ty> {
     match tokens {
+        [
+            Token::Punct("&"),
+            Token::Punct("["),
+            Token::Ident(word),
+            Token::Punct(";"),
+            Token::Int(len),
+            Token::Punct("]"),
+        ] if extended && word == "u8" => usize::try_from(*len).ok().map(Ty::Bytes),
         [Token::Ident(word)] if word == "bool" => Some(Ty::Bool),
         [Token::Ident(word)] => int_type(word),
         [Token::Punct("&"), Token::Ident(word)] if word == "str" => Some(Ty::Str),
@@ -915,7 +1024,7 @@ struct FnSig {
     body_open: usize,
 }
 
-fn parse_fn_sig(tokens: &[Token]) -> Option<FnSig> {
+fn parse_fn_sig(tokens: &[Token], extended: bool) -> Option<FnSig> {
     let mut at = 0;
     if matches!(tokens.get(at), Some(Token::Ident(word)) if word == "pub") {
         at += 1;
@@ -944,7 +1053,7 @@ fn parse_fn_sig(tokens: &[Token]) -> Option<FnSig> {
         match parameter {
             [] => {}
             [Token::Ident(param), Token::Punct(":"), ty @ ..] if param != "self" => {
-                params.push((param.clone(), parse_type(ty)?));
+                params.push((param.clone(), parse_type(ty, extended)?));
             }
             _ => return None,
         }
@@ -1003,7 +1112,7 @@ pub(in crate::analysis::classify) fn parse_fn_header_extended(
 
 fn parse_fn_header_in(text: &str, extended: bool) -> Option<(String, Vec<(String, Ty)>)> {
     let tokens = tokenize_in(text, extended)?;
-    let sig = parse_fn_sig(&tokens)?;
+    let sig = parse_fn_sig(&tokens, extended)?;
     Some((sig.name, sig.params))
 }
 
@@ -1023,7 +1132,7 @@ pub(in crate::analysis::classify) fn parse_trait_reader(text: &str) -> Option<Re
 
 fn parse_reader_in(text: &str, trait_body: bool) -> Option<Reader> {
     let tokens = tokenize(text)?;
-    let sig = parse_fn_sig(&tokens)?;
+    let sig = parse_fn_sig(&tokens, false)?;
     let body = tokens.get(sig.body_open + 1..tokens.len().checked_sub(1)?)?;
     if tokens.last() != Some(&Token::Punct("}")) {
         return None;
@@ -1062,7 +1171,7 @@ pub(in crate::analysis::classify) fn parse_const_decl(text: &str) -> Option<Cons
         return None;
     }
     let equals = tokens.iter().position(|t| *t == Token::Punct("="))?;
-    let ty = parse_type(tokens.get(at + 3..equals)?)?;
+    let ty = parse_type(tokens.get(at + 3..equals)?, false)?;
     let init = tokens.get(equals + 1..tokens.len().checked_sub(1)?)?;
     if tokens.last() != Some(&Token::Punct(";")) {
         return None;
@@ -1074,6 +1183,12 @@ pub(in crate::analysis::classify) fn parse_const_decl(text: &str) -> Option<Cons
     })
 }
 
+/// A struct field's declared type, when it is one the base grammar reads:
+/// an integer, `bool` or `&str`.
+pub(in crate::analysis::classify) fn parse_field_type(text: &str) -> Option<Ty> {
+    parse_type(&tokenize(text)?, false)
+}
+
 /// A parsed test assertion.
 pub(in crate::analysis::classify) enum Assertion {
     True(Expr),
@@ -1082,6 +1197,15 @@ pub(in crate::analysis::classify) enum Assertion {
 }
 
 impl Assertion {
+    /// The assertion with each free variable named in `vars` replaced.
+    pub(in crate::analysis::classify) fn substitute(&self, vars: &BTreeMap<&str, &Expr>) -> Self {
+        match self {
+            Self::True(expr) => Self::True(expr.substitute(vars)),
+            Self::Eq(left, right) => Self::Eq(left.substitute(vars), right.substitute(vars)),
+            Self::Ne(left, right) => Self::Ne(left.substitute(vars), right.substitute(vars)),
+        }
+    }
+
     /// Every comparison pits a reader's result against an expected value
     /// written out in the test: a literal-only expression, with no call and
     /// no constant. `assert_eq!(read(), read())` and `assert_eq!(read(), LIMIT)`
@@ -1346,6 +1470,22 @@ fn eval(expr: &Expr, scope: &Scope<'_>, machine: Option<&Machine<'_>>) -> Option
                 .map(|element| eval(element, scope, machine))
                 .collect();
             Some(Value::Tuple(values?))
+        }
+        Expr::Struct(name, fields) => {
+            let values: Option<Vec<(String, Value)>> = fields
+                .iter()
+                .map(|(field, value, ty)| {
+                    let value = eval(value, scope, machine)?;
+                    // A declared field type must hold the value; a nested
+                    // aggregate is not a field this grammar reads.
+                    let admitted = match ty {
+                        Some(ty) => ty.admits(&value),
+                        None => matches!(value, Value::Int(_) | Value::Bool(_) | Value::Str(_)),
+                    };
+                    admitted.then(|| (field.clone(), value))
+                })
+                .collect();
+            Some(Value::Struct(name.clone(), values?))
         }
         Expr::Index(base, index) => {
             let (Value::Bytes(bytes), Value::Int(index)) =

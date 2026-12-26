@@ -142,6 +142,12 @@ shows no assertion, a duplicate, imported or cfg-gated definition, a macro
 from another file or crate, and a call in a closure, branch or `use`-bearing
 test keep this limit.
 
+A `macro_rules!` defined as a statement of the test function's own body is read
+by the same rules, but its textual scope is that function body only (#17763): a
+call after the definition in the same body is credited as above, while a sibling
+test that calls the same name, a second definition in scope at once, and a name
+that is also defined at module level or as a `macro` item credit nothing.
+
 ### Exactly expandable same-file macro (#10650)
 
 A definition gated by exactly `#[cfg(test)]` is read as in scope: a `#[test]`
@@ -207,6 +213,14 @@ same rule, and the definition must still be live: one inside another
 macro's input, one in a block that has ended, or one shadowed by a later
 definition of the same name keeps `no_assertion`. So does a wrapper whose
 body only stringifies the macro or compares an `assert_*` variable.
+
+A statement-level call to a same-file wrapper with one expression-fragment
+arm can also name an unproven row when the arm binds input values to plain
+immutable locals and ends in a standard assertion using a bound operand
+(#17945). The call must occur after the definition, directly in the test
+body. A nested or unreachable call, a shadowed name or an assertion spelling
+inside inert macro input supplies no such witness. This changes the missing
+assertion report only.
 
 ## Fail-Closed Boundaries
 
@@ -326,7 +340,7 @@ body only stringifies the macro or compares an `assert_*` variable.
 - `crates/ripr/src/analysis/language/rust/oracles.rs::tests::weakly_exposed_limit_needs_a_complete_direct_window_and_a_proximity_oracle`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_owner_call_inside_an_unread_assertion_macro_names_the_macro_limit`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_unread_assertion_macro_without_the_owner_call_keeps_the_gap`
-- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_direct_test_with_a_recognized_oracle_keeps_the_gap`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_direct_test_whose_own_boolean_assert_is_unadmitted_beside_a_custom_macro_is_named_not_credited`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_owner_call_quoted_by_stringify_keeps_the_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_trait_default_method_owner_keeps_the_gap`
 - `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`

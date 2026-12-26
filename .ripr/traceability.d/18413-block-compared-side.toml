@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0228"
+fixtures = ["fixtures/rust_twin_collection_read_helper_built"]
+tests = ["crates/ripr/src/analysis/classify/reveal/tests.rs::a_block_if_or_match_compared_side_cannot_confirm_an_effect"]

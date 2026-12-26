@@ -556,6 +556,65 @@ fn nested_package_test_that_composes_the_shadowing_binary_loses_credit() -> Resu
     Ok(())
 }
 
+#[test]
+fn test_file_a_sibling_library_mounts_keeps_its_exported_shadow() -> Result<(), String> {
+    // #17106 review: Cargo lets `bridge` name demo's `tests/shadow.rs` as its
+    // `[lib] path`, so the file is both an autodiscovered integration test and
+    // a library that can export macros. `bridge` is a path dependency outside
+    // any shared workspace (with and without its own `[workspace]` table).
+    let manifest = "[package]\nname = 'demo'\nversion = '0.0.0'\nedition = '2024'\n[dev-dependencies]\nbridge = { path = 'bridge' }\n";
+    let bridge = "[package]\nname = 'bridge'\nversion = '0.0.0'\nedition = '2024'\n[lib]\npath = '../tests/shadow.rs'\n";
+    let shadow =
+        |name: &str| format!("#[macro_export]\nmacro_rules! {name} {{ ($($t:tt)*) => {{}} }}\n");
+    let pin = |import: &str, assertion: &str| {
+        format!(
+            "{import}\nuse demo::answer;\n#[test]\nfn pins() {{ {assertion}!(answer(), 7); }}\n"
+        )
+    };
+    let check = |bridge: &str, shadow: &str, pin: &str| {
+        Subject::new(&[
+            ("Cargo.toml", manifest),
+            ("bridge/Cargo.toml", bridge),
+            ("tests/shadow.rs", shadow),
+            ("tests/pin.rs", pin),
+        ])?
+        .finding()
+    };
+    // `use bridge::*;` against an exported `assert_eq!` is a spelling rustc
+    // rejects (E0659: ambiguous with the prelude macro), so it shadows
+    // nothing. This row pins ripr's reading of that spelling: a test that
+    // cannot build cannot discriminate, so it stays `reachable_unrevealed`.
+    // It is the row the library-root veto alone decides; without the veto it
+    // reads `exposed`.
+    let glob = pin("use bridge::*;", "assert_eq");
+    for bridge in [bridge.to_owned(), format!("{bridge}[workspace]\n")] {
+        let finding = check(&bridge, &shadow("assert_eq"), &glob)?;
+        assert_eq!(
+            finding["classification"], "reachable_unrevealed",
+            "{finding}"
+        );
+    }
+    // Spellings that compile and do mask the assertion must stay uncredited.
+    // Other routes refuse them too, so these rows guard the outcome, not the
+    // veto.
+    for (export, pin) in [
+        ("assert_eq", pin("use bridge::assert_eq;", "assert_eq")),
+        (
+            "assert_eq",
+            pin("#[macro_use]\nextern crate bridge;", "assert_eq"),
+        ),
+        ("assert_matches", pin("use bridge::*;", "assert_matches")),
+    ] {
+        let finding = check(bridge, &shadow(export), &pin)?;
+        assert_ne!(finding["classification"], "exposed", "{pin}: {finding}");
+    }
+    // Without `bridge`, `tests/shadow.rs` is a separate test crate that
+    // nothing can depend on, so demo's own test keeps its credit.
+    let finding = Subject::new(&[("tests/shadow.rs", shadow("assert_eq").as_str())])?.finding()?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
 /// #17451: ripgrep's `HomebrewFormula -> pkg/brew` link holds no manifest
 /// and no Rust file, so the manifest inventory stays closed and the fuzz
 /// binary's macro sites stay confined to the binary. A link that reaches a
@@ -596,5 +655,60 @@ fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), 
         }
     }
     let _ = std::fs::remove_dir_all(outside);
+    Ok(())
+}
+
+/// #5940, ripgrep's shape: `autotests = false`, one `[[test]] path =
+/// "tests/tests.rs"` crate, and an `rgtest!` wrapper in a module of it whose
+/// closure argument calls `assert_eq!`. That crate cannot be a dependency, so
+/// the wrapper cannot rebind the library's own unit-test assertion.
+#[test]
+fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<(), String> {
+    const RGTEST: &str = "macro_rules! rgtest {\n    ($name:ident, $fun:expr) => {\n        #[test]\n        fn $name() { $fun(1u8); }\n    };\n}\n";
+    const FEATURE: &str = "rgtest!(r1, |x: u8| { assert_eq!(x, x); });\n";
+    let unit = format!(
+        "{LIB}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn pins() {{ assert_eq!(super::answer(), 7); }}\n}}\n"
+    );
+    let package = "[package]\nname = 'demo'\nversion = '0.0.0'\nedition = '2024'\n";
+    let declared = format!(
+        "{package}autotests = false\n[[test]]\nname = 'integration'\npath = 'tests/tests.rs'\n"
+    );
+    let bridged = format!("{declared}[workspace]\nmembers = ['bridge']\n");
+    for (label, manifest, bridge, exposed) in [
+        ("declared [[test]] path", declared.as_str(), false, true),
+        ("autodiscovered test", package, false, true),
+        // Control: a sibling package mounts the test crate as its library,
+        // which can export what the wrapper expands to.
+        ("sibling library mounts it", bridged.as_str(), true, false),
+    ] {
+        let mut files = vec![
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", unit.as_str()),
+            ("tests/pin.rs", ""),
+            (
+                "tests/tests.rs",
+                "#[macro_use]\nmod macros;\nmod feature;\n",
+            ),
+            ("tests/macros.rs", RGTEST),
+            ("tests/feature.rs", FEATURE),
+        ];
+        if bridge {
+            files.push((
+                "bridge/Cargo.toml",
+                "[package]\nname = 'bridge'\nversion = '0.0.0'\n[lib]\npath = '../tests/tests.rs'\n",
+            ));
+        }
+        let finding = Subject::new(&files)?.finding()?;
+        let refused = finding
+            .to_string()
+            .contains("`rgtest!` at tests/feature.rs:1");
+        if exposed {
+            assert_eq!(finding["classification"], "exposed", "{label}: {finding}");
+            assert!(!refused, "{label}: {finding}");
+        } else {
+            assert_ne!(finding["classification"], "exposed", "{label}: {finding}");
+            assert!(refused, "{label}: {finding}");
+        }
+    }
     Ok(())
 }

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! RIPR-SPEC-0243 rules 10, 19 and 20 end to end: assertion forms of chai
 //! `throw`, `node:assert` `match` / `rejects` and `node:test` mock call
 //! counts, each with a discriminating negative that must stay weak.
