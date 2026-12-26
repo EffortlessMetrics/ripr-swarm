@@ -315,9 +315,11 @@ Top-level decision values are:
   `advisory`, including one that recorded nothing; there the token describes
   the mode, not a finding (#7445).
 - `acknowledged` - at least one policy-eligible candidate was acknowledged by a
-  configured label and no candidate blocked.
+  configured label or an acknowledgement ledger row and nothing blocked.
 - `blocked` - at least one policy-eligible candidate blocks under the explicit
-  mode.
+  mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in
+  `analysis_scope` a changed file that was not read or parsed, or a malformed
+  `parser_declined_files` or `absent_changed_files` list.
 - `config_error` - required input or policy configuration is invalid.
 
 Per-candidate decision values are:
@@ -451,7 +453,7 @@ The gate decision JSON uses schema version `0.1`:
 - `summary.evaluated` - candidate count considered after parsing inputs.
 - `summary.blocking` - count of candidate decisions that make the gate fail.
 - `summary.acknowledged` - count of candidate decisions made non-failing by an
-  acknowledgement label.
+  acknowledgement label or an acknowledgement ledger row.
 - `summary.advisory` - count of visible non-blocking decisions.
 - `summary.suppressed` - count of suppressed or configured-hidden candidates
   preserved in the gate report.
