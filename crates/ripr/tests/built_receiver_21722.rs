@@ -120,6 +120,28 @@ fn a_receiver_of_an_unclear_type_earns_nothing() -> Result<(), String> {
             "",
             "let unit = || Other;\n        assert_eq!(unit().render(5), \"5 ms\");",
         ),
+        // Another item of the crate is `unit` too.
+        (
+            format!(
+                "{other}\npub mod a {{ use super::*; {UNIT} }}\npub mod b {{ use super::*; pub fn build() -> Other {{ Other }} }}\npub use b::build as unit;"
+            ),
+            "",
+            CHECK,
+        ),
+        (
+            format!(
+                "{other}\npub mod a {{ use super::*; {UNIT} }}\n#[allow(non_upper_case_globals)]\npub const unit: fn() -> Other = || Other;"
+            ),
+            "",
+            CHECK,
+        ),
+        (
+            format!(
+                "{other}\npub mod a {{ use super::*; {UNIT} }}\nmacro_rules! build {{ ($name:ident) => {{ pub fn $name() -> Other {{ Other }} }}; }}\nbuild!(unit);"
+            ),
+            "",
+            CHECK,
+        ),
         // The declared type is not the receiver's own.
         (
             format!(

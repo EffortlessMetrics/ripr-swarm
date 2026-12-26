@@ -117,6 +117,10 @@ impl<'a> Imports<'a> {
             let in_a_block = ast::StmtList::can_cast(scope.kind());
             let mut globs = Vec::new();
             for item in &items {
+                // A macro may declare the name, in front of any glob.
+                if !in_a_block && is_named_by_a_macro(item, first) {
+                    return None;
+                }
                 let ast::Item::Use(import) = item else {
                     if declared_name(item).is_some_and(|name| name == *first) {
                         let module = self.module_of(item.syntax()).filter(|_| !in_a_block)?;
@@ -170,6 +174,12 @@ impl<'a> Imports<'a> {
         let inner = modules_around(node)?;
         self.inside.then(|| [self.file.clone(), inner].concat())
     }
+}
+
+/// Whether `item` is a macro or its call, with `name` in it.
+fn is_named_by_a_macro(item: &ast::Item, name: &str) -> bool {
+    matches!(item, ast::Item::MacroCall(_) | ast::Item::MacroRules(_))
+        && super::locals::names(item.syntax(), name)
 }
 
 /// The names of the inline modules around `node`, the outermost first.

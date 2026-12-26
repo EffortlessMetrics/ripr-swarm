@@ -1515,7 +1515,12 @@ impl Reader<'_, '_> {
             }
         }
         let function = imports.function(path, &node)?;
-        let known = self.library.names.iter().position(|known| known == name);
+        // An import may give the function another name.
+        let name = function.name()?.text().to_string();
+        if name == self.context.owner() {
+            return self.context.self_type().is_none().then_some(0);
+        }
+        let known = self.library.names.iter().position(|known| *known == name);
         match known {
             Some(place) => Some(place),
             None => read_function(&function, None, self.context, self.library, depth),

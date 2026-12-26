@@ -1637,6 +1637,33 @@ fn a_formatted_text_that_agrees_is_not_credited() -> Result<(), String> {
     Ok(())
 }
 
+// #21790: something else in the test asks for `u16`, for which one version
+// goes below zero.
+#[test]
+fn a_literal_of_another_number_type_keeps_the_credit() -> Result<(), String> {
+    let lib = "use std::ops::{Add, Div, Mul, Sub};\npub fn mid<T: Add<Output = T> + Sub<Output = T> + Div<Output = T> + Mul<Output = T> + Copy>(a: T, b: T, c: T, two: T) -> T {\n    (a + two * c - b) / two\n}\n";
+    let change = ("(a - b) / two + c", "(a + two * c - b) / two");
+    for (test, credited) in [
+        (
+            "type Level = u16; let a: Level = 1; assert_eq!(mid(a, 3, 2, 2), 1);",
+            true,
+        ),
+        ("assert_eq!(mid(5, 3, 2, 2), 3);", false),
+    ] {
+        assert_eq!(exposed(lib, change, test)?, credited, "{test}");
+    }
+    Ok(())
+}
+
+// #21722: a function beside the test that calls the owner by another name.
+#[test]
+fn an_import_under_another_name_keeps_the_credit() -> Result<(), String> {
+    let lib = "pub fn price(n: i32) -> i32 {\n    n * 3\n}\n";
+    let test = "assert_eq!(go(2), 6);\n    assert_eq!(price(0), 0);\n}\nuse app::price as p;\nfn go(n: i32) -> i32 {\n    p(n)";
+    assert!(exposed(lib, ("n * 2", "n * 3"), test)?);
+    Ok(())
+}
+
 // #21790: a function with a type or const parameter.
 #[test]
 fn a_generic_function_that_agrees_is_not_credited() -> Result<(), String> {

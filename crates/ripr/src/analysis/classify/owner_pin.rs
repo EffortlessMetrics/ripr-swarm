@@ -11321,7 +11321,8 @@ impl ReturnPathGate {
             Self::EarlyScalar { literal } => {
                 super::boundary_pairing::same_scalar_literal(expected.trim(), literal)
             }
-            Self::AfterFixedTexts(others) => text_exits::fixed_text(expected)
+            // The other texts have their spaces squeezed.
+            Self::AfterFixedTexts(others) => text_exits::fixed_text(&collapse_whitespace(expected))
                 .is_some_and(|expected| others.iter().all(|other| other != expected)),
             Self::ErrVariant {
                 qualifier, variant, ..

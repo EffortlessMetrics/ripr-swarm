@@ -11,7 +11,9 @@ use ra_ap_syntax::{
 };
 
 /// The types to try, that of a plain integer literal first.
-const TYPES: [&str; 8] = ["i32", "String", "f64", "char", "u8", "u32", "u64", "usize"];
+const TYPES: [&str; 9] = [
+    "i32", "String", "f64", "f32", "char", "u8", "u32", "u64", "usize",
+];
 
 /// The two versions of an owner, each time with other types for its type
 /// parameters; the versions themselves where the owner has none.

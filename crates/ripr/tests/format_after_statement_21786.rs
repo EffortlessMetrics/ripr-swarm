@@ -123,6 +123,11 @@ fn a_text_that_agrees_on_both_versions_earns_nothing() -> Result<(), String> {
             r#"assert_eq!(f(4), "12");"#,
         ),
         (
+            "    if n > 3 {\n        return \"too   big\".to_string();\n    }\n",
+            TWO,
+            r#"assert_eq!(f(4), "too   big");"#,
+        ),
+        (
             "    if n > 3 {\n        return (n * 3).to_string();\n    }\n",
             TWO,
             r#"assert_eq!(f(4), "12");"#,
