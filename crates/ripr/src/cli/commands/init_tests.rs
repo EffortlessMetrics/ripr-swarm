@@ -630,6 +630,41 @@ fn generated_config_enables_both_detected_languages() -> Result<(), String> {
     Ok(())
 }
 
+/// #21031: `ripr doctor` detects nested Rust crates and nested Python packages
+/// below a root that neither claims, so `init` enables both. A Cargo or
+/// TypeScript root keeps its own list.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn generated_config_enables_python_beside_nested_rust_crates() -> Result<(), String> {
+    for (files, expected) in [
+        (&["rust/Cargo.toml"][..], "[\"rust\", \"python\"]"),
+        (&["crates/core/Cargo.toml"], "[\"rust\", \"python\"]"),
+        (&["Cargo.toml"], "[\"rust\"]"),
+        (
+            &["crates/core/Cargo.toml", "tsconfig.json"],
+            "[\"rust\", \"typescript\"]",
+        ),
+    ] {
+        let root = temp_root("nested-python-packages")?;
+        write_nested(
+            &root.join("packages/billing/pyproject.toml"),
+            "[project]\nname = \"d\"\n",
+        )?;
+        for file in files {
+            write_nested(&root.join(file), "{}\n")?;
+        }
+        // Premise: no-config detection does not read this layout.
+        assert!(!crate::config::detect_python_project(&root));
+        let body = generated_init_config_for_root(&root);
+        assert!(
+            body.contains(&format!("\nenabled = {expected}\n")),
+            "{files:?}: {body}"
+        );
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    }
+    Ok(())
+}
+
 /// #17751: `rust` stays first only when Rust is detected; a Rust-free
 /// repository lists just what was detected, and an empty one keeps `["rust"]`.
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]

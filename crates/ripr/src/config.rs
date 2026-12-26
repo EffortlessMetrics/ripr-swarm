@@ -761,11 +761,12 @@ pub(crate) fn generated_init_config() -> &'static str {
 /// ones marker-based no-config detection would have enabled, so writing the
 /// file does not switch off analysis the user already had, plus TypeScript
 /// source directly in a child directory that `ripr doctor` detects (see
-/// [`init_child_dir_holds_typescript_source`]). Python is listed only in
+/// [`init_child_dir_holds_typescript_source`]) and the nested Python packages
+/// it detects (see [`init_detects_python`]). Python is listed only in
 /// builds that can run it.
 pub(crate) fn init_detected_preview_languages(root: &Path) -> Vec<LanguageId> {
     let mut detected = Vec::new();
-    if detect_python_project(root) && LanguageId::Python.is_available() {
+    if init_detects_python(root) && LanguageId::Python.is_available() {
         detected.push(LanguageId::Python);
     }
     if detect_typescript_project(root)
@@ -775,6 +776,19 @@ pub(crate) fn init_detected_preview_languages(root: &Path) -> Vec<LanguageId> {
         detected.push(LanguageId::TypeScript);
     }
     detected
+}
+
+/// Python project markers at `root`, or Python packages beside nested Rust
+/// crates below a root that neither claims, such as
+/// `packages/billing/pyproject.toml` with `crates/core/Cargo.toml`. `ripr
+/// doctor` detects both there (#13618), and `["rust"]` alone would pin Python
+/// off (#21031). A repository with no Rust is read by
+/// [`init_census_preview_languages`] instead. The nested form applies only to
+/// the file `init` writes, never to no-config detection.
+pub(crate) fn init_detects_python(root: &Path) -> bool {
+    detect_python_project(root)
+        || (crate::domain::enablement_tip_keeps_rust(root)
+            && !language_detection::nested_python_packages_unclaimed(root).is_empty())
 }
 
 /// JavaScript source at the root or directly in an immediate child directory

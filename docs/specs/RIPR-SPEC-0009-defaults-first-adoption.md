@@ -112,6 +112,11 @@ The default contract is:
   `scripts/`. Perl is never added, and the walk stops after 50,000
   directory entries. A repository with Rust is unaffected, and `["rust"]`
   stays when nothing is detected or found. No-config detection is unchanged.
+- When the only Rust is in nested crates and the root has no Rust, TypeScript or
+  JavaScript project of its own, `init` also lists Python for nested packages,
+  such as `packages/billing/pyproject.toml` beside `crates/core/Cargo.toml`
+  (#21031). `doctor` detects both languages there. No-config detection is
+  unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
