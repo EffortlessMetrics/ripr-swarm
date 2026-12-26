@@ -3122,8 +3122,7 @@ so its infection stage is unknown on its own. It reads `yes` when all hold:
 1. The `error_path` probe of the inserted return, classified in full, is
    `exposed`.
 2. That return has an owner-return pin, so no other exit of the owner returns
-   the same error. The class alone does not say so for a variant without a
-   payload (#20273).
+   the same error.
 3. That pin matched an assertion on the owner's own call. An assertion on
    another function that returns the same error does not count.
 
