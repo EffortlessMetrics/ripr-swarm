@@ -62,9 +62,13 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Result<std::process::Output, String> {
+        self.run_in(&self.repo, args)
+    }
+
+    fn run_in(&self, cwd: &std::path::Path, args: &[&str]) -> Result<std::process::Output, String> {
         Command::new(env!("CARGO_BIN_EXE_ripr"))
             .args(args)
-            .current_dir(&self.repo)
+            .current_dir(cwd)
             .env("RIPR_CACHE_DIR", &self.cache)
             // A fixture without `.git` is outside Git, wherever TMPDIR sits.
             .env("GIT_CEILING_DIRECTORIES", &self.base)
@@ -157,6 +161,143 @@ fn pilot_fixture(label: &str, link: Option<&str>) -> Result<Fixture, String> {
     Ok(fixture)
 }
 
+/// A link below the report directory, and other spellings of that directory,
+/// are judged like the default one.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn pilot_out_refuses_nested_links_and_other_spellings() -> Result<(), String> {
+    let nested = "target/ripr/pilot/nested";
+    for (label, link, cwd, root, out) in [
+        ("nested", nested, "repo", None, nested),
+        (
+            "nested-deeper",
+            nested,
+            "repo",
+            None,
+            "target/ripr/pilot/nested/a/b",
+        ),
+        (
+            "member",
+            "target",
+            "repo/crates/a",
+            None,
+            "../../target/ripr/pilot",
+        ),
+        (
+            "member-root",
+            "target",
+            "repo/crates/a",
+            Some("../.."),
+            "../../target/ripr/pilot",
+        ),
+        (
+            "sibling",
+            "target",
+            "repo",
+            Some("."),
+            "../repo/target/ripr/pilot",
+        ),
+        (
+            "alias-out",
+            "target",
+            "repo",
+            None,
+            "alias/target/ripr/pilot",
+        ),
+        (
+            "alias-root",
+            "target",
+            "repo",
+            Some("alias"),
+            "target/ripr/pilot",
+        ),
+        (
+            "dot-dot",
+            nested,
+            "repo",
+            None,
+            "target/ripr/pilot/new/../nested",
+        ),
+        (
+            "dot-dot-target",
+            "target",
+            "repo",
+            None,
+            "target/../target/ripr/pilot",
+        ),
+    ] {
+        let fixture = pilot_fixture(label, Some(link))?;
+        fs::create_dir_all(fixture.repo.join("crates/a")).map_err(|e| e.to_string())?;
+        let alias = fixture.base.join("alias");
+        std::os::unix::fs::symlink(&fixture.repo, &alias).map_err(|e| e.to_string())?;
+        let spelled = |value: &str| match value.strip_prefix("alias") {
+            Some(rest) => format!("{}{rest}", alias.display()),
+            None => value.to_string(),
+        };
+        let out = spelled(out);
+        let root = root.map(spelled);
+        let mut args = vec!["pilot", "--out", &out];
+        if let Some(root) = &root {
+            args.extend_from_slice(&["--root", root]);
+        }
+        let output = fixture.run_in(&fixture.base.join(cwd), &args)?;
+        if label == "dot-dot" {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if output.status.success()
+                || !stderr.contains("contains a `..` component")
+                || count_files(&fixture.victim) != 0
+            {
+                return Err(format!(
+                    "{label}: expected a `..` refusal, got {:?}: {stderr}",
+                    output.status
+                ));
+            }
+        } else {
+            fixture
+                .assert_refused_and_untouched(&output)
+                .map_err(|e| format!("{label}: {e}"))?;
+        }
+        let resolved = fixture.repo.canonicalize().map_err(|e| e.to_string())?;
+        let next_step = format!(
+            "RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --root {} --out /tmp/ripr-pilot",
+            resolved.display()
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.contains(&next_step) {
+            return Err(format!("{label}: unexpected next step: {stderr}"));
+        }
+    }
+    Ok(())
+}
+
+/// Controls for the refusals above: with nothing linked out, a nested report
+/// directory and another spelling of it are written.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn pilot_out_writes_nested_and_respelled_directories_without_links() -> Result<(), String> {
+    for (label, cwd, out) in [
+        ("ok-nested", "repo", "target/ripr/pilot/nested"),
+        (
+            "ok-member",
+            "repo/crates/a",
+            "../../target/ripr/pilot/nested",
+        ),
+    ] {
+        let fixture = pilot_fixture(label, None)?;
+        let cwd = fixture.base.join(cwd);
+        fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
+        let output = fixture.run_in(&cwd, &["pilot", "--out", out])?;
+        if !output.status.success() || !cwd.join(out).join("pilot-summary.json").is_file() {
+            return Err(format!(
+                "{label}: expected a written summary, got {:?}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-rust")]
 #[test]
 fn pilot_default_out_refuses_escaping_parents_even_with_cache_dir_set() -> Result<(), String> {
@@ -194,7 +335,7 @@ fn pilot_refusal_next_step_runs_and_printed_pilot_command_is_guarded() -> Result
 
     let next_step = "replace it with a real directory, or move both outputs by adding \
          RIPR_CACHE_DIR and an --out outside target/ to the command, for example: \
-         RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --out /tmp/ripr-pilot";
+         RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --root ";
     let stderr = String::from_utf8_lossy(&printed.stderr);
     if !stderr.contains(next_step) {
         return Err(format!("unexpected next step: {stderr}"));
@@ -242,7 +383,30 @@ fn doctor_does_not_recommend_pilot_where_its_reports_are_refused() -> Result<(),
         }
         let output = fixture.run(&["doctor", "--root", "."])?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let offers_pilot = stdout.contains("ripr pilot --root");
+        // Outside Git with pilot refused there is no command to run, so no
+        // screen may tell the user to run one.
+        if refused && !unborn {
+            let verbose = fixture.run(&["doctor", "--root", ".", "--verbose"])?;
+            let verbose = String::from_utf8_lossy(&verbose.stdout);
+            let line =
+                "- Safe next action: fix the Git check and the `ripr pilot` report location first";
+            for screen in [&stdout, &verbose] {
+                if !screen.contains(line) || screen.contains("run the recommended first command") {
+                    return Err(format!("{label}: {screen}"));
+                }
+            }
+            let json = fixture.run(&["doctor", "--root", ".", "--json"])?;
+            let json: serde_json::Value =
+                serde_json::from_slice(&json.stdout).map_err(|e| e.to_string())?;
+            let stop = &json["canonical_next_action"]["stop"];
+            if stop["kind"] != "doctor_recovery" || stop["check_name"] != "git_repository" {
+                return Err(format!("{label}: unexpected canonical stop: {stop}"));
+            }
+        }
+        // The refusal's own relocation example is not an offer.
+        let offers_pilot = stdout
+            .lines()
+            .any(|line| line.contains("ripr pilot --root") && !line.contains("RIPR_CACHE_DIR="));
         let advises = stdout.contains("`ripr pilot` refuses its default report directory here");
         if offers_pilot == refused || advises != refused {
             return Err(format!("{label}: {stdout}"));

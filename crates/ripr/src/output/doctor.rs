@@ -1817,6 +1817,20 @@ pub(crate) fn doctor_recovery_for_first_command(
                 bare_root_work_tree_route_or_plain(root)
             ),
         ),
+        // #9365: outside Git the only route is pilot; where its reports are
+        // refused there is no command left, so the state is a recovery.
+        DoctorFirstCommand::OutsideGit
+            if report
+                .checks
+                .iter()
+                .any(|check| check.name == PILOT_OUTPUT_LOCATION_CHECK) =>
+        {
+            (
+                "git_repository".to_string(),
+                "fix the Git check and the `ripr pilot` report location above, then rerun `ripr doctor`"
+                    .to_string(),
+            )
+        }
         DoctorFirstCommand::OutsideGit
         | DoctorFirstCommand::UnbornHead
         | DoctorFirstCommand::NoDefaultBase
@@ -1919,6 +1933,10 @@ pub(crate) fn safe_next_action_recovery_line(
         Err(_) => doctor_recovery_for_first_command(first, report, root)?.check_name,
     };
     Some(match check_name.as_str() {
+        // A bare repository shares this check name and keeps the general line.
+        "git_repository" if first == DoctorFirstCommand::OutsideGit => {
+            "- Safe next action: fix the Git check and the `ripr pilot` report location first (see below); no recommended command runs until then"
+        }
         "root_directory" => {
             "- Safe next action: fix the selected root first (see below); no check command can run until it exists"
         }

@@ -51,21 +51,59 @@ pub(crate) fn ensure_report_output_contained(root: &Path) -> Result<(), String> 
 }
 
 /// `ripr pilot`'s guard: it writes the cache and, under `--out`, its reports.
-/// `RIPR_CACHE_DIR` moves only the cache, so an `out_dir` spelled under
+/// `RIPR_CACHE_DIR` moves only the cache, so an `out_dir` under
 /// `{root}/target/ripr` is judged as well, whether it is the default or a typed
 /// `--out`: ripr prints `ripr pilot --out <root>/target/ripr/pilot` itself
-/// (#9365). The match is lexical because a linked `target` resolves elsewhere.
-/// Any other `--out` is the caller's own choice.
+/// (#9365). Every existing component of that directory must stay inside the
+/// workspace, and a `..` below the root is refused. Any other `--out` is the
+/// caller's own choice.
 pub(crate) fn ensure_pilot_output_contained(root: &Path, out_dir: &Path) -> Result<(), String> {
     ensure_default_output_contained_recovering(root, OutputRecovery::Pilot)?;
-    let under_output_tree = lexical_absolute(out_dir)
-        .zip(lexical_absolute(&root.join(DEFAULT_OUTPUT_ROOT)))
-        .is_some_and(|(out, tree)| out.starts_with(tree));
-    if under_output_tree {
+    if let Some((spelled_root, below_root)) = spelled_under_output_tree(root, out_dir) {
         pilot_report_output_refusal(root)?;
+        ensure_path_within_root(&spelled_root, &spelled_root.join(below_root), "ripr output")
+            .map_err(|refusal| {
+                format!(
+                    "{}. Next step: fix that path, or {}",
+                    refusal.trim_end_matches('.'),
+                    pilot_relocation(root)
+                )
+            })?;
         register_self_ignoring_output_root(root);
     }
     Ok(())
+}
+
+/// When `out_dir` is under `{root}/target/ripr`, the leading part of it that
+/// names the workspace root and the rest as typed.
+///
+/// The root is found by where a leading part resolves, so `../..`, a path
+/// through a symlinked checkout and a symlinked `--root` all count. The rest is
+/// compared as spelled, because a linked `target` resolves elsewhere.
+fn spelled_under_output_tree(
+    root: &Path,
+    out_dir: &Path,
+) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    use std::path::Component;
+    let canonical_root = root.canonicalize().ok()?;
+    let out = lexical_absolute(out_dir)?;
+    // Deepest first: `crates/a/../..` must name the root as a whole.
+    out.ancestors().find_map(|prefix| {
+        if prefix.canonicalize().ok()? != canonical_root {
+            return None;
+        }
+        let rest = out.strip_prefix(prefix).ok()?;
+        let mut collapsed = std::path::PathBuf::new();
+        for part in rest.components() {
+            match part {
+                Component::ParentDir if !collapsed.pop() => return None,
+                Component::ParentDir => {}
+                other => collapsed.push(other),
+            }
+        }
+        (rest.starts_with(DEFAULT_OUTPUT_ROOT) || collapsed.starts_with(DEFAULT_OUTPUT_ROOT))
+            .then(|| (prefix.to_path_buf(), rest.to_path_buf()))
+    })
 }
 
 /// Why `ripr pilot` would refuse its default report directory, without writing.
@@ -82,22 +120,35 @@ enum OutputRecovery {
     Pilot,
 }
 
-const PILOT_RELOCATION: &str = "move both outputs by adding RIPR_CACHE_DIR and an --out outside target/ to the command, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --out /tmp/ripr-pilot";
+/// Pilot's relocation, bound to `root` so the example can be pasted from any
+/// directory.
+fn pilot_relocation(root: &Path) -> String {
+    let resolved = root.canonicalize();
+    let root = resolved.as_deref().unwrap_or(root);
+    let root = root.to_str().map_or_else(
+        || "<workspace root>".to_string(),
+        crate::agent::loop_commands::shell_arg,
+    );
+    format!(
+        "move both outputs by adding RIPR_CACHE_DIR and an --out outside target/ to the command, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --root {root} --out /tmp/ripr-pilot"
+    )
+}
 
 impl OutputRecovery {
-    fn for_link(self) -> &'static str {
+    fn for_link(self, root: &Path) -> String {
         match self {
             Self::Cache => {
                 "choose the location yourself, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr check"
+                    .to_string()
             }
-            Self::Pilot => PILOT_RELOCATION,
+            Self::Pilot => pilot_relocation(root),
         }
     }
 
-    fn for_unreadable(self) -> &'static str {
+    fn for_unreadable(self, root: &Path) -> String {
         match self {
-            Self::Cache => "set RIPR_CACHE_DIR to another location",
-            Self::Pilot => PILOT_RELOCATION,
+            Self::Cache => "set RIPR_CACHE_DIR to another location".to_string(),
+            Self::Pilot => pilot_relocation(root),
         }
     }
 }
@@ -323,7 +374,7 @@ fn check_output_tree(
                     format!(
                         "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or {}",
                         ripr_dir.display(),
-                        recovery.for_unreadable()
+                        recovery.for_unreadable(root)
                     )
                 })?;
                 children.push(entry.path());
@@ -336,7 +387,7 @@ fn check_output_tree(
             return Err(format!(
                 "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or {}",
                 ripr_dir.display(),
-                recovery.for_unreadable()
+                recovery.for_unreadable(root)
             ));
         }
     }
@@ -356,7 +407,7 @@ fn check_output_tree(
              or {}",
             path.display(),
             root.display(),
-            recovery.for_link()
+            recovery.for_link(root)
         ));
     }
     Ok(())
