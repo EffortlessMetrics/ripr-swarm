@@ -295,6 +295,17 @@ Skip by default:
 - configured-off seams
 - `opaque` seams when no useful test guidance is available
 
+Selection never drops a changed gap silently. A seam on a changed line or in a
+changed owner whose class is `activation_unknown`, `propagation_unknown`,
+`observation_unknown`, `discrimination_unknown` or `opaque`, or whose evidence
+is a static limitation, is not offered as repair guidance; it is listed in
+`suppressed[]` with reason `static_limitation`. With `--check-output`, a
+non-`exposed` Rust finding of that run that no other row covers is listed there
+too. The job summary and PR comment count the changed-line rows and do not print
+a clean result while any exists, and the gate lists them as non-blocking
+suppressed decisions (#13892, #20315). `ripr gate check` runs without
+`--check-output`, so it lists the seam rows only.
+
 The highest-value comments are seams with a missing discriminator, changed
 expression, related test target, suggested assertion shape, or candidate values.
 
@@ -500,7 +511,9 @@ The JSON report uses schema version `0.1`:
 - `comments[].placement.mode` - `"exact_seam_line"`,
   `"owner_function_changed_line"`, or `"same_file_changed_line"` (a changed
   line inside the seam owner's span, attributed to a nested function; never
-  merely a changed line elsewhere in the same file).
+  merely a changed line elsewhere in the same file). A displaced card whose
+  changed line is a later line of its multi-line seam expression counts as a
+  changed-line card in the job summary and PR comment (#20315).
 - `comments[].source_location` - canonical source coordinate rendered next to
   the seam ID in Markdown. If source resolution is unavailable, the row must
   render `unknown:unknown` with `source_location_unresolved` and
@@ -516,8 +529,10 @@ The JSON report uses schema version `0.1`:
 - `summary_only[]` - same item shape without a `placement` object when the seam
   cannot be safely attached to a changed line. Summary-only rows still carry
   `source_location` for navigable Markdown and JSON parity.
-- `suppressed[]` - bounded records for recommendations hidden by caps or nearby
-  test changes.
+- `suppressed[]` - records for recommendations hidden by caps or nearby test
+  changes, and for changed findings withheld as `static_limitation`. Neither
+  the array nor the notice annotations for its changed-line rows have an item
+  cap; both grow with the diff.
 - `warnings[]` - selection warnings from the agent brief selection path.
 - `limits_note` - static-evidence boundary text for downstream summaries.
 

@@ -4,14 +4,37 @@ use serde_json::Value;
 
 pub(crate) fn outside_changed_lines(row: &Value) -> bool {
     row["summary_reason"] == SUMMARY_REASON_NO_SAFE_PLACEMENT
-        || matches!(
-            row.pointer("/placement/mode").and_then(Value::as_str),
-            Some("owner_function_changed_line" | "same_file_changed_line")
-        )
+        || (displaced_placement(row) && !placed_inside_seam(row))
+}
+
+fn displaced_placement(row: &Value) -> bool {
+    matches!(
+        row.pointer("/placement/mode").and_then(Value::as_str),
+        Some("owner_function_changed_line" | "same_file_changed_line")
+    )
+}
+
+/// A displaced card whose changed line is a later line of the seam's own
+/// multi-line expression: the seam did change, although it starts earlier.
+fn placed_inside_seam(row: &Value) -> bool {
+    let number = |pointer| row.pointer(pointer).and_then(Value::as_u64);
+    let text = |pointer| row.pointer(pointer).and_then(Value::as_str);
+    match (
+        number("/placement/line").and_then(|line| usize::try_from(line).ok()),
+        number("/seam/line").and_then(|line| usize::try_from(line).ok()),
+        text("/seam/expression"),
+    ) {
+        (Some(placed), Some(start), Some(expression)) => {
+            text("/placement/path") == text("/seam/file")
+                && crate::app::agent_brief::seam_span_contains(start, expression, placed)
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn exact_changed_line(row: &Value) -> bool {
-    row.pointer("/placement/mode").and_then(Value::as_str) == Some("exact_seam_line")
+    (row.pointer("/placement/mode").and_then(Value::as_str) == Some("exact_seam_line")
+        || (displaced_placement(row) && placed_inside_seam(row)))
         && row
             .pointer("/placement/line")
             .and_then(Value::as_u64)

@@ -637,6 +637,7 @@ fn render_value_with_outcome(
         mode: &Mode::Draft,
         config: &config,
         suppression: None,
+        check_findings: &[],
     };
     let rendered = render_review_comments_json_with_scope(
         &context,
@@ -1799,6 +1800,7 @@ fn review_comments_projects_typed_outcome_without_strengthening_incomplete_input
             mode: &Mode::Draft,
             config: &config,
             suppression: None,
+            check_findings: &[],
         };
         let markdown = render_review_comments_markdown_with_scope(
             &context,
@@ -4108,4 +4110,32 @@ fn cap_omission_names_whether_a_changed_line_seam_can_be_missing() {
     assert!(cap_may_omit_changed_line_seams(&overflow));
     let empty: Vec<ClassifiedSeam> = Vec::new();
     assert!(cap_may_omit_changed_line_seams(&selection(&empty)));
+}
+
+#[test]
+fn a_multi_line_row_speaks_only_for_findings_about_its_own_expression() {
+    // `check` names line 6, inside a condition that starts on line 5.
+    let findings = super::publish_plan::check_output_open_findings(&serde_json::json!({
+        "findings": [{
+            "id": "probe:a",
+            "classification": "infection_unknown",
+            "probe": { "file": "./src/lib.rs", "line": 6, "expression": "if x && over(y) {" }
+        }]
+    }));
+    let card = |expression: &str| {
+        vec![serde_json::json!({
+            "seam": { "file": "src/lib.rs", "line": 5, "expression": expression },
+            "placement": {
+                "path": "src/lib.rs", "line": 6, "mode": "owner_function_changed_line"
+            }
+        })]
+    };
+    let rows = |cards: &[Value]| {
+        super::publish_plan::unprojected_check_findings_json(&findings, cards, &[], &[], &[])
+    };
+    assert!(rows(&card("ready\n        || x && over(y)")).is_empty());
+    // An unrelated card placed on the same changed line hides nothing.
+    assert_eq!(rows(&card("total\n        > limit")).len(), 1);
+    // Nor does the same text on a row that stops before the line.
+    assert_eq!(rows(&card("x && over(y)")).len(), 1);
 }

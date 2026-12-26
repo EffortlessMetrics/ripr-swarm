@@ -386,8 +386,9 @@ impl AgentBriefSelection<'_> {
 /// Reason PR guidance names for an [`AgentBriefWithheldChangedGap`].
 pub(crate) const WITHHELD_CHANGED_GAP_REASON: &str = "static_limitation";
 
-/// A gap-class seam on a changed line or in a changed owner that selection
-/// withheld as a static limitation (#13892).
+/// A gap-class or static-limitation-class seam on a changed line or in a
+/// changed owner that selection withheld as a static limitation (#13892,
+/// #20315).
 ///
 /// `ripr check` can still list the changed behavior (for example an owner no
 /// test calls whose boundary operand is computed), so PR guidance must not
@@ -401,6 +402,9 @@ pub(crate) struct AgentBriefWithheldChangedGap {
     pub(crate) seam_id: String,
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
+    /// The seam's source expression, which may run past `line`. Read to
+    /// match a `ripr check` finding on a later line of it; not rendered.
+    pub(crate) expression: String,
     /// The seam's grip class (`ungripped`, `weakly_gripped`, ...), the
     /// vocabulary the gate's policy eligibility reads. User-facing text maps
     /// it to exposure words through `gap_vocabulary::present_exposure_class`.
@@ -417,7 +421,15 @@ impl AgentBriefWithheldChangedGap {
         // Membership is checked directly, not through the ranked why-now
         // reason: a changed related-test line outranks a changed owner there,
         // and must not hide a changed owner's withheld gap.
-        let on_changed_line = matching_changed_line(&entry.seam, working_set).is_some();
+        let file = normalized_path(entry.seam.file());
+        let on_changed_line = working_set.changed_lines.iter().any(|(changed, line)| {
+            changed == &file
+                && seam_span_contains(
+                    entry.seam.display_line(),
+                    entry.seam.expression(),
+                    line.line,
+                )
+        });
         if !on_changed_line && matching_changed_owner(&entry.seam, working_set).is_none() {
             return None;
         }
@@ -425,6 +437,10 @@ impl AgentBriefWithheldChangedGap {
             AgentBriefOmission::EvidenceLimited(class)
             | AgentBriefOmission::PanicOutcomeUnresolved(class)
             | AgentBriefOmission::FrameworkOracleUnresolved(class) => class,
+            // `*_unknown` and `opaque` classes are static limitations by
+            // name: ripr could not judge the seam, so its absence must be
+            // disclosed like any other withheld changed gap (#20315).
+            AgentBriefOmission::NotActionable(class) if class.is_static_limitation() => class,
             AgentBriefOmission::ConfiguredOff(_) | AgentBriefOmission::NotActionable(_) => {
                 return None;
             }
@@ -445,6 +461,7 @@ impl AgentBriefWithheldChangedGap {
             seam_id: entry.seam.id().as_str().to_string(),
             file: entry.seam.file().to_path_buf(),
             line: entry.seam.display_line(),
+            expression: entry.seam.expression().to_string(),
             class: class.as_str().to_string(),
             message: format!(
                 "Changed {} seam in {} is withheld from repair guidance as a static \
@@ -455,6 +472,11 @@ impl AgentBriefWithheldChangedGap {
             ),
         })
     }
+}
+
+/// Whether `line` falls inside a seam expression that starts on `start`.
+pub(crate) fn seam_span_contains(start: usize, expression: &str, line: usize) -> bool {
+    line >= start && line - start <= expression.matches('\n').count()
 }
 
 fn sort_withheld_changed_gaps(gaps: &mut [AgentBriefWithheldChangedGap]) {
