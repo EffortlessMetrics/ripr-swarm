@@ -1004,8 +1004,7 @@ fn identifier_mentions(text: &str, name: &str) -> usize {
     text.match_indices(name)
         .filter(|(start, _)| {
             let end = start + name.len();
-            !text[..*start]
-                .as_bytes()
+            !text.as_bytes()[..*start]
                 .last()
                 .is_some_and(|byte| is_ident(*byte))
                 && !text.as_bytes().get(end).is_some_and(|byte| is_ident(*byte))
