@@ -89,6 +89,8 @@ const PAYLOAD_KEEPING_METHODS: &[&str] = &[
     "get",
     "pop",
     "next",
+    // #20329: polling a task hands back `Poll` around its output.
+    "poll",
 ];
 
 /// Methods whose result depends on their argument (`a.eq(&over(10))`).
@@ -1408,6 +1410,11 @@ impl Reader<'_> {
         if name.starts_with(|first: char| first.is_ascii_uppercase()) {
             return self.container(parts);
         }
+        // #20329: `tokio::spawn(over(10))`, `join_all([over(10)])`,
+        // `stream::once(over(10))`: the result holds the owner's value.
+        if async_wrapper::call_wraps_output(&callee, &name) {
+            return self.container(parts);
+        }
         let qualifier = callee
             .qualifier()
             .and_then(|qualifier| qualifier.segment())
@@ -1526,6 +1533,16 @@ impl Reader<'_> {
                 Sink::Value
             }
             Sink::Record => Sink::Masked,
+            // #20329: `over(10).now_or_never()` is an `Option` around the
+            // owner's value.
+            Sink::Value
+                if async_wrapper::method_wraps_output(
+                    &name,
+                    call.arg_list().map_or(0, |list| list.args().count()),
+                ) =>
+            {
+                Sink::Payload
+            }
             // Any method of the owner's own value reads that value.
             Sink::Value => {
                 if self.kept_tuple_index.is_some()
@@ -2613,6 +2630,8 @@ fn parse_body(body: &str) -> Option<ra_ap_syntax::Parse<ra_ap_syntax::SourceFile
     parse_clean_source_file_memoized(body)
         .or_else(|| parse_clean_source_file_memoized(&format!("fn ripr_body() {{\n{body}\n}}")))
 }
+
+mod async_wrapper;
 
 #[cfg(test)]
 mod tests;

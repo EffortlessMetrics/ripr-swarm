@@ -4,6 +4,7 @@ use serde_json::Value;
 use super::first_pr::{
     ProofPathLabels, REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP, STATIC_EVIDENCE_BOUNDARY,
 };
+use super::markdown::code_span;
 use super::receipt_lifecycle::{
     RECEIPT_MISSING, RECEIPT_NOT_APPLICABLE, receipt_lifecycle_state,
     receipt_lifecycle_state_from_movement, receipt_lifecycle_state_from_receipt_value,
@@ -21,7 +22,7 @@ fn proof_path_labels(issue: &PanelTopIssue) -> (&'static str, &'static str) {
 }
 
 fn push_repair_start(out: &mut String, command: &str) {
-    out.push_str(&format!("- Repair start: `{command}`\n"));
+    out.push_str(&format!("- Repair start: {}\n", code_span(command)));
     out.push_str(&format!(
         "- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n"
     ));
@@ -581,7 +582,10 @@ pub(crate) fn render_pr_review_front_panel_markdown(report: &PrReviewFrontPanelR
             out.push_str(&format!("- Class: {classification}\n"));
         }
         if let Some(changed_behavior) = &issue.changed_behavior {
-            out.push_str(&format!("- Changed behavior: `{changed_behavior}`\n"));
+            out.push_str(&format!(
+                "- Changed behavior: {}\n",
+                code_span(changed_behavior)
+            ));
         }
         if let Some(strength) = &issue.current_evidence_strength {
             out.push_str(&format!("- Current evidence strength: {strength}\n"));
@@ -611,7 +615,8 @@ pub(crate) fn render_pr_review_front_panel_markdown(report: &PrReviewFrontPanelR
         }
         if let Some(command) = &issue.analysis_outcome_command {
             out.push_str(&format!(
-                "- Analysis outcome for the receipt: `{command}`\n"
+                "- Analysis outcome for the receipt: {}\n",
+                code_span(command)
             ));
         }
         out.push_str(&format!(
@@ -619,7 +624,7 @@ pub(crate) fn render_pr_review_front_panel_markdown(report: &PrReviewFrontPanelR
             markdown_command_or(issue.verify_command.as_deref(), "not_available")
         ));
         if let Some(command) = &issue.receipt_command {
-            out.push_str(&format!("- {receipt_label}: `{command}`\n"));
+            out.push_str(&format!("- {receipt_label}: {}\n", code_span(command)));
         }
         out.push_str(&format!("- Receipt: {}\n", issue_receipt_summary(issue)));
         out.push_str(&format!("- Boundary: {}\n", issue.static_evidence_boundary));
@@ -745,10 +750,10 @@ pub(crate) fn render_pr_review_front_panel_markdown(report: &PrReviewFrontPanelR
             if let Some(command) = &issue.repair_command {
                 push_repair_start(&mut out, command);
             } else if let Some(command) = &issue.agent_command {
-                out.push_str(&format!("- Agent handoff: `{command}`\n"));
+                out.push_str(&format!("- Agent handoff: {}\n", code_span(command)));
             }
             if let Some(command) = &issue.verify_command {
-                out.push_str(&format!("- {verify_label}: `{command}`\n"));
+                out.push_str(&format!("- {verify_label}: {}\n", code_span(command)));
             }
         }
         out.push_str(&format!(
@@ -804,7 +809,7 @@ fn issue_repair_route(issue: &PanelTopIssue) -> String {
 
 fn markdown_command_or(command: Option<&str>, fallback: &str) -> String {
     command
-        .map(|command| format!("`{command}`"))
+        .map(code_span)
         .unwrap_or_else(|| fallback.to_string())
 }
 

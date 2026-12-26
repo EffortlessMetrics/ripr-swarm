@@ -195,6 +195,43 @@ fn open_documents_are_left_to_sync_and_recreated_sources_compare_bytes() -> Resu
     Ok(())
 }
 
+/// VS Code keeps a vanished file's editor open and sends no `didClose`, so a
+/// deletion is judged for an open document like for any other path.
+#[test]
+fn deleted_open_documents_drift_and_present_ones_do_not() -> Result<(), String> {
+    let root = temp_root("open-deleted")?;
+    write(&root.0, "src/lib.rs", b"analyzed\n")?;
+    let sources = consumed(&[("src/lib.rs", b"analyzed\n")]);
+    let rust = event(&root.0, "src/lib.rs", FileChangeType::DELETED)?;
+    let python = event(&root.0, "src/test_price.py", FileChangeType::DELETED)?;
+    let open = [rust.uri.clone(), python.uri.clone()];
+
+    // The file is still there (deleted and rewritten before the event was
+    // handled): nothing moved.
+    assert!(!drifts(
+        &root.0,
+        &sources,
+        &[],
+        std::slice::from_ref(&rust),
+        &open
+    ));
+    std::fs::remove_file(root.0.join("src/lib.rs")).map_err(|err| format!("remove: {err}"))?;
+    for deleted in [rust, python] {
+        assert!(
+            drifts(
+                &root.0,
+                &sources,
+                &[],
+                std::slice::from_ref(&deleted),
+                &open
+            ),
+            "open and deleted: {}",
+            deleted.uri.as_str()
+        );
+    }
+    Ok(())
+}
+
 /// A test file written outside the editor (an agent, a terminal, `git stash
 /// pop`) can add the discriminator a committed gap says is missing, and no
 /// document sync reports it. Before this rule the editor kept "Missing check"
