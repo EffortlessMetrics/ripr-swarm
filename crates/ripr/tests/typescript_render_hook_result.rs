@@ -53,6 +53,17 @@ const COMPUTED: Hook = Hook {
     family: "return_value",
 };
 
+/// A hook whose changed arm is not the one a `true` argument takes.
+const UNTAKEN_ARM: Hook = Hook {
+    parameters: "open: boolean",
+    old: "return { label: open ? 'open' : 'closed', count: 1 };",
+    new: "return { label: open ? 'open' : 'shut', count: 1 };",
+    call: "useLabel(true)",
+    access: ".label",
+    expected: "'open'",
+    family: "field_construction",
+};
+
 const HOOKS: [Hook; 3] = [MEMBER, PRIMITIVE, COMPUTED];
 
 const TESTING_LIBRARY: &str = "import { act, renderHook } from '@testing-library/react';";
@@ -246,7 +257,7 @@ fn the_hooks_package_spelling_reads_the_same() -> Result<(), String> {
     Ok(())
 }
 
-/// The rewrite hands the value guards the direct call, so a read the direct
+/// The rewrite hands every rule the direct call, so a read the direct
 /// spelling does not credit is not credited through `result.current` either.
 #[test]
 fn result_current_reads_exactly_as_the_direct_call_does() -> Result<(), String> {
@@ -261,16 +272,20 @@ fn result_current_reads_exactly_as_the_direct_call_does() -> Result<(), String> 
             "  expect(useLabel().label).toBeTruthy();",
             "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBeTruthy();",
         ),
-        // A comparison that collapses the value.
-        (
-            "  expect(useLabel().label === 'yes').toBe(true);",
-            "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label === 'yes').toBe(true);",
-        ),
     ] {
         let direct_class = class_for(MEMBER, direct)?;
         let rendered_class = class_for(MEMBER, rendered)?;
         assert_eq!(rendered_class, direct_class, "{rendered}");
     }
+    // The rules that read a call's arguments see the hook call too, so a
+    // literal argument that takes the unchanged arm reads as it does for
+    // the direct call.
+    let direct = class_for(UNTAKEN_ARM, "  expect(useLabel(true).label).toBe('open');")?;
+    let rendered = class_for(
+        UNTAKEN_ARM,
+        "  const { result } = renderHook(() => useLabel(true));\n  expect(result.current.label).toBe('open');",
+    )?;
+    assert_eq!(rendered, direct, "the untaken arm");
     // The first two are reads no rule credits in either spelling.
     for body in [
         "  const { result } = renderHook(() => useLabel());\n  expect(result.current.count).toBe(1);",
@@ -300,7 +315,7 @@ fn a_result_the_test_does_not_prove_keeps_its_reading() -> Result<(), String> {
             "  const { result } = renderHook(() => CALL);\n  {\n    const result = { current: useOther() };\n    expect(result.currentACCESS).toBe(EXPECTED);\n  }",
             "  const { result } = renderHook(() => CALL);\n  (result as any).current = useOther();\n  expect(result.currentACCESS).toBe(EXPECTED);",
             "  const { result } = renderHook(() => CALL);\n  Object.assign(result, { current: useOther() });\n  expect(result.currentACCESS).toBe(EXPECTED);",
-            // Two renders: which one a name reads is not proven.
+            // Two renders: which one a name reads is not established.
             "  const { result } = renderHook(() => CALL);\n  const other = renderHook(() => useOther());\n  expect(other.result.currentACCESS).toBe(EXPECTED);\n  expect(result.current).toBeDefined();",
             // Another object's `result` member, and a member other than `current`.
             "  const { result } = renderHook(() => CALL);\n  const box = { result: { current: useOther() } };\n  expect(box.result.currentACCESS).toBe(EXPECTED);\n  expect(result.current).toBeDefined();",
@@ -316,6 +331,25 @@ fn a_result_the_test_does_not_prove_keeps_its_reading() -> Result<(), String> {
             "  const { result } = renderHook(() => CALL);\n  [(result.current as any).label] = [EXPECTED];\n  expect(result.currentACCESS).toBe(EXPECTED);",
             "  const { result } = renderHook(() => CALL);\n  (result.current as any).label.items.splice(0, 1, EXPECTED);\n  expect(result.currentACCESS).toBe(EXPECTED);",
             "  const view = renderHook(() => CALL);\n  (view.result.current as any).label = EXPECTED;\n  expect(view.result.currentACCESS).toBe(EXPECTED);",
+            // An asserted expression that is more than a read of the value.
+            "  const { result } = renderHook(() => CALL);\n  expect((result.current as any).label = EXPECTED).toBe(EXPECTED);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  expect(result.current.label = EXPECTED).toBe(EXPECTED);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  expect(result.current.items.splice(0, 1, EXPECTED)).toBeDefined();\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  expect(result.current.valueOf().label = EXPECTED).toBe(EXPECTED);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  expect(result.currentACCESS === EXPECTED).toBe(true);",
+            // A builtin method that writes its receiver is not a function
+            // the hook returned.
+            "  const { result } = renderHook(() => CALL);\n  result.current.splice(0, 1, EXPECTED);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  result.current.fill(EXPECTED);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  result.current.set('label', EXPECTED);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  result.current.valueOf().label = EXPECTED;\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  result.current.__defineGetter__('label', () => EXPECTED);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            // A matcher that runs the test's own function on the value.
+            "  const { result } = renderHook(() => CALL);\n  expect(result.current).toSatisfy((value: any) => { value.label = EXPECTED; return true; });\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            // A member named `expect` is not the assertion entry.
+            "  const { result } = renderHook(() => CALL);\n  const helper: any = { expect: (value: any) => { value.label = EXPECTED; } };\n  helper. expect(result.current);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            // A callback whose call spans lines keeps the test's own text.
+            "  const { result } = renderHook(() => useLabel(\n  ));\n  expect(result.currentACCESS).toBe(EXPECTED);",
             // A rest binding of the same name in an inner block.
             "  const { result } = renderHook(() => CALL);\n  {\n    const { x, ...result }: any = { x: 1, current: useOther() };\n    expect(result.currentACCESS).toBe(EXPECTED);\n  }",
             // Not bound by a declaration of the test body.
@@ -345,9 +379,32 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         // The package is mocked, or bound whole so a spy can replace it.
         "import { renderHook } from '@testing-library/react';\njest.mock('@testing-library/react', () => ({ renderHook: () => ({ result: { current: { label: 'yes' } } }) }));",
         "import { renderHook } from '@testing-library/react';\nimport * as library from '@testing-library/react';\njest.spyOn(library, 'renderHook').mockReturnValue({ result: { current: { label: 'yes' } } } as any);",
+        // A spy that reaches the package without an import binding.
+        "import { renderHook } from '@testing-library/react';\njest.spyOn(require('@testing-library/react'), 'renderHook').mockReturnValue({ result: { current: { label: 'yes' } } } as any);",
     ] {
         let class = Workspace::new(MEMBER, header, &body)?.class(MEMBER)?;
         assert_ne!(class, "exposed", "{header}");
+    }
+    // A root `__mocks__` stand-in replaces the package with no call at all,
+    // and a setup file can spy on it for every test.
+    for (path, contents) in [
+        (
+            "__mocks__/@testing-library/react.js",
+            "module.exports = { renderHook: () => ({ result: { current: { label: 'yes' } } }) };\n",
+        ),
+        (
+            "test/setup.ts",
+            "jest.spyOn(require('@testing-library/react'), 'renderHook');\n",
+        ),
+    ] {
+        let workspace = Workspace::new(MEMBER, TESTING_LIBRARY, &body)?;
+        assert_eq!(
+            workspace.class(MEMBER)?,
+            "exposed",
+            "the control for {path}"
+        );
+        write_file(&workspace.0, path, contents)?;
+        assert_ne!(workspace.class(MEMBER)?, "exposed", "{path}");
     }
     Ok(())
 }

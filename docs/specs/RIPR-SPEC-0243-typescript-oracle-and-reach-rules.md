@@ -2840,13 +2840,13 @@ from owner credit when a body-local destructuring names it
 **Rule 30. `result.current` of a rendered hook reads the hook call
 (#21694).** A Testing Library hook test reads the hook's return value as
 `result.current`: `renderHook(() => useThing(1))` renders a component whose
-body is the callback and stores what it last returned. In the value branch,
-an observed expression that starts with that read is taken as the callback's
-call with the rest appended (`result.current.label` reads as
-`useThing(1).label`), so every value rule above and below applies to it as it
-does to the direct call: an exact assertion on the changed field or value is
-credited, and a sibling field, a collapsed comparison or a truthiness check
-is not. The test must prove the reading:
+body is the callback and stores what it last returned. Before any relation or
+guard reads a test, an asserted read of that value is rewritten, in the
+test's analysis view, into the callback's call (`expect(result.current.label)`
+reads as `expect(useThing(1).label)`), so every rule applies to it as it does
+to the direct call: an exact assertion on the changed field or value is
+credited, a sibling field or a truthiness check is not, and the rules that
+read the call's arguments see them. The test must establish the reading:
 
 - `renderHook` is imported under its own name from `@testing-library/react`,
   `@testing-library/react-hooks`, `@testing-library/react-native`,
@@ -2859,34 +2859,42 @@ is not. The test must prove the reading:
   `const { result: hook, rerender } = ...`) or the whole return value
   (`const view = ...`, read as `view.result.current`).
 - The first argument is a parameterless concise arrow whose whole body is one
-  call through a name or a member path (`() => useThing(1)`). A block body, a
-  callback with parameters (its inputs come from `initialProps`), and a body
-  that wraps, negates, indexes or combines the call are not read.
-- No `jest.mock` / `vi.mock` of the test file (or a setup file) names that
-  package, and no namespace or default import binds it, so nothing can
-  replace or spy on `renderHook`.
-- Outside its declaration, every use of the bound name is either an
-  asserted read, `expect(<name>.current...`, or a call of a function the
-  hook returned (`<name>.current.open()`, `<name>.current[1]()`,
-  `<name>.current()`), bare or inside `act`; a bound view may also call
-  `.rerender` or `.unmount`. Any other use keeps the assertion's own
-  spelling, because it could change or replace what the assertion reads: a
-  rebinding, a shadowing declaration (a rest binding included), a write
-  through `current` (`result.current.label = ..`, an index or cast spelling
-  of it, a destructuring target), an alias or destructure of `current`, and
-  a result or `current` handed to a call (`Object.assign(result.current,
-  ..)`). Another object's `result` member is not the bound name.
+  call, on one line, through a name or a member path (`() => useThing(1)`). A
+  block body, a callback with parameters (its inputs come from
+  `initialProps`), and a body that wraps, negates, indexes or combines the
+  call are not read.
+- Nothing can replace `renderHook`: no `jest.mock` / `vi.mock` of the test
+  file (or a setup file) names that package, no namespace or default import
+  binds it, no analyzed source spells `renderHook` as a quoted string (a
+  `spyOn` names its member that way), and no `__mocks__/@testing-library/`
+  stand-in is among the analyzed sources.
+- Outside its declaration, every use of the bound name is one of two things.
+  An asserted pure read: `expect(` directly followed by `<name>.current` and
+  then only plain members, non-null marks and literal number indexes up to
+  the end of the argument (`expect(result.current.items[0].label)`). Or a
+  call of a function the hook returned (`<name>.current.open()`,
+  `<name>.current[1]()`, `<name>.current()`), bare or inside `act`, whose
+  name is not a builtin method that writes its receiver (`push`, `splice`,
+  `sort`, `fill`, `set`, `add`, `delete`, `clear`, `valueOf` and the like). A
+  bound view may also call `.rerender` or `.unmount`. Any other use keeps
+  the assertion's own spelling, because it could change or replace what the
+  assertion reads: a rebinding, a shadowing declaration (a rest binding
+  included), a write through `current` in any spelling (inside an `expect`
+  argument too), an alias or destructure of `current`, a result or `current`
+  handed to a call, an asserted expression with a call or an operator in it,
+  and a `toSatisfy` matcher, which runs the test's own function on the
+  value. Another object's `result` member and a member named `expect` are
+  not the bound name or the assertion entry.
 
-`result.current` holds the hook's latest return value, so state the test
-changed through a returned function, a rerender or a wrapper is part of what
-the assertion reads, as an argument is for the direct call; which arm of the
-changed line that state selects is decided by the rules that read inputs,
-not by this one.
+The rewritten test reads as a direct call of the hook with the callback's
+arguments. State the test changes through a returned function, a rerender or
+a wrapper before asserting is not modelled: the reading is the same one a
+direct call made at the assertion would get.
 
-The rule only rewrites what the value guard reads; the relation, the oracle
-kind and the rendered evidence keep the test's own text. It does not apply
-to effect edits (#20694), to a helper that wraps `renderHook` (#18016) or to
-a `renderHook` a project module re-exports.
+The rewrite is made once per run on the extracted tests and is not stored in
+the fact cache. It does not apply to effect edits (#20694), to a helper that
+wraps `renderHook` (#18016) or to a `renderHook` a project module
+re-exports.
 
 In JSX and TSX tests, bare calls must occur in code. Text such as
 `<b>price(1)</b>` and quoted attribute values do not supply that evidence
