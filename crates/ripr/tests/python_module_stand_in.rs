@@ -278,6 +278,23 @@ fn tests_that_reach_the_imported_owner_keep_credit() -> Result<(), String> {
     if class != "exposed" {
         return Err(format!("`greet` prints through the owner: {class}"));
     }
+    // A production object the test reads next to the stand-in call observes
+    // the owner with no call spelled; a fixture parameter may too.
+    let total = "\n\ndef total(amount):\n    return f(amount)\n\n\nclass Bill:\n    def __init__(self, amount):\n        self.raw = amount\n\n    @property\n    def amount(self):\n        return f(self.raw)\n";
+    let sources = (format!("{}{total}", FEE.0), format!("{}{total}", FEE.1));
+    for module in [
+        "from size import f, total, Bill\n\n\ndef f(*args):\n    return 0\n\n\nBILL = Bill(10)\n\n\ndef test_f():\n    result = f(10)\n    assert result == 0\n    assert BILL.amount == 30\n",
+        "from size import f, total, Bill\n\n\ndef f(*args):\n    return 0\n\n\nTABLE = {\"k\": total}\n\n\ndef test_f():\n    result = f(10)\n    assert result == 0\n    assert TABLE[\"k\"](10) == 30\n",
+        "from size import f, total, Bill\n\n\ndef f(*args):\n    return 0\n\n\n@pytest.fixture\ndef amount():\n    return total(10)\n\n\ndef test_f(amount):\n    result = f(10)\n    assert result == 0\n    assert amount == 30\n",
+    ] {
+        let class = class_of((&sources.0, &sources.1), "amount * 3", module)?;
+        // A fixture parameter may also read `static_unknown`.
+        if class == "weakly_exposed" {
+            return Err(format!(
+                "the test reads the owner by another route: {class} for {module:?}"
+            ));
+        }
+    }
     // A mock from `unittest.mock` that wraps nothing is a stand-in.
     let module = format!(
         "from unittest.mock import Mock\nfrom size import f\n\nf = Mock(return_value=30){two}{BOUND}"

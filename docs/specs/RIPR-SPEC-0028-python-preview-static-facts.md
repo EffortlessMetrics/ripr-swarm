@@ -3891,7 +3891,7 @@ name the module binds and no run-time lookup (`globals`, `getattr`,
 `__import__`, `eval` and their kin); a `Mock` or `MagicMock` imported from
 `unittest.mock` is the one module name it may spell, and it holds no
 `import` of its own and no name a `global` statement of the module binds. So a redefinition
-before the import, a repeated import, a binding under `if` or `try`, a
+before the import, a binding under `if` or `try`, a
 `global` declaration, a `setup_module` that assigns the attribute back, and
 a replacement that can run the owner (`fee = logged(fee)`, a saved copy, a
 second import name such as `from shop import fee as real`, a helper, a
@@ -3906,14 +3906,19 @@ import that is not replaced keeps its reading. So does a test that makes
 any other call besides `pytest.raises`, `pytest.approx`, `readouterr` and
 plain builtins, or spells another import of its module: a production
 function that calls the owner, a helper, or an object handed to the
-stand-in may reach the owner by its own route. The same tests without the
-module-level replacement keep `exposed`.
+stand-in may reach the owner by its own route. The body may spell only replaced names, locals it binds itself, `pytest`,
+`capsys`, `capfd` and their members, exception classes and plain builtins:
+a module constant, a fixture parameter or any other object may reach the
+owner through a property, an operator or a subscripted callable. The same
+tests without the module-level replacement keep `exposed`.
 
 Known limits, kept as the existing reading: a stand-in whose docstring or
 body names itself, a module that lists the name in `__all__`, and a
 replacement under `if True:` still read `exposed`. A `conftest.py` hook or
 another test file that assigns the owner back onto the module
-(`item.module.fee = core.fee`) is not read and gets the stand-in reading.
+(`item.module.fee = core.fee`) is not read and gets the stand-in reading;
+so does a test whose only route to the owner is an autouse fixture or a
+`usefixtures` mark that prints or raises through production code.
 
 ## Missing branch input guidance (#10705)
 
