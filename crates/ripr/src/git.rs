@@ -1162,7 +1162,8 @@ impl OutsideRootChanges {
             .paths
             .iter()
             .take(3)
-            .map(|path| format!("`{path}`"))
+            // Each name stays on the sentence's one line.
+            .map(|path| format!("`{}`", crate::terminal_text::prose_path_text(path)))
             .collect::<Vec<_>>()
             .join(", ");
         let more = self.paths.len().saturating_sub(3);

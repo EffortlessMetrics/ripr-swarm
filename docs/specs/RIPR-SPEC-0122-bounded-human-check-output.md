@@ -142,6 +142,34 @@ A file name that holds a line break, carriage return or tab is spelled with
 `\n`, `\r` or `\t` wherever a limitation line, its recovery text or a path
 listing names it, so the name stays on that one line and its tail can never
 print as a line of its own (#16455). Structured path fields keep the raw name.
+The same holds wherever a finding, repair or pilot report quotes a path or a
+test title (#17514): the printed line stays one row. The fragment that prints a
+finding's location, owner, related test, test title or source-value row spells
+it there, so a title changes no row but its own. An evidence entry that quotes
+multi-line source keeps its lines. The `check` notices on standard
+error do the same for each name they list: the `--verbose` verdict and file
+listing, the deleted-file sentence and the changed-elsewhere sentence. A control
+character or line separator from a path is percent-encoded inside finding and
+gap ids (`%0A`), in every format, and a printed shell argument spells a line
+break or tab as an escape, so each command is one line.
+
+The prose that `repair`, `continue`, `status` and the agent card print, and
+every refusal message, passes one more step: each work-tree file name that holds a line break is respelled
+where the finished text quotes it. That step is narrow and bounded. A name
+changes only where it stands between delimiters, has text before its first
+break, and ends in a file extension. Git must list the work tree within 20
+seconds and 16 MiB, and the comparison work has a fixed budget; past a bound,
+the prose is printed as its fragments composed it and names not yet read keep
+their spelling. The time and memory of the step grow with the text and the
+listing, not with their product.
+
+Not covered: a line break in the `--root` directory name itself; U+2028, U+2029
+or NEL in paths quoted by repair refusals and other prose outside the
+terminal-escaped reports; and, in that prose, a name without an extension or
+with only whitespace before its break that no fragment spells. A file name that
+meets the conditions of the step can still join two rows where its exact
+spelling coincides with ripr's own text between the same delimiters; it cannot
+add text.
 Limitation lines on this
 surface likewise drop their parenthesized kind/stage and recovery tokens; a
 `language_adapter_unavailable` limitation renders as one `Not analyzed:` pointer

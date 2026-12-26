@@ -4245,3 +4245,552 @@ fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String
     assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
     Ok(())
 }
+
+#[cfg(unix)]
+mod line_break_names {
+    use super::*;
+
+    /// Planted right after each line break, so a split row would start with it.
+    const MARKER: &str = "ZZMARK";
+
+    /// A repository whose changed module is named `src` and whose integration
+    /// test is named `test`. The module's change has no test, so `repair`
+    /// starts on it; the change in `lib.rs` relates to the integration test.
+    fn named_repo(root: &Path, src: &str, test: &str) -> Result<(), String> {
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        let module = |bound: &str| {
+            format!(
+                "pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 3 }} else {{ a }}\n}}\n\
+                 #[cfg(test)]\nmod tests {{\n    #[test]\n    fn t_other() {{ assert!(true); }}\n}}\n"
+            )
+        };
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir_all(root.join("tests")).map_err(|e| format!("mkdir failed: {e}"))?;
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        let lib = |bound: &str| {
+            format!(
+                "#[path = {src:?}]\npub mod extra;\n\n\
+                 pub fn limit(a: u32) -> bool {{\n    a {bound} 10\n}}\n"
+            )
+        };
+        write("src/lib.rs", lib(">"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        write(
+            &format!("tests/{test}"),
+            "use hx::limit;\n#[test]\nfn t_limit() { assert!(limit(20)); }\n".to_string(),
+        )?;
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])?;
+        write("src/lib.rs", lib(">="))?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "change"])
+    }
+
+    /// Rows as a terminal or Markdown reader sees them: a bare carriage
+    /// return ends one too, which `str::lines` does not count.
+    fn terminal_rows(text: &str) -> impl Iterator<Item = &str> {
+        text.split(['\n', '\r'])
+    }
+
+    fn run(root: &Path, args: &[&str]) -> Result<Ran, String> {
+        let ran = ripr(root, args, &[])?;
+        // Exit 3 is a named refusal (`repair` with nothing to start).
+        assert_no_panic(&ran, &args.join(" "))?;
+        if !matches!(ran.code, Some(0..=3)) {
+            return Err(format!("{args:?}: exit {:?}\n{}", ran.code, ran.stderr));
+        }
+        for line in terminal_rows(&ran.stdout).chain(terminal_rows(&ran.stderr)) {
+            if line.trim_start().starts_with(MARKER) {
+                return Err(format!(
+                    "{args:?}: a file name started the line {line:?}\n{}\n{}",
+                    ran.stdout, ran.stderr
+                ));
+            }
+        }
+        Ok(ran)
+    }
+
+    fn rows(ran: &Ran, key: &str) -> usize {
+        ran.stdout
+            .lines()
+            .filter(|line| line.starts_with(key))
+            .count()
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_repair_refusal_reasons() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-why")?;
+        let root = scratch.path.join("refused");
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        let src = "q\nZZMARK=4.rs";
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        // No test module in the file and none beside it: repair is refused and
+        // names the spot under "Why:".
+        let module = |bound: &str| format!("pub fn cap(a: u32) -> bool {{\n    a {bound} 3\n}}\n");
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        write("src/lib.rs", format!("#[path = {src:?}]\npub mod extra;\n"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        git(&root, &["init", "-q", "-b", "main"])?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "base"])?;
+        git(&root, &["checkout", "-q", "-b", "feat"])?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "change"])?;
+
+        let refused = run(&root, &["repair"])?;
+        if refused.code == Some(0)
+            || !refused.stderr.contains("Why:")
+            || !refused.stderr.contains("src/q\\nZZMARK=4.rs")
+        {
+            return Err(format!(
+                "expected a refusal naming the spot\n{}",
+                refused.stderr
+            ));
+        }
+        Ok(())
+    }
+
+    fn markdown_under(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|e| format!("read {dir:?} failed: {e}"))? {
+            let path = entry.map_err(|e| format!("read entry failed: {e}"))?.path();
+            if path.is_dir() {
+                markdown_under(&path, found)?;
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                found.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// An uncommitted edit takes the pilot summary's early returns.
+    #[test]
+    fn path_line_breaks_stay_inside_written_pilot_markdown() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-pilot")?;
+        let root = scratch.path.join("dirty");
+        fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+        let src = "b\nZZMARK=5.rs";
+        named_repo(&root, src, "a_y.rs")?;
+        let edited = root.join("src").join(src);
+        let mut body = fs::read_to_string(&edited).map_err(|e| format!("read failed: {e}"))?;
+        body.push_str("// dirty\n");
+        fs::write(&edited, body).map_err(|e| format!("write failed: {e}"))?;
+
+        run(&root, &["pilot"])?;
+        let mut reports = Vec::new();
+        markdown_under(&root.join("target/ripr"), &mut reports)?;
+        let mut named = false;
+        for report in &reports {
+            let text = fs::read_to_string(report).map_err(|e| format!("read failed: {e}"))?;
+            if let Some(line) =
+                terminal_rows(&text).find(|line| line.trim_start().starts_with(MARKER))
+            {
+                return Err(format!(
+                    "{report:?}: a file name started the line {line:?}\n{text}"
+                ));
+            }
+            named |= report.ends_with("pilot-summary.md") && text.contains("b\\nZZMARK=5.rs");
+        }
+        if !named {
+            return Err(format!(
+                "pilot-summary.md never named the file: {reports:?}"
+            ));
+        }
+
+        // A named start on the same dirty tree lists what is uncommitted.
+        let listed = run(&root, &["pilot", "--format", "json"])?;
+        let seam_id = listed
+            .stdout
+            .split("\"seam_id\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').nth(1))
+            .ok_or_else(|| format!("pilot listed no seam\n{}", listed.stdout))?;
+        let refused = run(&root, &["repair", seam_id])?;
+        if refused.code == Some(0) || !refused.stderr.contains("src/b\\nZZMARK=5.rs") {
+            return Err(format!(
+                "expected a refusal naming the file\n{}",
+                refused.stderr
+            ));
+        }
+        Ok(())
+    }
+
+    /// A repository whose changed module has no test of its own, so the
+    /// repair target is the integration test `tests/<test>`.
+    fn external_target_repo(root: &Path, src: &str, test: &str) -> Result<(), String> {
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        let module = |bound: &str| {
+            format!("pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 3 }} else {{ a }}\n}}\n")
+        };
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir_all(root.join("tests")).map_err(|e| format!("mkdir failed: {e}"))?;
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        write("src/lib.rs", format!("#[path = {src:?}]\npub mod extra;\n"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        write(
+            &format!("tests/{test}"),
+            "#[test]\nfn t_cap() { assert!(hx::extra::cap(9) > 0); }\n".to_string(),
+        )?;
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "change"])
+    }
+
+    fn first_seam(root: &Path) -> Result<String, String> {
+        let listed = run(root, &["pilot", "--format", "json"])?;
+        listed
+            .stdout
+            .split("\"seam_id\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').nth(1))
+            .map(str::to_string)
+            .ok_or_else(|| format!("pilot listed no seam\n{}", listed.stdout))
+    }
+
+    fn append(path: &Path, text: &str) -> Result<(), String> {
+        let mut body = fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
+        body.push_str(text);
+        fs::write(path, body).map_err(|e| format!("write failed: {e}"))
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_uncommitted_test_refusal() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-dirtytest")?;
+        for (dir, test, shown) in [
+            ("lf", "a\nZZMARK=6.rs", "tests/a\\nZZMARK=6.rs"),
+            ("cr", "a\rZZMARK=7.rs", "tests/a\\rZZMARK=7.rs"),
+        ] {
+            let root = scratch.path.join(dir);
+            fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+            external_target_repo(&root, "extra.rs", test)?;
+            let seam_id = first_seam(&root)?;
+            append(&root.join("tests").join(test), "// dirty\n")?;
+            let refused = run(&root, &["repair", &seam_id])?;
+            if refused.code == Some(0) || !refused.stderr.contains(shown) {
+                return Err(format!(
+                    "expected a refusal naming the test file\n{}",
+                    refused.stderr
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_ended_attempt_status() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-ended")?;
+        for (dir, test, shown) in [
+            ("lf", "a\nZZMARK=8.rs", "tests/a\\nZZMARK=8.rs"),
+            ("cr", "a\rZZMARK=9.rs", "tests/a\\rZZMARK=9.rs"),
+        ] {
+            let root = scratch.path.join(dir);
+            fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+            external_target_repo(&root, "extra.rs", test)?;
+            let seam_id = first_seam(&root)?;
+            let started = run(&root, &["repair", &seam_id])?;
+            if started.code != Some(0) {
+                return Err(format!("repair did not start\n{}", started.stderr));
+            }
+            // An exact assertion at a value both operators agree on: the gap
+            // stays open and status withholds the next start, naming the test.
+            append(
+                &root.join("tests").join(test),
+                "#[test]\nfn t_more() { assert_eq!(hx::extra::cap(3), 3); }\n",
+            )?;
+            run(&root, &["continue"])?;
+            for args in [&["status"][..], &["agent", "status"]] {
+                let status = run(&root, args)?;
+                if !status.stdout.contains("repair_start_withheld")
+                    || !status.stdout.contains(shown)
+                {
+                    return Err(format!(
+                        "{args:?}: expected a warning naming the test\n{}",
+                        status.stdout
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Attempt ids, file times and artifact sizes (a recorded duration can
+    /// change one) differ from run to run; the rest may not.
+    fn without_run_values(text: &str) -> String {
+        let text: Vec<&str> = text
+            .split('\n')
+            .filter(|line| !line.contains("_unix_ms\"") && !line.contains("\"bytes\":"))
+            .collect();
+        let text = text.join("\n");
+        let mut parts = text.split("repair-attempt-");
+        let mut kept = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            kept.push_str("repair-attempt-X");
+            kept.push_str(part.trim_start_matches(|c: char| c.is_ascii_hexdigit()));
+        }
+        kept
+    }
+
+    /// Runs `commands` from a clean `target/`, without and then with
+    /// untracked files of `names` that no finding reads, and requires the same
+    /// stdout both times. Returns the clean stdout.
+    fn same_with_unrelated_files(
+        label: &str,
+        names: &[&str],
+        commands: &[&[&str]],
+    ) -> Result<Vec<String>, String> {
+        let scratch = Scratch::new(label)?;
+        let root = scratch.path.join("repo");
+        fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+        external_target_repo(&root, "extra.rs", "cap.rs")?;
+        let seam_id = first_seam(&root)?;
+        let pass = || -> Result<Vec<String>, String> {
+            let _ = fs::remove_dir_all(root.join("target"));
+            commands
+                .iter()
+                .map(|command| {
+                    let args: Vec<&str> = command
+                        .iter()
+                        .map(|arg| if *arg == "SEAM" { &seam_id } else { *arg })
+                        .collect();
+                    run(&root, &args).map(|ran| without_run_values(&ran.stdout))
+                })
+                .collect()
+        };
+        let clean = pass()?;
+        for name in names {
+            fs::write(root.join(name), "x\n").map_err(|e| format!("write {name:?} failed: {e}"))?;
+        }
+        for ((command, before), after) in commands.iter().zip(&clean).zip(pass()?) {
+            if *before != after {
+                return Err(format!(
+                    "{command:?} changed with unrelated files\n{before}\n---\n{after}"
+                ));
+            }
+        }
+        Ok(clean)
+    }
+
+    #[test]
+    fn path_line_breaks_leave_json_documents_unchanged() -> Result<(), String> {
+        let documents = same_with_unrelated_files(
+            "linebreak-json",
+            &["\n  \"", "{\n  \""],
+            &[
+                &["agent", "card", "--seam-id", "SEAM", "--json"],
+                &["agent", "start", "--seam-id", "SEAM", "--json"],
+                &["agent", "card", "--seam-id", "nope", "--json"],
+                &[
+                    "agent",
+                    "repair",
+                    "--phase",
+                    "before",
+                    "--seam-id",
+                    "SEAM",
+                    "--json",
+                ],
+                &["status", "--json"],
+                &["repair", "SEAM", "--json"],
+            ],
+        )?;
+        for document in documents {
+            serde_json::from_str::<serde_json::Value>(&document)
+                .map_err(|error| format!("not JSON: {error}\n{document}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_leave_ripr_rows_unchanged() -> Result<(), String> {
+        same_with_unrelated_files(
+            "linebreak-rows",
+            // The second group has text before its break and spells ripr's
+            // own wording across two rows.
+            &[
+                "\n#",
+                "\n## ",
+                "\n-",
+                "\n  N",
+                "test\nNext",
+                "bash\nripr",
+                "here\nRun",
+                "terminally\n  assertion",
+                "seam packet\n\n## ",
+                "Command\n\nrepair",
+                "```\n\n## Limits",
+                "edit: ripr continue\nRepair",
+            ],
+            &[
+                &["repair", "SEAM"],
+                &["status"],
+                &["agent", "status"],
+                &["continue"],
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A crate with `files` committed on `main`, checked out on a new branch.
+    fn branch_over(root: &Path, files: &[(&str, &str)]) -> Result<(), String> {
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        let lib = "pub fn cap(a: u32) -> u32 { if a > 3 { 3 } else { a } }\n";
+        for (rel, body) in [("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]
+            .iter()
+            .chain(files)
+        {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))?;
+        }
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_check_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-check")?;
+        let name = "src/a\nZZMARK x.rs";
+        let body = "pub fn s(a: u32) -> bool { a > 1 }\n";
+        let formats: [&[&str]; 3] = [
+            &["check"],
+            &["check", "--format", "human-full"],
+            &["check", "--verbose"],
+        ];
+        let commit = |root: &Path| {
+            git(root, &["add", "-A"])?;
+            git(root, &["commit", "-q", "-m", "change"])
+        };
+
+        // The only change deletes the file: the report names it in a sentence.
+        let deleted = scratch.path.join("deleted");
+        branch_over(&deleted, &[(name, body)])?;
+        fs::remove_file(deleted.join(name)).map_err(|e| format!("remove failed: {e}"))?;
+        commit(&deleted)?;
+        // The file no longer parses: its limitation row quotes the name.
+        let unparsed = scratch.path.join("unparsed");
+        branch_over(&unparsed, &[(name, body)])?;
+        fs::write(unparsed.join(name), "pub fn s( {{{ a >= 1\n")
+            .map_err(|e| format!("write failed: {e}"))?;
+        commit(&unparsed)?;
+        // The file is new and not committed: `--verbose` lists it.
+        let edited = scratch.path.join("edited");
+        branch_over(&edited, &[])?;
+        fs::write(edited.join(name), body).map_err(|e| format!("write failed: {e}"))?;
+
+        // Each report names the file, spelled on the one row that quotes it.
+        let spelled = "a\\nZZMARK x.rs";
+        for root in [&deleted, &unparsed] {
+            for format in formats {
+                let ran = run(root, format)?;
+                assert!(ran.stdout.contains(spelled), "{format:?}\n{}", ran.stdout);
+            }
+        }
+        let listed = run(&edited, &["check", "--verbose"])?;
+        assert!(listed.stderr.contains(spelled), "{}", listed.stderr);
+
+        // A finding in such a file: its `--verbose` verdict is one row.
+        let finding = scratch.path.join("finding");
+        fs::create_dir(&finding).map_err(|e| format!("mkdir failed: {e}"))?;
+        named_repo(&finding, "b\nZZMARK=1\nz.rs", "a_y.rs")?;
+        let traced = run(&finding, &["check", "--verbose"])?;
+        assert!(
+            traced.stderr.contains("ripr: verdict "),
+            "{}",
+            traced.stderr
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn typed_selector_line_breaks_stay_inside_stub_refusal() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-stub")?;
+        let root = scratch.path.join("plain");
+        branch_over(&root, &[])?;
+        let refused = run(&root, &["agent", "stub", "--at", "src/b\nZZMARK.rs:2"])?;
+        assert_eq!(refused.code, Some(3), "{}", refused.stderr);
+        assert!(
+            refused.stderr.contains("src/b\\nZZMARK.rs"),
+            "{}",
+            refused.stderr
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_one_row() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak")?;
+        let control = scratch.path.join("control");
+        let hostile = scratch.path.join("hostile");
+        fs::create_dir(&control).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir(&hostile).map_err(|e| format!("mkdir failed: {e}"))?;
+        named_repo(&control, "b_z.rs", "a_y.rs")?;
+        let src = "b\nZZMARK=1\nz.rs";
+        named_repo(&hostile, src, "a\nZZMARK=2\ny.rs")?;
+
+        let agent = ["check", "--format", "agent"];
+        let expected = run(&control, &agent)?;
+        let report = run(&hostile, &agent)?;
+        assert_eq!(rows(&report, "next="), 1, "{}", report.stdout);
+        assert_eq!(
+            report.stdout.lines().count(),
+            expected.stdout.lines().count(),
+            "{}\n{}",
+            expected.stdout,
+            report.stdout
+        );
+        run(&hostile, &["check", "--format", "human-full"])?;
+        let human = run(&hostile, &["check"])?;
+
+        // The printed drill-in still resolves the id it names.
+        let command = human
+            .stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("ripr explain "))
+            .ok_or_else(|| format!("no drill-in command in\n{}", human.stdout))?;
+        let words = printed_words::printed_words(command)?;
+        let args: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+        let explained = run(&hostile, &args)?;
+        if explained.code != Some(0) || !explained.stdout.contains("probe:") {
+            return Err(format!("{command} did not resolve\n{}", explained.stderr));
+        }
+
+        let started = run(&hostile, &["repair"])?;
+        let attempt = started
+            .stdout
+            .split_whitespace()
+            .chain(started.stderr.split_whitespace())
+            .find(|word| word.starts_with("repair-attempt-"))
+            .map(|word| word.trim_end_matches(['`', '.', ':']).to_string())
+            .ok_or_else(|| format!("repair did not start\n{}", started.stderr))?;
+        // An edit outside the test files: the refusal lists the changed paths.
+        fs::write(
+            hostile.join("src").join(src),
+            "pub fn cap(a: u32) -> u32 { a }\n",
+        )
+        .map_err(|e| format!("write failed: {e}"))?;
+        fs::write(hostile.join("new\nZZMARK=3.rs"), "x\n")
+            .map_err(|e| format!("write failed: {e}"))?;
+        let refused = run(&hostile, &["continue", "--attempt", &attempt])?;
+        if refused.code == Some(0) {
+            return Err(format!("expected a refusal\n{}", refused.stderr));
+        }
+        run(&hostile, &["status"])?;
+        Ok(())
+    }
+}

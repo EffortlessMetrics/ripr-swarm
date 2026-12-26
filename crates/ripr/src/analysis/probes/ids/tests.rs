@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::*;
 use crate::domain::ProbeFamily;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn line_comment_terminators_preserve_lexical_boundaries() {
@@ -228,4 +228,24 @@ fn normalize_expression_collapses_whitespace() {
     assert_eq!(normalize_expression("  if   x > 0  {  "), "if x > 0 {");
     assert_eq!(normalize_expression("hello"), "hello");
     assert_eq!(normalize_expression(""), "");
+}
+
+#[test]
+fn control_characters_in_a_path_stay_inside_the_id_token() {
+    let path = PathBuf::from("src/a\nb\rc\td\u{2028}.rs");
+    assert_eq!(sanitize_path(&path), "src_a%0Ab%0Dc%09d%E2%80%A8.rs");
+    // A literal spelling of the escape in a file name stays distinct.
+    assert_eq!(sanitize_path(Path::new("src/a%0Ab.rs")), "src_a%250Ab.rs");
+    let owner = Some(SymbolId("src/a\nb.rs::f".to_string()));
+    let id = diff_probe_id(&path, &ProbeFamily::Predicate, owner.as_ref(), "a > b", 1);
+    assert!(!id.0.chars().any(char::is_control), "{:?}", id.0);
+    // Preview languages build their own path segment and share the minting.
+    let preview = fingerprint_probe_id("probe", "src_a\nb.ts", "typescript_preview", "", "x", 2);
+    assert!(
+        preview
+            .0
+            .starts_with("probe:src_a%0Ab.ts:typescript_preview:"),
+        "{:?}",
+        preview.0
+    );
 }

@@ -573,10 +573,13 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
                         // stated total, so the internal block is not repeated.
                         eprint!(
                             "{}",
-                            crate::app::task_first::render_repair_choice(
-                                &candidates,
-                                total,
-                                &bound
+                            crate::app::printed_names::keep_listed_names_on_one_line(
+                                &options.root,
+                                crate::app::task_first::render_repair_choice(
+                                    &candidates,
+                                    total,
+                                    &bound
+                                )
                             )
                         );
                         return Err(typed_choice_decision(
@@ -587,9 +590,12 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
                     }
                     eprint!(
                         "{}",
-                        crate::output::next_action::render_next_action_human_at_root(
-                            &action,
-                            &options.root
+                        crate::app::printed_names::keep_listed_names_on_one_line(
+                            &options.root,
+                            crate::output::next_action::render_next_action_human_at_root(
+                                &action,
+                                &options.root
+                            )
                         )
                     );
                     if action.action_class() == crate::domain::NextActionClass::ChooseItem {
@@ -674,7 +680,13 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
         // The held start summary is the only copy of the edit target, cage
         // and next command on this route (#13803 dropped the stderr copies),
         // so a card failure moves it to stderr; stdout stays empty (#7032).
-        eprint!("{before_stdout}");
+        eprint!(
+            "{}",
+            crate::app::printed_names::keep_listed_names_on_one_line(
+                &options.root,
+                before_stdout.clone()
+            )
+        );
         CommandError::Decision(crate::app::task_first::card_after_publish_message(
             &attempt_id,
             &seam_id,
@@ -684,7 +696,10 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             error.message(),
         ))
     })?;
-    print!("{before_stdout}");
+    print!(
+        "{}",
+        crate::app::printed_names::keep_listed_names_on_one_line(&options.root, before_stdout)
+    );
     print!("{card_stdout}");
     Ok(())
 }
@@ -890,8 +905,11 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
                 );
                 print!(
                     "{}",
-                    crate::app::agent_status::complete_summary::render_already_complete_summary(
-                        &report, &root
+                    crate::app::printed_names::keep_listed_names_on_one_line(
+                        &options.root,
+                        crate::app::agent_status::complete_summary::render_already_complete_summary(
+                            &report, &root
+                        )
                     )
                 );
             }
@@ -911,7 +929,10 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
             // receipt, so exit 3 and no completion claim.
             eprint!(
                 "{}",
-                crate::app::agent_status::render_agent_attempt_status_markdown(&report)
+                crate::app::printed_names::keep_listed_names_on_one_line(
+                    &options.root,
+                    crate::app::agent_status::render_agent_attempt_status_markdown(&report)
+                )
             );
             let root = crate::agent::loop_commands::shell_arg(
                 &crate::agent::loop_commands::bound_root(&options.root.to_string_lossy()),
@@ -942,7 +963,10 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
             // claim: a `ready_to_finish` manifest alone is not one.
             eprint!(
                 "{}",
-                crate::app::agent_status::render_agent_attempt_status_markdown(&report)
+                crate::app::printed_names::keep_listed_names_on_one_line(
+                    &options.root,
+                    crate::app::agent_status::render_agent_attempt_status_markdown(&report)
+                )
             );
             let root = crate::agent::loop_commands::shell_arg(
                 &crate::agent::loop_commands::bound_root(&options.root.to_string_lossy()),
@@ -969,7 +993,10 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
             for report in &reports {
                 eprint!(
                     "{}",
-                    crate::app::agent_status::render_agent_attempt_status_markdown(report)
+                    crate::app::printed_names::keep_listed_names_on_one_line(
+                        &options.root,
+                        crate::app::agent_status::render_agent_attempt_status_markdown(report)
+                    )
                 );
             }
             if total > reports.len() {
@@ -1049,7 +1076,10 @@ fn run_facade_continue(mut options: ContinueFacadeOptions) -> Result<(), Command
             if candidates.len() > MAX_LISTED {
                 rendered.push_str(&format!("  (and {} more)\n", candidates.len() - MAX_LISTED));
             }
-            eprint!("{rendered}");
+            eprint!(
+                "{}",
+                crate::app::printed_names::keep_listed_names_on_one_line(&options.root, rendered)
+            );
             print_retry_line(&format!(
                 "ripr continue --attempt <attempt-id> --root {root}"
             ));
@@ -1181,6 +1211,11 @@ fn no_eligible_seam_message(
     reasons: &[String],
     reasons_total: usize,
 ) -> String {
+    // One reason is one "Why:" row, whichever producer worded it.
+    let reasons: Vec<String> = reasons
+        .iter()
+        .map(|reason| crate::output::path::prose_path_text(reason))
+        .collect();
     let root_path = root;
     let root = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
         &root.to_string_lossy(),
@@ -1262,7 +1297,7 @@ fn no_eligible_seam_message(
     );
     if !reasons.is_empty() {
         message.push_str("\nWhy:");
-        for reason in reasons {
+        for reason in &reasons {
             message.push_str(&format!("\n  - {reason}"));
         }
         // The list is bounded (#8728): when the total count exceeds what

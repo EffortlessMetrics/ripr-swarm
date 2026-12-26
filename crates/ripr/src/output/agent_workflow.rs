@@ -145,6 +145,11 @@ mod markdown {
         push_commands_section(&mut lines, manifest);
         push_missing_inputs_section(&mut lines, manifest);
         push_boundaries_section(&mut lines);
+        // One entry is one Markdown line: a repository path cannot start another.
+        let lines: Vec<String> = lines
+            .iter()
+            .map(|line| crate::output::path::prose_path_text(line))
+            .collect();
         lines.join("\n")
     }
 

@@ -146,7 +146,10 @@ fn agent_card_stdout_with(
         rendered.push_str(&line);
         rendered.push('\n');
     }
-    Ok(rendered)
+    Ok(crate::app::printed_names::keep_listed_names_on_one_line(
+        &options.root,
+        rendered,
+    ))
 }
 
 /// A deliberate named refusal maps to the decision exit code 3, as the

@@ -160,6 +160,9 @@ pub(crate) fn fingerprint_probe_id(
     normalized_expression: &str,
     ordinal: u32,
 ) -> ProbeId {
+    // Every producer passes through here, including the preview languages that
+    // build their own path segment.
+    let sanitized_path = &escape_id_controls(sanitized_path);
     let fp8 = compute_fp8(sanitized_path, family_str, owner_str, normalized_expression);
     if ordinal <= 1 {
         ProbeId(format!("{prefix}:{sanitized_path}:{family_str}:{fp8}"))
@@ -239,8 +242,30 @@ pub(crate) fn repo_probe_id(
     fingerprint_probe_id("repo-probe", &sp, family_str, owner_str, &norm, ordinal)
 }
 
+/// An id is one token of one output row, so a control character or line
+/// separator taken from a file name is percent-encoded (a line feed becomes
+/// `%0A`). Text without one is returned byte for byte.
+pub(crate) fn escape_id_controls(text: &str) -> String {
+    let breaks_a_row = |ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}');
+    if !text.chars().any(breaks_a_row) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if breaks_a_row(ch) {
+            let mut buf = [0u8; 4];
+            for byte in ch.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub(crate) fn sanitize_path(path: &Path) -> String {
-    crate::analysis::stable_path_text(path)
+    escape_id_controls(&crate::analysis::stable_path_text(path))
         .replace(['/', '\\', ':'], "_")
         .trim_matches('_')
         .to_string()

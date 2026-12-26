@@ -136,6 +136,9 @@ fn run_with_policy(args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     if let Err(error) = &outcome {
         usage_refusal::emit_for(&argv, error);
     }
+    // #17514: a refusal quotes repository file names. The JSON document above
+    // keeps them raw; the printed message keeps each name on one line.
+    let outcome = outcome.map_err(|error| keep_error_names_on_one_line(&argv, error));
     // #5213: observe this process's own CPU time and peak resident memory
     // once the command has finished, so the peak covers rendering and
     // serialization instead of stopping at the analysis boundary. Emits
@@ -145,6 +148,26 @@ fn run_with_policy(args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     // #17484: real-parse counts for the per-change parse budget, same gate.
     crate::analysis::work_counts::emit_run_work_counts();
     outcome
+}
+
+/// `error` with the file names under the command's `--root` kept on one line
+/// ([`crate::app::printed_names`]). Its exit code is unchanged.
+fn keep_error_names_on_one_line(argv: &[String], error: CommandError) -> CommandError {
+    let root = command_root(argv);
+    let keep = |message| crate::app::printed_names::keep_listed_names_on_one_line(&root, message);
+    match error {
+        CommandError::Failure(message) => CommandError::Failure(keep(message)),
+        CommandError::Decision(message) => CommandError::Decision(keep(message)),
+        CommandError::Interrupted(message) => CommandError::Interrupted(message),
+    }
+}
+
+/// The `--root` the command line names, or the working directory.
+fn command_root(argv: &[String]) -> std::path::PathBuf {
+    argv.iter()
+        .position(|arg| arg == "--root")
+        .and_then(|at| argv.get(at + 1))
+        .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from)
 }
 
 /// `ripr help --json`: the strict one-flag machine-discovery route (#4825).
@@ -245,6 +268,8 @@ pub(in crate::cli) fn drive_before_phase(
 ) -> Result<String, CommandError> {
     // The advanced spelling keeps its failure semantics for the held-target
     // refusal; only the task-first façade maps it to a decision (#9033).
+    let root = options.root.clone();
+    let json = options.json;
     let (attempt_id, stdout_document) =
         drive_before_phase_inner(options).map_err(|error| match error {
             BeforePhaseError::Refused(message) => CommandError::Failure(message),
@@ -252,6 +277,12 @@ pub(in crate::cli) fn drive_before_phase(
         })?;
     // The advanced spelling prints its success document immediately; only
     // the façade holds stdout across its follow-on card render (#7032).
+    // The `--json` document is printed as serialized; only the summary is prose.
+    let stdout_document = if json {
+        stdout_document
+    } else {
+        crate::app::printed_names::keep_listed_names_on_one_line(&root, stdout_document)
+    };
     print!("{stdout_document}");
     Ok(attempt_id)
 }

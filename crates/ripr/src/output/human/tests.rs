@@ -11141,3 +11141,79 @@ fn reach_limitation_replaces_the_generic_reach_next_step() {
     let plain = render_finding(&finding);
     assert!(plain.contains(&generic), "{plain}");
 }
+
+#[test]
+fn line_break_in_a_test_title_stays_inside_its_human_row() {
+    let mut finding = typescript_preview_finding(false);
+    let test = crate::domain::RelatedTest {
+        name: "t\nZZMARK=1".to_string(),
+        file: PathBuf::from("tests/a\nZZMARK=2.test.ts"),
+        line: 3,
+        oracle: Some("expect(limit(20)).toBeGreaterThan(0)".to_string()),
+        oracle_kind: crate::domain::OracleKind::RelationalCheck,
+        oracle_strength: crate::domain::OracleStrength::Weak,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        role: Default::default(),
+        miss_support: None,
+    };
+    finding.related_tests = vec![test];
+    let digest = render(&single_finding_output(finding.clone()));
+    let full = render_finding(&finding);
+    for report in [digest, full] {
+        assert!(report.contains("t\\nZZMARK=1"), "{report}");
+        assert!(
+            !report
+                .lines()
+                .any(|line| line.trim_start().starts_with("ZZMARK")),
+            "{report}"
+        );
+    }
+}
+
+/// A title is spelled where it is printed, so it cannot change another row:
+/// each report has the rows it has for an ordinary title.
+#[test]
+fn line_break_in_a_test_title_leaves_every_other_row_unchanged() {
+    let reports = |title: &str| {
+        let mut finding = typescript_preview_finding(false);
+        finding.related_tests = vec![crate::domain::RelatedTest {
+            name: title.to_string(),
+            file: PathBuf::from("tests/pricing.test.ts"),
+            line: 3,
+            oracle: Some("expect(limit(20)).toBeGreaterThan(0)".to_string()),
+            oracle_kind: crate::domain::OracleKind::RelationalCheck,
+            oracle_strength: crate::domain::OracleStrength::Weak,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            role: Default::default(),
+            miss_support: None,
+        }];
+        let output = single_finding_output(finding.clone());
+        [
+            render(&output),
+            render_full_with_config(&output, &RiprConfig::default()),
+            render_finding(&finding),
+        ]
+    };
+    let plain = reports("plain");
+    for title in [
+        "\n  -",
+        "\n  ",
+        ":\n  ",
+        "\nNext",
+        "x\r\n  Why",
+        "\n\nStart here:",
+    ] {
+        let spelled = title.replace('\r', "\\r").replace('\n', "\\n");
+        for (report, expected) in reports(title).iter().zip(&plain) {
+            assert_eq!(
+                report.replace(&spelled, "plain"),
+                *expected,
+                "{title:?} changed more than its own text"
+            );
+        }
+    }
+}

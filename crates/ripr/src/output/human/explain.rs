@@ -88,24 +88,24 @@ pub(crate) fn render_verdict_explanation(
             if lead_verdict == ASSERTION_NOT_RECORDED && group_printed_an_assertion {
                 out.push_str(&format!(
                     "  - {}:{} {}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name
+                    crate::output::path::prose_path_text(&lead.name)
                 ));
             } else if lead_covered {
                 out.push_str(&format!(
                     "  - {}:{} {}: {}{EVIDENCE_REFERENCE}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name,
+                    crate::output::path::prose_path_text(&lead.name),
                     lead_verdict_label(lead, finding)
                 ));
             } else {
                 out.push_str(&format!(
                     "  - {}:{} {}: {lead_verdict}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name
+                    crate::output::path::prose_path_text(&lead.name)
                 ));
             }
             for (index, row) in &rows {

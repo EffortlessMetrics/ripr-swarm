@@ -3080,7 +3080,10 @@ pub(crate) fn render_agent_status_markdown(report: &AgentStatusReport) -> String
         for warning in &report.warnings {
             rendered.push_str(&format!(
                 "- {}: {} (`{}`)\n",
-                warning.kind, warning.message, warning.artifact
+                warning.kind,
+                // One warning is one row; the JSON field keeps the raw text.
+                crate::output::path::prose_path_text(&warning.message),
+                warning.artifact
             ));
         }
     }

@@ -510,9 +510,9 @@ fn evidence_path<T>(
             let label = crate::output::related_test_miss::related_test_miss_label(test);
             let mut line = format!(
                 "related test {}:{} {} {}",
-                display_path(&test.file),
+                crate::output::path::prose_path_text(&display_path(&test.file)),
                 test.line,
-                test.name,
+                crate::output::path::prose_path_text(&test.name),
                 label,
             );
             if !reason_already_stated(test, label, why) {
@@ -541,9 +541,9 @@ fn evidence_path<T>(
         }
         let mut line = format!(
             "related test {}:{} {} uses {}",
-            display_path(&test.file),
+            crate::output::path::prose_path_text(&display_path(&test.file)),
             test.line,
-            test.name,
+            crate::output::path::prose_path_text(&test.name),
             crate::output::related_test_miss::oracle_projection(
                 &test.oracle_strength,
                 &test.oracle_kind,

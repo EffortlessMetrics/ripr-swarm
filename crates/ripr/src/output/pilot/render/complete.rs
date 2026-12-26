@@ -12,7 +12,9 @@ use crate::output::agent_seam_packets::{
 use crate::output::human::terminal_safe;
 use crate::output::json::escape as json_escape;
 use crate::output::markdown::{PowershellForm, code_span, powershell_form};
-use crate::output::path::{display_path, display_path_text, human_path, prose_path_text};
+use crate::output::path::{
+    LineBreakNames, display_path, display_path_text, human_path, prose_path_text,
+};
 use crate::output::pilot::commands::{
     PilotCommands, python_card_first_pr_command, repair_edit_scope, repair_inline_target_file,
     repair_start_command,
@@ -857,6 +859,21 @@ fn render_pilot_summary_md_with_target(
     top: &[&ClassifiedSeam],
     prerequisite: RepairPrerequisite<'_>,
 ) -> String {
+    // The body returns from many places; every one of them passes here.
+    line_break_names(classified, context.root).keep_on_one_line(render_pilot_summary_md_unescaped(
+        classified,
+        context,
+        top,
+        prerequisite,
+    ))
+}
+
+fn render_pilot_summary_md_unescaped(
+    classified: &[ClassifiedSeam],
+    context: PilotSummaryContext<'_>,
+    top: &[&ClassifiedSeam],
+    prerequisite: RepairPrerequisite<'_>,
+) -> String {
     let actionable_total = actionable_total(classified);
     let commands = PilotCommands::new(context);
     let actionable_scope = if language_scope_is_partial(context) {
@@ -1403,12 +1420,21 @@ fn render_pilot_terminal_with_target(
     top: &[&ClassifiedSeam],
     prerequisite: RepairPrerequisite<'_>,
 ) -> String {
-    terminal_safe(render_pilot_terminal_unescaped(
-        classified,
-        context,
-        top,
-        prerequisite,
+    terminal_safe(line_break_names(classified, context.root).keep_on_one_line(
+        render_pilot_terminal_unescaped(classified, context, top, prerequisite),
     ))
+}
+
+/// The repository names a pilot report can quote that hold a line break.
+fn line_break_names(classified: &[ClassifiedSeam], root: &std::path::Path) -> LineBreakNames {
+    let mut names = LineBreakNames::default();
+    for entry in classified {
+        names.add_path(root, entry.seam.file());
+        for test in &entry.evidence.related_tests {
+            names.add_path(root, &test.file);
+        }
+    }
+    names
 }
 
 fn render_pilot_terminal_unescaped(

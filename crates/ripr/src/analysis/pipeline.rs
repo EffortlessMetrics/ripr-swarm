@@ -466,7 +466,11 @@ fn committed_history_overlay(
         return Ok(None);
     };
     if crate::stderr_diagnostics() {
-        let dirty = overlay.dirty_paths().collect::<Vec<_>>();
+        // Each name stays on this one stderr line.
+        let dirty = overlay
+            .dirty_paths()
+            .map(crate::terminal_text::prose_path_text)
+            .collect::<Vec<_>>();
         eprintln!(
             "{}",
             terminal_safe(format!(

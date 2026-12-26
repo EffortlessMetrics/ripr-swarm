@@ -500,9 +500,10 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         .unwrap_or_default();
         out.push_str(&format!(
             "  {label}: {}:{} {}{why}\n",
-            display_path(&test.file),
+            crate::output::path::prose_path_text(&display_path(&test.file)),
             test.line,
-            test.name
+            // A test title is repository text: it stays on this row (#17514).
+            crate::output::path::prose_path_text(&test.name)
         ));
     } else if !finding.related_tests.is_empty() {
         out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
@@ -1036,7 +1037,10 @@ fn render_finding_block(
         severity.to_ascii_uppercase(),
         // The shared finding-location owner (#5996): the header line an
         // agent joins against check JSON, MCP items and LSP packets.
-        crate::analysis::finding_location_text(root, &finding.probe.location.file),
+        crate::output::path::prose_path_text(&crate::analysis::finding_location_text(
+            root,
+            &finding.probe.location.file
+        )),
         finding.probe.location.line
     ));
     // #4321: name the finding this block carries, so a reader routed here by
@@ -1090,7 +1094,11 @@ fn render_finding_block(
         plain_delta(&finding.probe.delta),
     ));
     if let Some(owner) = &finding.probe.owner {
-        out.push_str(&format!("  owner:  {owner}\n"));
+        // An owner symbol can carry its file's name.
+        out.push_str(&format!(
+            "  owner:  {}\n",
+            crate::output::path::prose_path_text(&owner.0)
+        ));
     }
     if let Some(gap) = &finding.canonical_gap {
         out.push_str(&format!(
@@ -1582,7 +1590,10 @@ fn push_typescript_preview_card(
         "  authority: {} ({}/{})\n",
         card.authority_boundary, card.language, card.language_status
     ));
-    out.push_str(&format!("  owner: {}\n", card.owner));
+    out.push_str(&format!(
+        "  owner: {}\n",
+        crate::output::path::prose_path_text(&card.owner)
+    ));
     if let Some(owner_kind) = &card.owner_kind {
         out.push_str(&format!("  owner kind: {owner_kind}\n"));
     }
@@ -1590,7 +1601,9 @@ fn push_typescript_preview_card(
     if let Some(test) = &card.related_test {
         out.push_str(&format!(
             "  related test: {}:{} {}\n",
-            test.file, test.line, test.name
+            crate::output::path::prose_path_text(&test.file),
+            test.line,
+            crate::output::path::prose_path_text(&test.name)
         ));
     }
     out.push_str(&format!(
