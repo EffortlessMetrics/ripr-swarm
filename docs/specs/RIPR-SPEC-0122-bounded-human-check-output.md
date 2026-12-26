@@ -783,10 +783,11 @@ other parameters from an existing test instead of leaving them as labelled
 above the inputs and an `Other inputs:` line name the test they came from, and
 the expected value stays a `todo!()`. The values are copied only when:
 
-- the owner is a free function and the stub goes into an existing inline test
-  module;
+- the owner is a free function, or a method or associated function of an
+  inherent impl (#17454; a trait impl method takes no copy), and the stub goes
+  into an existing inline test module;
 - the call is the first one in that module, in source order, that meets
-  every condition here: it goes through the owner's bare name with one
+  every condition here: it targets the owner (see below) with one
   literal argument per parameter, and it is authored at the top level of the
   test's own body, as a statement or `let` initializer or as an asserted
   operand (not a message argument) of a statement `assert!`, `assert_eq!` or
@@ -796,7 +797,7 @@ the expected value stays a `todo!()`. The values are copied only when:
   outside closures, `async` blocks and `cfg`, with no `return` or `?` before
   it in the test (an earlier macro's tokens included) or inside the
   assertion holding it;
-- the owner and any module around it carry only plain attributes (lint
+- the owner, its impl and any module around it carry only plain attributes (lint
   levels, `doc`, `inline`, `must_use`, `cfg`), since an attribute macro may
   rewrite the body;
 - the owner has no `mut` parameter and the file never names
@@ -819,8 +820,52 @@ the expected value stays a `todo!()`. The values are copied only when:
   may read a copied value without naming it), and the comparison's own statement is not a
   `let`, does not hold the comparison inside an assignment (a tail one included), a closure or an
   `async` block, and names a copied value only after the comparison;
+- a free owner is called by its bare name; a method or associated function as
+  `Type::name(..)` (a method takes its receiver first, as a local, call or
+  struct literal that may be borrowed; it is not copied), or a method as
+  `receiver.name(..)` where the receiver is provably `Type`: a `Type { .. }`
+  literal or `Type::constructor(..)` call, or a local the test binds exactly
+  once, by a top-level `let` before the call that is annotated `Type` or
+  initialized with one of those (a constructor is one the receiver rules
+  above admit, with any arguments). A spelling with generic arguments or a
+  turbofish takes no copy;
+- a method or associated function takes a copy only when the module holding
+  its impl also declares the type, with no type or const parameter, so no
+  other instantiation can hold a method of the same name;
+- `receiver.name(..)` takes no copy for a `&mut self` owner: method lookup
+  tries by-value and `&` receivers first, so a trait `&self` method, possibly
+  a default method declared in another file, wins over it (the
+  `Type::name(&mut x, ..)` form is still copied). For a `&self` owner it takes
+  no copy when the file declares or implements a trait method of that name, or
+  implements, for any type, a trait other than `Clone`, `Copy`, `Debug`,
+  `Default`, `Display`, `Drop`, `Eq`, `From`, `FromStr`, `Hash`, `Into`,
+  `Ord`, `PartialEq`, `PartialOrd` or `TryFrom` (which type an impl is for is
+  not read, since an alias or a rename can make it the owner's). Those names
+  count only when written bare or from `std`/`core` (so `fmt::Display` after
+  `use std::fmt;` takes no copy), and the file neither declares a trait of
+  that name nor imports the name, or a glob at any depth of a `use` group,
+  from outside `std`/`core`; only a `super::*` or `self::*` glob inside an
+  inline module is exempt. A `use std::.. as Name` rename counts as importing
+  `Name`. In a file that may itself bind the name `std` or `core` (a module, a
+  `use` or `extern crate` rename, or a `use` outside `std`/`core` that names
+  `std` or `core` anywhere in its path, such as `use crate::core::Engine;`)
+  no trait name counts as standard. One case
+  stays unverified: a by-value trait method of the same name whose impl sits
+  in another file or comes from a macro or derive. It needs a name clash with
+  the inherent method, and the stub's own call resolves the same way the
+  copied test call does: a test whose own body holds a `use` takes no
+  `receiver.name(..)` copy, since that import would not reach the stub. A
+  path with a leading `::` (`::Type::name(..)`) takes no copy either;
+- for a method or associated function, the test module itself imports the
+  owner's module or type (`use super::*;`, `use super::Type;` or
+  `use super::Type::{self};`) as a plain item of the module, with no
+  attribute, and the copied call sits in no nested module: an import inside
+  a function body, under a `cfg` or in the parent of a nested module may not
+  reach the call, which may then spell a prelude type of the same name, such
+  as `Vec`;
 - nothing in the module declares, binds, imports or renames another item of
-  the owner's name (a local inside a test ripr wrote cannot reach another
+  the owner's name (for a method or associated function, of its type's name)
+  (a local inside a test ripr wrote cannot reach another
   test's call, so it does not count);
 - the module calls only standard macros (`assert_eq!`, `vec!`, `println!` and
   the like), since another macro or `include!` may emit a function of the
