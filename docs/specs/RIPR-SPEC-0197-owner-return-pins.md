@@ -2368,6 +2368,13 @@ change.
    every refusal above applies unchanged and no new evaluator exists. `&&`,
    `||`, `!`, `!=`, ordering comparisons, `matches!`, `debug_assert!` and an
    Err-return guard twin keep their earlier reading.
+   An owner written on one line
+   (`fn plus(a: T, b: T) -> T { T(a.0 + b.0) }`) reads as the same owner
+   with its tail on its own line does (#19599).
+   The agreeing-operand rule also withholds the shared constructor name for operator syntax
+   (`T(2) + T(2)` for an `Add` owner), a `matches!` pattern, a bound result
+   and operands bound once to a literal (#19602). Operator syntax only
+   withholds here: it is never read as a pin of its own.
 
 ### Bool-owner pins
 
