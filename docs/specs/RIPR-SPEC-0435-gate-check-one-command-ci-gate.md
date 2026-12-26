@@ -59,15 +59,16 @@ before evaluating, because an errored run never feeds the gate. A guidance docum
 unusable analysis, is a config_error through the gate's existing checks. A
 partial analysis whose limitations name what was not judged keeps the other
 decisions (RIPR-SPEC-0014, "Partial analysis"). Gate check and the CI packet
-reach the same answer for the same committed change (#21568). As `ripr check`
+run the same steps, so for the same committed change and the same inputs they
+are expected to give the same answer (#21568). As `ripr check`
 reads the checked-out `HEAD`, a `--head` that resolves to another commit and
 whose committed diff differs is a config_error that says to check that
 revision out.
 
 The side files beside the guidance are refused before anything is removed or
 written when one is a file named by `--labels-json`, `--baseline`,
-`--exception-policy` or `--acknowledgements`, or an existing file ripr did not
-write.
+`--exception-policy`, `--acknowledgements` or `--suppression-policy`, also
+through a symlink, or an existing file ripr did not write.
 
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct

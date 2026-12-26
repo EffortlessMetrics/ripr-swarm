@@ -745,7 +745,7 @@ const METADATA: &[CommandMetadata] = &[
         next_routes: &["gate evaluate", "baseline create"],
         stop_states: &["no actionable gap"],
         exit: EXIT_GATE_EVALUATE,
-        limitations: "runs check, review-comments and gate evaluate as the CI packet does; defaults to acknowledgeable mode, so an eligible new gap blocks unless the configured waiver label is present. A producer failure is a config_error (exit 2), never a pass. The command does not install a CI required check by itself.",
+        limitations: "runs check, review-comments and gate evaluate as the CI packet does; defaults to acknowledgeable mode, so an eligible new gap or an unanalyzed changed file blocks unless the configured waiver label is present. A producer failure is a config_error (exit 2), never a pass. The command does not install a CI required check by itself.",
         not_applicable_reason: None,
     },
     CommandMetadata {

@@ -1872,7 +1872,8 @@ fn run_pipeline_for_diff_text_with_language_config(
                         AnalysisLimitationKind::LanguageScopeUnsupported,
                         AnalysisStage::LanguageAdapter,
                         AnalysisRecovery::new(
-                            AnalysisRecoveryKind::Retry,
+                            // #21568: a declared skip, not a failure.
+                            AnalysisRecoveryKind::VerifySeparately,
                             super::generated_rust_recovery(&builtin, &naming_only),
                         )?,
                     )
@@ -4071,7 +4072,7 @@ fn unread_sources_limitation(
 ) -> Result<AnalysisLimitation, String> {
     AnalysisLimitation::new(
         AnalysisLimitationKind::LanguageScopeUnsupported,
-        AnalysisStage::LanguageAdapter,
+        AnalysisStage::AnalysisPipeline,
         AnalysisRecovery::new(
             AnalysisRecoveryKind::Retry,
             "Restore read access to the files or re-encode them as UTF-8, then re-run the analysis.",

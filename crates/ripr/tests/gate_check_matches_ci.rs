@@ -49,6 +49,16 @@ const WEAK_TESTS: &str = "use r::over;\n#[test]\nfn t() {\n    assert!(over(50))
 
 /// A repository with a `main` base and one commit on `pr` that applies `head`.
 fn repo(label: &str, config: Option<&str>, head: &[(&str, &str)]) -> Result<Repo, String> {
+    repo_over(label, config, &[], head)
+}
+
+/// [`repo`] with more files in the base commit.
+fn repo_over(
+    label: &str,
+    config: Option<&str>,
+    base: &[(&str, &str)],
+    head: &[(&str, &str)],
+) -> Result<Repo, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|err| format!("clock: {err}"))?
@@ -72,6 +82,9 @@ fn repo(label: &str, config: Option<&str>, head: &[(&str, &str)]) -> Result<Repo
     write(root, ".gitignore", "target/\n")?;
     if let Some(config) = config {
         write(root, "ripr.toml", config)?;
+    }
+    for (path, text) in base {
+        write(root, path, text)?;
     }
     git(root, &["init", "-q", "--initial-branch=main"])?;
     git(root, &["add", "-A"])?;
@@ -109,9 +122,15 @@ struct Decision {
     decisions: usize,
     /// Warnings and config errors, as one searchable text.
     said: String,
+    stderr: String,
 }
 
-const MODES: [&str; 3] = ["acknowledgeable", "calibrated-gate", "visible-only"];
+const MODES: [&str; 4] = [
+    "visible-only",
+    "acknowledgeable",
+    "baseline-check",
+    "calibrated-gate",
+];
 
 fn decision(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Decision, String> {
     drop(std::fs::remove_dir_all(root.join("target")));
@@ -125,6 +144,7 @@ fn decision(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Decision
         status: value["status"].as_str().unwrap_or_default().to_string(),
         decisions: value["decisions"].as_array().map_or(0, Vec::len),
         said: format!("{} {}", value["warnings"], value["config_errors"]),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
 }
 
@@ -135,7 +155,8 @@ fn both(repo: &Repo, mode: &str, extra: &[(&str, &str)]) -> Result<[Decision; 2]
         "empty-baseline.json",
         r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","entries":[]}"#,
     )?;
-    let baseline = (mode == "calibrated-gate").then_some("empty-baseline.json");
+    let baseline =
+        matches!(mode, "baseline-check" | "calibrated-gate").then_some("empty-baseline.json");
     let mut local = vec!["gate", "check", "--base", "origin/main", "--mode", mode];
     let mut env = vec![("RIPR_GATE_MODE", mode)];
     env.extend_from_slice(extra);
@@ -168,26 +189,45 @@ const TS_ON: &str = "[languages]\nenabled = [\"rust\", \"typescript\"]\n";
 const RUST_ONLY: &str = "[languages]\nenabled = [\"rust\"]\n";
 
 /// Exit, status and whether decisions were kept, per mode in [`MODES`] order.
-type Expected = [(i32, &'static str, bool); 3];
+type Expected = [(i32, &'static str, bool); 4];
 
+/// A gap and nothing else that blocks: calibrated-gate blocks on calibration
+/// evidence only.
 const BLOCKS_GAP: Expected = [
-    (3, "blocked", true),
-    // calibrated-gate blocks on calibration evidence only.
     (0, "advisory", true),
-    (0, "advisory", true),
-];
-const BLOCKS_GAP_AND_CALIBRATED: Expected = [
     (3, "blocked", true),
     (3, "blocked", true),
     (0, "advisory", true),
 ];
-/// #14485: only calibrated-gate blocks on a changed file nobody judged.
-const UNJUDGED_RUST: Expected = [
+const BLOCKS_GAP_AND_UNANALYZED: Expected = [
+    (0, "advisory", true),
+    (3, "blocked", true),
+    (3, "blocked", true),
+    (3, "blocked", true),
+];
+/// A changed file nobody analyzed blocks in every mode but visible-only.
+const UNANALYZED: Expected = [
     (0, "advisory", false),
     (3, "blocked", false),
-    (0, "advisory", false),
+    (3, "blocked", false),
+    (3, "blocked", false),
 ];
-const OUT_OF_SCOPE_ONLY: Expected = [
+/// [`WARN_ONLY`] and [`UNANALYZED`] where the preview adapter still lists a
+/// candidate of its own.
+const WARN_WITH_CANDIDATE: Expected = [
+    (0, "advisory", true),
+    (0, "advisory", true),
+    (0, "advisory", true),
+    (0, "advisory", true),
+];
+const UNANALYZED_WITH_CANDIDATE: Expected = [
+    (0, "advisory", true),
+    (3, "blocked", true),
+    (3, "blocked", true),
+    (3, "blocked", true),
+];
+const WARN_ONLY: Expected = [
+    (0, "advisory", false),
     (0, "advisory", false),
     (0, "advisory", false),
     (0, "advisory", false),
@@ -196,11 +236,13 @@ const UNUSABLE: Expected = [
     (2, "config_error", false),
     (2, "config_error", false),
     (2, "config_error", false),
+    (2, "config_error", false),
 ];
 
 struct Case {
     name: &'static str,
     config: Option<&'static str>,
+    base: &'static [(&'static str, &'static str)],
     change: &'static [(&'static str, &'static str)],
     env: &'static [(&'static str, &'static str)],
     expected: Expected,
@@ -209,7 +251,7 @@ struct Case {
 
 fn check_cases(cases: &[Case]) -> Result<(), String> {
     for case in cases {
-        let repo = repo(case.name, case.config, case.change)?;
+        let repo = repo_over(case.name, case.config, case.base, case.change)?;
         for (mode, (exit, status, kept)) in MODES.into_iter().zip(case.expected) {
             for (route, decision) in ["gate check", "ci-packet"]
                 .into_iter()
@@ -220,19 +262,35 @@ fn check_cases(cases: &[Case]) -> Result<(), String> {
                 assert_eq!(decision.status, status, "{label}");
                 assert_eq!(decision.decisions > 0, kept, "{label}");
                 assert!(decision.said.contains(case.says), "{label}");
+                // What was not judged is on stderr too.
+                if route == "gate check" && decision.said.contains("analysis_outcome lists") {
+                    assert!(
+                        decision
+                            .stderr
+                            .contains("ripr gate: analysis_outcome lists"),
+                        "{label}: {}",
+                        decision.stderr
+                    );
+                }
             }
         }
     }
     Ok(())
 }
 
-/// A file ripr does not analyze here is named and keeps the Rust decisions.
+const LEFT_OUT: &str = "left out by design or configuration";
+const LIMITED: &str = "limits on the evidence from unchanged files or test conditions";
+const COULD_NOT: &str = "could not analyze";
+
+/// A file ripr leaves out by design or configuration is named, keeps the Rust
+/// decisions and never blocks.
 #[test]
 fn a_change_left_out_of_scope_keeps_the_decisions_for_the_rest() -> Result<(), String> {
     check_cases(&[
         Case {
             name: "gap-and-go",
             config: None,
+            base: &[],
             change: &[
                 ("src/lib.rs", GAP),
                 ("m.go", "package m\nfunc F() int { return 1 }\n"),
@@ -244,14 +302,16 @@ fn a_change_left_out_of_scope_keeps_the_decisions_for_the_rest() -> Result<(), S
         Case {
             name: "shell-only",
             config: None,
+            base: &[],
             change: &[("s.sh", "echo 2\n")],
             env: &[],
-            expected: OUT_OF_SCOPE_ONLY,
+            expected: WARN_ONLY,
             says: "s.sh",
         },
         Case {
             name: "python-off-and-gap",
             config: Some(RUST_ONLY),
+            base: &[],
             change: &[("src/lib.rs", GAP), ("scripts/x.py", PY)],
             env: &[],
             expected: BLOCKS_GAP,
@@ -260,15 +320,48 @@ fn a_change_left_out_of_scope_keeps_the_decisions_for_the_rest() -> Result<(), S
         Case {
             name: "python-off-only",
             config: Some(RUST_ONLY),
+            base: &[],
             change: &[("scripts/x.py", PY)],
             env: &[],
-            expected: OUT_OF_SCOPE_ONLY,
-            says: "python changed 1 file(s), but the preview adapter was not enabled",
+            expected: WARN_ONLY,
+            says: LEFT_OUT,
+        },
+        // review-comments still judges the Rust seams, and the warning does
+        // not say otherwise.
+        Case {
+            name: "rust-excluded-and-gap",
+            config: Some("[languages]\nenabled = [\"python\"]\n"),
+            base: &[],
+            change: &[("src/lib.rs", GAP)],
+            env: &[],
+            expected: BLOCKS_GAP,
+            says: LEFT_OUT,
+        },
+        Case {
+            name: "generated-only",
+            config: None,
+            base: &[],
+            change: &[(
+                "src/g.rs",
+                "// @generated\npub fn g(a: u8) -> bool {\n    a > 1\n}\n",
+            )],
+            env: &[],
+            expected: WARN_ONLY,
+            says: "src/g.rs",
+        },
+        Case {
+            name: "configured-pattern",
+            config: Some("[languages.rust]\ngenerated_file_patterns = [\"src/**\"]\n"),
+            base: &[],
+            change: &[("src/lib.rs", GAP)],
+            env: &[],
+            expected: WARN_ONLY,
+            says: "generated_file_patterns",
         },
     ])
 }
 
-/// A file in an enabled language that could not be analyzed is never a pass.
+/// A changed file in an enabled language that could not be analyzed blocks.
 #[test]
 fn a_file_that_could_not_be_analyzed_is_not_a_pass() -> Result<(), String> {
     const NESTED: &str = concat!(
@@ -291,39 +384,178 @@ fn a_file_that_could_not_be_analyzed_is_not_a_pass() -> Result<(), String> {
         Case {
             name: "typescript-syntax-and-gap",
             config: Some(TS_ON),
+            base: &[],
             change: &[
                 ("src/lib.rs", GAP),
                 ("y.ts", "export function f(a: number) { return a >= ;\n"),
             ],
             env: &[],
-            expected: BLOCKS_GAP_AND_CALIBRATED,
-            says: "could not analyze",
+            expected: BLOCKS_GAP_AND_UNANALYZED,
+            says: COULD_NOT,
+        },
+        // The packet renders this one from the gap ledger.
+        Case {
+            name: "typescript-syntax-only",
+            config: Some(TS_ON),
+            base: &[],
+            change: &[("y.ts", "export function f(a: number) { return a >= ;\n")],
+            env: &[],
+            expected: UNANALYZED_WITH_CANDIDATE,
+            says: COULD_NOT,
         },
         Case {
             name: "python-syntax-and-gap",
             config: Some(PY_ON),
+            base: &[],
             change: &[("src/lib.rs", GAP), ("x.py", "def f(a:\n    return a\n")],
             env: &[],
-            expected: BLOCKS_GAP_AND_CALIBRATED,
-            says: "could not analyze",
+            expected: BLOCKS_GAP_AND_UNANALYZED,
+            says: COULD_NOT,
         },
         Case {
             name: "rust-parse",
             config: None,
+            base: &[],
             change: &[("src/lib.rs", "pub fn over(a: i32) -> bool {\n    a >= \n")],
             env: &[],
-            expected: UNJUDGED_RUST,
+            expected: UNANALYZED,
+            says: "src/lib.rs",
+        },
+        // Only removed lines: the file is still a changed one.
+        Case {
+            name: "rust-parse-by-removal",
+            config: None,
+            base: &[],
+            change: &[("src/lib.rs", "pub fn over(a: i32) -> bool {\n    a > 10\n")],
+            env: &[],
+            expected: UNANALYZED,
             says: "src/lib.rs",
         },
         Case {
             name: "rust-nesting",
             config: None,
+            base: &[],
             change: &[("src/lib.rs", NESTED)],
             env: &[],
-            expected: UNJUDGED_RUST,
+            expected: UNANALYZED,
             says: "src/lib.rs",
         },
+        Case {
+            name: "lfs-pointer",
+            config: None,
+            base: &[],
+            change: &[(
+                "src/big.rs",
+                concat!(
+                    "version https://git-lfs.github.com/spec/v1\n",
+                    "oid sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+                    "size 12\n"
+                ),
+            )],
+            env: &[],
+            expected: UNANALYZED,
+            says: "src/big.rs",
+        },
     ])
+}
+
+/// A limitation that is not about a changed file warns and never blocks.
+#[test]
+fn a_limit_outside_the_changed_files_never_blocks() -> Result<(), String> {
+    check_cases(&[
+        Case {
+            name: "unchanged-conditional-test",
+            config: Some(TS_ON),
+            base: &[
+                ("y.ts", "export function f(a: number) { return a > 1; }\n"),
+                (
+                    "y.test.ts",
+                    "import { f } from './y';\ntest('t', () => { if (process.env.X) { expect(f(1)).toBe(true); } });\n",
+                ),
+            ],
+            change: &[("y.ts", "export function f(a: number) { return a >= 1; }\n")],
+            env: &[],
+            expected: WARN_WITH_CANDIDATE,
+            says: LIMITED,
+        },
+        Case {
+            name: "stray-manifest",
+            config: None,
+            base: &[("vendor_tpl/Cargo.toml", "[package\n")],
+            change: &[("src/lib.rs", GAP)],
+            env: &[],
+            expected: BLOCKS_GAP,
+            says: LIMITED,
+        },
+        Case {
+            name: "unchanged-over-the-parse-budget",
+            config: None,
+            base: &[(
+                "src/deep.rs",
+                concat!(
+                    "pub const DEEP: u64 = ",
+                    "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((",
+                    "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((",
+                    "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((",
+                    "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((",
+                    "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((",
+                    "1",
+                    "))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",
+                    "))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",
+                    "))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",
+                    "))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",
+                    "))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",
+                    ";\n"
+                ),
+            )],
+            change: &[("src/lib.rs", GAP)],
+            env: &[],
+            expected: BLOCKS_GAP,
+            says: "outside the diff",
+        },
+    ])
+}
+
+/// The waiver label lifts the block in acknowledgeable mode, as for a gap, and
+/// the warning says so.
+#[test]
+fn the_waiver_label_acknowledges_a_file_that_could_not_be_analyzed() -> Result<(), String> {
+    let repo = repo(
+        "waived",
+        None,
+        &[("src/lib.rs", "pub fn over(a: i32) -> bool {\n    a >= \n")],
+    )?;
+    for (mode, exit) in [("acknowledgeable", 0), ("baseline-check", 3)] {
+        write(
+            &repo.0,
+            "empty-baseline.json",
+            r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","entries":[]}"#,
+        )?;
+        let decision = decision(
+            &repo.0,
+            &[
+                "gate",
+                "check",
+                "--base",
+                "origin/main",
+                "--mode",
+                mode,
+                "--baseline",
+                "empty-baseline.json",
+                "--label",
+                "ripr-waive",
+            ],
+            &[],
+        )?;
+        assert_eq!(decision.exit, Some(exit), "{mode}: {}", decision.said);
+        assert_eq!(
+            decision.said.contains("label `ripr-waive` acknowledges"),
+            mode == "acknowledgeable",
+            "{mode}: {}",
+            decision.said
+        );
+    }
+    Ok(())
 }
 
 /// Controls: complete analyses are unchanged, and an unusable one stays a
@@ -334,6 +566,7 @@ fn complete_and_unusable_analyses_read_as_before() -> Result<(), String> {
         Case {
             name: "complete-gap",
             config: None,
+            base: &[],
             change: &[("src/lib.rs", GAP)],
             env: &[],
             expected: BLOCKS_GAP,
@@ -342,18 +575,21 @@ fn complete_and_unusable_analyses_read_as_before() -> Result<(), String> {
         Case {
             name: "complete-clean",
             config: None,
+            base: &[],
             change: &[("src/lib.rs", GAP), ("tests/t.rs", TESTS)],
             env: &[],
             expected: [
-                (0, "pass", false),
-                (0, "pass", false),
                 (0, "advisory", false),
+                (0, "pass", false),
+                (0, "pass", false),
+                (0, "pass", false),
             ],
             says: "",
         },
         Case {
             name: "conflict-markers",
             config: None,
+            base: &[],
             change: &[(
                 "src/lib.rs",
                 "<<<<<<< a\npub fn a() {}\n=======\npub fn b() {}\n>>>>>>> b\n",
@@ -365,6 +601,7 @@ fn complete_and_unusable_analyses_read_as_before() -> Result<(), String> {
         Case {
             name: "oversized",
             config: None,
+            base: &[],
             change: &[(
                 "src/lib.rs",
                 "pub fn over(a: i32) -> bool {\n    a >= 10\n}\npub fn one() -> u8 {\n    1\n}\n",
@@ -490,7 +727,8 @@ fn a_side_file_that_would_overwrite_a_file_is_refused() -> Result<(), String> {
         assert_eq!(kept, "{\"mine\": true}\n", "{flag}");
         std::fs::remove_file(repo.0.join(side)).map_err(|err| format!("remove: {err}"))?;
     }
-    // Control: ripr's own side files are replaced on the next run.
+    // Control: ripr's own side files are replaced on the next run, one a
+    // stopped run left half written included.
     for _ in 0..2 {
         let output = ripr(
             &repo.0,
@@ -506,7 +744,39 @@ fn a_side_file_that_would_overwrite_a_file_is_refused() -> Result<(), String> {
             ],
         )?;
         assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let check = repo.0.join("out/g.check.json");
+        let written = std::fs::read_to_string(&check).map_err(|err| format!("read: {err}"))?;
+        let half = written.chars().take(200).collect::<String>();
+        std::fs::write(&check, half).map_err(|err| format!("truncate: {err}"))?;
     }
+    Ok(())
+}
+
+/// An input that reaches a side file through a symlink is that side file.
+#[cfg(unix)]
+#[test]
+fn an_input_linked_to_a_side_file_is_refused() -> Result<(), String> {
+    let repo = repo("linked-input", None, &[("src/lib.rs", GAP)])?;
+    let written = "{\"schema_version\":\"0.1\",\"tool\":\"ripr\"}\n";
+    write(&repo.0, "out/g.check.json", written)?;
+    std::os::unix::fs::symlink("out/g.check.json", repo.0.join("baseline.json"))
+        .map_err(|err| format!("symlink: {err}"))?;
+    let output = ripr(
+        &repo.0,
+        &[
+            "gate",
+            "check",
+            "--base",
+            "origin/main",
+            "--guidance-out",
+            "out/g.json",
+            "--baseline",
+            "baseline.json",
+        ],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--baseline names it"), "{stderr}");
     Ok(())
 }
 

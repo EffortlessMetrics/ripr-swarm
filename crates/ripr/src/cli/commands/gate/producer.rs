@@ -64,7 +64,13 @@ pub(super) fn refuse_unsafe_side_paths(
                     "gate check could not resolve {flag}: {err}; pass a path whose directory exists"
                 )
             })?;
-            if output::path::same_output_leaf(&produced_abs, &read) {
+            // Resolved too, so a symlinked input cannot name the side file.
+            let same_file = read.canonicalize().is_ok_and(|read| {
+                produced_abs
+                    .canonicalize()
+                    .is_ok_and(|produced| produced == read)
+            });
+            if same_file || output::path::same_output_leaf(&produced_abs, &read) {
                 return Err(format!(
                     "gate check writes {} next to the guidance document, and {flag} names it; choose another --guidance-out or move the {flag} file",
                     output::path::human_path(produced)
@@ -94,15 +100,22 @@ fn written_by_ripr(path: &Path) -> bool {
     if path.extension().is_some_and(|extension| extension == "md") {
         return text.starts_with("# RIPR") || text.starts_with("# ripr");
     }
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("tool")
-                .and_then(serde_json::Value::as_str)
-                .map(|tool| tool == "ripr")
-        })
-        .unwrap_or(false)
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(value) => value.get("tool").and_then(serde_json::Value::as_str) == Some("ripr"),
+        // A run stopped mid-write leaves a JSON prefix; ripr writes `tool`
+        // among the first fields, so that header still says whose it is.
+        Err(error) => error.is_eof() && writes_ripr_header(&text),
+    }
+}
+
+/// Whether truncated JSON opens the way ripr's own documents do.
+fn writes_ripr_header(text: &str) -> bool {
+    let head = text
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .take(96)
+        .collect::<String>();
+    head.starts_with("{\"schema_version\":") && head.contains("\"tool\":\"ripr\"")
 }
 
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {

@@ -266,7 +266,7 @@ fn summary_limitation(gaps: &[PathBuf]) -> Result<Option<AnalysisLimitation>, St
             Ok(Some(
                 AnalysisLimitation::new(
                     AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisStage::LanguageAdapter,
+                    AnalysisStage::AnalysisPipeline,
                     recovery()?,
                 )
                 .with_affected_items(u64::try_from(files.len()).unwrap_or(u64::MAX))?

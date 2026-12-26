@@ -17,8 +17,8 @@ use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode};
 pub(crate) use presentation::{
     gate_decision_inline_detail, gate_decision_should_fail, gate_decision_status,
-    gate_decision_unavailable_inputs, markdown_path_for, render_gate_decision_json,
-    render_gate_decision_markdown,
+    gate_decision_unavailable_inputs, gate_decision_unjudged_warnings, markdown_path_for,
+    render_gate_decision_json, render_gate_decision_markdown,
 };
 use repair_route::{
     GateRouteSource, build_gate_repair_route, gate_repair_route_is_complete, normalize_route_source,
@@ -52,9 +52,9 @@ pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate block
 /// The warning that marks a calibrated-gate block caused by a changed file
 /// missing from the working tree the analysis read (#17231).
 pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
-/// The calibrated-gate block for a changed file in an enabled language that
-/// ripr could not analyze (#21568), as for an unparsed file (#14485).
-const UNANALYZED_BLOCK_WARNING: &str = "calibrated-gate blocks: a changed file could not be analyzed, so no seam there was judged; follow the next step named below, then rerun";
+/// The block for a changed file in an enabled language that ripr could not
+/// analyze, in every mode but `visible-only` (#21568). Prefixed by the mode.
+const UNANALYZED_BLOCK_WARNING: &str = "a changed file could not be analyzed, so no seam there was judged; follow the next step named below, then rerun";
 /// The closed top-level `status` set a gate decision may carry
 /// (`schemas/ripr/gate-decision.schema.json`, in schema order), mirrored
 /// from the `top_level_status` producer. Consumers validating an unknown
@@ -378,10 +378,6 @@ pub(crate) fn build_gate_decision_report(
     if let Some(scope) = analysis_scope.as_mut() {
         gaps.withdraw_unanalyzed_coverage(scope);
     }
-    if gaps.has_unanalyzed() && input.mode == GateMode::CalibratedGate {
-        unjudged_blocking = 1;
-        warnings.push(UNANALYZED_BLOCK_WARNING.to_string());
-    }
     warnings.extend(gaps.warnings());
     if let Some(scope) = analysis_scope.as_ref() {
         let declined = parser_declined_scope_warning(scope);
@@ -422,6 +418,25 @@ pub(crate) fn build_gate_decision_report(
     let gate_root = display_path(&input.root);
     let today = crate::output::suppressions::current_iso_date();
     let legacy_acknowledgement_label = acknowledgement_label(&policy, &labels);
+    // A blocking mode blocks on a changed file nobody analyzed (#21568). In
+    // acknowledgeable mode the waiver label lifts that block, as for a gap.
+    if gaps.has_unanalyzed() && input.mode != GateMode::VisibleOnly {
+        match legacy_acknowledgement_label
+            .as_deref()
+            .filter(|_| input.mode == GateMode::Acknowledgeable)
+        {
+            Some(label) => warnings.push(format!(
+                "label `{label}` acknowledges the changed files ripr could not analyze, so they do not block this run"
+            )),
+            None => {
+                unjudged_blocking = 1;
+                warnings.push(format!(
+                    "gate mode {} blocks: {UNANALYZED_BLOCK_WARNING}",
+                    input.mode.as_str()
+                ));
+            }
+        }
+    }
     let mut acknowledgement_match_counters = structured_acknowledgements::MatchCounters::default();
     let structured_loaded = structured_acknowledgements.is_some();
     let mut decisions = candidates
@@ -2011,13 +2026,7 @@ fn partial_scope_input_error(value: &Value, path: &Path) -> Option<String> {
 /// What the producer's own `limitations[]` name, with each recovery step
 /// (#21568); a document without readable limitations still gets a next step.
 fn incomplete_analysis_next_step(value: &Value) -> String {
-    let limitations = value
-        .pointer("/analysis_outcome/outcome/limitations")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|limitation| serde_json::from_value(limitation.clone()).ok())
-        .collect::<Vec<_>>();
+    let limitations = analysis_gaps::unusable_first(value);
     if limitations.is_empty() {
         return "Run `ripr check` for the same base to see why, follow its recovery step, \
                 then gate again."

@@ -24,7 +24,7 @@ evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
 the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `check` and
 `review-comments` as the generated CI packet does, then the same evaluation,
 with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. A changed file in a language ripr does not analyze, or a preview language that is not enabled, is a gate warning and does not block. A changed file in an enabled language that ripr could not analyze (for example one that does not parse, or is missing from the working tree) is a warning too, and also blocks (exit `3`) in `calibrated-gate` mode (#14485, #17231, #21568). An analysis with no usable result is a `config_error` (exit `2`) in every mode. Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. A changed file left out by design or configuration (a language ripr does not analyze, a preview language that is not enabled, generated or vendored code) is a gate warning and does not block. A changed file in an enabled language that ripr could not analyze (for example one that does not parse, or is missing from the working tree) blocks (exit `3`) in `acknowledgeable`, `baseline-check` and `calibrated-gate`; the waiver label lifts it in `acknowledgeable` only, and `visible-only` stays advisory (#21568, RIPR-SPEC-0014 "Partial analysis", which also says how to leave such a file out on purpose). An analysis with no usable result is a `config_error` (exit `2`) in every mode. Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 ## Why codes 2 and 3?

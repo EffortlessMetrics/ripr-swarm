@@ -5258,7 +5258,7 @@ fn declined_unchanged_file_limitation<'a>(
     Ok(Some(
         AnalysisLimitation::new(
             AnalysisLimitationKind::ProducerFailure,
-            AnalysisStage::LanguageAdapter,
+            AnalysisStage::AnalysisPipeline,
             AnalysisRecovery::new(
                 AnalysisRecoveryKind::InspectFailure,
                 "Split the listed file(s) below the parse budget, or save them as UTF-8, then re-run the analysis.",

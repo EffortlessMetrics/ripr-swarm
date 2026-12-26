@@ -13209,9 +13209,10 @@ Field contract:
   a decision whose changed files were not all parsed (#14082). In
   `calibrated-gate` mode the same condition also makes the top-level `status`
   `blocked` (exit `3`) with an extra warning saying so, because the mode exists
-  to stop a merge and nothing was judged for that file (#14485); the other
-  modes keep the advisory outcome unless a candidate decision already sets a
-  higher status. The optional `absent_changed_files` (changed source files
+  to stop a merge and nothing was judged for that file (#14485); from this
+  list alone the other modes keep the advisory outcome unless a candidate
+  decision already sets a higher status (with an `analysis_outcome` in the
+  guidance, `acknowledgeable` and `baseline-check` block too, #21568). The optional `absent_changed_files` (changed source files
   missing from the working tree the review read: sparse checkout, local delete,
   symlink or an unread patch side prefix; present only when non-empty) follows
   the same rule, warning and `calibrated-gate` block, because nothing was read
@@ -13364,11 +13365,17 @@ Field contract:
 - `limits_note` - static/runtime and advisory-default boundary text.
 - `new_unsuppressed` - canonical downstream-thresholding receipt (see below).
 
-A partial `analysis_outcome` in the guidance adds up to two entries to the
-gate decision's `warnings[]`, each starting `analysis_outcome lists changes`:
-one for files ripr could not analyze and one for files it does not analyze
-(#21568, RIPR-SPEC-0014 "Partial analysis"). Unanalyzed files are also left out
-of the decision's `analysis_scope.changed_production_files`.
+A partial `analysis_outcome` in the guidance adds entries to the gate
+decision's `warnings[]` starting `analysis_outcome lists`: files ripr could not
+analyze, files left out by design or configuration, and limits on unchanged
+files or test conditions. A `requested_scope_excluded` note adds the second one
+on a complete run too. Blocking modes add a `gate mode <mode> blocks:` entry
+for the first (#21568, RIPR-SPEC-0014 "Partial analysis"). Unanalyzed files are
+left out of the decision's `analysis_scope.changed_production_files`, and the
+list is empty when an unanalyzed limitation has no path.
+
+A `review-comments` report whose `analysis_outcome` is incomplete also carries
+`diff_paths`: every repository-relative path the diff touches.
 
 ### `new_unsuppressed` receipt field
 

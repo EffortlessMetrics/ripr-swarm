@@ -172,14 +172,15 @@ steps yourself when you want to keep the guidance from one run and
 evaluate it later:
 
 ```bash
-ripr review-comments --base origin/main --head HEAD
+ripr check --base origin/main --committed --format json > check.json
+ripr review-comments --base origin/main --head HEAD --check-output check.json
 ripr gate evaluate --pr-guidance target/ripr/review/comments.json --mode acknowledgeable
 ```
 
 | `gate check` / `gate evaluate` exit | Meaning |
 | --- | --- |
 | `0` | pass, advisory only, or every blocking gap acknowledged |
-| `3` | blocked: at least one policy-eligible gap and no acknowledgement |
+| `3` | blocked: a policy-eligible gap with no acknowledgement, or a changed file ripr could not analyze |
 | `2` | could not complete (missing input, misconfiguration); fail closed |
 
 The gate writes `target/ripr/reports/gate-decision.json` and

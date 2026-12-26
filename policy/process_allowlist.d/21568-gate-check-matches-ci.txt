@@ -1,3 +1,2 @@
 crates/ripr/tests/gate_check_matches_ci.rs|Command::new|2|cli-tests|Runs the built ripr binary (gate check, reports ci-packet) and git (init, add, commit, update-ref, checkout) inside isolated temp repositories to prove gate check reaches the CI packet decision. No shell, network, or user-repository mutation.
-crates/ripr/tests/gate_check_matches_ci.rs|use std::process::Command|1|cli-tests|Import for the two spawn sites described above.
 crates/ripr/src/cli/commands/gate/producer.rs|Command::new|1|cli|Runs the running ripr binary (`check --committed --format json`) as the CI packet does, so `gate check` reads the same analysis outcome. No shell or network.

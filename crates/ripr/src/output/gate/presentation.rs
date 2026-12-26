@@ -274,6 +274,20 @@ pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> V
     inputs
 }
 
+/// What the decision says was not judged (#21568), printed on stderr too.
+pub(crate) fn gate_decision_unjudged_warnings(report: &GateDecisionReport) -> Vec<&str> {
+    report
+        .warnings
+        .iter()
+        .map(String::as_str)
+        .filter(|warning| {
+            warning.starts_with("analysis_outcome lists ")
+                || warning.ends_with(super::UNANALYZED_BLOCK_WARNING)
+                || warning.contains("acknowledges the changed files ripr could not analyze")
+        })
+        .collect()
+}
+
 /// Extract the first actionable detail from a failing gate report so the
 /// CLI can surface it inline instead of only pointing at the JSON artifact
 /// (#2599).
@@ -403,7 +417,7 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
         if report
             .warnings
             .iter()
-            .any(|warning| warning == super::UNANALYZED_BLOCK_WARNING)
+            .any(|warning| warning.ends_with(super::UNANALYZED_BLOCK_WARNING))
         {
             let files = report
                 .warnings

@@ -307,6 +307,31 @@ fn review_comments_refusal_error(
     )
 }
 
+/// #21568: every path the diff touches, so the gate can tell a limitation
+/// about a changed file from one about an unchanged file.
+fn diff_paths(parsed: &analysis::ParsedDiff) -> Vec<String> {
+    let mut paths = parsed
+        .changed_files
+        .iter()
+        .map(|file| &file.path)
+        .chain(&parsed.deleted_paths)
+        .chain(&parsed.pure_rename_paths)
+        .chain(&parsed.copy_destination_paths)
+        .chain(&parsed.binary_paths)
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn with_diff_paths(rendered: &str, paths: Vec<String>) -> Result<String, String> {
+    let mut value: serde_json::Value = serde_json::from_str(rendered)
+        .map_err(|err| format!("review-comments could not reread its own report: {err}; rerun"))?;
+    value["diff_paths"] = paths.into();
+    output::json::render_pretty(&value, "review comments")
+}
+
 fn load_review_comments_analysis_outcome(
     path: Option<&Path>,
     root: &Path,
@@ -761,6 +786,23 @@ fn review_comments_with_admission(
             options.timeout_ms,
             "static_rendering",
         )?;
+        // An unreadable diff leaves `diff_paths` out, and the gate then
+        // treats every named path as changed.
+        let incomplete = ledger_outcome
+            .as_ref()
+            .and_then(|outcome| outcome.get("analysis_complete"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(false);
+        let diff = incomplete
+            .then(|| load_diff(&input.root, &options.base, &options.head).ok())
+            .flatten();
+        let rendered_json = match diff {
+            Some(diff) => with_diff_paths(
+                &rendered_json,
+                diff_paths(&analysis::parse_unified_diff_with_metadata(&diff)),
+            )?,
+            None => rendered_json,
+        };
         receipt.phase("static_rendering", "artifact_io");
         receipt.write_atomic(&receipt_path)?;
         let rendered_json = attach_to_json(&rendered_json, &receipt)?;
@@ -891,6 +933,7 @@ fn review_comments_with_admission(
         .chain(&parsed.copy_destination_paths)
         .chain(&parsed.binary_paths)
         .any(|path| analysis::language::route(path) == Some(LanguageId::Python));
+    let diff_paths = diff_paths(&parsed);
     let artifact_roots = analysis::ripr_artifact_roots(
         &input.root,
         &analysis::seam_cache::cache_base_dir(&input.root),
@@ -1237,6 +1280,13 @@ fn review_comments_with_admission(
     .map_err(|error| {
         record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
     })?;
+    let rendered_json = match analysis_outcome.as_ref() {
+        Some(outcome) if !outcome.kind.is_complete() => with_diff_paths(&rendered_json, diff_paths)
+            .map_err(|error| {
+                record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
+            })?,
+        _ => rendered_json,
+    };
     let rendered_md = output::review_comments::render_review_comments_markdown_from_json(
         &render_context,
         &rendered_json,

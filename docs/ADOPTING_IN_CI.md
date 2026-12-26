@@ -186,7 +186,9 @@ acknowledge it visibly as the baseline ledger workflow describes.
 `ripr gate evaluate` over that guidance, so a failing CI gate can be
 approximated before pushing. As in CI, a changed file ripr did not judge is named
 in the decision's warnings with its next step, and the status is not `pass`;
-`calibrated-gate` also blocks when the file is in an enabled language. An
+An
+enabled-language file ripr could not analyze also blocks every mode but
+`visible-only`; the waiver label lifts that in `acknowledgeable`. An
 analysis with no usable result is a `config_error`. It is an
 approximation: the workflow's `gate evaluate` also reads the repo-exposure report,
 PR labels JSON, SARIF policy, agent verify/receipt evidence and calibration

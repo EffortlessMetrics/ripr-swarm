@@ -58,7 +58,8 @@ either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 `check`, `review-comments` and `gate evaluate` in one command, as the
 generated CI does, and defaults to `acknowledgeable`. A changed file ripr
 does not analyze is a warning; one in an enabled language that it could not
-analyze is a warning that also blocks in `calibrated-gate`; an unusable
+analyze blocks in every mode but `visible-only` (the waiver label lifts it in
+`acknowledgeable`); an unusable
 analysis is a `config_error`. Other inputs refine the decision when available:
 
 | Input | Effect |
