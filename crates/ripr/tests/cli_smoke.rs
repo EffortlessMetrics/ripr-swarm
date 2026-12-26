@@ -4801,6 +4801,86 @@ fn gate_evaluate_exception_policy_missing_ledger_is_config_error() -> Result<(),
     Ok(())
 }
 
+/// #21197: `status = "final"` turns final enforcement on. A capitalized or
+/// misspelled value used to load as a ledger that is not final, so the run
+/// exited 0 with the exception still active. It is now a config error that
+/// names the value; `final` still blocks and `active` still passes.
+#[test]
+fn gate_evaluate_exception_policy_unsupported_status_is_config_error() -> Result<(), String> {
+    for (status, expected_exit) in [
+        ("final", Some(3)),
+        ("active", Some(0)),
+        ("Final", Some(2)),
+        ("finall", Some(2)),
+        ("final ", Some(2)),
+        ("", Some(2)),
+    ] {
+        let dir = unique_temp_workspace("gate-exception-status");
+        std::fs::create_dir_all(&dir).map_err(|err| format!("mkdir {}: {err}", dir.display()))?;
+        let guidance = dir.join("comments.json");
+        std::fs::write(&guidance, SMOKE_PR_GUIDANCE_JSON)
+            .map_err(|err| format!("write guidance: {err}"))?;
+        let ledger = write_exception_ledger(&dir, "9999-01-01", "9999-12-31")?;
+        let text = std::fs::read_to_string(&ledger).map_err(|err| format!("read ledger: {err}"))?;
+        let header = "status = \"active\"";
+        if text.matches(header).count() != 1 {
+            return Err(format!("fixture ledger lost its status header: {text}"));
+        }
+        std::fs::write(
+            &ledger,
+            text.replace(header, &format!("status = \"{status}\"")),
+        )
+        .map_err(|err| format!("write ledger: {err}"))?;
+        let out = dir.join("gate-decision.json");
+
+        let output = run_ripr(&[
+            "gate",
+            "evaluate",
+            "--pr-guidance",
+            &guidance.display().to_string(),
+            "--exception-policy",
+            &ledger.display().to_string(),
+            "--out",
+            &out.display().to_string(),
+        ]);
+        assert_eq!(
+            output.status.code(),
+            expected_exit,
+            "status {status:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let decision = std::fs::read_to_string(&out).map_err(|err| format!("read out: {err}"))?;
+        let value: serde_json::Value = serde_json::from_str(&decision)
+            .map_err(|err| format!("gate decision should parse: {err}\n{decision}"))?;
+        match expected_exit {
+            Some(2) => {
+                assert_eq!(value["status"], "config_error", "status {status:?}");
+                assert!(
+                    decision.contains(&format!(
+                        "status = `{status}` is not supported (expected `active` or `final`)"
+                    )),
+                    "status {status:?}: {decision}"
+                );
+            }
+            Some(3) => {
+                assert_eq!(value["status"], "blocked", "status {status:?}");
+                assert_eq!(
+                    value["exception_policy"]["ledger_status"], "final",
+                    "{decision}"
+                );
+            }
+            _ => {
+                assert_eq!(
+                    value["exception_policy"]["ledger_status"], "active",
+                    "{decision}"
+                );
+                assert_eq!(value["exception_policy"]["active_count"], 1, "{decision}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_evaluate_complete_gap_ledger_blocks_only_in_explicit_blocking_mode() -> Result<(), String> {
     let dir = unique_temp_workspace("gate-gap-ledger-cli-blocking");
