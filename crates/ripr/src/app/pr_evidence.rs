@@ -269,16 +269,11 @@ fn write_pr_evidence_with_runner(
     options: &PrEvidenceOptions,
     run_check: impl FnOnce(&Path, &Path) -> Result<String, String>,
 ) -> Result<(), String> {
-    // The inventory, packet and any member-local read must use the same
-    // commits even if a branch moves. Keep the typed refs in the report.
-    let range = PrEvidenceOptions {
-        base: verify_revision(repo, "--base", &options.base)?,
-        head: verify_revision(repo, "--head", &options.head)?,
-        ..options.clone()
-    };
-    let changed_files = changed_files(repo, &range)?;
-    write_diff(repo, &range)?;
-    let result = check_selected_root(repo, &range, run_check).and_then(|(check, outside)| {
+    verify_revision(repo, "--base", &options.base)?;
+    verify_revision(repo, "--head", &options.head)?;
+    let changed_files = changed_files(repo, options)?;
+    write_diff(repo, options)?;
+    let result = check_selected_root(repo, options, run_check).and_then(|(check, outside)| {
         write_pr_evidence_packet(repo, options, &changed_files, check.as_deref(), &outside).map_err(
             |err| format!("RIPR check output could not be converted into PR evidence: {err}"),
         )
