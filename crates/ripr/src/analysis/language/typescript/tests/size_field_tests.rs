@@ -128,6 +128,18 @@ fn a_flush_that_can_write_the_asserted_state_stays_exposed() -> Result<(), Strin
             "Object.defineProperty(this, 'size', { value: 0 });",
             "expect(box.size).toBe(1)",
         ),
+        (
+            "spaced-computed-write",
+            "size = 0;",
+            "this ['size'] = 0;",
+            "expect(box.size).toBe(1)",
+        ),
+        (
+            "returning-constructor-on-a-shared-line",
+            "size = 0; constructor() { return this; }",
+            "this.items = [];",
+            "expect(box.size).toBe(1)",
+        ),
         // A measure of another member, read through an index.
         (
             "indexed-member-length",

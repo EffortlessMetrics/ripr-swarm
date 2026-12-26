@@ -216,7 +216,10 @@ const FIELD_REWRITERS: &[&str] = &[
 /// it is read like any other field. Anything less keeps the measure reading.
 fn declares_data_field(source: &str, class: &str, name: &str) -> bool {
     if source.contains('@')
-        || source.contains("this[")
+        || source
+            .split("this")
+            .skip(1)
+            .any(|after| after.trim_start().starts_with('['))
         || identifiers(source)
             .iter()
             .any(|token| FIELD_REWRITERS.contains(token))
@@ -243,11 +246,15 @@ fn declares_data_field(source: &str, class: &str, name: &str) -> bool {
         return false;
     }
     // A constructor that returns may hand back a different object.
-    if declaration_bodies(span, "constructor")
-        .iter()
-        .any(|body| identifiers(body).contains(&"return"))
-    {
-        return false;
+    // Read from the word itself, wherever it sits on its line; a
+    // constructor whose body cannot be found keeps the measure reading.
+    for (_, after) in occurrences(span, "constructor") {
+        let Some(body) = constructor_body(after) else {
+            return false;
+        };
+        if identifiers(body).contains(&"return") {
+            return false;
+        }
     }
     // Members sit one brace deep in the class.
     let mut depth = 0i32;
@@ -269,6 +276,33 @@ fn declares_data_field(source: &str, class: &str, name: &str) -> bool {
         }
     }
     false
+}
+
+/// The `{ .. }` body that follows the parameter list `after` opens with.
+fn constructor_body(after: &str) -> Option<&str> {
+    let matching = |text: &str, open: char, close: char| {
+        let mut depth = 0usize;
+        for (at, c) in text.char_indices() {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+        }
+        None
+    };
+    let params = after.trim_start();
+    if !params.starts_with('(') {
+        return None;
+    }
+    let rest = params.get(matching(params, '(', ')')? + 1..)?.trim_start();
+    if !rest.starts_with('{') {
+        return None;
+    }
+    rest.get(1..matching(rest, '{', '}')?)
 }
 
 /// `true` when the class member `text` reads as `[modifiers] name[?!] [: T]
