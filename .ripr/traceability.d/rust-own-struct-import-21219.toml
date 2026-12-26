@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/own_struct_import.rs::an_imported_tuple_struct_builds_the_receiver",
+  "crates/ripr/tests/own_struct_import.rs::another_item_of_the_name_is_not_the_struct",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/own_struct_import.rs",
+]

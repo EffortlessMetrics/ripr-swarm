@@ -583,6 +583,12 @@ impl PointerReturnChange {
             .is_some_and(|expected| expected != changed && expected != unchanged)
     }
 
+    /// #21004: whether both versions are evaluated at `call` and return
+    /// different values there.
+    pub(in crate::analysis) fn versions_differ_at_call(&self, call: &str) -> bool {
+        self.versions_agree_at_call(call, None) == Some(false)
+    }
+
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
     /// when they return one value, `Some(false)` when they differ, `None`
     /// when either version or an argument is not read.
@@ -2365,8 +2371,9 @@ fn invisibility_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOper
 /// integer type; see [`call_wrapper_peel`].
 fn shared_constructor_payloads(current: &str, baseline: &str) -> Option<(String, String)> {
     let constructor_peel = || {
-        let (current_constructor, current_payload) = constructor_payload_function(current)?;
-        let (baseline_constructor, baseline_payload) = constructor_payload_function(baseline)?;
+        let (current_constructor, current_payload) = constructor_payload_function(current, false)?;
+        let (baseline_constructor, baseline_payload) =
+            constructor_payload_function(baseline, false)?;
         (current_constructor == baseline_constructor).then_some((current_payload, baseline_payload))
     };
     constructor_peel()
@@ -2401,8 +2408,9 @@ fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
 }
 
 /// One function text's constructor name and its payload-returning rewrite;
-/// see [`shared_constructor_payloads`].
-fn constructor_payload_function(body: &str) -> Option<(String, String)> {
+/// see [`shared_constructor_payloads`]. `method` admits a `self` parameter,
+/// which the rewrite keeps; only [`item_receiver_change`] reads one.
+fn constructor_payload_function(body: &str, method: bool) -> Option<(String, String)> {
     let parse = parse_clean_source_file(body)?;
     let function = parse
         .tree()
@@ -2413,7 +2421,7 @@ fn constructor_payload_function(body: &str) -> Option<(String, String)> {
         return None;
     }
     let param_list = function.param_list()?;
-    if param_list.self_param().is_some() {
+    if param_list.self_param().is_some() && !method {
         return None;
     }
     let block = function.body()?;
@@ -3601,6 +3609,7 @@ mod file_shadow;
 #[cfg(test)]
 mod file_shadow_tests;
 mod helper_call;
+mod item_receiver_change;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use helper_call::FoldHelpers;
@@ -3610,6 +3619,7 @@ pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,
 };
 mod module_const_inline;
+mod neutral_operand;
 mod operand_change;
 mod owner_fold;
 mod row_argument;
@@ -3618,6 +3628,7 @@ mod tuple_guard;
 mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
+pub(in crate::analysis) use neutral_operand::NeutralStateOperand;
 pub(in crate::analysis) use operand_change::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };

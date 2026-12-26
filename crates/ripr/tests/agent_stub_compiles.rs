@@ -2352,12 +2352,7 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        text.contains("Tests through the public API cannot close this static-analysis limitation"),
-        "{text}"
-    );
-    assert!(text.contains("entry `outer` -> owner `inner`"), "{text}");
-    assert!(
-        text.contains("restricted-visibility helper `inner` behind public entry point `outer`"),
+        text.contains("No test calls `inner` directly, but `tests/it.rs` uses `outer`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change."),
         "{text}"
     );
     assert!(!text.contains("Write a test for it:"), "{text}");
@@ -2403,7 +2398,10 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
     let explanation = String::from_utf8_lossy(&output.stdout);
     assert!(
         explanation
-            .contains("Tests through the public API cannot close this static-analysis limitation"),
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("No test calls `inner` directly, but `tests/it.rs` uses `outer`"),
         "{explanation}"
     );
     assert!(

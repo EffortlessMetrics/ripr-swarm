@@ -303,3 +303,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_path_remap_reexport (25)
+
+Reason:
+RIPR-SPEC-0114: name the test file and the function behind an unfollowed path (#21363)
+
+Command:
+`cargo xtask goldens bless module_reach_path_remap_reexport --reason "..."`
+
+Updated:
+- `expected/human.txt`

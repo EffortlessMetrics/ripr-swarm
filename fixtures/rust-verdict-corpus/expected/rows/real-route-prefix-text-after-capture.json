@@ -1,0 +1,23 @@
+{
+  "case_id": "real-route-prefix-text-after-capture",
+  "subject_id": "authored-real-route-prefix",
+  "origin": "authored",
+  "anchor": "src/lib.rs:22",
+  "behavior_family": "return_value",
+  "test_shape": "in_module_exact_option",
+  "hard_case": true,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "gap",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "weakly_exposed"
+  ],
+  "stop_reasons": [],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 4,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

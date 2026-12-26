@@ -352,12 +352,45 @@ exercised boundary from a missing one.
   caller. Each caller is resolved on its own, and the chain is the one
   caller a related test reaches (a test calls the caller or a hop above it
   by name). A caller no test reaches contributes nothing. The chain
-  declines, naming the multi-caller edge, when no caller is reached, when
-  two are reached (the tests' own call path to the owner is ambiguous, even
-  through different tests), when a test calls the owner itself, or when the
-  owner has more than eight callers; a reached caller whose hop does not
-  bind carries its own stop. The binding is per chain, not per test, so a
-  second reached caller is a deliberate limit.
+  declines, naming the multi-caller edge, when no caller is reached, when a
+  test calls the owner itself, or when the owner has more than eight
+  callers; a reached caller whose hop does not bind carries its own stop.
+  When tests reach two or more callers (#21212), the owner runs whichever one
+  a test enters through, so the first reached caller in source order stands
+  for reach alone: its hop binds no argument and forwards no result, and the
+  finding reads `weakly_exposed` at most. The binding is per chain, not per
+  test, so values through a second reached caller are a deliberate limit.
+- Associated functions by type name (#21301). A production caller that spells
+  every call of the changed function as `Self::name(..)` in an `impl` of its
+  type, or as `Type::name(..)`, is its caller when the function is the one
+  inherent associated function of that name on the type and no trait function
+  shares the name. So is one whose every call of a changed inherent method is
+  a receiver call, one of them on a value the caller builds as the method's
+  type (`let mut parser = Self::new(text); parser.run()`), read as a test's
+  receiver is. These hops carry reach only. A test enters a chain at an
+  associated function by calling `Type::name(..)`, through any import that
+  takes the type from the workspace: a path or a glob from `crate`, `super`,
+  `self` or a workspace library, or the file that declares it. In both places
+  the workspace must declare exactly one type of the name, and no package left
+  out of the index may declare it. An import from another crate, a renamed
+  import, a type parameter or a local item of the name, a type hidden by a
+  test module, and a glob from another crate with no other source for the
+  name all refuse.
+- What does not cut a chain: an import `use crate::m::other;` in the test's
+  library file that does not bind the entry's name (#21285); an entry call
+  written in the body of a macro-generated test, when that body declares no
+  item of its own (#21286); and, in a mode that indexes only the changed
+  package and its dependents, a workspace package left out of the index
+  whose Rust sources spell none of the chain's names (#21287). A package
+  whose sources cannot be listed or read may declare any name, so it still
+  cuts the chain.
+- A gap such a chain does not withdraw (#21212). When a macro writes every
+  test that reaches the owner through the chain, or the index holds only the
+  changed packages, the abstentions for an unread chain argument and for a
+  caller that does not forward the owner's result do not apply. The finding
+  keeps the infection reading it had without the chain, and its propagation
+  reads `weak`, so it is `weakly_exposed` or `reachable_unrevealed` and never
+  `exposed`. An abstention that rests on anything else still stands.
 - Asserting entry (#9329): a method hop does not forward the owner's result
   by the tail rule, but its top hop may be a `#[cfg(test)]` helper whose
   whole body is one `assert_eq!`/`assert_ne!` with one operand exactly the
@@ -789,6 +822,8 @@ the #3295 family fixtures.
   (`method_hop`), the free-callee caller filter (`chain_callers`, which drops a
   caller that only makes `x.name()` receiver calls, since a method call cannot
   resolve to a free fn) and the multi-caller rule (`resolve_multi_caller`).
+- `crates/ripr/src/analysis/classifier/evidence/reach_only_chain.rs` — the gap a
+  newly read chain keeps.
 - `crates/ripr/src/analysis/classify/helper_transfer/receiver_value.rs` — the one reader of
   a receiver argument and of a `self.<index>` projection.
 

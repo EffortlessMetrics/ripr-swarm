@@ -7,13 +7,14 @@
 
 use super::LineIndex;
 use crate::analysis::facts::UnresolvedPropertyMacroFact;
-use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, ast};
+use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, ast, ast::HasName};
 use std::collections::BTreeSet;
 
 pub(super) fn unresolved_property_macros(
     source: &SourceFile,
     lines: &LineIndex,
 ) -> Vec<UnresolvedPropertyMacroFact> {
+    let wrappers = property_macro_wrappers(source);
     source
         .syntax()
         .descendants()
@@ -30,10 +31,10 @@ pub(super) fn unresolved_property_macros(
             }
             let path = call.path()?;
             let leaf = path.segment()?.name_ref()?;
-            if !matches!(
-                leaf.text(),
-                "proptest" | "quickcheck" | "prop_assert" | "prop_assert_eq" | "prop_assert_ne"
-            ) {
+            if !is_property_macro(&leaf.text())
+                && !(path.qualifier().is_none()
+                    && wrappers.contains(leaf.text().trim_start_matches("r#")))
+            {
                 return None;
             }
             let name = path
@@ -77,6 +78,41 @@ pub(super) fn unresolved_property_macros(
                 mentioned_identifiers,
                 binding_only_identifiers,
             })
+        })
+        .collect()
+}
+
+fn is_property_macro(name: &str) -> bool {
+    matches!(
+        name,
+        "proptest" | "quickcheck" | "prop_assert" | "prop_assert_eq" | "prop_assert_ne"
+    )
+}
+
+/// The file's own `macro_rules!` whose body writes `proptest!` or
+/// `quickcheck!`, such as indexmap's `quickcheck_limit!` (#21352). Its
+/// invocation is as opaque as the property macro it writes.
+fn property_macro_wrappers(source: &SourceFile) -> BTreeSet<String> {
+    source
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroRules::cast)
+        .filter_map(|rules| {
+            let tokens: Vec<_> = rules
+                .token_tree()?
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .collect();
+            tokens
+                .windows(2)
+                .any(|pair| {
+                    matches!(pair[0].text(), "proptest" | "quickcheck")
+                        && pair[1].kind() == SyntaxKind::BANG
+                })
+                .then(|| rules.name())?
+                .map(|name| name.text().trim_start_matches("r#").to_string())
         })
         .collect()
 }

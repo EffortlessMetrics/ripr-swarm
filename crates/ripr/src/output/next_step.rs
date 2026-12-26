@@ -98,6 +98,17 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     {
         return None;
     }
+    // #21363: the producer names the test file and what it uses there, in the
+    // words TypeScript and Python findings share (#21293).
+    if step.starts_with("No test calls `") {
+        return Some(match direct_test_route(finding) {
+            // #18998: a test beside that one can call the owner itself.
+            Some(route) => format!(
+                "{step} {route}: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test."
+            ),
+            None => format!("{step} This limitation does not establish a missing test."),
+        });
+    }
     let edge = detail(crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX)?;
     let boundary = detail(crate::domain::LIMITATION_HELPER_BOUNDARY_PREFIX)
         .map(|boundary| format!(" ({boundary})"))

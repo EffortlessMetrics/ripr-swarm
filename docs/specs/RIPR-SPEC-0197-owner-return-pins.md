@@ -992,7 +992,13 @@ wrong credits.
      declaration of the name at an out-of-line parent module's root
      shadows the same way (#6950): the test file's composed parent chain
      is its enclosing scope beyond its own file, except the parent root
-     holding a root-level owner, which is the production scope. A
+     holding a root-level owner, which is the production scope. The parent
+     root the owner's own `impl` takes its self type from is the
+     production scope too (#21297): the owner's file declares no item of the
+     name and binds it by one plain top-level `use` of `crate::T`,
+     `super::T` or a longer `super` path, or by a glob of that root with no
+     macro called at the file's top level, and that root declares `T` once,
+     as a written `struct`, `enum` or `union`. A
      qualified call `Type::name(..)` whose type the test's own file
      declares runs that type, so it keeps a name-only relation rather than
      `direct_owner_call` (#19619), in one closed form only. The test fn is a
@@ -1111,7 +1117,10 @@ wrong credits.
      (`mod tests { use super::*; }`) neither sits at the file's top level
      nor imports `T` by crate name. The file must spell exactly one
      `struct`, `enum` or `union T`, as a module-level item, and no
-     `trait`, `mod` or `type` alias of the name and no rename to it. The
+     `trait`, `mod` or `type` alias of the name and no rename to it; or it
+     declares none and its root takes `T` from the ancestor root that
+     declares it (#21297, the production scope above), and that root is then
+     the declaring module. The
      test's module is the declaring module with no `use` binding `T`, or a
      direct inline child of it that takes `T` through a `use super::*;`
      glob or one plain `use super::T;` and no other `use` binding `T`. An
@@ -4543,11 +4552,16 @@ hand-written function with the same tails does.
   Rust file, or more than 200,000 walked entries, leaves it incomplete, so
   the exception degrades to the conservative refusal on such checkouts
   rather than crediting from a partial inventory. A symlink is inert for the
-  inventory only when it links a directory whose canonical path lies inside
-  the root, outside any `.git`, and no listed manifest directory or Rust file
-  lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`). A
-  file link is never inert, because its own name decides what Cargo reads
-  through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  inventory only when its canonical target lies inside the root, outside any
+  `.git`, and one of two holds. It links a directory, and no listed manifest
+  directory or Rust file lies at or below it (#17451: ripgrep's
+  `HomebrewFormula -> pkg/brew`). Or it links a regular file, and neither the
+  link nor the target is named `Cargo.toml` or `*.rs`, ASCII case ignored
+  (#20685: rust-url's `url/LICENSE-MIT -> ../LICENSE-MIT`). The names matter
+  because a file link's own name decides what Cargo reads through it
+  (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). The same kind of file
+  link does not stop the reading of a workspace member outside the index,
+  which decides whether that member may compile an indexed file. A declared `[lib] path` whose `..` steps
   back out of a symlink leaves the library-root inventory incomplete, since
   its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,
@@ -6132,6 +6146,47 @@ field through a verified setter before reading it does not. Any other shape
 a non-literal) keeps today's reading. The rule only downgrades and is not a
 runtime claim.
 
+When the one changed field (#21142) is written `value.unwrap_or(K)` and only the literal
+`K` changed, an `assert_eq!` that reads that field and expects a literal equal
+to neither `K` does not confirm the change. The field held the expected value on
+the old version, so the default was not used and both versions return it. This
+holds however the input was built, and also when the changed field is on a line
+of its own. An assertion that expects the old or the new default keeps the
+credit.
+
+The same holds when the test itself writes the expected value, a literal or a
+name, into the field (#21207): `timeout_ms: Some(W)`, `Some(30_000)` or
+`.with_timeout_ms(30_000)`. Then the input holds that value on both versions,
+even when it equals a default.
+
+The tests are `crates/ripr/tests/untaken_field_default.rs`.
+
+### A tuple struct imported by a path of the workspace (#21219)
+
+`E(3).f()` under `use crate::enc::E;`, `use crate::E;`, `use crate::enc::*;` or
+`use super::{E};` calls the owner's method when `E` is the only item of that
+name in the workspace: one type, no function, `const` or `static`, no rename or
+alias to the name, and no import that may bring it from another crate. Any of
+those keeps the test unrelated, as before.
+
+The tests are `crates/ripr/tests/own_struct_import.rs`.
+
+### A bare import of a sibling module is the crate's own path (#21161)
+
+The same-name import gate refuses a name that a test's file imports from a path
+outside the crate. In a file under `src/`, a top-level `use enc::f;` whose first
+segment is a module declared at the top level of the same file (`mod enc;`) is
+read as `use self::enc::f;`, which is the same path. So tests in `lib.rs` that
+reach the function through `mod enc; pub use enc::f;` earn the credit the
+`self::` spelling earns. The pin on a bare call follows the same path into the
+child module, unless the file also imports from `::enc` or the crate root has a
+second module of that name. The other identity checks are unchanged: a same-named
+item of another module earns nothing. A file outside `src/` keeps the refusal,
+because `mod common; use common::f;` in `tests/it.rs` names the test crate's own
+item.
+
+The tests are `crates/ripr/tests/sibling_module_import.rs`.
+
 ### A returned bare comparison is read at its boundary (#9094)
 
 A `return_value` probe whose changed expression is one bare relational
@@ -6261,6 +6316,59 @@ identity is `infection_unknown`, never a fabricated missing-equality gap.
 Returned comparisons retain the same unresolved boundary reason as predicates.
 An admitted exact boundary input still supplies the discriminator. The adaptor
 element-run reader (`sequence_runs`) is unchanged.
+
+### A body that is one constant (#21004)
+
+`fn count(s: &str) -> usize { 0 }` returns 0 for every input, so
+`assert_eq!(count("b"), 0)` holds on the new version whatever the old one
+returned. When the whole new body is one constant and the test expects that
+constant, the pin is credited as `exposed` only if ripr reads that the old
+version returns something else there:
+
+- the old body is a different constant (`10` to `20`),
+- the old body builds the other side of the `Option` or `Result`, with no `?`
+  or `return` inside (`Err(..)` to `Ok(())`), or
+- one line changed, and both versions are evaluated at the test's literal
+  arguments and differ (`x + 1` to `0` at 4).
+
+A constant is an integer, `bool`, `char` or string literal, `None`, `()`, an
+empty `String` or list, or one of these inside `Some`, `Ok` or `Err`.
+`"x".into()`, `.to_string()`, `.to_owned()`, `String::from` and
+`Cow::Borrowed` keep the text they are given. An expected value ripr does not
+read as a constant keeps its earlier reading, except a local that the test
+binds once to one.
+
+This holds an existing test to have passed before the change. A test that the
+same diff adds or edits may well have failed before, so it keeps its credit. So
+does a test that calls a test helper the diff edits: a function of a test
+module in the test's own file, or one in a directory below its `tests/`
+(`tests/common/mod.rs`).
+
+The tests are `crates/ripr/tests/constant_body_pin.rs`.
+
+The constant also decides a side check of the owner's own call (#21084).
+`assert!(find("a").is_some())` fails for every input when the whole new body is
+`None`, so an unconditional assertion of that form is credited as `exposed`.
+The checks are `is_some`, `is_none`, `is_ok` and `is_err`, and `is_empty` on a
+returned `String`, `&str`, `Cow`, `Vec` or slice, each plain or negated and
+alone in the `assert!`. When the constant makes the check hold, or a workspace
+trait or a workspace type named like the std one has a method of that name,
+nothing is credited.
+
+A whole body that is `true` or `false` is the returned value, so
+`assert!(owner(..))` against `false` and `assert!(!owner(..))` against `true`
+are credited by the same rule, and by the pin rules for a returned `bool`. When
+no plain `mod` declaration leads to the owner's file, or a macro may declare a
+module in its place, the test may run another function and propagation stays
+unknown.
+
+The tests are `crates/ripr/tests/constant_side_check.rs`.
+
+A float literal, `T::default()` of a std type, and a body `Default::default()`
+under a declared std return type are constants too (#21207). An expected
+`Default::default()` stands for the default of the returned type. A `?` or
+`return` inside the arguments of a macro counts as an exit, so an old body
+`Some(vec![x?])` does not always build `Some`.
 
 ### A deleted early return that gives the remaining tail's value (#14936)
 
@@ -6393,6 +6501,33 @@ helper whose parameter or return type differs from the owner's return type, an
 `assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
 glob and a helper another module imports by name all keep `weakly_exposed`.
 The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
+
+### An operator that is neutral at a zero state local (#20727)
+
+`idx * 64` and `idx / 64` agree when `idx` is 0. ripr compares the two
+versions at a test's literal inputs, but it cannot read a local that the owner
+binds from `self` (`let (idx, block) = self.blocks.iter().enumerate()...`). An
+exact pin there passes on both versions when the state gives 0, so it is not
+credited as `exposed`.
+
+This applies when the whole change is one operator, both operators agree at a
+zero operand, and that operand is such a local: the left operand of `*`, `/`
+and `%`, the right operand of `+` and `-`, and either operand of `<<` and `>>`.
+An operand that is zero when the local is zero counts too: a product with the
+local as a factor (`max - idx * 64`), or the local behind a cast. Any other
+operand keeps its earlier reading, including a literal, a parameter
+and a local the owner binds without `self`.
+
+The pin keeps its credit when the test shows that the local is not zero:
+
+- the changed expression is the whole returned value (or the payload of a
+  returned `Some` or `Ok`), and at zero it would be another number than the
+  test expects: `idx * 64` pinned to 192, or `100 + idx` pinned to 105; or
+- the local is a plain copy of a field (`let idx = self.idx;`, or
+  `let St { idx, .. } = self;`), and the test calls the method on a struct
+  literal that gives the field a non-zero number.
+
+The tests are `crates/ripr/tests/neutral_state_operand_pin.rs`.
 
 ### The operand reads a wrapper's result (#20202)
 
@@ -6536,3 +6671,34 @@ so it reads as an always-failing statement (#19186) and is not credited.
 This rule only withholds credit. Reading a guard ripr could decide on
 literals (`if over(5)`, where both versions answer `false`) is not part of
 it. The tests are `crates/ripr/tests/predicate_assert_run_context.rs`.
+
+### Constant and static receivers (#20378)
+
+`CROCKFORD.encode(4)` calls `Encoding::encode` when `CROCKFORD` is a `const`
+or `static` whose written type is `Encoding`. ripr reads that type from the
+item, the same way it reads a `let` with a written type, for both questions
+it asks: does the test call the owner, and does the assertion compare the
+owner's own result.
+
+The item must be in the test's own file. The test may name it directly
+(through `use super::*` or `use super::CROCKFORD`), by a `self::`, `super::`
+or `crate::` path, or through `let e = CROCKFORD;`. The reading is refused,
+and the finding stays as it was, when:
+
+- the test binds the name itself, has its own `use` or glob, or calls a macro
+  ripr does not know, since each can put another item behind the name;
+- the module has the name twice, or has an item macro call that could define
+  it, or the item carries an attribute such as `#[cfg]`;
+- the written type is generic or a path, or the type's name means something
+  else in the test module than in the item's module.
+
+The receiver's fields are inputs, so an item can hide a change. With
+`shift: 0`, `data + self.shift` and `data - self.shift` agree, and the test
+passes on both. ripr evaluates the old and new owner with the item's value
+and gives no credit when they agree. When it cannot read the value and the
+changed owner reads `self`, it gives no credit either. The same holds when it
+cannot evaluate the owner, as with `format!("{}", data + self.shift)`. A test
+that contains `mut` is treated as an unread value, because the copy may be
+changed first, and so is a local the test binds more than once.
+
+The tests are `crates/ripr/tests/item_receiver_pin.rs`.

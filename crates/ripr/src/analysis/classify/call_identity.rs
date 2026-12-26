@@ -2147,7 +2147,6 @@ fn path_literals_stay_below(source: &str) -> bool {
 /// may export or rewrite it (`#[no_mangle]`, `#[wasm_bindgen]`), or it
 /// declares a foreign ABI.
 pub(super) fn owner_is_private_to_its_crate(index: &RustIndex, owner: &FunctionSummary) -> bool {
-    use ra_ap_syntax::{AstNode, ast, ast::HasVisibility};
     if !matches!(
         owner.item.container,
         FunctionContainer::Free | FunctionContainer::Inherent { .. }
@@ -2158,6 +2157,22 @@ pub(super) fn owner_is_private_to_its_crate(index: &RustIndex, owner: &FunctionS
     {
         return false;
     }
+    // Asked for one chain hop beside every test of the workspace, and the
+    // declaration below is found by walking its whole file.
+    let key = format!(
+        "private_to_its_crate:{}:{}:{}",
+        owner.file.display(),
+        owner.start_line,
+        owner.id.0
+    );
+    index
+        .call_identity_memos
+        .memo_flag(key, || declaration_is_private_to_its_crate(index, owner))
+}
+
+/// The declaration half of [`owner_is_private_to_its_crate`].
+fn declaration_is_private_to_its_crate(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasVisibility};
     let Some(declaration) = super::transitive_reach::indexed_declaration(index, owner) else {
         return false;
     };

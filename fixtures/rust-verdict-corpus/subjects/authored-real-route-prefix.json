@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-real-route-prefix",
+  "origin": "authored",
+  "version_label": "authored@40ccb2a9",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "9fc133f644da6e0ec50aee65e7e885d809bec792b07c6aa7838fe956b87d92f0"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "4f881026213935e258b4daf7d2e027e7fd7a23335fec2af6e08ca7f291dba191"
+    }
+  ]
+}

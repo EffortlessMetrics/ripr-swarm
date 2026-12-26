@@ -45,6 +45,7 @@ use std::sync::Arc;
 /// a function tests call (#12900).
 const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a file or name token with this function, and a production caller that tests call leads to it; their missing assertion does not show the change goes unnoticed";
 
+mod reach_only_chain;
 mod side_flip;
 mod tuple_match;
 mod wrapper_operand;
@@ -1207,6 +1208,7 @@ impl ClassifiedProbeEvidence {
             }
             _ => false,
         };
+        let infect_before_chain = infect.clone();
         let infect = match (context.owner_fn, context.helper_chain.as_ref()) {
             (Some(_), Some(_)) if chain_budget_exhausted => StageEvidence::new(
                 StageState::Unknown,
@@ -1308,6 +1310,7 @@ impl ClassifiedProbeEvidence {
         );
         // The free-call chain's identity is one answer per probe.
         let free_chain_identity = std::cell::OnceCell::new();
+        let propagate_before_chain = propagate.clone();
         let propagate = match (context.owner_fn, context.helper_chain.as_ref()) {
             // An already-unknown stage keeps its own reason.
             (Some(owner), Some(chain))
@@ -1378,6 +1381,11 @@ impl ClassifiedProbeEvidence {
             }
             _ => propagate,
         };
+        let kept_gap = reach_only_chain::KeptGap::new(
+            context,
+            (&infect_before_chain, &propagate_before_chain),
+            (&infect, &propagate),
+        );
         // #16041: the related tests reach the owner only through a generic
         // entry's trait dispatch, whose hops are not shown to hand the
         // owner's result to the value they assert (fail closed).
@@ -1481,6 +1489,16 @@ impl ClassifiedProbeEvidence {
                     context.owner_sole_change.as_deref(),
                     owner,
                     context.probe.location.line,
+                )
+            })
+            // #21004: a test this diff edits keeps its pin on a constant body.
+            .map(|pin| {
+                let Some((touched, owner)) = context.diff_touched.zip(context.owner_fn) else {
+                    return pin;
+                };
+                pin.keeping_edited_tests(
+                    context.related_tests.iter().map(|(test, _)| *test),
+                    &|test| touched.touches_test_or_helper(test, &owner.name),
                 )
             })
             // #19190: a whole-value field pin's old reading takes the owner's
@@ -2249,6 +2267,15 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #21004: beside a body that became one constant, only the pin tells
+        // whether the test noticed.
+        let map_callback_pin_required = map_callback_pin_required
+            || owner_return_pin
+                .as_ref()
+                .is_some_and(OwnerReturnPin::constant_body_needs_the_pin)
+            || context.owner_fn.is_some_and(|owner| {
+                crate::analysis::classify::returned_call_became_a_constant(context.probe, owner)
+            });
         // #20124: read only where the probe's line is the owner's sole change.
         let arm_float_change = context
             .owner_fn
@@ -3405,6 +3432,10 @@ impl ClassifiedProbeEvidence {
                     context.index,
                 )
             });
+        let (infect, propagate) = match kept_gap {
+            Some(kept) => kept.restore(infect, propagate),
+            None => (infect, propagate),
+        };
         let infect = unreached(infect, "activate");
         let observe = unreached(observe, "observe");
         let discriminate = unreached(discriminate, "discriminate");
