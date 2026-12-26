@@ -236,9 +236,9 @@ fn a_ternary_collapsed_to_its_true_arm_needs_a_call_that_enters_the_removed_arm(
 }
 
 #[test]
-fn a_collapse_inside_a_guard_or_a_larger_expression_is_never_credited() -> Result<(), String> {
-    // The call selects the removed arm, but the return sits behind a guard
-    // the literal evaluator cannot decide, so credit is withheld.
+fn a_collapse_inside_a_guard_is_credited_only_by_running_both_versions() -> Result<(), String> {
+    // The call passes the guard and selects the removed arm: the old version
+    // returns "pre-b" and the new one "b" (#21049).
     assert_rows(
         "joinProto",
         "export function joinProto(input: string, proto?: string): string {\n  if (!input.startsWith(\"//\")) {\n    return input;\n  }\n  return input.slice(2);\n}\n",
@@ -246,10 +246,11 @@ fn a_collapse_inside_a_guard_or_a_larger_expression_is_never_credited() -> Resul
         &[(
             "guarded",
             &[("joinProto(\"b\", \"pre-\")", "\"pre-b\"")],
-            "weakly_exposed",
+            "exposed",
         )],
     )?;
-    // The conditional is part of the returned expression, not all of it.
+    // The conditional is part of the returned expression, not all of it. The
+    // collapse rule does not read it; running both versions does.
     assert_rows(
         "joinProto",
         "export function joinProto(input: string, proto?: string): string {\n  return String(input);\n}\n",
@@ -257,7 +258,7 @@ fn a_collapse_inside_a_guard_or_a_larger_expression_is_never_credited() -> Resul
         &[(
             "partial",
             &[("joinProto(\"b\", \"pre-\")", "\"pre-b\"")],
-            "weakly_exposed",
+            "exposed",
         )],
     )
 }

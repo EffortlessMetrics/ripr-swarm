@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,6 +1,6 @@
+ export function f(s: string): string {
+   return s.replace(/[a-z]+/g, (m, offset, all) => {
+-    const last = m.length + offset >= all.length;
++    const last = m.length + offset > all.length;
+     return last ? m.toUpperCase() : m;
+   });
+ }

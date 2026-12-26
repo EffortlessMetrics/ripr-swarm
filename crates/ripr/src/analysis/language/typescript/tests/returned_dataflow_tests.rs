@@ -125,7 +125,8 @@ fn declared_arrow_body_keeps_its_fallbacks() -> Result<(), String> {
         "export const scale = (a: number) => (b: number) => a * 2 * b;",
         &test,
     )?;
-    assert_not_credited(&finding, "a curried body is not the returned value");
+    // Rule 15 reads no curried body; running both versions does (#21049).
+    assert_credited(&finding, "a curried body run on both versions");
     // A relational body is a predicate boundary, not a plain value.
     let predicate = "export const big = (n: number): boolean => n > 3;\n";
     let test = vitest(
@@ -194,7 +195,16 @@ fn compound_assignment_keeps_its_fallbacks() -> Result<(), String> {
             "it(\"runs\", () => {\n  expect(run(3)).toBe(6);\n});",
         );
         let finding = finding_for_edit(label, "run", source, line, old, &test)?;
-        assert_not_credited(&finding, label);
+        // Rule 15 leaves these alone too, but `run(3)` differs between the
+        // versions and running both reads it (#21049).
+        if matches!(
+            label,
+            "state-branch" | "state-two-returns" | "state-nested-function"
+        ) {
+            assert_credited(&finding, label);
+        } else {
+            assert_not_credited(&finding, label);
+        }
         Ok(())
     };
     // The returned expression is not the assigned target.
@@ -334,7 +344,8 @@ fn an_edited_arm_keeps_its_fallbacks() -> Result<(), String> {
         &weak,
     )?;
     assert_not_credited(&finding, "a smoke assertion does not observe the arm");
-    // A changed condition is a boundary change, not an arm change.
+    // A changed condition is a boundary change, not an arm change, but the
+    // changed arm still shows at 150 on one version only (#21049).
     let moved = "export function price(amount: number): number {\n  return amount > 100 ? 130 : amount;\n}\n";
     let old_moved = "  return amount >= 100 ? 120 : amount;";
     let test = vitest(
@@ -342,10 +353,7 @@ fn an_edited_arm_keeps_its_fallbacks() -> Result<(), String> {
         "it(\"discounts\", () => {\n  expect(price(150)).toBe(130);\n});",
     );
     let finding = finding_for_edit("arm-condition-moved", "price", moved, 2, old_moved, &test)?;
-    assert_not_credited(
-        &finding,
-        "a moved condition is a boundary change, not an arm change",
-    );
+    assert_credited(&finding, "a changed arm beside a moved condition");
     // Different member paths may share a value, so they decide nothing.
     let finding = finding_for_edit(
         "arm-other-member-false",
@@ -687,7 +695,9 @@ fn the_remaining_rule_15_guards_each_keep_their_fallback() -> Result<(), String>
         "  return n > 5 ? 10 : 2;",
         &arm_test("pick(9)", "10"),
     )?;
-    assert_not_credited(&finding, "a rewritten parameter is not the argument");
+    // Rule 15 needs the argument itself; running both versions reads the
+    // rewritten parameter (#21049).
+    assert_credited(&finding, "a rewritten parameter run on both versions");
     let source = "export function pick(n: number): number {\n  return n > 5 ? 11 : 2;\n}\n";
     let finding = finding_for_edit(
         "arm-self-comparing",

@@ -642,7 +642,8 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
         finding.missing
     );
     // A changed `default` arm reads no selecting condition, so a call to
-    // another arm expecting the shared new literal keeps the verdict.
+    // another arm expecting the shared new literal is left to running both
+    // versions: `gold` gives 7 on each.
     let finding = finding_at(
         "shared-default-arm",
         PRICE,
@@ -653,7 +654,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
     )?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::WeaklyExposed,
         "{:?}",
         finding.missing
     );
@@ -951,9 +952,10 @@ fn an_unreadable_expected_side_keeps_the_verdict() -> Result<(), String> {
 }
 
 /// A duplicated old literal or a computed return elsewhere means another
-/// statement can yield the expected value: the rule does not apply.
+/// statement can yield the expected value: the rule does not apply. Running
+/// both versions on `dir(2)` still gives `two` twice.
 #[test]
-fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), String> {
+fn a_lookup_that_is_not_all_distinct_literals_is_read_by_running_it() -> Result<(), String> {
     for (label, source) in [
         (
             "arm-duplicate",
@@ -974,7 +976,15 @@ fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), Stri
         )?;
         assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("return the same value")),
             "{label}: {:?}",
             finding.missing
         );
