@@ -45,6 +45,12 @@ pub(super) fn method(name: &str, parts: &[Data], arguments: &[Data]) -> Option<D
                 }
                 list(held)
             }
+            "split_first" => Some(optional(parts.split_first().map(|(first, rest)| {
+                Data::Tuple(vec![first.clone(), Data::Array(rest.to_vec())])
+            }))),
+            "split_last" => Some(optional(parts.split_last().map(|(last, rest)| {
+                Data::Tuple(vec![last.clone(), Data::Array(rest.to_vec())])
+            }))),
             "concat" => gathered_text(parts).map(Data::Text),
             "collect" => Some(Data::Gathered(parts.to_vec())),
             _ => None,
@@ -57,6 +63,19 @@ pub(super) fn method(name: &str, parts: &[Data], arguments: &[Data]) -> Option<D
                 "skip" => list(parts.iter().skip(count).cloned().collect()),
                 _ if count == 0 => None,
                 _ => list(parts.iter().step_by(count).cloned().collect()),
+            }
+        }
+        [Data::Int(count, _)] if matches!(name, "split_at" | "windows" | "chunks") => {
+            let count = usize::try_from(*count).ok()?;
+            let part = |part: &[Data]| Data::Array(part.to_vec());
+            match name {
+                "split_at" => {
+                    let (before, after) = parts.split_at_checked(count)?;
+                    Some(Data::Tuple(vec![part(before), part(after)]))
+                }
+                _ if count == 0 => None,
+                "windows" => list(parts.windows(count).map(part).collect()),
+                _ => list(parts.chunks(count).map(part).collect()),
             }
         }
         [Data::Array(others)] if name == "zip" => {

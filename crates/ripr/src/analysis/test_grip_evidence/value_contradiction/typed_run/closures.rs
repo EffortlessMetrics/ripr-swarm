@@ -9,6 +9,17 @@ use super::machine::Machine;
 use super::reader::Expression;
 use super::values::{Data, optional};
 
+/// How many parts the closure takes that ends the arguments of the method.
+pub(super) fn taken(method: &str) -> Option<usize> {
+    match method {
+        "map" | "for_each" | "filter" | "filter_map" | "flat_map" | "take_while" | "skip_while"
+        | "any" | "all" | "find" | "position" | "and_then" | "map_err" | "map_or"
+        | "is_some_and" | "is_ok_and" => Some(1),
+        "fold" | "reduce" => Some(2),
+        _ => None,
+    }
+}
+
 impl<'p> Machine<'p> {
     /// `receiver.name(..)` with a closure for its last argument. `values`
     /// holds the arguments before it.
@@ -20,6 +31,14 @@ impl<'p> Machine<'p> {
         closure: &Expression,
     ) -> Option<Data> {
         match (receiver, values) {
+            (Data::Array(parts), []) if name == "reduce" => {
+                let mut parts = parts.iter().cloned();
+                let mut held = parts.next();
+                for part in parts {
+                    held = Some(self.apply(closure, vec![held?, part])?);
+                }
+                Some(optional(held))
+            }
             (Data::Array(parts), []) => self.adapted_list(name, parts, closure),
             (Data::Array(parts), [start]) if name == "fold" => {
                 let mut held = start.clone();

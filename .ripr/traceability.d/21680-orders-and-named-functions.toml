@@ -1,0 +1,6 @@
+# Orders and named functions in a whole test run (#21680).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::an_order_and_a_named_function_are_evaluated",
+]

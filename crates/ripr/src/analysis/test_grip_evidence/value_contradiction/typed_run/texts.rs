@@ -24,6 +24,12 @@ pub(super) fn method(name: &str, text: &str, arguments: &[Data]) -> Option<Data>
             "to_ascii_lowercase" => part(&text.to_ascii_lowercase()),
             "to_ascii_uppercase" => part(&text.to_ascii_uppercase()),
             "chars" => Data::Array(text.chars().map(Data::Char).collect()),
+            "char_indices" => {
+                let parts = text.char_indices();
+                let parts =
+                    parts.map(|(at, part)| Some(Data::Tuple(vec![length(at)?, Data::Char(part)])));
+                Data::Array(parts.collect::<Option<_>>()?)
+            }
             "lines" => Data::Array(text.lines().map(part).collect()),
             "split_whitespace" => Data::Array(text.split_whitespace().map(part).collect()),
             _ => return None,
@@ -32,6 +38,20 @@ pub(super) fn method(name: &str, text: &str, arguments: &[Data]) -> Option<Data>
             let count = usize::try_from(*count).ok()?;
             let size = text.len().checked_mul(count)?;
             (size <= MAX_TEXT).then(|| part(&text.repeat(count)))
+        }
+        [Data::Int(at, _)] if name == "split_at" => {
+            // Inside a character it panics.
+            let (before, after) = text.split_at_checked(usize::try_from(*at).ok()?)?;
+            Some(Data::Tuple(vec![part(before), part(after)]))
+        }
+        [Data::Int(most, _), pattern] if matches!(name, "splitn" | "rsplitn") => {
+            let most = usize::try_from(*most).ok()?;
+            let pattern = &pattern.as_pattern()?;
+            Some(Data::Array(if name == "splitn" {
+                text.splitn(most, pattern).map(part).collect()
+            } else {
+                text.rsplitn(most, pattern).map(part).collect()
+            }))
         }
         [Data::Text(other)] if name == "eq_ignore_ascii_case" => {
             Some(Data::Bool(text.eq_ignore_ascii_case(other)))

@@ -6122,7 +6122,9 @@ values they take, `panic!` gives no answer where it is reached, and a cut
 a test uses `into` on the type, a type with lifetimes, a constant of the body,
 `let .. else` and a `Cow` text (#21671), and `mut self`, a constant of the
 type's own `impl`, an `into()` inside `Ok`, `Err` or `Some`, and an
-integer's `try_from` (#21675). It
+integer's `try_from` (#21675), `cmp` and `Ordering`, `try_into`, `splitn`,
+`split_at`, `windows` and `chunks`, and a function named where a closure can
+stand, as in `map(ToString::to_string)` (#21680). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct

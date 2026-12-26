@@ -4,6 +4,7 @@ use super::super::declared_integer_range;
 use super::decimals::{self, FloatType};
 use super::{characters, durations, integers, lists, texts};
 use ra_ap_syntax::ast::{self, ArithOp, CmpOp};
+use std::cmp::Ordering;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -162,7 +163,7 @@ pub(super) enum Data {
     Duration(Duration),
     /// What `parse()` says is wrong with a text.
     Refusal(String),
-    /// `Some(..)`, `None`, `Ok(..)` or `Err(..)`.
+    /// `Some(..)`, `None`, `Ok(..)`, `Err(..)`, or an `Ordering`.
     Variant(&'static str, Option<Box<Data>>),
 }
 
@@ -386,26 +387,12 @@ fn shift(op: ArithOp, left: &Data, amount: i128, unlinked: Unlinked) -> Option<D
 }
 
 pub(super) fn compare(op: CmpOp, left: &Data, right: &Data) -> Option<bool> {
-    let ordering = match op {
-        CmpOp::Eq { negated } => return Some(left.equals(right)? != negated),
-        CmpOp::Ord { .. } => match (left, right) {
-            (Data::Int(left_value, _), Data::Int(right_value, _)) => {
-                left.shared_type(right)?;
-                left_value.cmp(right_value)
-            }
-            (Data::Float(left, ty), Data::Float(right, other)) => {
-                match decimals::ordering((*left, *ty), (*right, *other))? {
-                    Some(ordering) => ordering,
-                    // Nothing is less or greater than what is no number.
-                    None => return Some(false),
-                }
-            }
-            (Data::Bool(left), Data::Bool(right)) => left.cmp(right),
-            (Data::Text(left), Data::Text(right)) => left.cmp(right),
-            (Data::Char(left), Data::Char(right)) => left.cmp(right),
-            (Data::Duration(left), Data::Duration(right)) => left.cmp(right),
-            _ => return None,
-        },
+    if let CmpOp::Eq { negated } = op {
+        return Some(left.equals(right)? != negated);
+    }
+    // Nothing is less or greater than what is no number.
+    let Some(ordering) = order(left, right)? else {
+        return Some(false);
     };
     Some(match op {
         CmpOp::Eq { .. } => return None,
@@ -418,6 +405,34 @@ pub(super) fn compare(op: CmpOp, left: &Data, right: &Data) -> Option<bool> {
             strict,
         } => ordering.is_gt() || !strict && ordering.is_eq(),
     })
+}
+
+/// How `left` stands to `right`; `Some(None)` beside what is no number.
+fn order(left: &Data, right: &Data) -> Option<Option<Ordering>> {
+    Some(Some(match (left, right) {
+        (Data::Int(left_value, _), Data::Int(right_value, _)) => {
+            left.shared_type(right)?;
+            left_value.cmp(right_value)
+        }
+        (Data::Float(left, ty), Data::Float(right, other)) => {
+            return decimals::ordering((*left, *ty), (*right, *other));
+        }
+        (Data::Bool(left), Data::Bool(right)) => left.cmp(right),
+        (Data::Text(left), Data::Text(right)) => left.cmp(right),
+        (Data::Char(left), Data::Char(right)) => left.cmp(right),
+        (Data::Duration(left), Data::Duration(right)) => left.cmp(right),
+        _ => return None,
+    }))
+}
+
+/// A `std::cmp::Ordering`.
+fn ordering(found: Ordering) -> Data {
+    let variant = match found {
+        Ordering::Less => "Less",
+        Ordering::Equal => "Equal",
+        Ordering::Greater => "Greater",
+    };
+    Data::Variant(variant, None)
 }
 
 /// `value as ty`, between integers.
@@ -449,6 +464,8 @@ pub(super) fn convert(value: &Data, ty: IntType) -> Option<Data> {
 /// integer method needs its type, whose limits most of them answer by.
 pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Data> {
     match (value, arguments) {
+        (_, [other]) if name == "cmp" => Some(ordering(order(value, other)??)),
+        (_, [other]) if name == "partial_cmp" => Some(optional(order(value, other)?.map(ordering))),
         (_, []) if name == "clone" => value.clones_by_part().then(|| value.clone()),
         (Data::Text(text), _) => texts::method(name, text, arguments),
         (Data::Char(character), _) => characters::method(name, *character, arguments),
@@ -523,6 +540,14 @@ fn variant_method(
     let holds = matches!(variant, "Some" | "Ok");
     let whole = || Data::Variant(variant, payload.clone().map(Box::new));
     match (name, arguments) {
+        ("reverse", []) => Some(match variant {
+            "Less" => ordering(Ordering::Greater),
+            "Greater" => ordering(Ordering::Less),
+            "Equal" => whole(),
+            _ => return None,
+        }),
+        ("then", [other]) if variant == "Equal" => Some(other.clone()),
+        ("then", [_]) if matches!(variant, "Less" | "Greater") => Some(whole()),
         ("copied" | "as_ref" | "as_deref", []) => Some(whole()),
         ("cloned", []) => whole().clones_by_part().then(whole),
         ("unwrap", []) | ("expect", [_]) if holds => payload,

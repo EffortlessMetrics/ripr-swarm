@@ -92,7 +92,7 @@ enum Held {
 /// The type that a `parse()` or an `into()` without one takes from the declared
 /// type of the `let` or the function that its value goes to.
 pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
-    let mut held = if call.name_ref()?.text() == "parse" {
+    let mut held = if matches!(call.name_ref()?.text(), "parse" | "try_into") {
         Held::Result
     } else {
         Held::Alone

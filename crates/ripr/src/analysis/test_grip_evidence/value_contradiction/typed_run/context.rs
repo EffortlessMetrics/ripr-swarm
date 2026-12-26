@@ -519,9 +519,9 @@ fn plain(function: &ast::Fn) -> bool {
 }
 
 /// The names a run gives the meaning they have in every file.
-const KNOWN_NAMES: [&str; 16] = [
+const KNOWN_NAMES: [&str; 17] = [
     "Arc", "Box", "Cow", "Duration", "Rc", "bool", "char", "f32", "f64", "Err", "None", "Ok",
-    "Option", "Some", "String", "Vec",
+    "Option", "Ordering", "Some", "String", "Vec",
 ];
 
 /// Whether the file gives one of the known names, or an integer type's, a

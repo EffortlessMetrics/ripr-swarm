@@ -1,6 +1,7 @@
 //! Turns the syntax of a function into what a typed run evaluates, or refuses
 //! it.
 
+use super::closures;
 use super::context::{Context, Record, function_in, without_lifetimes};
 use super::decimals::{self, FloatType};
 use super::durations;
@@ -514,6 +515,31 @@ pub(super) fn declared(
     })
 }
 
+/// The type or module that ends `path`.
+fn holder<'n>(path: &'n str, self_type: Option<&'n str>) -> Option<&'n str> {
+    match path.rsplit("::").next().unwrap_or(path).trim() {
+        "Self" => self_type,
+        last => Some(last),
+    }
+}
+
+/// What names a method of the library in `map(str::len)`.
+const LIBRARY_HOLDERS: [&str; 9] = [
+    "Clone", "Option", "Result", "String", "ToOwned", "ToString", "Vec", "char", "str",
+];
+
+/// `Ordering::Less` and the two beside it.
+fn ordering_variant(holder: &str, name: &str) -> Option<&'static str> {
+    let holds = [
+        "Ordering",
+        "std::cmp::Ordering",
+        "core::cmp::Ordering",
+        "cmp::Ordering",
+    ];
+    (["Less", "Equal", "Greater"].into_iter())
+        .find(|variant| *variant == name && holds.contains(&holder))
+}
+
 /// `Rc` for `std::rc::Rc`.
 fn without_the_library(path: &str) -> &str {
     [
@@ -848,6 +874,9 @@ impl Reader<'_, '_> {
         if name == "ZERO" && without_the_library(&qualifier) == "Duration" {
             return Some(Expression::Constant(Data::Duration(Duration::ZERO)));
         }
+        if let Some(variant) = ordering_variant(&qualifier, &name) {
+            return Some(Expression::Variant(variant, None));
+        }
         if let Some(value) = decimals::constant(&qualifier, &name) {
             return Some(Expression::Constant(value));
         }
@@ -1096,43 +1125,95 @@ impl Reader<'_, '_> {
                 return self.by_position(&declaration, arguments);
             }
         }
-        // `crate::m::f(..)`, or `Row::f(..)` for an associated function.
-        let holder = match qualifier.as_deref() {
-            Some(path) => match path.rsplit("::").next().unwrap_or(path).trim() {
-                "Self" => Some(self.self_type?),
-                last => Some(last),
-            },
+        let place = match self.place_of(qualifier.as_deref(), &name, depth) {
+            Some(place) => place,
+            None if name == "default" && arguments.is_empty() => {
+                let ty = holder(qualifier.as_deref()?, self.self_type)?;
+                if self.context.associated(ty, &name).is_some() {
+                    return None;
+                }
+                let ty = type_of_the_file(ty, self.context);
+                let value = default_value(&ty, self.context)?;
+                return Some(Expression::Constant(value));
+            }
+            None => return None,
+        };
+        Some(Expression::Call(place, arguments))
+    }
+
+    /// The place of `crate::m::f`, or of `Row::f` for an associated function.
+    fn place_of(&mut self, qualifier: Option<&str>, name: &str, depth: usize) -> Option<usize> {
+        let holder = match qualifier {
+            Some(path) => Some(holder(path, self.self_type)?),
             None => None,
         };
         let of_the_owner = match self.context.self_type() {
             Some(ty) => holder == Some(ty),
             None => holder.is_none_or(starts_lower),
         };
-        let place = if name == self.context.owner() && of_the_owner {
-            0
-        } else if let Some(ty) = holder {
-            match self.context.associated(ty, &name) {
-                Some(function) => self.member(ty, &function, depth)?,
-                None if name == "default" && arguments.is_empty() => {
-                    let ty = type_of_the_file(ty, self.context);
-                    let value = default_value(&ty, self.context)?;
-                    return Some(Expression::Constant(value));
-                }
-                None => return None,
+        if name == self.context.owner() && of_the_owner {
+            return Some(0);
+        }
+        if let Some(ty) = holder {
+            let function = self.context.associated(ty, name)?;
+            return self.member(ty, &function, depth);
+        }
+        if self.in_test {
+            return None;
+        }
+        match self.library.names.iter().position(|known| known == name) {
+            Some(place) => Some(place),
+            None => {
+                let function = self.context.function(name)?;
+                read_function(&function, None, self.context, self.library, depth)
             }
+        }
+    }
+
+    /// `ToString::to_string`, `Some` or the name of a function as the closure
+    /// that calls it with the `taken` parts it is given.
+    fn named_closure(
+        &mut self,
+        named: &ast::PathExpr,
+        taken: usize,
+        depth: usize,
+    ) -> Option<Expression> {
+        let path = named.path()?;
+        let segment = path.segment()?;
+        if segment.generic_arg_list().is_some() {
+            return None;
+        }
+        let name = segment.name_ref()?.text().to_string();
+        let qualifier = path.qualifier();
+        let qualifier = qualifier.map(|qualifier| qualifier.syntax().text().to_string());
+        // No name of a source starts with a digit.
+        let names = (0..taken).map(|at| at.to_string()).collect::<Vec<_>>();
+        let mut parts = names.iter().cloned().map(Expression::Local);
+        let of_the_library = qualifier.as_deref().is_some_and(|holder| {
+            LIBRARY_HOLDERS.contains(&holder) || IntType::named(holder).is_some()
+        });
+        let body = if of_the_library {
+            let mut receiver = Box::new(parts.next()?);
+            // `i32::max` says the type that a literal it is given has.
+            if let Some(ty) = qualifier.as_deref().and_then(IntType::named) {
+                receiver = Box::new(Expression::Typed(Type::Int(ty), receiver));
+            }
+            match name.as_str() {
+                _ if !self.context.members(&name).is_empty() => return None,
+                "from" if qualifier.as_deref() == Some("String") => {
+                    Expression::Typed(Type::Text, receiver)
+                }
+                _ => Expression::Method(name, receiver, parts.collect(), Vec::new(), None),
+            }
+        } else if let (None, Some(variant)) = (&qualifier, prelude_variant(&name)) {
+            Expression::Variant(variant, Some(Box::new(parts.next()?)))
         } else {
-            if self.in_test {
-                return None;
-            }
-            match self.library.names.iter().position(|known| *known == name) {
-                Some(place) => place,
-                None => {
-                    let function = self.context.function(&name)?;
-                    read_function(&function, None, self.context, self.library, depth)?
-                }
-            }
+            let place = self.place_of(qualifier.as_deref(), &name, depth)?;
+            Expression::Call(place, parts.collect())
         };
-        Some(Expression::Call(place, arguments))
+        let parameters = names.into_iter();
+        let parameters = parameters.map(|name| (Pattern::Name(name), Type::Other));
+        Some(Expression::Closure(parameters.collect(), Box::new(body)))
     }
 
     fn method(&mut self, call: &ast::MethodCallExpr, depth: usize) -> Option<Expression> {
@@ -1153,19 +1234,30 @@ impl Reader<'_, '_> {
         }
         // One of a type or trait of the file is read below.
         if lists::changes(&name) && self.context.members(&name).is_empty() {
-            let place = self.place(call.receiver()?, depth)?;
-            let arguments = self.all(call.arg_list()?.args(), depth)?;
-            return Some(Expression::Change(place, name, arguments));
+            match self.place(call.receiver()?, depth) {
+                Some(place) => {
+                    let arguments = self.all(call.arg_list()?.args(), depth)?;
+                    return Some(Expression::Change(place, name, arguments));
+                }
+                // Of an `Ordering`, which it leaves as it is.
+                None if name == "reverse" => {}
+                None => return None,
+            }
         }
         let receiver = self.receiver(&call.receiver()?, depth)?;
         if lists::advances(&name) && !matches!(receiver, Expression::Method(..)) {
             return None;
         }
         let mut arguments = Vec::new();
-        for argument in call.arg_list()?.args() {
-            arguments.push(match &argument {
-                ast::Expr::ClosureExpr(closure) => self.closure(closure, depth)?,
-                other => self.argument(other, depth)?,
+        let mut given = call.arg_list()?.args().peekable();
+        while let Some(argument) = given.next() {
+            let taken = closures::taken(&name).filter(|_| given.peek().is_none());
+            arguments.push(match (&argument, taken) {
+                (ast::Expr::ClosureExpr(closure), _) => self.closure(closure, depth)?,
+                (ast::Expr::PathExpr(named), Some(taken)) => {
+                    self.named_closure(named, taken, depth)?
+                }
+                (other, _) => self.argument(other, depth)?,
             });
         }
         let total = match name.as_str() {
@@ -1187,6 +1279,12 @@ impl Reader<'_, '_> {
                 None => self.declared(&wanted_type(call)?)?,
             };
             return Some(Expression::Parse(ty, Box::new(receiver)));
+        }
+        if name == "try_into" && of_the_library {
+            let Type::Int(ty) = self.declared(&wanted_type(call)?)? else {
+                return None;
+            };
+            return Some(Expression::Fit(ty, Box::new(receiver)));
         }
         if name == "into" && of_the_library {
             let ty = self.declared(&wanted_type(call)?)?;
@@ -1437,7 +1535,13 @@ impl Reader<'_, '_> {
             ast::Pat::OrPat(alternatives) => Pattern::Either(self.patterns(alternatives.pats())?),
             ast::Pat::TuplePat(tuple) => Pattern::Tuple(self.patterns(tuple.fields())?),
             ast::Pat::PathPat(path) => {
-                let variant = self.variant(&path.path()?)?;
+                let path = path.path()?;
+                let name = path.segment()?.name_ref()?.text().to_string();
+                let holder = path.qualifier()?.syntax().text().to_string();
+                if let Some(variant) = ordering_variant(&holder, &name) {
+                    return Some(Pattern::Variant(variant, None));
+                }
+                let variant = self.variant(&path)?;
                 (variant.fields().is_empty())
                     .then(|| Pattern::Record(variant.shape().name.clone(), Vec::new()))?
             }

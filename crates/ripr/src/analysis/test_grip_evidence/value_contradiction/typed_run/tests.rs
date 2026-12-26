@@ -839,3 +839,126 @@ fn a_conversion_that_may_fail_and_a_flat_list_give_what_rust_gives() {
         assert!(found.same(&Data::Int(expected, None)), "{body}: {found:?}");
     }
 }
+
+/// The expected values are computed by the standard library.
+#[test]
+fn an_order_and_the_parts_of_a_text_or_a_list_are_those_rust_gives() {
+    use std::cmp::Ordering;
+    let ordering = |found: Ordering| match found {
+        Ordering::Less => Data::Variant("Less", None),
+        Ordering::Equal => Data::Variant("Equal", None),
+        Ordering::Greater => Data::Variant("Greater", None),
+    };
+    for value in [-1i32, 2, 5] {
+        for (body, expected) in [
+            ("a.cmp(&2)", ordering(value.cmp(&2))),
+            ("2.cmp(&a)", ordering(2.cmp(&value))),
+            ("a.cmp(&2).reverse()", ordering(value.cmp(&2).reverse())),
+            (
+                "a.cmp(&2).then(std::cmp::Ordering::Less)",
+                ordering(value.cmp(&2).then(Ordering::Less)),
+            ),
+            ("a.partial_cmp(&2).unwrap()", ordering(value.cmp(&2))),
+            (
+                "match a.cmp(&2) { Ordering::Less => Ordering::Equal, other => other }",
+                ordering(value.max(2).cmp(&2)),
+            ),
+            // Some other `Ordering`, or a type whose order is not read.
+            ("mine::Ordering::Less", Data::Unit),
+            ("(a, 1).cmp(&(2, 1))", Data::Unit),
+        ] {
+            let found = answer(
+                &format!("fn f(a: i32) -> Ordering {{ {body} }}"),
+                Data::Int(value.into(), IntType::named("i32")),
+            );
+            assert!(found.same(&expected), "{body} at {value}: {found:?}");
+        }
+    }
+    let text = |text: &str| Data::Text(text.to_string());
+    for (body, expected) in [
+        (
+            "s.splitn(2, ',').collect()",
+            "a,b\u{e9},c".splitn(2, ',').collect::<Vec<_>>(),
+        ),
+        ("s.splitn(0, ',').collect()", Vec::new()),
+        (
+            "s.rsplitn(2, \",\").collect()",
+            "a,b\u{e9},c".rsplitn(2, ',').collect(),
+        ),
+        (
+            "{ let (a, b) = s.split_at(2); vec![b, a] }",
+            vec!["b\u{e9},c", "a,"],
+        ),
+        (
+            "s.char_indices().filter(|(at, _)| *at == 5).map(|(_, c)| c.to_string()).collect()",
+            vec![","],
+        ),
+    ] {
+        let found = answer(
+            &format!("fn f(s: &str) -> Vec<String> {{ {body} }}"),
+            text("a,b\u{e9},c"),
+        );
+        let expected = Data::Array(expected.into_iter().map(text).collect());
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    // Inside a character it panics.
+    let found = answer(
+        "fn f(s: &str) -> usize { s.split_at(4).0.len() }",
+        text("a,b\u{e9},c"),
+    );
+    assert!(found.same(&Data::Unit), "{found:?}");
+}
+
+#[test]
+fn a_function_named_for_a_closure_is_called_with_each_part() {
+    let int = |value: i128| Data::Int(value, None);
+    for (body, expected) in [
+        (
+            "[\"ab\", \"c\"].iter().map(str::len).sum::<usize>() as i32 + a",
+            int(6),
+        ),
+        ("[a, 5].iter().copied().fold(0, i32::max)", int(5)),
+        ("[a, 5].iter().copied().fold(1, i32::wrapping_mul)", int(15)),
+        (
+            "[a, 5, 2].iter().copied().reduce(|x, y| x * y).unwrap()",
+            int(30),
+        ),
+        (
+            "Vec::<i32>::new().into_iter().reduce(i32::max).map_or(a, |b| b)",
+            Data::Unit,
+        ),
+        (
+            "[a, 5].iter().take(0).copied().reduce(i32::max).unwrap_or(9)",
+            int(9),
+        ),
+        (
+            "[a].iter().map(ToString::to_string).collect::<Vec<String>>().len() as i32",
+            int(1),
+        ),
+        (
+            "[-a].iter().copied().map(i32::abs).map(Some).flatten().sum()",
+            int(3),
+        ),
+        (
+            "[a, 5, 9].windows(2).map(|w| w[1] - w[0]).product()",
+            int(8),
+        ),
+        ("[a, 5, 9].chunks(2).map(|c| c[0]).sum()", int(12)),
+        (
+            "{ let v = [a, 5, 9]; let (x, y) = v.split_at(1); x[0] * y[1] }",
+            int(27),
+        ),
+        ("[a, 5].split_first().map_or(0, |(h, t)| h * t[0])", int(15)),
+        // No such function, one that panics, and one with other arguments.
+        ("[a].iter().map(other).sum()", Data::Unit),
+        ("[a, 5].chunks(0).map(|c| c[0]).sum()", Data::Unit),
+        ("{ let v = [a]; v.split_at(2).0[0] }", Data::Unit),
+        ("[a].iter().copied().map(i32::max).sum()", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(a: i32) -> i32 {{ {body} }}"),
+            Data::Int(3, IntType::named("i32")),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+}

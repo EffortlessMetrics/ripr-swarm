@@ -1098,3 +1098,52 @@ fn a_conversion_that_may_fail_or_an_uneven_text_is_evaluated() -> Result<(), Str
     }
     Ok(())
 }
+
+// #21680: an order, the parts of a text or a list, and a named function.
+#[test]
+fn an_order_and_a_named_function_are_evaluated() -> Result<(), String> {
+    for (signature, change, agrees, separates) in [
+        (
+            "(a: i32, b: i32) -> std::cmp::Ordering",
+            ("a.cmp(&b)", "b.cmp(&a)"),
+            "assert_eq!(value(1, 1), std::cmp::Ordering::Equal);",
+            "assert_eq!(value(1, 2), std::cmp::Ordering::Greater);",
+        ),
+        (
+            "(a: i64) -> Option<u8>",
+            ("a.try_into().ok()", "Some(a as u8)"),
+            "assert_eq!(value(3), Some(3));",
+            "assert_eq!(value(256), Some(0));",
+        ),
+        (
+            "(a: &str) -> Vec<&str>",
+            ("a.splitn(2, ',').collect()", "a.split(',').collect()"),
+            "assert_eq!(value(\"a,b\"), vec![\"a\", \"b\"]);",
+            "assert_eq!(value(\"a,b,c\"), vec![\"a\", \"b\", \"c\"]);",
+        ),
+        (
+            "(a: &[i32]) -> Vec<String>",
+            (
+                "a.iter().map(ToString::to_string).collect()",
+                "a.iter().map(|x| x.max(&0).to_string()).collect()",
+            ),
+            "assert_eq!(value(&[1]), vec![\"1\"]);",
+            "assert_eq!(value(&[-1]), vec![\"0\"]);",
+        ),
+        (
+            "(a: &[i32]) -> i32",
+            (
+                "a.iter().copied().fold(0, i32::max)",
+                "a.iter().copied().fold(0, i32::wrapping_add)",
+            ),
+            "assert_eq!(value(&[2]), 2);",
+            "assert_eq!(value(&[2, 3]), 5);",
+        ),
+    ] {
+        let lib = format!("pub fn value{signature} {{\n    {}\n}}\n", change.1);
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
