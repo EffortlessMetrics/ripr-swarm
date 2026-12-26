@@ -2430,7 +2430,9 @@ impl ClassifiedProbeEvidence {
                             .assertion_pins_other_function(owner, test, assertion, &text)
                     })
                 },
-                assertion_reads_other_receiver_method: &reads_other_receiver_method,
+                assertion_reads_other_receiver_method: &|test, assertion| {
+                    reads_other_receiver_method(test, assertion)
+                },
                 closed_constant_call: &|test, assertion, path| {
                     context.owner_fn.is_some_and(|owner| {
                         owner_reach
