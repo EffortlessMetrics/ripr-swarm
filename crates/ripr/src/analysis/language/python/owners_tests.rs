@@ -320,6 +320,7 @@ fn body_calls_nested_def(source: &str, statements: &[Stmt], name: &str) -> Neste
     let mut calls = 0usize;
     let mut references = 0usize;
     let mut rebinds = false;
+    let mut sites = super::related_tests::BareCallSites::new(&executed);
     for (idx, _) in executed.match_indices(name) {
         let end = idx + name.len();
         let bounded = super::static_limits::python_callee_start_has_boundary(&executed, idx)
@@ -329,7 +330,7 @@ fn body_calls_nested_def(source: &str, statements: &[Stmt], name: &str) -> Neste
         }
         let after = executed[end..].trim_start_matches([' ', '\t']);
         let before = executed[..idx].trim_end_matches([' ', '\t']);
-        if after.starts_with('(') && super::related_tests::is_bare_call_site(&executed, idx) {
+        if after.starts_with('(') && sites.is_call(idx) {
             calls += 1;
         } else if (after.starts_with('=') && !after.starts_with("=="))
             || after.starts_with(":=")

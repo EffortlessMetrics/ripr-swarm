@@ -8,7 +8,7 @@
 //!
 //! This pass walks the module tree of the packages that could compile a
 //! changed file, from every Cargo target root, following `mod`, `#[path]` and
-//! literal `include!` edges, and records two facts on the source-role
+//! literal `include!` edges, and records these facts on the source-role
 //! context:
 //!
 //! - **orphans**: the owning package's walk is complete and does not reach
@@ -17,6 +17,9 @@
 //!   outside its own directory reaches the file from that root, or the
 //!   owning package's production root reaches it through `#[path]` from
 //!   outside `src/` (#15264). It seeds.
+//! - **benchmark modules**: a `src/` file that only the package's own
+//!   evidence roots compile, beside a `[[bench]]` root declared there
+//!   (#21212). It is benchmark code and seeds no probes.
 //! - **unresolved routes**: no resolved edge reaches the file, but a `mod`
 //!   the owning package's walk meets has an unresolved `#[path]` that spells
 //!   it (`#[cfg_attr(unix, path = "unix.rs")] mod sys;`), directly or through
@@ -291,6 +294,9 @@ where
         let mut owner_walked = false;
         let mut reached = false;
         let mut owner_reaches_production = false;
+        // #21212: whether every owning walk that reached the file did so from
+        // evidence roots alone, with no unresolved edge on the way.
+        let mut owner_reach_is_evidence = true;
         for dir in &owners {
             let walk = match walks
                 .entry(dir.clone())
@@ -312,9 +318,13 @@ where
                 // root may still reach it as production.
                 Some(Origin::Evidence) => {
                     owner_proves_unreached = false;
+                    owner_reach_is_evidence &= walk.proves_unreached();
                     reached = true;
                 }
-                None => owner_proves_unreached &= walk.proves_unreached(),
+                None => {
+                    owner_reach_is_evidence &= walk.proves_unreached();
+                    owner_proves_unreached &= walk.proves_unreached();
+                }
             }
         }
         if owner_reaches_production {
@@ -329,6 +339,7 @@ where
         }
         // Only a package walk can prove a file unreached.
         owner_proves_unreached &= owner_walked;
+        let compiled_as_evidence_only = reached && owner_reach_is_evidence;
 
         // A package whose production root sits outside its own directory
         // can reach a file no layout or owning manifest attributes to it:
@@ -340,6 +351,7 @@ where
             .clone();
         let mut declarers_prove_unreached = declarers_listed;
         let mut declaring_packages = BTreeSet::new();
+        let mut reached_as_external_production = false;
         for package_dir in &declarers {
             let Ok(walk) = walks
                 .entry(package_dir.clone())
@@ -361,6 +373,7 @@ where
                 }
                 Some(Origin::Production) => {
                     declarers_prove_unreached = false;
+                    reached_as_external_production = true;
                     reached = true;
                 }
                 // Reached only from a test, bench or example root: compiled,
@@ -393,6 +406,21 @@ where
                 .is_some_and(|reach| reach.proves_unreached(workspace_root, &targets))
         {
             context.module_graph_orphans.insert(relative);
+        } else if compiled_as_evidence_only
+            && !reached_as_external_production
+            && is_module_beside_a_declared_bench(workspace_root, context, &relative)
+            && !resolved_escaping
+                .get_or_insert_with(|| {
+                    listing.as_ref().and_then(|listing| {
+                        EscapingReach::scan_resolved(workspace_root, listing, workspace_only)
+                    })
+                })
+                .as_mut()
+                .is_none_or(|reach| reach.walk.find(workspace_root, &targets).is_some())
+        {
+            // A module of a benchmark is benchmark code, like the
+            // `[[bench]]` root that declares it (#21212).
+            context.declared_bench_targets.insert(relative);
         } else if !reached {
             // No resolved edge reaches the file. The owners' walks are
             // exhausted, so every unresolved `#[path]` they could meet is
@@ -433,6 +461,39 @@ where
     }
     scan_store(workspace_root).flush();
     external_packages
+}
+
+/// Whether `relative` is a `src/` file at or below the directory of a
+/// `[[bench]]` root its own package declares there (`[[bench]] path =
+/// "src/bench.rs"`), in a package with no other evidence root that could be
+/// what compiles it: no build script and no `[[test]]` in that directory.
+/// The layout rule reads such a file as production; `benches/` files never
+/// need the question.
+fn is_module_beside_a_declared_bench(
+    workspace_root: &Path,
+    context: &SourceRoleContext,
+    relative: &Path,
+) -> bool {
+    let owner = |file: &Path| owning_package_dir(workspace_root, &workspace_root.join(file));
+    let Some(package) = owner(relative) else {
+        return false;
+    };
+    let same_package = |file: &&PathBuf| owner(file).as_ref() == Some(&package);
+    super::source_role::classify_with(relative, context).seeds_production_findings()
+        && !context.build_scripts.iter().any(|file| same_package(&file))
+        && context
+            .declared_bench_targets
+            .iter()
+            .filter(same_package)
+            .filter_map(|bench| bench.parent())
+            .any(|directory| {
+                relative.starts_with(directory)
+                    && !context
+                        .declared_test_targets
+                        .iter()
+                        .filter(same_package)
+                        .any(|test| test.starts_with(directory))
+            })
 }
 
 /// Whether the escaping scan skips `dir`: VCS metadata, and Cargo's build

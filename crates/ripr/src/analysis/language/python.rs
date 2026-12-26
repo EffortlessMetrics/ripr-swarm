@@ -29,6 +29,7 @@ mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
+mod asv_benchmarks;
 mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
@@ -39,6 +40,7 @@ mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
 mod teardown;
 mod workspace_reach;
+mod wrapped_statement;
 use crate::analysis::workspace::{
     changed_source_files_absent_from_worktree, limitations_for_absent_changed_files,
 };
@@ -328,12 +330,14 @@ mod deleted_lines;
 mod derived_expectation;
 mod doctest_eval;
 mod doctest_tests;
+mod per_file_pool;
 pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
 mod handler_entry;
+mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
@@ -557,6 +561,15 @@ use workspace::{line_is_in_ranges, owner_for_changed_line, visit_workspace_with_
 /// Stateless: routing, parsing, and per-file extraction only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PythonAdapter;
+
+/// What classifying one changed production file adds to the run.
+#[derive(Default)]
+struct ChangedFileOutcome {
+    candidate_line_count: usize,
+    findings: Vec<Finding>,
+    value_origins: crate::value_origins::ValueOrigins,
+    limitation: Option<AnalysisLimitation>,
+}
 
 /// Normalize extracted assertions against the same owners and source bytes in both
 /// Python producers. A helper can compare a result to itself, so check derived
@@ -2222,9 +2235,11 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
-        bool_oracle::mark_repair_blocked_by_runtime_rewrite(&mut all_owners, &|file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
+        bool_oracle::mark_repair_blocked_by_runtime_rewrite(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            &|file| workspace_read.sources.get(file).map(String::as_str),
+        );
         // A client over a factory that returns a route's application, or over
         // an application that includes its router, is identified through
         // these aliases (#14144, #14145).
@@ -2626,34 +2641,49 @@ impl PythonAdapter {
             .map(|test| (test.file.clone(), test.line))
             .collect();
         let mut findings: Vec<Finding> = Vec::new();
+        let mut candidate_line_count = 0;
         let mut value_origins = crate::value_origins::ValueOrigins::default();
-        let mut related_memo = related_tests::RelatedCandidateMemo::default();
         let mut changed_count: usize = 0;
         // #18053: changed test files, and whether any other routed Python
         // file changed (production, absent, or excluded/generated before this
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut benchmark_files: usize = 0;
         let mut any_non_evidence_file = python_changed_files.len()
             < changed_files
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let mut production_changes: Vec<&crate::analysis::diff::ChangedFile> = Vec::new();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;
                 continue;
             }
             changed_count += 1;
-            let file_start = findings.len();
-            let identity_context = workspace_read
-                .sources
-                .get(&changed.path)
-                .and_then(|source| PythonIdentityContext::new(source));
-            if is_test_file(&changed.path) {
+            let benchmark = !is_test_file(&changed.path)
+                && asv_benchmarks::is_declared_benchmark(&options.root, &changed.path);
+            if benchmark || is_test_file(&changed.path) {
+                benchmark_files += usize::from(benchmark);
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
             any_non_evidence_file = true;
+            production_changes.push(changed);
+        }
+        // One changed file's findings read only the run's shared facts and its
+        // own diff, so the files are classified independently and merged below
+        // in diff order.
+        // The body is a closure at the depth of a plain loop over the files.
+        let classify_file = |changed: &crate::analysis::diff::ChangedFile,
+                             related_memo: &mut _|
+         -> Result<ChangedFileOutcome, String> {
+            let mut findings: Vec<Finding> = Vec::new();
+            let mut value_origins = crate::value_origins::ValueOrigins::default();
+            let identity_context = workspace_read
+                .sources
+                .get(&changed.path)
+                .and_then(|source| PythonIdentityContext::new(source));
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -2698,7 +2728,7 @@ impl PythonAdapter {
                 .unwrap_or_default();
             // An `__all__` edit that only lists more names is as quiet as a
             // docstring on both sides (#20256).
-            let (new_export_ranges, old_export_ranges) = export_list::quiet_export_lines(
+            let (mut new_export_ranges, mut old_export_ranges) = export_list::quiet_export_lines(
                 &changed.path,
                 workspace_read
                     .sources
@@ -2706,6 +2736,37 @@ impl PythonAdapter {
                     .map(String::as_str),
                 old_source.as_deref(),
             );
+            // So is a `def` header whose edit changes only annotations or
+            // layout (#21212).
+            let (new_header_ranges, old_header_ranges) =
+                header_annotations::annotation_only_header_lines(
+                    &changed.path,
+                    workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .map(String::as_str),
+                    old_source.as_deref(),
+                );
+            new_export_ranges.extend(new_header_ranges);
+            old_export_ranges.extend(old_header_ranges);
+            // And so is a line that only gains or loses the comma after an
+            // element (#21212).
+            let separators = workspace_read
+                .sources
+                .get(&changed.path)
+                .map(|source| {
+                    crate::analysis::diff::separator_only_lines(
+                        changed,
+                        source,
+                        crate::domain::LanguageId::Python,
+                    )
+                })
+                .unwrap_or_default();
+            for (added, removed) in separators {
+                new_export_ranges.push(added..=added);
+                old_export_ranges.push(removed..=removed);
+            }
+            let (new_export_ranges, old_export_ranges) = (new_export_ranges, old_export_ranges);
             let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();
             old_docstring_ranges.extend(old_export_ranges.iter().cloned());
@@ -2765,12 +2826,17 @@ impl PythonAdapter {
                 });
             if !valid_new || !valid_old {
                 // Missing/read-failed files already have their own disclosure.
-                if workspace_read.sources.contains_key(&changed.path)
+                let limitation = if workspace_read.sources.contains_key(&changed.path)
                     && !parse_failure_paths.contains(&normalized_path(&changed.path))
                 {
-                    limitations.push(identity_context_limitation(&changed.path)?);
-                }
-                continue;
+                    Some(identity_context_limitation(&changed.path)?)
+                } else {
+                    None
+                };
+                return Ok(ChangedFileOutcome {
+                    limitation,
+                    ..ChangedFileOutcome::default()
+                });
             }
             let compound_loop_owners = workspace_read
                 .sources
@@ -2859,6 +2925,7 @@ impl PythonAdapter {
                     || (!counterparts.contains_key(&added.line)
                         && opens_added_definition(&changed.added_lines, added))
             });
+            let mut additions = Vec::new();
             // Header span per owner, computed once per changed file.
             let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
             for (added_index, added) in changed.added_lines.iter().enumerate() {
@@ -2885,17 +2952,8 @@ impl PythonAdapter {
                     old_line_text.filter(|old| old.contains(':') || added.text.contains(':'));
                 let header_around_line = (header_candidate || annotated_pair.is_some())
                     .then(|| {
-                        workspace_read
-                            .sources
-                            .get(&changed.path)
-                            .zip(owner_for_changed_line(
-                                &changed.path,
-                                added.line,
-                                &all_owners,
-                            ))
-                    })
-                    .flatten()
-                    .and_then(|(source, owner)| {
+                        let source = workspace_read.sources.get(&changed.path)?;
+                        let owner = owner_for_changed_line(&changed.path, added.line, &all_owners)?;
                         let (def_line, header_end) =
                             (*header_spans.entry(owner.start_line).or_insert_with(|| {
                                 multi_line_def_header_span(source, owner.start_line)
@@ -2903,7 +2961,8 @@ impl PythonAdapter {
                         (def_line..=header_end)
                             .contains(&added.line)
                             .then_some((source, def_line))
-                    });
+                    })
+                    .flatten();
                 let in_multi_line_def_header = header_candidate && header_around_line.is_some();
                 let annotation_only_def_header_line = header_around_line
                     .zip(annotated_pair)
@@ -3029,7 +3088,7 @@ impl PythonAdapter {
                     .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
                     removed_decorator: false,
                 };
-                if let Some(mut finding) = classify_change_with_value_origins(
+                if let Some(finding) = classify_change_with_value_origins(
                     &changed.path,
                     added.line,
                     &added.text,
@@ -3042,26 +3101,70 @@ impl PythonAdapter {
                         .get(&changed.path)
                         .map(String::as_str),
                     &mut value_origins,
-                    Some(&mut related_memo),
+                    Some(&mut *related_memo),
                 ) {
-                    let original = finding.probe.clone();
-                    if let Some(normalized) = identity_context
-                        .as_ref()
-                        .and_then(|context| context.normalize_line(added.line, &added.text))
-                    {
-                        reidentify_python_finding(&mut finding, &normalized);
-                        value_origins.rebind_probe(&original, &finding.probe);
-                    }
-                    stamp_related_tests_changed_in_diff(
-                        &mut finding,
-                        &changed_test_files,
-                        &doctest_prompts,
-                    );
-                    publish_production_finding(&mut findings, finding);
+                    additions.push((finding, no_behavior));
                 }
             }
+            // Physical candidate lines remain counted even when several of
+            // them describe one probe. Base deletions don't enter this count.
+            let candidate_line_count = additions.len();
+            let Some(context) = identity_context.as_ref() else {
+                return Ok(ChangedFileOutcome {
+                    candidate_line_count,
+                    value_origins,
+                    ..ChangedFileOutcome::default()
+                });
+            };
+            let statements = wrapped_statement::additions(
+                context,
+                &brackets,
+                &changed.added_lines,
+                &counterparts,
+            );
+            let mut rows = additions.into_iter();
+            while let Some((mut finding, no_behavior)) = rows.next() {
+                let line = finding.probe.location.line;
+                let original = finding.probe.clone();
+                if let Some(statement) = statements.get(&line)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
+                    && let Some(joined) = wrapped_statement::group(
+                        statement,
+                        owner,
+                        &finding,
+                        &mut rows,
+                        &value_origins,
+                        |text, origins| {
+                            classify_change_with_value_origins(
+                                &changed.path,
+                                line,
+                                text,
+                                None,
+                                &all_owners,
+                                &all_tests,
+                                no_behavior,
+                                Some(context.source),
+                                origins,
+                                Some(&mut *related_memo),
+                            )
+                        },
+                    )
+                {
+                    finding = joined;
+                }
+                if let Some(normalized) = context.normalize(line, &finding.probe.expression) {
+                    reidentify_python_finding(&mut finding, &normalized);
+                    value_origins.rebind_probe(&original, &finding.probe);
+                }
+                stamp_related_tests_changed_in_diff(
+                    &mut finding,
+                    &changed_test_files,
+                    &doctest_prompts,
+                );
+                publish_production_finding(&mut findings, finding);
+            }
             classify::number_colliding_candidates(
-                &mut findings[file_start..],
+                &mut findings,
                 &mut value_origins,
                 identity_context.as_ref(),
             );
@@ -3087,7 +3190,7 @@ impl PythonAdapter {
                 &all_tests,
                 &findings,
                 &mut value_origins,
-                &mut related_memo,
+                related_memo,
             );
             for mut finding in deleted {
                 stamp_related_tests_changed_in_diff(
@@ -3097,6 +3200,20 @@ impl PythonAdapter {
                 );
                 publish_production_finding(&mut findings, finding);
             }
+            Ok(ChangedFileOutcome {
+                candidate_line_count,
+                findings,
+                value_origins,
+                limitation: None,
+            })
+        };
+        let outcomes = per_file_pool::classify_each(&production_changes, &all_tests, classify_file);
+        for outcome in outcomes {
+            let outcome = outcome?;
+            candidate_line_count += outcome.candidate_line_count;
+            findings.extend(outcome.findings);
+            value_origins.extend(outcome.value_origins);
+            limitations.extend(outcome.limitation);
         }
         // Resolve related pytest routes while the original test identities
         // are still available, including on findings without a repair.
@@ -3104,7 +3221,6 @@ impl PythonAdapter {
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).
-        drop(related_memo);
         drop(foreign_index);
         drop(import_roots);
         let facts = (
@@ -3122,12 +3238,22 @@ impl PythonAdapter {
         );
         teardown::free_in_background(facts);
         if !any_non_evidence_file {
-            let kinds = [format!("test: {}", evidence_only_files.len())];
+            let tests = evidence_only_files.len() - benchmark_files;
+            let kinds: Vec<String> = [("test", tests), ("benchmark", benchmark_files)]
+                .iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(kind, count)| format!("{kind}: {count}"))
+                .collect();
+            let (every_file_is, files_are) = if benchmark_files == 0 {
+                ("is a test file", "are test files")
+            } else {
+                ("is a test or benchmark file", "are test or benchmark files")
+            };
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
                 &crate::analysis::evidence_only::EvidenceOnlyWording {
                     language: "Python",
-                    every_file_is: "is a test file",
-                    files_are: "are test files",
+                    every_file_is,
+                    files_are,
                 },
                 &evidence_only_files,
                 &kinds,
@@ -3138,7 +3264,7 @@ impl PythonAdapter {
             findings,
             harness_projections: Vec::new(),
             changed_files: changed_count,
-            candidate_line_count: 0,
+            candidate_line_count,
             changed_files_by_language: Vec::new(),
             partial_scope: None,
             skipped_files,

@@ -4,7 +4,7 @@
 
 use super::super::classify::classify_change_with_source;
 use super::super::owners_tests::{extract_owners, extract_tests};
-use super::no_raise_can_follow;
+use super::{LineBreaks, no_raise_can_follow};
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
 
@@ -29,6 +29,21 @@ fn classify(source: &str, line: usize, old_line: &str, tests: &str) -> Result<Fi
         Some(source),
     )
     .ok_or_else(|| "the change must produce a finding".to_string())
+}
+
+/// The searched line of every offset is the counted one: 1 plus the line
+/// breaks before it, and 1 for an offset inside a character (#20592).
+#[test]
+fn searched_lines_match_the_counted_lines() {
+    for source in ["", "\n", "a", "a\n", "a\nb = 'é→'\n\n\nc = é", "é\r\nb\n"] {
+        let breaks = LineBreaks::of(source);
+        for offset in 0..=source.len() {
+            let counted = source
+                .get(..offset)
+                .map_or(1, |head| head.matches('\n').count() + 1);
+            assert_eq!(breaks.line_of(offset), counted, "{offset} of {source:?}");
+        }
+    }
 }
 
 #[test]

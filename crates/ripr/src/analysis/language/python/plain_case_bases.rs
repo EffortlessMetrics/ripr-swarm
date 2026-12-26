@@ -48,9 +48,11 @@ use super::related_tests::PythonHiddenCode;
 use super::source_facts::parse_module_result;
 use super::test_activation::binding_count;
 use super::{PythonFramework, PythonTest};
+use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Bound on base chains; a deeper chain keeps its reading.
 const MAX_BASE_DEPTH: usize = 16;
@@ -82,9 +84,21 @@ pub(super) fn drop_tests_of_plain_case_base_classes(
         .filter(|test| test.framework == PythonFramework::Unittest)
         .map(|test| test.collected_file().to_path_buf())
         .collect();
+    // Every unittest file is read, so those parses run on the workers; a base's
+    // module is read on demand.
+    let token = crate::analysis::cancellation::current_token();
     let mut modules = Modules {
         sources,
-        parsed: BTreeMap::new(),
+        parsed: files
+            .par_iter()
+            .map(|file| {
+                let body =
+                    crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                        top_level_statements(file, sources)
+                    });
+                (file.clone(), body)
+            })
+            .collect(),
     };
     let mut uncollected: BTreeSet<(PathBuf, String)> = BTreeSet::new();
     for file in files {
@@ -113,36 +127,42 @@ pub(super) fn drop_tests_of_plain_case_base_classes(
 /// Parsed top-level statements per workspace file, read at most once.
 struct Modules<'a> {
     sources: &'a HashMap<PathBuf, String>,
-    parsed: BTreeMap<PathBuf, Option<Vec<Stmt>>>,
+    parsed: BTreeMap<PathBuf, Option<Arc<[Stmt]>>>,
 }
 
 impl Modules<'_> {
-    fn statements(&mut self, file: &Path) -> Option<&[Stmt]> {
-        if !self.parsed.contains_key(file) {
-            let body = self.sources.get(file).and_then(|source| {
-                // A star import can bind any name after the fact.
-                if source.contains("import *") {
-                    return None;
-                }
-                match parse_module_result(file, source) {
-                    Ok(Mod::Module(module)) => Some(module.body),
-                    _ => None,
-                }
-            });
-            self.parsed.insert(file.to_path_buf(), body);
+    fn statements(&mut self, file: &Path) -> Option<Arc<[Stmt]>> {
+        if let Some(body) = self.parsed.get(file) {
+            return body.clone();
         }
-        self.parsed.get(file).and_then(|body| body.as_deref())
+        let body = top_level_statements(file, self.sources);
+        self.parsed.insert(file.to_path_buf(), body.clone());
+        body
+    }
+}
+
+/// The top-level statements of `file`, or `None` when it is not a workspace
+/// file, does not parse, or holds a star import, which can bind any name
+/// after the fact.
+fn top_level_statements(file: &Path, sources: &HashMap<PathBuf, String>) -> Option<Arc<[Stmt]>> {
+    let source = sources.get(file)?;
+    if source.contains("import *") {
+        return None;
+    }
+    match parse_module_result(file, source) {
+        Ok(Mod::Module(module)) => Some(module.body.into()),
+        _ => None,
     }
 }
 
 /// The top-level classes of `file` that no runner collects; see the module
 /// documentation.
 fn uncollected_classes(file: &Path, modules: &mut Modules<'_>, root: &Path) -> Vec<String> {
-    let Some(statements) = modules.statements(file).map(<[Stmt]>::to_vec) else {
+    let Some(statements) = modules.statements(file) else {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for stmt in &statements {
+    for stmt in statements.iter() {
         let Stmt::ClassDef(class) = stmt else {
             continue;
         };
@@ -264,7 +284,7 @@ fn imported_plain_class(
         (false, true) => package_file,
         _ => return false,
     };
-    let Some(target_statements) = modules.statements(&target).map(<[Stmt]>::to_vec) else {
+    let Some(target_statements) = modules.statements(&target) else {
         return false;
     };
     if binding_count(&target_statements, &imported) != 1 {

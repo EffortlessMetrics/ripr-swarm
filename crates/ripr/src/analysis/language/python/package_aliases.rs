@@ -38,9 +38,9 @@
 //! could load over the binding. Chains through further package
 //! initializers stop after [`MAX_ALIAS_HOPS`].
 
+use super::module_parse::parse_module_shared;
 use super::owners_tests::import_source_module;
 use super::reexports::{import_binding, is_star_import, stmt_binds, writes_namespace_dynamically};
-use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonTest};
 use rustpython_parser::ast::{self, Mod, Stmt};
 use rustpython_parser::lexer::lex;
@@ -291,12 +291,32 @@ pub(super) fn apply_package_import_aliases(
     is_present: impl Fn(&Path) -> bool,
 ) {
     let mut bindings: HashMap<(String, String), Option<PythonImport>> = HashMap::new();
+    // The tests of a file follow one another and mostly hold the same imports,
+    // so a test that repeats the previous one's takes its answer.
+    let mut previous: Option<(PathBuf, Vec<PythonImport>, Option<Vec<PythonImport>>)> = None;
     for test in tests {
-        let file = test.file.clone();
-        for import in &mut test.imports {
-            if let Some(resolved) = resolve(&file, import, sources, &is_present, &mut bindings) {
-                *import = resolved;
+        let repeats = previous
+            .as_ref()
+            .is_some_and(|(file, imports, _)| *file == test.file && *imports == test.imports);
+        if !repeats {
+            let mut rewritten = test.imports.clone();
+            let mut changed = false;
+            for import in &mut rewritten {
+                if let Some(resolved) =
+                    resolve(&test.file, import, sources, &is_present, &mut bindings)
+                {
+                    *import = resolved;
+                    changed = true;
+                }
             }
+            previous = Some((
+                test.file.clone(),
+                test.imports.clone(),
+                changed.then_some(rewritten),
+            ));
+        }
+        if let Some((_, _, Some(rewritten))) = &previous {
+            test.imports.clone_from(rewritten);
         }
     }
 }
@@ -396,13 +416,8 @@ fn initializer_binding(
     if !text.is_ascii() || rebinds_dynamically(text) || names_attribute(text, name) {
         return None;
     }
-    // Another workspace module that spells the name as an attribute or
-    // reaches it through a namespace writer can replace the package
-    // attribute after the initializer ran.
-    if replaced_elsewhere(package, name, &init, sources) {
-        return None;
-    }
-    let Ok(Mod::Module(module)) = parse_module_result(&init, text) else {
+    let parsed = parse_module_shared(&init, text).ok()?;
+    let Mod::Module(module) = parsed.as_ref() else {
         return None;
     };
     // A `match` capture and a `type` alias bind names the binder scan
@@ -422,6 +437,13 @@ fn initializer_binding(
     // submodules, or a module on the root or `src`) runs code that can write
     // the package attribute; only the binding import itself is admitted.
     if !only_inert_besides(&module.body, binder, &init, is_present) {
+        return None;
+    }
+    // Another workspace module that spells the name as an attribute or
+    // reaches it through a namespace writer can replace the package
+    // attribute after the initializer ran. This lexes every read file, so it
+    // is asked last, of the few names the initializer alone would admit.
+    if replaced_elsewhere(package, name, &init, sources) {
         return None;
     }
     match binder {

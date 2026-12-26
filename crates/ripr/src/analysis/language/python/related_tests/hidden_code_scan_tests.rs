@@ -6,9 +6,9 @@
 use super::super::static_limits::single_line_fstring_is_ambiguous;
 use super::super::{PrefixScan, python_prefix_hides_code};
 use super::{
-    PythonHiddenCode, fstring_field_scan, is_python_identifier_char, python_text_hides_code,
-    single_line_fstring_len, single_line_fstring_offset_is_code, single_line_string_len,
-    string_prefix_is_f_string,
+    BareCallSites, PythonHiddenCode, fstring_field_scan, is_python_identifier_char,
+    python_text_hides_code, single_line_fstring_len, single_line_fstring_offset_is_code,
+    single_line_string_len, string_prefix_is_f_string,
 };
 
 /// `python_prefix_hides_code` as it was: one pass over the whole prefix.
@@ -335,6 +335,32 @@ proptest::proptest! {
         }
     }
 
+    /// One [`BareCallSites`] over a text answers what a fresh one per site
+    /// answers, for sites asked in order, repeated and backward (#20592).
+    #[test]
+    fn one_call_site_reader_matches_a_fresh_reader_per_site(
+        picks in proptest::collection::vec(0usize..FRAGMENTS.len(), 0..48),
+        asks in proptest::collection::vec(0usize..4096, 0..24),
+        sorted in proptest::bool::ANY,
+    ) {
+        let text: String = picks.iter().map(|pick| FRAGMENTS[*pick]).collect();
+        let offsets = boundaries(&text);
+        let mut asks: Vec<usize> = asks.iter().map(|ask| offsets[ask % offsets.len()]).collect();
+        if sorted {
+            asks.sort_unstable();
+        }
+        let mut sites = BareCallSites::new(&text);
+        for idx in offsets.into_iter().chain(asks) {
+            proptest::prop_assert_eq!(
+                sites.is_call(idx),
+                BareCallSites::new(&text).is_call(idx),
+                "offset {} of {:?}",
+                idx,
+                text
+            );
+        }
+    }
+
     #[test]
     fn resumed_prefix_scan_matches_the_whole_prefix_lexer(
         picks in proptest::collection::vec(0usize..FRAGMENTS.len(), 0..48),
@@ -446,4 +472,27 @@ fn compound_headers_require_matching_bracket_kinds() {
     assert!(super::is_compound_header_colon("if calls[fn_id(0)]:"));
     assert!(!super::is_compound_header_colon("if calls[fn_id(0]):"));
     assert!(!super::is_compound_header_colon("if calls[0]]:"));
+}
+
+/// #20592: asking each call site of a long text used to read the text from its
+/// start again. sympy's 13,000-line `test_args.py` spent half of a cold check
+/// there. The deadline leaves room for a slow runner while still failing a
+/// pass that is quadratic again.
+#[test]
+fn call_sites_of_a_long_text_are_read_once() -> Result<(), String> {
+    let text = "    assert helper(price(1), 'a')\n".repeat(40_000);
+    let started = std::time::Instant::now();
+    let mut sites = BareCallSites::new(&text);
+    let calls = text
+        .match_indices("price(")
+        .filter(|(idx, _)| sites.is_call(*idx))
+        .count();
+    let elapsed = started.elapsed();
+    if calls != 40_000 {
+        return Err(format!("expected 40000 calls of `price`, found {calls}"));
+    }
+    if elapsed > std::time::Duration::from_secs(10) {
+        return Err(format!("the call-site pass took {elapsed:?}"));
+    }
+    Ok(())
 }
