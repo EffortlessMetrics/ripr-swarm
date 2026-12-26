@@ -12989,6 +12989,7 @@ fn classify_resolved_owner_once(
         // infection `no`, whatever shape the edit has.
         let untaken = if weak && !is_predicate {
             ts_unentered_guard(&post_ladder_context)
+                .or_else(|| ts_unentered_returned_method(&post_ladder_context))
                 .or_else(|| ts_unrendered_jsx_arm(&post_ladder_context))
         } else {
             None
@@ -14357,7 +14358,9 @@ fn ts_apply_post_ladder_rules(
     }
     // #8569: a changed line under an `if` arm no related test call enters.
     if !matches!(context.probe_shape.family, ProbeFamily::Predicate)
-        && let Some(guard) = ts_unentered_guard(context).or_else(|| ts_unrendered_jsx_arm(context))
+        && let Some(guard) = ts_unentered_guard(context)
+            .or_else(|| ts_unentered_returned_method(context))
+            .or_else(|| ts_unrendered_jsx_arm(context))
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
@@ -15501,6 +15504,109 @@ fn ts_const_literal_binding(callback: &str, masked: &str, name: &str) -> Option<
                 && digits.matches('.').count() <= 1
         };
     (array || primitive).then(|| initializer.to_string())
+}
+
+/// #21649: `Some` when the changed line sits under the first `if` of an arrow
+/// method of the object the owner returns, and every call of that method on a
+/// value the related test files build from the owner leaves it untaken. The
+/// reading of the owner and of each test file is `returned_method_guard`;
+/// this glue holds the owner-module and import conditions shared with the
+/// #8569 rule. Anything unaccounted for keeps the verdict.
+fn ts_unentered_returned_method(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGuard> {
+    use super::returned_method_guard::{method_calls_on_owner_values, returned_method_guard};
+    let owner = context.owner;
+    let root = context.workspace_root?;
+    if !context.single_line_replacement || context.candidates.is_empty() {
+        return None;
+    }
+    let guard = returned_method_guard(
+        &owner.file,
+        owner.source_text.as_deref()?,
+        context.line.checked_sub(owner.source_start_line())?,
+        context.line_text,
+    )?;
+    // Another mention in the owner's module could call the method there.
+    if !owner_module_names_owner_once(owner, root) {
+        return None;
+    }
+    if context.candidates.iter().any(|candidate| {
+        !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+        )
+    }) {
+        return None;
+    }
+    let mut files: Vec<&Path> = Vec::new();
+    let mut observed: Vec<String> = Vec::new();
+    // Every test file naming the owner, not only the related tests: each can
+    // call the method.
+    let related = context.candidates.iter().map(|candidate| candidate.test);
+    for test in related.chain(context.all_tests.iter()) {
+        if files.contains(&test.file.as_path()) {
+            continue;
+        }
+        let text = super::read_source_text(&root.join(&test.file))
+            .map(super::bounded_read::normalize_crlf)?;
+        let owner_imports: Vec<String> = test
+            .imports_in_file
+            .iter()
+            .filter(|import| {
+                !import.namespace
+                    && (import.imported.as_deref() == Some(owner.name.as_str())
+                        || import.local == owner.name)
+                    && import_source_matches_owner(
+                        import,
+                        &test.file,
+                        owner,
+                        context.alias_map,
+                        context.workspace_root,
+                    )
+            })
+            .map(|import| import.local.clone())
+            .collect();
+        let related_file = context
+            .candidates
+            .iter()
+            .any(|candidate| candidate.test.file == test.file);
+        if !related_file && owner_imports.is_empty() && word_occurrences(&text, &owner.name) == 0 {
+            continue;
+        }
+        files.push(&test.file);
+        if owner_imports.is_empty()
+            || test.imports_in_file.iter().any(|import| {
+                !owner_imports.contains(&import.local) && !is_test_framework_source(&import.source)
+            })
+        {
+            return None;
+        }
+        for arguments in
+            method_calls_on_owner_values(&test.file, &text, &owner_imports, &guard.method)?
+        {
+            if !guard.excluded_by(&arguments, &test.file) {
+                return None;
+            }
+            observed.push(format!("`({})`", arguments.join(", ")));
+        }
+    }
+    if observed.is_empty() {
+        return None;
+    }
+    observed.sort();
+    observed.dedup();
+    Some(TsUnenteredGuard {
+        condition: guard.display(),
+        observed: format!(
+            "observed `{}` calls on `{}` results: {}",
+            guard.method,
+            owner.name,
+            observed.join(", ")
+        ),
+        past_early_exit: false,
+        jsx_arm: false,
+    })
 }
 
 /// #18263: `Some` when the changed line edits one arm of a JSX ternary over

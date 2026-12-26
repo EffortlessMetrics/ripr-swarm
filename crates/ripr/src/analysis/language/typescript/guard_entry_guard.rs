@@ -48,6 +48,17 @@ impl GuardCondition {
         }
     }
 
+    /// The guard that opens a function body: `entry_at` is where the body
+    /// starts in the owner source, so no statement runs before it.
+    pub(super) fn entry(text: String, want: bool, entry_at: usize) -> Self {
+        Self {
+            text,
+            want,
+            entry_prefix: Some(entry_at..entry_at),
+            ..Self::default()
+        }
+    }
+
     /// The condition as a reader would write the arm's guard.
     pub(crate) fn display(&self) -> String {
         let text = self.shown.as_ref().unwrap_or(&self.text);
@@ -1925,6 +1936,44 @@ impl CallInputs<'_> {
         plain.then_some(Lit::Num(elements.len() as f64))
     }
 
+    /// #21649: `param.size` for a `new Set(..)` argument of primitive
+    /// literals (or none), at an entry guard. A `Set` counts each distinct
+    /// value once. The caller has checked that the test file does not bind
+    /// `Set`; the owner rules never reach here, since a test that calls
+    /// `Set` is refused by [`calls_only_allowed`].
+    fn set_size_of(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
+        entry?;
+        let receiver = text.strip_suffix(".size")?.trim();
+        let index = self.params.iter().position(|param| param == receiver)?;
+        let inner = self
+            .arguments
+            .get(index)?
+            .trim()
+            .strip_prefix("new Set(")?
+            .strip_suffix(')')?
+            .trim();
+        if inner.is_empty() {
+            return Some(Lit::Num(0.0));
+        }
+        let elements = inner.strip_prefix('[')?.strip_suffix(']')?.trim();
+        if !elements.is_empty() && !commas_separate_elements(elements) {
+            return None;
+        }
+        let mut distinct: Vec<Lit> = Vec::new();
+        let parts = split_top_level(elements, ",").unwrap_or_else(|| vec![elements]);
+        for (at, part) in parts.iter().enumerate() {
+            // An empty list, or a trailing comma, adds no element.
+            if part.trim().is_empty() && at + 1 == parts.len() {
+                continue;
+            }
+            let literal = parse_literal(part)?;
+            if !distinct.contains(&literal) {
+                distinct.push(literal);
+            }
+        }
+        Some(Lit::Num(distinct.len() as f64))
+    }
+
     /// The shape of a guard operand: at entry a parameter, derived local or
     /// `param.key`; elsewhere a stable plain parameter only.
     fn operand_shape(&self, text: &str, entry: Option<&EntryScope>) -> Option<Shape> {
@@ -1977,6 +2026,9 @@ impl CallInputs<'_> {
         }
         if let Some(length) = self.length_of(text, entry) {
             return Some(length);
+        }
+        if let Some(size) = self.set_size_of(text, entry) {
+            return Some(size);
         }
         if let Some(scope) = entry {
             return match self.entry_value(scope, text)? {
