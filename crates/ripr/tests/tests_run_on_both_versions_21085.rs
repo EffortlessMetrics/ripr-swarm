@@ -1010,6 +1010,20 @@ fn other() {
     let row: Row = 3.into();
     assert_eq!(row, Row(5));";
     assert!(exposed(CONVERSIONS, change, &format!("{agrees}{other}"))?);
+    // Neither does a test that converts through a function of the crate.
+    let through = "
+}
+#[test]
+fn other() {
+    assert_eq!(take(3), Err(Row(5)));";
+    for body in ["Err(3.into())", "Err(3)?"] {
+        let take = format!("pub fn take(_: i32) -> Result<i32, Row> {{\n    {body}\n}}\n");
+        assert!(exposed(
+            &format!("{CONVERSIONS}{take}"),
+            change,
+            &format!("{agrees}{through}")
+        )?);
+    }
     let two = "impl From<bool> for Row {
     fn from(_: bool) -> Self {
         Row(0)
