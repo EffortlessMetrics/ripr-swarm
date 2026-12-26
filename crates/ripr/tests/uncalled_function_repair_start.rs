@@ -92,26 +92,21 @@ impl Repo {
     }
 
     fn ripr(&self, args: &[&str]) -> Result<String, String> {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&self.0)
-            .args(args)
-            .output()
-            .map_err(|e| e.to_string())?;
-        Ok(format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        self.run_ripr(args, false)
     }
 
     /// Like [`Self::ripr`], with the cache trace on standard error.
     fn ripr_traced(&self, args: &[&str]) -> Result<String, String> {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&self.0)
-            .env("RIPR_REPO_EXPOSURE_LATENCY_TRACE", "1")
-            .args(args)
-            .output()
-            .map_err(|e| e.to_string())?;
+        self.run_ripr(args, true)
+    }
+
+    fn run_ripr(&self, args: &[&str], traced: bool) -> Result<String, String> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        command.current_dir(&self.0).args(args);
+        if traced {
+            command.env("RIPR_REPO_EXPOSURE_LATENCY_TRACE", "1");
+        }
+        let output = command.output().map_err(|e| e.to_string())?;
         Ok(format!(
             "{}\n{}",
             String::from_utf8_lossy(&output.stdout),

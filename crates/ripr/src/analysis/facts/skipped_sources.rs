@@ -147,7 +147,15 @@ pub(crate) fn skipped_rust_sources(
                 return None;
             }
             let bytes = crate::bounded_input::read_repository_file_bytes(&path).ok()?;
-            sources.push(String::from_utf8_lossy(&bytes).into_owned());
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            // The file may have grown since its size was read, and a lossy
+            // reading can be longer than the bytes: charge what is kept.
+            text_bytes =
+                text_bytes.saturating_add((text.len() as u64).saturating_sub(metadata.len()));
+            if text_bytes > SKIPPED_TEXT_LIMIT {
+                return None;
+            }
+            sources.push(text);
         }
     }
     Some(sources)
