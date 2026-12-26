@@ -26,11 +26,11 @@
 //! literal another arm shares, and for an arm that now returns `undefined`. An
 //! exact assertion that passes with another value did not return through the
 //! changed line, unless the changed result came back into the call some other
-//! way. These shapes therefore need two more proofs: the owner cannot run
-//! itself again ([`owner_cannot_reenter`]), and every mention of the owner in
-//! the test files is an import or a call this reader has read, with no other
-//! way for a test file to load the owner
-//! ([`tests_only_make_read_calls`]).
+//! way. The rule therefore needs three proofs: the owner cannot run itself
+//! again ([`owner_cannot_reenter`]), every mention of the owner in the test
+//! files is an import or a call this reader has read
+//! ([`tests_only_make_read_calls`]), and nothing else can bring a test to the
+//! owner ([`super::owner_load_paths`]).
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,7 +56,7 @@ pub(crate) struct LiteralArmReturn {
     /// The old literal is the changed arm's alone: every other return of the
     /// owner is a different scalar literal. Otherwise another return may
     /// compute its value or repeat the old literal, or the arm now returns
-    /// `undefined`, and the witness needs an owner that cannot re-enter itself.
+    /// `undefined`. Only the message differs.
     pub(crate) sole_literal: bool,
     /// The changed line and its text, to read the conditions that select it.
     pub(crate) line: usize,
@@ -203,8 +203,7 @@ pub(crate) fn ts_literal_arm_witness(
     // owner named once in its module, as `ts_unentered_guard` requires.
     let owner_reentrant = workspace_root
         .is_none_or(|root| !super::classifier::owner_module_names_owner_once(owner, root));
-    if !change.sole_literal && !workspace_root.is_some_and(|root| owner_cannot_reenter(owner, root))
-    {
+    if !workspace_root.is_some_and(|root| owner_cannot_reenter(owner, root)) {
         return LiteralArmWitness::Kept;
     }
     for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
@@ -213,9 +212,8 @@ pub(crate) fn ts_literal_arm_witness(
             TypeScriptRelationKind::DirectOwnerCall
                 | TypeScriptRelationKind::ImportAliasOwnerCall
                 | TypeScriptRelationKind::ImportedOwnerCall
-        ) && (change.sole_literal
-            || candidate.relation != TypeScriptRelationKind::ReExportChainFollowed)
-            || local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name)
+                | TypeScriptRelationKind::ReExportChainFollowed
+        ) || local_identifier_declared_in_test_body(&candidate.test.body_text, &owner.name)
         {
             return LiteralArmWitness::Kept;
         }
@@ -225,7 +223,7 @@ pub(crate) fn ts_literal_arm_witness(
         for assertion in &candidate.test.assertions {
             // `expect(() => dir(3)).toThrow()` drops the call's result, so it
             // can neither see the changed value nor carry it anywhere.
-            if !change.sole_literal && discards_owner_result(assertion, &names) {
+            if discards_owner_result(assertion, &names) {
                 read_calls.record(candidate.test, assertion, &names);
                 continue;
             }
@@ -250,8 +248,7 @@ pub(crate) fn ts_literal_arm_witness(
             // A whole owner call compared with an object or array literal did
             // not return either scalar, whatever the literal holds. A literal
             // that names the owner is refused below with the other mentions.
-            if !change.sole_literal
-                && assertion.oracle_kind == OracleKind::ExactValue
+            if assertion.oracle_kind == OracleKind::ExactValue
                 && observed_arguments.is_some()
                 && let Some(text) = assertion
                     .expected_value_or_variant
@@ -285,7 +282,15 @@ pub(crate) fn ts_literal_arm_witness(
                     .flatten()
                     .any(|text| mentions_constant(text, value))
             };
-            if pinned(&change.old_value)
+            // `assert.equal(f(''), 5)` also passes for `'5'`.
+            let loosely_pinned = (assertion.loose_number_expected || assertion.loose_literal_pin)
+                && expected_value.as_ref().is_none_or(|expected| {
+                    [&change.old_value, &change.new_value].iter().any(|value| {
+                        std::mem::discriminant(*value) != std::mem::discriminant(expected)
+                    })
+                });
+            if loosely_pinned
+                || pinned(&change.old_value)
                 || (!new_result_of_another_arm && pinned(&change.new_value))
             {
                 return LiteralArmWitness::Kept;
@@ -310,10 +315,9 @@ pub(crate) fn ts_literal_arm_witness(
         }
     }
     if expected_values.is_empty()
-        || (!change.sole_literal
-            && !workspace_root.is_some_and(|root| {
-                tests_only_make_read_calls(owner, candidates, all_tests, &read_calls, root)
-            }))
+        || !workspace_root.is_some_and(|root| {
+            tests_only_make_read_calls(owner, candidates, all_tests, &read_calls, root)
+        })
     {
         return LiteralArmWitness::Kept;
     }
@@ -443,6 +447,41 @@ impl ReadCalls {
             .or_default()
             .extend(names.iter().map(|name| (*name).to_string()));
     }
+
+    /// How many of `file`'s owner calls were read. Tests that share one local
+    /// read the call it was set from once, so a local counts at most as often
+    /// as the file sets it.
+    fn calls_in(&self, file: &Path, masked: &str) -> usize {
+        let mut locals: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut calls = 0;
+        for (_, observed) in self.calls.get(file).into_iter().flatten() {
+            if observed.contains('(') {
+                calls += 1;
+            } else {
+                *locals.entry(observed.as_str()).or_default() += 1;
+            }
+        }
+        calls
+            + locals
+                .into_iter()
+                .map(|(local, tests)| tests.min(times_set(masked, local)))
+                .sum::<usize>()
+    }
+}
+
+/// How often masked source declares or assigns `local`.
+fn times_set(masked: &str, local: &str) -> usize {
+    masked
+        .match_indices(local)
+        .filter(|(at, _)| {
+            let before = masked[..*at].trim_end();
+            let after = masked[at + local.len()..].trim_start();
+            ["const", "let", "var"]
+                .iter()
+                .any(|keyword| before.ends_with(keyword))
+                || (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
+        })
+        .count()
 }
 
 /// Whether every mention of the owner in the test files is an import or a
@@ -450,8 +489,8 @@ impl ReadCalls {
 /// assertion under another value: a second call held in a local or a hook, a
 /// helper or callback, an expected side built from the owner, or a check this
 /// reader rates below strong. A file that names the owner without a related
-/// test is refused too, and so is a file that loads the owner's module any
-/// other way ([`ModuleLoads::reaches`]).
+/// test is refused too, and so is a load no call was read for
+/// ([`super::owner_load_paths`]).
 fn tests_only_make_read_calls(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
@@ -468,8 +507,7 @@ fn tests_only_make_read_calls(
         .map(|test| test.file.as_path())
         .chain(related.iter().copied())
         .collect();
-    let mut loads = ModuleLoads::new(owner, root);
-    files.into_iter().all(|file| {
+    let counted = files.into_iter().all(|file| {
         let Some(source) = module_text(file, root) else {
             return false;
         };
@@ -486,9 +524,18 @@ fn tests_only_make_read_calls(
             &without_module_loads(&masked),
             &names,
         );
-        mentions <= read.calls.get(file).map_or(0, BTreeSet::len)
-            && !loads.reaches(file, &source, &masked, related.contains(file))
-    })
+        mentions <= read.calls_in(file, &masked)
+    });
+    // The read calls may use the owner's own name as well as a local one.
+    let read_names: BTreeMap<PathBuf, BTreeSet<String>> = read
+        .names
+        .iter()
+        .map(|(file, names)| {
+            let names = names.iter().cloned().chain([owner.name.clone()]).collect();
+            (file.clone(), names)
+        })
+        .collect();
+    counted && super::owner_load_paths::owner_is_loaded_only_by(owner, &read_names, root)
 }
 
 fn module_text(file: &Path, root: &Path) -> Option<String> {
@@ -550,8 +597,8 @@ fn without_module_loads(masked: &str) -> String {
 
 /// Whether the owner provably cannot run itself again: its module names it
 /// once beside its plain exports, a function expression's own name
-/// (`const f = function fact() { .. }`) is not used, and no module its module
-/// imports by a relative path, directly or further on, imports it back.
+/// (`const f = function fact() { .. }`) is not used. A cycle through another
+/// module is `owner_load_paths`' to refuse.
 /// Comments and strings do not count as code.
 fn owner_cannot_reenter(owner: &TypeScriptOwner, root: &Path) -> bool {
     let (Some(module), Some(source)) = (
@@ -579,234 +626,7 @@ fn owner_cannot_reenter(owner: &TypeScriptOwner, root: &Path) -> bool {
                 })
         })
         .filter(|name| *name != owner.name);
-    if inner_name.is_some_and(|name| super::classifier::word_occurrences(&masked, name) != 1) {
-        return false;
-    }
-    !module_is_imported_back(&owner.file, &module, root)
-}
-
-/// Most modules read when following imports for one owner.
-const IMPORT_WALK_LIMIT: usize = 400;
-
-/// One module load in a source file.
-struct ModuleLoad {
-    specifier: String,
-    /// The names an `export { a, b as c } from` statement passes on; `None`
-    /// for an import, whose module can use the loaded value itself.
-    re_exports: Option<Vec<String>>,
-}
-
-/// A [`ModuleLoad`] whose specifier is resolved to a workspace file.
-type ResolvedLoad = (String, Option<Vec<String>>);
-
-/// The modules reached from test files on the way to the owner's module.
-struct ModuleLoads<'a> {
-    root: &'a Path,
-    owner_file: String,
-    /// The name the package's own tests may import it by.
-    package_name: Option<String>,
-    /// Resolved loads of each module read so far; `None` when one of them
-    /// names no readable file.
-    read: BTreeMap<String, Option<Vec<ResolvedLoad>>>,
-}
-
-impl<'a> ModuleLoads<'a> {
-    fn new(owner: &TypeScriptOwner, root: &'a Path) -> Self {
-        let package_name = owner
-            .file
-            .ancestors()
-            .skip(1)
-            .find_map(|dir| module_text(&dir.join("package.json"), root))
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|manifest| manifest.get("name")?.as_str().map(str::to_string));
-        Self {
-            root,
-            owner_file: super::paths::normalized_path(&owner.file),
-            package_name,
-            read: BTreeMap::new(),
-        }
-    }
-
-    /// The loads of `file` as workspace files. `None` when a relative path,
-    /// a path alias or the package's own name cannot be followed.
-    fn loads_of(&self, file: &Path, source: &str) -> Option<Vec<ResolvedLoad>> {
-        let mut found = Vec::new();
-        for load in module_loads(source) {
-            let specifier = load.specifier.as_str();
-            if !specifier.starts_with('.') {
-                let own_name = self.package_name.as_deref().is_some_and(|name| {
-                    specifier
-                        .strip_prefix(name)
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                });
-                if own_name || specifier.starts_with("@/") || specifier.starts_with(['~', '#', '/'])
-                {
-                    return None;
-                }
-                continue;
-            }
-            let base = super::paths::relative_import_base(file, specifier)?;
-            let target = super::setup_file_mocks::module_file_candidates(
-                &super::paths::normalized_path(&base),
-            )
-            .into_iter()
-            .find(|candidate| self.root.join(candidate).is_file())?;
-            found.push((target, load.re_exports));
-        }
-        Some(found)
-    }
-
-    /// Whether `file` may load the owner's module other than by the calls
-    /// already read: through a module that imports it, through a re-export
-    /// under another name the file uses, or through a load that cannot be
-    /// followed. `related` files import the owner's module themselves, and
-    /// their mentions of the owner are counted.
-    fn reaches(&mut self, file: &Path, source: &str, masked: &str, related: bool) -> bool {
-        let Some(first) = self.loads_of(file, source) else {
-            return true;
-        };
-        if !related && first.iter().any(|(target, _)| *target == self.owner_file) {
-            return true;
-        }
-        let mut seen: BTreeSet<String> = BTreeSet::from([self.owner_file.clone()]);
-        let mut waiting: Vec<String> = first.into_iter().map(|(target, _)| target).collect();
-        while let Some(module) = waiting.pop() {
-            if !seen.insert(module.clone()) {
-                continue;
-            }
-            if !self.read.contains_key(&module) {
-                if self.read.len() >= IMPORT_WALK_LIMIT {
-                    return true;
-                }
-                let path = PathBuf::from(&module);
-                let loads =
-                    module_text(&path, self.root).and_then(|text| self.loads_of(&path, &text));
-                self.read.insert(module.clone(), loads);
-            }
-            let Some(Some(loads)) = self.read.get(&module) else {
-                return true;
-            };
-            for (target, re_exports) in loads {
-                if *target != self.owner_file {
-                    waiting.push(target.clone());
-                    continue;
-                }
-                match re_exports {
-                    None => return true,
-                    Some(names) => {
-                        if names
-                            .iter()
-                            .any(|name| super::classifier::word_occurrences(masked, name) > 0)
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        false
-    }
-}
-
-/// Whether the relative imports of `file`, followed from module to module,
-/// may come back to it. A specifier that names no file, a file that cannot be
-/// read and a walk past the limit answer `true`.
-fn module_is_imported_back(file: &Path, source: &str, root: &Path) -> bool {
-    let start = super::paths::normalized_path(file);
-    let walk = ModuleLoads {
-        root,
-        owner_file: start.clone(),
-        package_name: None,
-        read: BTreeMap::new(),
-    };
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut waiting = vec![(file.to_path_buf(), source.to_string())];
-    while let Some((from, text)) = waiting.pop() {
-        let Some(loads) = walk.loads_of(&from, &text) else {
-            return true;
-        };
-        for (target, _) in loads {
-            if target == start || seen.len() > IMPORT_WALK_LIMIT {
-                return true;
-            }
-            if !seen.insert(target.clone()) {
-                continue;
-            }
-            let path = PathBuf::from(&target);
-            let Some(next) = module_text(&path, root) else {
-                return true;
-            };
-            waiting.push((path, next));
-        }
-    }
-    false
-}
-
-/// The quoted module paths a source holds after `from`, `import` or
-/// `require`, dynamic loads included. Type-only statements are erased at run
-/// time and skipped. A path in a comment counts, which only adds a load.
-fn module_loads(source: &str) -> Vec<ModuleLoad> {
-    let mut found = Vec::new();
-    for keyword in ["from", "import", "require"] {
-        for (at, _) in source.match_indices(keyword) {
-            let rest = source[at + keyword.len()..]
-                .trim_start()
-                .trim_start_matches('(')
-                .trim_start();
-            let Some(quote) = rest
-                .chars()
-                .next()
-                .filter(|c| matches!(c, '\'' | '"' | '`'))
-            else {
-                continue;
-            };
-            let Some((specifier, _)) = rest[1..].split_once(quote) else {
-                continue;
-            };
-            if specifier.is_empty() || specifier.contains(char::is_whitespace) {
-                continue;
-            }
-            // The statement a `from` closes starts at the nearest `import`
-            // or `export` that opens a line.
-            let before = &source[..at];
-            let opens = |word: &str| {
-                before
-                    .rfind(&format!("\n{word}"))
-                    .map(|found| found + 1)
-                    .or_else(|| before.starts_with(word).then_some(0))
-            };
-            let statement = opens("import")
-                .max(opens("export"))
-                .filter(|_| keyword == "from")
-                .map_or("", |start| &before[start..]);
-            // `import type from "x"` binds a value named `type`.
-            let type_only = ["import type ", "export type "].iter().any(|opening| {
-                statement
-                    .strip_prefix(opening)
-                    .is_some_and(|names| !names.trim().is_empty())
-            });
-            if type_only {
-                continue;
-            }
-            let re_exports = statement.starts_with("export").then(|| {
-                identifiers(statement)
-                    .filter(|word| !matches!(*word, "export" | "default" | "as" | "type"))
-                    .map(str::to_string)
-                    .collect()
-            });
-            found.push(ModuleLoad {
-                specifier: specifier.to_string(),
-                re_exports,
-            });
-        }
-    }
-    found
-}
-
-/// The words of source text, in order.
-fn identifiers(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-        .filter(|word| !word.is_empty())
+    inner_name.is_none_or(|name| super::classifier::word_occurrences(&masked, name) == 1)
 }
 
 /// Whether expected-side source text spells `constant` anywhere: a quoted

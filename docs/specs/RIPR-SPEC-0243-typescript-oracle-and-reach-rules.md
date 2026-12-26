@@ -5966,26 +5966,34 @@ keys); do not take the next number.
   `undefined`. An exact assertion on a whole owner call that expects a
   readable value equal to neither literal came back through another return. An
   object or array literal on the expected side of an exact matcher is such a
-  value. The changed literal is then not known to be the arm's alone, so the
-  changed result could come back into the call another way, and the rule needs
-  three more proofs. First, the owner can't run itself again: its module names it
-  once beside plain exports, a function expression's own name is not used, and
-  no module it imports by a relative path, directly or further on, imports it
-  back. Second, every mention of the owner in the test files is an import or a
-  call whose whole result a strong assertion reads, or one only checked to
-  throw (`expect(() => dir(3)).toThrow()`). A second call held in a
-  local or a hook, a helper or callback, an expected side built from the owner
-  and a check rated below strong (`toBeNull()`) each keep the verdict. Third,
-  no test file loads the owner's module any other way: through a module that
-  imports it, through a re-export under another name the file uses, or through
-  a path that can't be followed (an unbuilt output, a path alias, the package's
-  own name). Class and object-literal methods, multi-line returns, `as const`
+  value. The changed result can still come back into the call, or reach an
+  assertion, another way, so this rule and the #15306 one both need three
+  proofs. First, the owner can't run itself again: its module names it once
+  beside plain exports, and a function expression's own name is not used.
+  Second, every mention of the owner in the test files is an import or a call
+  whose whole result a strong assertion reads, or one only checked to throw
+  (`expect(() => dir(3)).toThrow()`). A second call held in a local or a hook,
+  a helper or callback, an expected side built from the owner and a check rated
+  below strong (`toBeNull()`, `toBeLessThan(0)`) each keep the verdict. Third,
+  nothing else can bring a test to the owner. Every scanned source file that
+  names the owner's module, or names a file that does, is marked, by a resolved
+  specifier or by the last segment of a path it spells
+  (`new URL('../src/b.ts', ..)`). So is a file that loads something this reader
+  can't place: a path alias, an unlisted package, one of the workspace's own
+  packages, a missing file, a computed specifier, a glob or a child process. A
+  file that only re-exports passes on the names it re-exports. The verdict stays
+  when a mark reaches the owner's own module, a test, a setup file or a
+  configuration that names one, other than by the calls already read, and when
+  the scan is incomplete. A loose `==` check against a value of another type
+  keeps it too. Class and object-literal methods, multi-line returns, `as const`
   and a trailing comment are out of scope and keep the verdict. A re-export
   relation counts as a direct call here. Pinned by
   `an_arm_beside_a_shared_or_computed_return_is_located_as_not_sole`,
   `an_arm_beside_a_repeated_or_computed_return_needs_its_own_assertion`,
   `an_early_exit_is_credited_only_by_an_assertion_that_can_return_through_it`,
-  `an_early_exit_is_kept_when_another_test_file_can_load_the_owner`
+  `an_early_exit_is_kept_when_another_test_file_can_load_the_owner`,
+  `an_exit_is_kept_when_a_test_may_reach_the_owner_by_an_unread_path`,
+  `a_literal_only_owner_keeps_an_exit_a_weaker_check_sees`
   and `a_recursive_owner_keeps_an_exit_its_own_calls_reach`, and by the
   honesty-corpus fixtures `typescript_early_exit_other_result` (must not
   promote) and `typescript_early_exit_own_result` (must stay `exposed`).
@@ -6479,6 +6487,8 @@ keys); do not take the next number.
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
   `observation_confirmed` when the changed arm is unpinned (extended by #21823).
+  `crates/ripr/src/analysis/language/typescript/owner_load_paths.rs` shows
+  that tests reach the owner only through the calls the rule has read.
 - #18936: `crates/ripr/src/analysis/language/typescript/returned_literal_pin_guard.rs`
   reads the changed literal return and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds

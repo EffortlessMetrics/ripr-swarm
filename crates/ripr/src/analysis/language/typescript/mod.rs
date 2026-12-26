@@ -137,6 +137,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod owner_load_paths;
 mod passed_closure_guard;
 mod push_argument_guard;
 mod returned_member_effect;

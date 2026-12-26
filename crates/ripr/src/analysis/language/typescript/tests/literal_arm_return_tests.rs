@@ -1208,6 +1208,161 @@ fn an_early_exit_is_kept_when_another_test_file_can_load_the_owner() -> Result<(
     Ok(())
 }
 
+/// Ways to the owner that following imports forward misses. Each second file
+/// holds the check that notices the edit.
+#[test]
+fn an_exit_is_kept_when_a_test_may_reach_the_owner_by_an_unread_path() -> Result<(), String> {
+    let wrapper = "import { dir } from './dir';\nexport const run = (xs: number[]) => dir(xs);\n";
+    let import = |text: &str| format!("import {{ it, expect, vi }} from 'vitest';\n{text}");
+    let checks =
+        |call: &str| format!("it('is empty', async () => {{\n  expect({call}).toBe(0);\n}});\n");
+    for (label, module, extra, test, seen) in [
+        (
+            "path-barrel-wrapper",
+            "export { dir } from './dir';\n",
+            "import { dir } from './more';\nexport const run = (xs: number[]) => dir(xs);\n",
+            import("import { run } from '../src/top';\n") + &checks("run([])"),
+            true,
+        ),
+        (
+            "path-alias",
+            wrapper,
+            "",
+            import("import { run } from '$lib/more';\n") + &checks("run([])"),
+            true,
+        ),
+        (
+            "path-commented-import",
+            wrapper,
+            "",
+            import("") + &checks("(await import(/* c */ '../src/more')).run([])"),
+            true,
+        ),
+        (
+            "path-actual",
+            wrapper,
+            "",
+            import("") + &checks("(await vi.importActual<any>('../src/more')).run([])"),
+            true,
+        ),
+        (
+            "path-glob",
+            wrapper,
+            "",
+            import("const all: any = (import.meta as any).glob('../src/*.ts', { eager: true });\n")
+                + &checks("all['../src/more.ts'].run([])"),
+            true,
+        ),
+        (
+            "path-script",
+            wrapper,
+            "",
+            import("import { execFileSync } from 'node:child_process';\n")
+                + &checks("Number(execFileSync('node', ['src/more.ts']))"),
+            true,
+        ),
+        (
+            "path-spread",
+            "module.exports = { ...require('./dir') };\n",
+            "",
+            import("const all = require('../src/more');\n") + &checks("all.dir([])"),
+            true,
+        ),
+        (
+            "path-title-only",
+            wrapper,
+            "",
+            import("") + "it('more', () => {\n  expect('dir'.length).toBe(3);\n});\n",
+            false,
+        ),
+    ] {
+        let finding = finding_beside(
+            label,
+            MEAN,
+            4,
+            ("    return 0;", "    return -1;"),
+            &vitest("    expect(dir([2, 4])).toBe(3);\n"),
+            &[
+                ("src/more.ts", module),
+                ("src/top.ts", extra),
+                ("tests/more.test.ts", &test),
+            ],
+        )?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            seen,
+            "{label}: {:?} {:?}",
+            finding.class,
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// The same proofs hold for an owner that returns only literals: a comparator
+/// checked by sign, a second route in the same file, a module-level call the
+/// tests share, and a loose check of another type.
+#[test]
+fn a_literal_only_owner_keeps_an_exit_a_weaker_check_sees() -> Result<(), String> {
+    const ORDER: &str = "export function dir(a: number, b: number): number {\n  if (a < b) {\n    return -1;\n  }\n  if (a > b) {\n    return 1;\n  }\n  return 0;\n}\n";
+    for (label, body, seen) in [
+        (
+            "order-sign",
+            "    expect(dir(1, 2)).toBeLessThan(0);\n    expect(dir(1, 1)).toBe(0);\n",
+            true,
+        ),
+        (
+            "order-sort",
+            "    expect(dir(1, 1)).toBe(0);\n    expect([2, 1].sort(dir)).toEqual([1, 2]);\n",
+            true,
+        ),
+        (
+            "order-shared-call",
+            "    expect(one).toBe(0);\n  });\n  const one = dir(1, 1);\n  it('again', () => {\n    expect(one).toBe(0);\n  });\n  it('back in', () => {\n    const z = dir(1, 2);\n    expect(dir(z, -1)).toBe(0);\n",
+            true,
+        ),
+        (
+            "order-only-equal",
+            "    expect(dir(1, 1)).toBe(0);\n",
+            false,
+        ),
+    ] {
+        let finding = finding_at(
+            label,
+            ORDER,
+            3,
+            "    return -1;",
+            "    return -5;",
+            &vitest(body),
+        )?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            seen,
+            "{label}: {:?} {:?}",
+            finding.class,
+            finding.missing
+        );
+    }
+    let beside = "import * as all from '../src/dir';\n";
+    let test =
+        vitest("    expect(dir([2, 4])).toBe(3);\n    expect((all as any)['dir']([])).toBe(0);\n");
+    let finding = finding_at(
+        "exit-computed-member",
+        MEAN,
+        4,
+        "    return 0;",
+        "    return -1;",
+        &format!("{beside}{test}"),
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
 /// A recursive owner builds the asserted value from its own changed exit,
 /// directly or through a sibling, so an assertion that expects neither
 /// literal still tells the versions apart: `dir(3)` is 6 on the base and 12

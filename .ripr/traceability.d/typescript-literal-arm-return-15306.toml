@@ -22,11 +22,14 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::an_early_exit_is_credited_only_by_an_assertion_that_can_return_through_it",
   "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::a_recursive_owner_keeps_an_exit_its_own_calls_reach",
   "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::an_early_exit_is_kept_when_another_test_file_can_load_the_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::an_exit_is_kept_when_a_test_may_reach_the_owner_by_an_unread_path",
+  "crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs::a_literal_only_owner_keeps_an_exit_a_weaker_check_sees",
   "fixtures/typescript_vitest_unpinned_literal_arm_return",
   "fixtures/typescript_early_exit_other_result",
   "fixtures/typescript_early_exit_own_result",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/literal_arm_return_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/owner_load_paths.rs",
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
 ]
