@@ -10401,7 +10401,7 @@ impl OwnerReturnPin {
                         // An inline constructor types the receiver the same way
                         // a `let receiver = Type::constructor(..);` binding does.
                         CallShape::Constructed(receiver) => binding_type(
-                            &format!("= {receiver}"),
+                            &format!("= {}", without_outer_parens(receiver)),
                             test,
                             test_source,
                             index,
@@ -12129,6 +12129,34 @@ fn inline_method_receiver(receiver: &str) -> bool {
     receiver[closing + 1..].trim().is_empty()
 }
 
+/// `receiver` without the parentheses around all of it.
+fn without_outer_parens(receiver: &str) -> &str {
+    let mut receiver = receiver.trim();
+    while let Some(inner) = group_inner(receiver, '(', ')') {
+        receiver = inner.trim();
+    }
+    receiver
+}
+
+/// Where the first bracket group of an inline receiver ends in `operand`
+/// (`V { .. }`, `V(..)`, `(V { .. })`), read on masked text so that a bracket
+/// in a string or comment does not close it. `None` when `operand` starts
+/// with neither a group nor one name followed by a group.
+fn inline_receiver_end(operand: &str) -> Option<usize> {
+    let open = operand.find(['(', '{'])?;
+    let head = operand[..open].trim();
+    if !head.is_empty() && !is_plain_identifier(head) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(operand);
+    let closing = if masked.as_bytes().get(open) == Some(&b'{') {
+        matching_close(&masked, open, b'{', b'}')?
+    } else {
+        matching_close(&masked, open, b'(', b')')?
+    };
+    Some(closing + 1)
+}
+
 /// The operand as a complete call of `name`: `name(..)` or `recv.name(..)`
 /// with a plain identifier receiver and nothing chained after the call.
 fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
@@ -12166,19 +12194,30 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     let (call_start, constructed) = if operand.starts_with(name) {
         (0, false)
     } else {
-        let dot = operand.find('.')?;
+        // #21996: a dot inside an inline receiver (`V { name: "".to_string()
+        // }.f()`, `V { size: 1.5 }.f()`) is not the method call's.
+        let inline_end = inline_receiver_end(operand);
+        let dot = match inline_end {
+            Some(end) => end + operand[end..].find('.')?,
+            None => operand.find('.')?,
+        };
         let receiver = operand[..dot].trim();
         if receiver == "self" || !operand[dot + 1..].starts_with(name) {
             return None;
         }
-        let constructed = if is_plain_identifier(receiver) {
-            false
-        } else if inline_method_receiver(receiver) {
-            true
-        } else {
+        if let Some(end) = inline_end {
+            // Argument readers find the call by its literal `name(`, so a
+            // receiver that spells it again would lend them its own call.
+            if !operand[end..dot].trim().is_empty()
+                || !inline_method_receiver(receiver)
+                || receiver.contains(&format!("{name}("))
+            {
+                return None;
+            }
+        } else if !is_plain_identifier(receiver) {
             return None;
-        };
-        (dot + 1, constructed)
+        }
+        (dot + 1, inline_end.is_some())
     };
     // #15277: a turbofish (`name::<u8>(..)`, `recv.name::<u8>(..)`) names
     // the same function; it only fixes the generic arguments.
