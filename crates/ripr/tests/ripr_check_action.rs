@@ -1464,6 +1464,37 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
     Ok(())
 }
 
+/// A report or a refusal quotes source text. A line of backticks in it does
+/// not close the summary's text block, so what follows never renders.
+#[test]
+fn quoted_text_cannot_close_the_summary_block() -> TestResult {
+    let root = scratch("summary-fence")?;
+    let bin = tool_dir(&root)?;
+    let work = single_branch_clone(&root)?;
+    for (stream, exit) in [("1", "0"), ("2", "2")] {
+        stand_in(
+            &bin,
+            "ripr",
+            &format!(
+                "printf 'one\\n````\\n  `````` \\n![x](https://example.com)\\n' >&{stream}\nexit {exit}"
+            ),
+        )?;
+        let (_run, summary, _output) = check_with_files(&work, &bin)?;
+        let block = summary
+            .rsplit("````text\n")
+            .next()
+            .and_then(|rest| rest.split_once("\n````\n"))
+            .map(|(block, _)| block)
+            .ok_or_else(|| format!("no text block:\n{summary}"))?;
+        assert_eq!(
+            block, "one\n    ````\n      `````` \n![x](https://example.com)",
+            "{summary}"
+        );
+        fs::remove_file(work.join("step-summary.md"))?;
+    }
+    Ok(())
+}
+
 /// Runs the check with `RIPR_CACHE_DIR` set, as the Action's step env does,
 /// and returns the step's `cache-written` output. `restored` seeds the cache
 /// directory first, dated an hour back, as a fallback-key restore leaves it.

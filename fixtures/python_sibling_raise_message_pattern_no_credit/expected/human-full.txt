@@ -45,7 +45,7 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
   - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches error variant: raise ValueError("too few items (expected 2)") (line 9)
-  - related test tests/test_picks.py:7 test_basic uses no oracle
+  - related test tests/test_picks.py:7 test_basic uses exact value oracle, not graded against this probe: self.assertEqual(one(iter(["item"])), "item"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/test_picks.py:13 test_too_long_message uses strong exact error variant oracle: self.assertRaisesRegex( ValueError, "got 0, 1, and more", lambda: one(iter(range(5))) ); misses: no assertion pins `message "too few items (expected 2)"`
   - related test tests/test_picks.py:10 test_too_short uses weak broad error oracle: self.assertRaises(ValueError, lambda: one(iter([]))); misses: assertion too weak to tell the old behavior from the new
 

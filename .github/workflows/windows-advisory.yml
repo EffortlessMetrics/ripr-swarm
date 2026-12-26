@@ -83,7 +83,7 @@ concurrency:
 #   - `windows-advisory`: unit targets (`--lib --bins`, the one `test = true`
 #     example) and doctests, twice, then the verdict over all parts.
 #
-# The three name patterns are complementary, so no integration target can
+# The three name expressions are complementary, so no integration target can
 # fall between them. The summarizer still does not take the split on trust:
 # it refuses a target that two parts both ran, and it checks every sample
 # against the executables `cargo test --workspace --no-run` built
@@ -117,21 +117,25 @@ jobs:
     name: windows-advisory-integration-${{ matrix.part }}
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # Above the step deadlines below (15+45+30+65+65+45), which bound the work.
+    # Above the step deadlines below (15+5+45+30+65+65+45), which bound the work.
     # Measured on 2026-11-21, a slow night: 19 to 23 minutes per sample.
     timeout-minutes: 280
     strategy:
       fail-fast: false
       matrix:
         include:
-          # `[a-c]*`, `[d-o]*` and `[!a-o]*` are complementary: the first two
-          # are exactly `[a-o]*`. Change them only as a set.
+          # Regular expressions over target names, read by the "Select this
+          # part's integration targets" step. They are complementary: a target
+          # goes by its first letter, except the `suite_*` programs of
+          # `crates/ripr/tests` (#12914), which go with the letters of the
+          # files they hold so that no part gets all of them. Change them only
+          # as a set.
           - part: a-c
-            pattern: "[a-c]*"
+            pattern: "^([a-c]|suite_(a_b|c)$)"
           - part: d-o
-            pattern: "[d-o]*"
+            pattern: "^([d-o]|suite_(d_f|g_i|j_l|m|n_p)$)"
           - part: rest
-            pattern: "[!a-o]*"
+            pattern: "^(?!suite_(a_b|c|d_f|g_i|j_l|m|n_p)$)[^a-o]"
     env:
       # The same filter as the other half of each sample, so one sample has one filter.
       ACL_SKIPS: --skip denies_creation --skip denying_subdirectories --skip real_unreadable_subtree
@@ -167,6 +171,23 @@ jobs:
         run: |
           cargo build -p xtask && mkdir -p target/advisory-run && cp target/debug/xtask.exe target/advisory-run/xtask.exe
 
+      # A `--test` name pattern also selects targets that `test = false`
+      # switches off, such as the files `crates/ripr/tests/suite_*.rs` mount
+      # (#12914), and would run their tests a second time as separate
+      # programs. So each part names its targets: the integration targets
+      # Cargo tests by default whose name matches the part's expression. An
+      # empty list fails here, and `${TEST_ARGS:?}` stops each later command
+      # when this step did not set it, because `cargo test` with no `--test`
+      # runs every target.
+      - name: Select this part's integration targets
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          select_targets() { cargo metadata --no-deps --format-version 1 --locked | jq -r --arg re "$PATTERN" --arg package "$1" '[.packages[] | select($package == "" or .name == $package) | .targets[] | select(.kind == ["test"] and .test) | .name | select(test($re))] | unique | map("--test " + .) | join(" ")' | tr -d '\r'; }
+          all="$(select_targets "")"; ripr="$(select_targets ripr)"
+          if [ -z "$all" ] || [ -z "$ripr" ]; then echo "::error::no integration target matches part $PART"; exit 1; fi
+          { echo "TEST_ARGS=$all"; echo "RIPR_TEST_ARGS=$ripr"; } >> "$GITHUB_ENV"
+
       # `--workspace` on every invocation of the split, so Cargo resolves the
       # same features as the unsplit `cargo test --workspace` and the parts
       # run the targets that build would have run.
@@ -175,7 +196,7 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/windows-integration-$PART-build.log" --status "target/windows-integration-$PART-build.status" -- cargo test --workspace --no-run --test "$PATTERN" || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/windows-integration-$PART-build.log" --status "target/windows-integration-$PART-build.status" -- cargo test --workspace --no-run ${TEST_ARGS:?} || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
 
       # The help-proof harness (`xtask/tests/common/ripr_help.rs`) asks Cargo
       # for `cargo build -p ripr --bin ripr --locked --offline --jobs 1`
@@ -200,14 +221,14 @@ jobs:
         timeout-minutes: 65
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run1.log" --status "target/windows-integration-$PART-run1.status" -- cargo test --workspace --no-fail-fast --test "$PATTERN" -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run1.log" --status "target/windows-integration-$PART-run1.status" -- cargo test --workspace --no-fail-fast ${TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       - name: Run this part's integration tests (advisory, run 2)
         if: ${{ !cancelled() }}
         timeout-minutes: 65
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run2.log" --status "target/windows-integration-$PART-run2.status" -- cargo test --workspace --no-fail-fast --test "$PATTERN" -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run2.log" --status "target/windows-integration-$PART-run2.status" -- cargo test --workspace --no-fail-fast ${TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # Feature-combination testing (#2400, #16036): this part's `ripr`
       # integration targets with the Rust-only feature set. One step of
@@ -224,7 +245,7 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/nofeatures-test-$PART.log" --status "target/nofeatures-test-$PART.status" -- cargo test -p ripr --no-default-features --features lang-rust --no-fail-fast --test "$PATTERN" -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/nofeatures-test-$PART.log" --status "target/nofeatures-test-$PART.status" -- cargo test -p ripr --no-default-features --features lang-rust --no-fail-fast ${RIPR_TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # `always()`, so a cancelled or cut job still hands over what it wrote:
       # the summarizer then names the missing or truncated part itself.
