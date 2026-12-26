@@ -865,11 +865,17 @@ impl SourceSnapshot {
 /// Whether `node` carries a `cfg` or `cfg_attr` attribute, outer or inner.
 pub(crate) fn has_cfg_attr(node: &impl ast::HasAttrs) -> bool {
     // `cfg` and `cfg_attr` parse to their own metas, which have no `path`.
+    // #21514: the raw spellings `r#cfg` and `r#cfg_attr` are the same
+    // attributes and parse as plain path metas.
     node.attrs().any(|attr| {
         matches!(
             attr.meta(),
             Some(ast::Meta::CfgMeta(_) | ast::Meta::CfgAttrMeta(_))
-        )
+        ) || attr
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "r#cfg" || name.text() == "r#cfg_attr")
     })
 }
 
