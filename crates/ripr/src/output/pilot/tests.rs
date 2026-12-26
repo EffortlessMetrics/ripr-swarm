@@ -6601,7 +6601,8 @@ fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() {
         };
         change.with_seams_counted(entries, None)
     };
-    let routes = |discovered: &[(LanguageId, PathBuf)], unanalyzed: Vec<(&'static str, usize)>| {
+    let build_routes = |discovered: &[(LanguageId, PathBuf)],
+                        unanalyzed: Vec<(&'static str, usize)>| {
         PilotLanguageRoutes::from_discovered(
             Path::new("."),
             true,
@@ -6649,14 +6650,14 @@ fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() {
         (
             vec!["build.rs"],
             none,
-            Some(routes(&[], vec![("Go", 2)])),
+            Some(build_routes(&[], vec![("Go", 2)])),
             whole,
             "No follow-up command applies:",
         ),
         (
             vec!["build.rs"],
             none,
-            Some(routes(&typescript, Vec::new())),
+            Some(build_routes(&typescript, Vec::new())),
             whole,
             "",
         ),
@@ -6713,7 +6714,7 @@ fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() {
                 );
             }
             // So does a declined file, when nothing is withheld.
-            let declined = routes(&[], Vec::new()).with_declined_rust_files(vec![
+            let declined = build_routes(&[], Vec::new()).with_declined_rust_files(vec![
                 crate::analysis::DeclinedRustFile {
                     path: PathBuf::from("src/deep.rs"),
                     reason: "static limit rust_nesting_budget".to_string(),
