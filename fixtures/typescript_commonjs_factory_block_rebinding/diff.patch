@@ -1,0 +1,11 @@
+diff --git a/src/box.js b/src/box.js
+--- a/src/box.js
++++ b/src/box.js
+@@ -1,6 +1,6 @@
+ class Box {
+   constructor(v) { this.v = v }
+   toJSON() {
+-    return this.v
++    return this.v + 1
+   }
+ }

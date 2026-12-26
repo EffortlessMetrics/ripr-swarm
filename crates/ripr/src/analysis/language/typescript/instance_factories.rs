@@ -34,8 +34,9 @@
 //! - it is the only top-level declaration of its name: a plain (not async, not
 //!   generator) function declaration that is never assigned, or a `const`
 //!   binding of a plain arrow or function expression;
-//! - it is exported (directly, by `export { local as exported }`, or as the
-//!   default export);
+//! - it is exported (directly, by `export { local as exported }`, as the
+//!   default export, named or anonymous, or as a CommonJS module's one whole
+//!   export);
 //! - every `return` the function itself runs (nested functions and classes
 //!   are not entered) is `new Class(...)` of the owner's class, and the last
 //!   top-level statement is a `return` or `throw`, so no path yields
@@ -67,6 +68,8 @@ const INSTANCE_FACTORY_MAX_PER_OWNER: usize = 16;
 struct FactoryDeclaration<'a> {
     local: &'a str,
     class_name: Option<String>,
+    /// Offset of the `const` binding name; `None` for a function declaration.
+    declarator_at: Option<usize>,
 }
 
 /// Record, on each getter or ordinary-method owner, the exported and static
@@ -102,6 +105,13 @@ pub(crate) fn assign_instance_factories(
             &mut exports,
         );
     }
+    // `module.exports = box;` (or `= v => new Box(v)`): `require()` hands
+    // back the factory itself (#20493).
+    let commonjs_factory = commonjs_whole_factory(program, text, &wanted, &declarations)
+        .filter(|(local, _, _)| declared_counts.get(local).is_none_or(|count| *count == 1))
+        .filter(|(local, declarator_at, _)| {
+            *local == ANONYMOUS_DEFAULT || only_binding_of(text, local, *declarator_at)
+        });
     let static_factories = static_factories(program, text, &wanted);
     let class_member_sources = class_member_sources(owners);
     let (supers, decorated_classes) = class_supers(program);
@@ -164,6 +174,24 @@ pub(crate) fn assign_instance_factories(
                     exported_class: None,
                 });
             }
+        }
+        if let Some((_, _, built)) = &commonjs_factory
+            && built == class_name
+        {
+            entries.push(TypeScriptModuleEntry {
+                name: "default".to_string(),
+                exported_as_default: true,
+                class_member: None,
+                decorated: None,
+                instance_factory: true,
+                instance_kind: TypeScriptInstanceKind::ExportedFactory,
+                hops: 0,
+                cross_module: None,
+                closure: false,
+                commonjs_whole: true,
+                object_property: None,
+                exported_class: None,
+            });
         }
         // Exported factories keep their slots: a class with many static
         // factories must not displace one a test already relates through.
@@ -534,6 +562,8 @@ fn collect_statement<'a>(
                     {
                         record_export(exports, name, "default");
                     }
+                } else if let Some(class_name) = function_factory_class(func, text, wanted) {
+                    push_anonymous_default(class_name, declarations, declared_counts, exports);
                 }
             }
             ExportDefaultDeclarationKind::Identifier(ident) => {
@@ -542,9 +572,105 @@ fn collect_statement<'a>(
             ExportDefaultDeclarationKind::ClassDeclaration(class) => {
                 count_class(class, declared_counts);
             }
-            _ => {}
+            // `export default v => new Box(v)` and `export default
+            // function (v) {...}` bind no local name. `default` is reserved,
+            // so it cannot collide with one as their stand-in (#20493).
+            other => {
+                if let Some(class_name) = other
+                    .as_expression()
+                    .and_then(|value| value_factory_class(value, text, wanted))
+                {
+                    push_anonymous_default(class_name, declarations, declared_counts, exports);
+                }
+            }
         },
         _ => {}
+    }
+}
+
+/// The local name standing for an anonymous default-exported factory.
+const ANONYMOUS_DEFAULT: &str = "default";
+
+fn push_anonymous_default<'a>(
+    class_name: String,
+    declarations: &mut Vec<FactoryDeclaration<'a>>,
+    declared_counts: &mut BTreeMap<&'a str, usize>,
+    exports: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    *declared_counts.entry(ANONYMOUS_DEFAULT).or_default() += 1;
+    declarations.push(FactoryDeclaration {
+        local: ANONYMOUS_DEFAULT,
+        class_name: Some(class_name),
+        declarator_at: None,
+    });
+    record_export(exports, ANONYMOUS_DEFAULT, "default");
+}
+
+/// The class an arrow or function expression builds, when it is a factory.
+fn value_factory_class(
+    value: &Expression<'_>,
+    text: &str,
+    wanted: &BTreeSet<&str>,
+) -> Option<String> {
+    match unwrap_type_wrappers(value) {
+        Expression::ArrowFunctionExpression(arrow) => arrow_factory_class(arrow, text, wanted),
+        Expression::FunctionExpression(func) => function_factory_class(func, text, wanted),
+        _ => None,
+    }
+}
+
+/// `true` when the top-level declaration is the only thing in `text` that
+/// binds `local`. A CommonJS module is a sloppy script unless it says
+/// otherwise, so a block, `if`, `switch`, `try` or labelled `function local`
+/// rebinds the top-level one (Annex B.3.3), which the top-level declaration
+/// count does not see. `declarator_at` is the offset of the `const` binding
+/// name, `None` for a function declaration. Both masks must agree, so a `/`
+/// misread cannot hide a second spelling.
+fn only_binding_of(text: &str, local: &str, declarator_at: Option<usize>) -> bool {
+    [
+        super::tests_extract::byte_preserving_code_mask(text),
+        super::tests_extract::byte_preserving_division_mask(text),
+    ]
+    .into_iter()
+    .all(|mask| {
+        mask.is_some_and(|code| {
+            let functions = super::tests_extract::function_declaration_names(&code)
+                .iter()
+                .filter(|(name, _)| name == local)
+                .count();
+            functions == usize::from(declarator_at.is_none())
+                && super::tests_extract::strict_identifier_writes(&code)
+                    .iter()
+                    .all(|(name, at)| name != local || Some(*at) == declarator_at)
+        })
+    })
+}
+
+/// `(local, declarator offset, class)` when the module's one whole CommonJS
+/// export is a qualifying factory: a top-level factory by name, or an inline function
+/// (whose local is [`ANONYMOUS_DEFAULT`]).
+fn commonjs_whole_factory<'a>(
+    program: &'a oxc_ast::ast::Program<'a>,
+    text: &str,
+    wanted: &BTreeSet<&str>,
+    declarations: &[FactoryDeclaration<'a>],
+) -> Option<(&'a str, Option<usize>, String)> {
+    let named = |name: &'a str| {
+        declarations
+            .iter()
+            .find(|declaration| declaration.local == name)
+            .and_then(|declaration| {
+                let class_name = declaration.class_name.clone()?;
+                Some((name, declaration.declarator_at, class_name))
+            })
+    };
+    match super::owners::sole_whole_export_value(program)? {
+        super::owners::WholeExport::Name(name) => named(name),
+        super::owners::WholeExport::Value(value) => match unwrap_type_wrappers(value) {
+            Expression::Identifier(ident) => named(ident.name.as_str()),
+            inline => value_factory_class(inline, text, wanted)
+                .map(|class_name| (ANONYMOUS_DEFAULT, None, class_name)),
+        },
     }
 }
 
@@ -589,6 +715,7 @@ fn collect_function<'a>(
     declarations.push(FactoryDeclaration {
         local: name,
         class_name,
+        declarator_at: None,
     });
     qualifies.then_some(name)
 }
@@ -613,19 +740,17 @@ fn collect_variables<'a>(
             .init
             .as_ref()
             .filter(|_| is_const)
-            .and_then(|init| match unwrap_type_wrappers(init) {
-                Expression::ArrowFunctionExpression(arrow) => {
-                    arrow_factory_class(arrow, text, wanted)
-                }
-                Expression::FunctionExpression(func) => function_factory_class(func, text, wanted),
-                _ => None,
-            });
+            .and_then(|init| value_factory_class(init, text, wanted));
         if class_name.is_some() {
             names.push(name);
         }
         declarations.push(FactoryDeclaration {
             local: name,
             class_name,
+            declarator_at: match &declarator.id {
+                oxc_ast::ast::BindingPattern::BindingIdentifier(id) => Some(id.span.start as usize),
+                _ => None,
+            },
         });
     }
     names
@@ -640,7 +765,13 @@ fn function_factory_class(
         return None;
     }
     let body = func.body.as_ref()?;
-    block_factory_class(&func.params, body, text, wanted)
+    // `function Box(v) { return new Box(v) }`: the function's own name shadows
+    // the class, so it constructs itself.
+    block_factory_class(&func.params, body, text, wanted).filter(|class_name| {
+        func.id
+            .as_ref()
+            .is_none_or(|id| id.name != class_name.as_str())
+    })
 }
 
 fn arrow_factory_class(
