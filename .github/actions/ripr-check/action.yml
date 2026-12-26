@@ -61,9 +61,11 @@ inputs:
   working-directory:
     description: >-
       Directory of the repository to check, relative to the workspace. Set it
-      to the `path:` given to `actions/checkout` (or to a project directory
-      inside the checkout). The base is picked and fetched there and `ripr
-      check` runs there. Default: the workspace itself.
+      to the `path:` given to `actions/checkout`. The base is picked and
+      fetched there and `ripr check` runs there. It must be the repository
+      root: from a folder inside the checkout ripr sees only the changes and
+      tests under that folder, and a `ripr.toml` `analysis.base_ref` at the
+      root is not read. Default: the workspace itself.
     required: false
     default: '.'
 

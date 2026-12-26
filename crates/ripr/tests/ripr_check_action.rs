@@ -1092,9 +1092,15 @@ fn the_repository_steps_run_in_the_working_directory_input() -> TestResult {
             "{header}"
         );
     }
+    let input = ACTION
+        .find("  working-directory:\n")
+        .map(|start| &ACTION[start..])
+        .ok_or("input")?;
+    let end = input.find("\n\n").ok_or("input end")?;
     assert!(
-        ACTION.contains("    required: false\n    default: '.'\n\noutputs:"),
-        "the default is the workspace"
+        input[..end].ends_with("    required: false\n    default: '.'"),
+        "the default is the workspace: {}",
+        &input[..end]
     );
     Ok(())
 }
