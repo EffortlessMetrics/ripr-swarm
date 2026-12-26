@@ -3120,6 +3120,41 @@ idx + 1 });` got no pin and read as a gap although
      only through the owner pin of rule 5, which needs a one-line brace
      payload.
 
+### Error exits beside a changed `return Err(..)` (#21848, #21850)
+
+The early error-variant gate needs to know what every other exit of the owner
+can build. An exit is read where it is written:
+
+- The operand of each `?` is an exit. `Ok(..)`, one `Err(Type::Sibling ..)`,
+  or a conversion to one sibling (`s.parse::<u32>().map_err(|_| E::Other)?`,
+  `.ok_or(E::Other)?`, `.ok_or_else(|| E::Other)?`) cannot build the pinned
+  variant. The conversion's receiver follows the rule for a converting tail
+  (#15274): a `&str` parameter followed by standard inherent methods, on lines
+  the diff leaves alone. Any other operand (a helper, an enum of another name
+  that `From` converts, a closure with a branch) may build it, and so may a `?`
+  inside a macro call, whose operand has no parse. The gate then refuses. It
+  also refuses when the parameter's name is bound again anywhere in the owner,
+  when the owner has a `?` and declares an item of its own (`use low::E;` can
+  give the enum's name to a type that `From` converts), and when the diff
+  changes the exit's lines.
+- A `return` runs to the first `;` or `,` outside brackets, or to the bracket
+  that closes what it stands in, so `else { return Err(E::Other) };` and a
+  one-line `match` arm read as their forms on several lines do.
+- `Err(E::DEFAULT)` is spelled like a variant and may be an associated
+  constant, which holds any of them. When a workspace enum of that name
+  declares the pinned variant and no such variant, the exit may build the
+  pinned one unless the one `const DEFAULT` in an `impl` of that name is
+  written as another variant (`= E::Empty;`). A second enum of the same name
+  that does declare it settles this only when no such constant exists.
+  This is asked only of a function that has a `?`, or a `return` that ends at
+  a bracket or a comma. In a function that leaves only by `return ..;` and its
+  tail such an exit keeps its earlier reading.
+
+So an exact pin of the new variant keeps its credit beside such an exit, and
+the cases of #20273 stay below `exposed`.
+
+Proof: `crates/ripr/tests/unit_error_variant_other_exit.rs`.
+
 ### Inserted text guards (#5305)
 
 An inserted `if name.starts_with('-') {`, `return Err(..);`, `}` is one
