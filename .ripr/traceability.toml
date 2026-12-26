@@ -17934,6 +17934,8 @@ name = "MCP repair transaction projection"
 spec = "docs/specs/RIPR-SPEC-0214-mcp-repair-transaction-projection.md"
 tests = [
   "crates/ripr/tests/mcp_cli_repair_parity.rs::called_unreached_proposal_cannot_prepare_a_repair_over_stdio",
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::prepare_names_the_runnable_python_gap_route",
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::prepare_names_the_runnable_typescript_gap_route",
   "crates/ripr/tests/support/mcp_attempt_inventory.rs::inventory_discovery_empty_store_and_argument_refusals",
   "crates/ripr/src/mcp/attempt_inventory/tests.rs::deleted_workspace_root_is_workspace_unavailable_with_restart_recovery",
   "crates/ripr/tests/mcp_stdio.rs::deleted_root_after_start_recovers_by_restart_not_retry",

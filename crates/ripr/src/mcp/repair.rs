@@ -1232,9 +1232,10 @@ fn cli_gap_repair_route(
         return None;
     }
     let output = snapshot.gap_repair_output.as_ref()?;
-    let finding = output.findings.iter().find(|finding| {
-        finding.id == item.finding_id && finding.language == Some(crate::domain::LanguageId::Python)
-    })?;
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| finding.id == item.finding_id)?;
     let config = &snapshot.card_producers.as_ref()?.config;
     let revisions = output.analyzed_revisions.as_ref()?;
     let head_commit = revisions.head_commit.as_ref()?;
@@ -1251,7 +1252,16 @@ fn cli_gap_repair_route(
     let route = crate::app::task_first::gap_bound_route(output, config, finding)
         .ok()
         .flatten()?;
-    if route.gap_id != item.canonical_id
+    // Python items already use the CLI gap as their canonical id. A
+    // TypeScript-family item currently keeps its probe id as the MCP canonical
+    // id while the CLI start names the projected gap id; accept the gap spelling
+    // itself as well so a future canonical migration does not strand the route.
+    let gap_id_matches_item = route.gap_id == item.canonical_id
+        || route.gap_id
+            == crate::output::typescript_packet_projection::typescript_canonical_gap_id(
+                &item.canonical_id,
+            );
+    if !gap_id_matches_item
         || !route.uncommitted_files.is_empty()
         || crate::edit_cage::exact_git_top_level_above(root).is_some()
         || crate::agent::artifact::current_git_head(root).ok().as_ref() != Some(head_commit)
