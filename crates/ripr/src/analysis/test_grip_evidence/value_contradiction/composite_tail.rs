@@ -13,7 +13,7 @@
 //! literal does not spell keeps the assertion's reading.
 
 use super::owner_fold::{Folded, OwnerFold, apply_edits};
-use super::{FoldHelpers, bool_payload_operand_range, strip_parens};
+use super::{FoldHelpers, bool_payload_operand_range, shared_constructor_payloads, strip_parens};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
@@ -48,13 +48,32 @@ pub(super) struct CompositeTail {
 }
 
 impl CompositeTail {
+    /// [`Self::read`] for the texts the equality reading folds: the payloads
+    /// of one constructor both versions share (`Some([0, a + b])`), else the
+    /// versions as written, with the helpers both of them call.
+    pub(super) fn of_versions(
+        current: &str,
+        baseline: &str,
+        helpers: Option<&FoldHelpers>,
+    ) -> Option<Self> {
+        let peeled = shared_constructor_payloads(current, baseline);
+        let (current, baseline) = match &peeled {
+            Some((current, baseline)) => (current.as_str(), baseline.as_str()),
+            None => (current, baseline),
+        };
+        let helpers = helpers
+            .map(|helpers| helpers.called_only_in(&[current, baseline]))
+            .unwrap_or_default();
+        Self::read(current, baseline, &helpers)
+    }
+
     /// `None` unless both versions' tails are one literal with other leaf
     /// expressions: the same struct and variant paths, wrappers, field names
     /// and order and element count, the same items in the body, and at most
     /// [`MAX_LEAVES`] leaves. It holds at least one struct or array, over
     /// parameters of one declared integer width: that width bounds the leaf
     /// arithmetic, whose own type (a field's) the function text does not name.
-    pub(super) fn read(current: &str, baseline: &str, helpers: &FoldHelpers) -> Option<Self> {
+    fn read(current: &str, baseline: &str, helpers: &FoldHelpers) -> Option<Self> {
         let current = literal_tail(current)?;
         let baseline = literal_tail(baseline)?;
         // A variant or struct name that changed beside a leaf makes the two

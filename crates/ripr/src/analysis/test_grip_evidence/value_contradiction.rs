@@ -886,6 +886,12 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         constructors,
         helpers,
     } = receiver;
+    // #20262: a struct or array literal tail is read one leaf at a time, and
+    // each assertion only on the leaves it projects. Read below, and only
+    // where the owner's inputs are not a receiver's discriminants.
+    let composite_helpers = helpers;
+    let composite_tail = std::cell::OnceCell::new();
+    let plain_drop = std::cell::OnceCell::new();
     let current = owner.body.as_str();
     if tests.is_empty() || before == after || current.matches(after).count() != 1 {
         return None;
@@ -945,13 +951,6 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     let helpers = helpers
         .map(|helpers| helpers.called_only_in(&[&current_value, &baseline_value]))
         .unwrap_or_default();
-    // #20262: a struct or array literal tail is read one leaf at a time, and
-    // each assertion only on the leaves it projects.
-    let composite = match discriminants {
-        Some(_) => None,
-        None => CompositeTail::read(&current_value, &baseline_value, &helpers),
-    };
-    let plain_drop = std::cell::OnceCell::new();
     let (current_fold, baseline_fold) = (
         current_fold
             .with_operand_range(bool_operand_range)
@@ -969,7 +968,9 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 (Some(changed), Some(unchanged)) if changed != unchanged
             )
         }),
-        None => match &composite {
+        None => match composite_tail
+            .get_or_init(|| CompositeTail::of_versions(current, &baseline, composite_helpers))
+        {
             Some(composite) => composite.versions_differ(versions_differ_on_small_inputs),
             None => versions_differ_on_small_inputs(&current_fold, &baseline_fold),
         },
@@ -977,6 +978,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     if !versions_differ {
         return None;
     }
+    let composite = composite_tail.get().and_then(Option::as_ref);
     // A related test that never names the owner exercises it through no call
     // the fold could miss (a helper that calls it makes the owner have other
     // callers, which the caller checks), so it neither blocks nor supports
@@ -1113,20 +1115,25 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 Some(self_type) => receiver_call(actual, self_type, &owner.name, constructors)
                     .map(|(receiver, arguments)| (Some(receiver), arguments)),
                 None => owner_call_arguments(actual, &owner.name)
-                    .or_else(|| {
-                        // #20262: a wrapper may reorder or remap the parts of
-                        // a literal result (`rev(owner(..))[0]`), so a part
-                        // read off the wrapper's value is not the same part
-                        // of the owner's literal. Only an unprojected operand
-                        // keeps the wrapper reading there: equal whole values
-                        // stay equal through the wrapper.
-                        if composite.is_some() && !held.projection.is_empty() {
-                            return None;
-                        }
-                        wrapped_owner_call_arguments(actual, &owner.name)
-                    })
+                    .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
                     .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
                     .map(|arguments| (None, arguments)),
+            };
+            // #20262: a wrapper may reorder or remap the parts of a literal
+            // result (`rev(owner(..))[0]`), so a part read off the wrapper's
+            // value is not the same part of the owner's literal. Only an
+            // unprojected operand keeps the wrapper reading there: equal whole
+            // values stay equal through the wrapper.
+            let read = match composite {
+                Some(_)
+                    if !held.projection.is_empty()
+                        && !(self_type.is_some() && current_fold.has_receiver()) =>
+                {
+                    owner_call_arguments(actual, &owner.name)
+                        .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
+                        .map(|arguments| (None, arguments))
+                }
+                _ => read,
             };
             let Some((receiver, call_arguments)) = read else {
                 // #17872: the call sits inside other arithmetic
@@ -1245,7 +1252,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 return false;
             };
             runs.iter().all(|call_arguments| {
-                if let Some(composite) = &composite {
+                if let Some(composite) = composite {
                     // A wrapper peeled off the owner's own tail
                     // (`rev([0, a + b])`) may move the parts as well, so a
                     // projected part is not that part of the literal.
