@@ -2012,6 +2012,55 @@ fn start_here_orders_static_limited_findings_by_evidence_not_class() {
     );
 }
 
+/// #21212: a change ripr could not classify carries a gap
+/// identity, a weak finding behind a named limit does not. The weak finding
+/// still leads, because it names a possible gap.
+#[test]
+fn start_here_prefers_a_limited_weak_finding_over_an_unclassified_change() {
+    let mut unclassified = finding_at(
+        "finding:unclassified-let",
+        "src/a_prefix.rs",
+        ExposureClass::StaticUnknown,
+    );
+    unclassified.confidence = 0.30;
+    unclassified.canonical_gap = Some(FindingCanonicalGap {
+        id: "gap:rust:src/a_prefix.rs:prefix_matches:static_unknown".to_string(),
+        language: "rust".to_string(),
+        file: "src/a_prefix.rs".to_string(),
+        owner: "prefix_matches".to_string(),
+        behavior_kind: "static_unknown".to_string(),
+        probe_kind: "static_unknown".to_string(),
+        normalized_discriminator: "let_mut_path".to_string(),
+    });
+    let mut weak = finding_at(
+        "finding:limited-weak",
+        "src/z_prefix.rs",
+        ExposureClass::WeaklyExposed,
+    );
+    weak.confidence = 0.66;
+    weak.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+
+    let output = test_output(vec![unclassified.clone(), weak.clone()]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:limited-weak")
+    );
+
+    // Control: `no_static_path` names no gap either, so between it and the
+    // unknown the evidence keys still decide.
+    let mut no_path = weak;
+    no_path.id = "finding:no-path".to_string();
+    no_path.class = ExposureClass::NoStaticPath;
+    no_path.static_limit_kind = None;
+    let output = test_output(vec![no_path, unclassified]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:unclassified-let")
+    );
+}
+
 /// #9346: the same preference covers a weak production gap.
 #[test]
 fn start_here_prefers_weak_production_over_unknown_test_file() {

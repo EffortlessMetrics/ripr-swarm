@@ -1,0 +1,14 @@
+# Registers the #21428 reading of Python example files.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::an_example_that_no_test_uses_is_example_code",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::anything_that_may_be_tested_or_shipped_keeps_its_findings",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::a_test_names_the_folder_only_by_import_path_module_or_string",
+  "crates/ripr/src/analysis/language/python/example_files/tests.rs::only_pytest_settings_name_the_folder",
+  "crates/ripr/tests/python_example_files.rs::a_changed_example_that_no_test_uses_is_named_as_example_code",
+  "crates/ripr/tests/python_example_files.rs::a_changed_example_that_a_test_uses_keeps_its_finding",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/example_files.rs",
+]
