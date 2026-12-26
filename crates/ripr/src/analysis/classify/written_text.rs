@@ -70,9 +70,11 @@ pub(super) struct Loan<'a> {
 }
 
 /// Whether `value` is a local `String` of the test that one of its calls
-/// passes as `&mut` to a function `writes` accepts.
+/// passes as `&mut` to a function `writes` accepts, before `assertion` and
+/// with nothing in between that empties the buffer or stores another one.
 pub(super) fn is_written_buffer(
     test_body: &str,
+    assertion: &str,
     value: &str,
     writes: impl Fn(Loan<'_>) -> bool,
 ) -> bool {
@@ -85,20 +87,55 @@ pub(super) fn is_written_buffer(
         let is_string = text.starts_with("String::")
             || text.starts_with('"')
                 && (text.ends_with(".to_string()") || text.ends_with(".to_owned()"));
+        let end = test_body.find(assertion).unwrap_or(test_body.len());
+        let lent = format!("&mut {name}");
+        let spellings = [lent.as_str()];
         let in_macros = body
             .descendants()
             .filter_map(ast::MacroCall::cast)
-            .filter_map(|call| macro_arguments(&call))
-            .flatten()
-            .filter_map(|argument| parse_expression(&argument))
-            .map(|argument| argument.syntax().clone());
-        (is_string
-            && std::iter::once(body.clone())
-                .chain(in_macros)
-                .any(|root| lends_to(&root, &[&format!("&mut {name}")], &writes)))
-        .then_some(())
+            .filter(|call| {
+                macro_arguments(call)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|argument| parse_expression(&argument))
+                    .any(|argument| !loans(argument.syntax(), &spellings, &writes).is_empty())
+            })
+            .map(|call| usize::from(call.syntax().text_range().start()));
+        let last = loans(&body, &spellings, &writes)
+            .into_iter()
+            .chain(in_macros)
+            .filter(|at| *at < end)
+            .max()?;
+        let is_reset = body.descendants().any(|node| {
+            (last + 1..end).contains(&usize::from(node.text_range().start())) && resets(node, name)
+        });
+        (is_string && !is_reset).then_some(())
     };
     read().is_some()
+}
+
+/// Whether `node` empties the local `name` or stores another value in it.
+fn resets(node: SyntaxNode, name: &str) -> bool {
+    let is_local = |expr: Option<ast::Expr>| expr.is_some_and(|expr| expr.syntax().text() == name);
+    if let Some(assignment) = ast::BinExpr::cast(node.clone()) {
+        return matches!(
+            assignment.op_kind(),
+            Some(ast::BinaryOp::Assignment { op: None })
+        ) && is_local(assignment.lhs());
+    }
+    if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+        return is_local(call.receiver())
+            && call.name_ref().is_some_and(|method| {
+                matches!(
+                    method.text().trim(),
+                    "clear" | "drain" | "split_off" | "truncate"
+                )
+            });
+    }
+    !loans(&node, &[&format!("&mut {name}")], &|loan: Loan<'_>| {
+        matches!(loan.callee, "take" | "replace" | "swap")
+    })
+    .is_empty()
 }
 
 /// Whether the function `definition` hands its parameter `name` on as it is
@@ -111,7 +148,7 @@ pub(super) fn hands_on_parameter(
 ) -> bool {
     parse_clean_source_file_memoized(definition).is_some_and(|parse| {
         let spellings = [name, &format!("&mut *{name}"), &format!("&mut {name}")];
-        lends_to(parse.tree().syntax(), &spellings, &writes)
+        !loans(parse.tree().syntax(), &spellings, &writes).is_empty()
     })
 }
 
@@ -127,15 +164,16 @@ fn sole_initializer(body: &SyntaxNode, name: &str) -> Option<ast::Expr> {
     ast::LetStmt::cast(pattern.syntax().parent()?)?.initializer()
 }
 
-/// Whether a call below `root` that `writes` accepts takes an argument with
-/// one of the given spellings.
-fn lends_to(root: &SyntaxNode, spellings: &[&str], writes: &impl Fn(Loan<'_>) -> bool) -> bool {
+/// Where the calls below `root` start that `writes` accepts and that take an
+/// argument with one of the given spellings.
+fn loans(root: &SyntaxNode, spellings: &[&str], writes: &impl Fn(Loan<'_>) -> bool) -> Vec<usize> {
     let is_loan = |argument: &ast::Expr| {
         let written = argument.syntax().text().to_string();
         let words = written.split_whitespace().collect::<Vec<_>>().join(" ");
         spellings.contains(&words.as_str())
     };
     let accepted = |node: SyntaxNode| {
+        let start = usize::from(node.text_range().start());
         let (callee, qualifier, arguments) = match ast::MethodCallExpr::cast(node.clone()) {
             Some(call) => (call.name_ref()?, None, call.arg_list()?),
             None => {
@@ -157,9 +195,9 @@ fn lends_to(root: &SyntaxNode, spellings: &[&str], writes: &impl Fn(Loan<'_>) ->
             qualifier: qualifier.as_deref(),
             position,
         })
-        .then_some(())
+        .then_some(start)
     };
-    root.descendants().any(|node| accepted(node).is_some())
+    root.descendants().filter_map(accepted).collect()
 }
 
 /// Methods that turn a value into a plain one of another type.

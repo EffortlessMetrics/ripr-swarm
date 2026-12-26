@@ -35,8 +35,14 @@ fn one_placeholder_renders_one_value() {
 #[test]
 fn a_buffer_is_written_when_a_call_that_reaches_the_owner_borrows_it() {
     let written = |body: &str| {
-        is_written_buffer(body, "s", |loan| loan.callee == "put" && loan.position == 0)
+        let assertion = "assert_eq!(format!(\"{s}\"), \"7\")";
+        is_written_buffer(body, assertion, "s", |loan| {
+            loan.callee == "put" && loan.position == 0
+        })
     };
+    assert!(written(
+        "fn t() { let mut s = String::new(); s.clear(); put(&mut s, 7); assert_eq!(format!(\"{s}\"), \"7\"); s.clear(); }"
+    ));
     assert!(written(
         "fn t() { let mut s = String::new(); put(&mut s, 7); }"
     ));
@@ -45,6 +51,10 @@ fn a_buffer_is_written_when_a_call_that_reaches_the_owner_borrows_it() {
     ));
     for body in [
         "fn t() { let mut s = String::new(); other(&mut s, 7); }",
+        "fn t() { let mut s = String::new(); assert_eq!(format!(\"{s}\"), \"7\"); put(&mut s, 7); }",
+        "fn t() { let mut s = String::new(); put(&mut s, 7); s.clear(); assert_eq!(format!(\"{s}\"), \"7\"); }",
+        "fn t() { let mut s = String::new(); put(&mut s, 7); s = seven(); assert_eq!(format!(\"{s}\"), \"7\"); }",
+        "fn t() { let mut s = String::new(); put(&mut s, 7); std::mem::take(&mut s); assert_eq!(format!(\"{s}\"), \"7\"); }",
         "fn t() { let mut s = String::new(); put(&mut r, 7); }",
         "fn t() { let mut s = Log::new(); put(&mut s, 7); }",
         "fn t() { let mut s = String::new(); put(&mut s, 7); let s = 1; }",

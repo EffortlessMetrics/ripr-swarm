@@ -374,6 +374,7 @@ format string is one placeholder (`format!("{}", v)`, `format!("{v}")`)
 compares all of the text `v` prints. That text shows the write when `v` is a
 `String` the test passes as `&mut` to the owner or to a caller of it
 (`put(&mut s, 7)`), where a caller has to pass its own parameter on as it is,
+the call comes before the assertion and nothing in between empties or reassigns `v`,
 or when the `Display` of `v`'s type, an alias or a constant
 of it, is the owner or calls it. A rendering of any other value
 (`format!("{}", 7)`) confirms nothing. Neither does a buffer lent to another

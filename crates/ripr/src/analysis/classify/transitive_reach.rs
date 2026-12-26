@@ -1703,10 +1703,10 @@ impl OwnerReach<'_, '_> {
         let Some(value) = super::written_text::rendered_value(&assertion.text) else {
             return false;
         };
-        super::written_text::is_written_buffer(&test.body, &value, |loan| {
+        super::written_text::is_written_buffer(&test.body, &assertion.text, &value, |loan| {
             self.may_write_the_loan(owner, changed, &loan, 0)
         }) || {
-            let types = self.display_types();
+            let types = self.display_types(owner);
             super::written_text::is_value_of(&test.body, &value, types, |function| {
                 self.returns_another_type(function, types)
             })
@@ -1805,14 +1805,16 @@ impl OwnerReach<'_, '_> {
 
     /// The names of the types, their aliases and their constants whose
     /// `Display::fmt` is the owner or calls it by name. Empty when some `fmt`
-    /// on the path has a type ripr cannot name.
-    fn display_types(&self) -> &[String] {
+    /// on the path has a type ripr cannot name. The owner is the one this
+    /// reach was built for.
+    fn display_types(&self, owner: &FunctionSummary) -> &[String] {
         self.display_types.get_or_init(|| {
             if self.fmt_dispatch_types.is_none() {
                 return Vec::new();
             }
             let runs_owner = |function: &FunctionSummary| {
-                self.owner_name == "fmt"
+                // The `fmt` of another type is not the owner.
+                function.id == owner.id && function.start_line == owner.start_line
                     || calls_of(function).any(|call| {
                         call.name != "fmt"
                             && (call.name == self.owner_name

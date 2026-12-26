@@ -218,6 +218,9 @@ impl Version {
         &[
             "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", 7), \"7\");",
             "let mut s = String::new();\n        put(&mut s, 7);\n        let r = String::from(\"7\");\n        assert_eq!(format!(\"{}\", r), \"7\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        s.clear();\n        s.push('7');\n        assert_eq!(format!(\"{}\", s), \"7\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        s = String::from(\"7\");\n        assert_eq!(format!(\"{}\", s), \"7\");",
+            "let mut s = String::new();\n        assert_eq!(format!(\"{}\", s), \"\");\n        put(&mut s, 7);",
         ],
     )?;
     assert_rows(
@@ -400,6 +403,41 @@ impl B {
         )?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+/// Two types have a `Display`; the change is in the one of `First`.
+#[test]
+fn a_rendering_of_another_type_observes_no_write() -> Result<(), String> {
+    const TYPES: &str = "\
+use std::fmt;
+pub struct First { major: u64 }
+pub struct Second { major: u64 }
+impl First { pub fn of(major: u64) -> Self { First { major } } }
+impl Second { pub fn of(major: u64) -> Self { Second { major } } }
+impl fmt::Display for First {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+«        f.write_str(\"v\")?;
+||»        write!(f, \"{}\", self.major)
+    }
+}
+impl fmt::Display for Second {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"{}\", self.major) }
+}
+";
+    for (name, expected) in [
+        ("First", ExposureClass::Exposed),
+        ("Second", ExposureClass::WeaklyExposed),
+    ] {
+        assert_rows(
+            TYPES,
+            ProbeFamily::CallDeletion,
+            expected,
+            &[&format!(
+                "let _ = First::of(1).to_string();\n        let v = {name}::of(7);\n        assert_eq!(format!(\"{{}}\", v), \"7\");"
+            )],
+        )?;
+    }
     Ok(())
 }
 
