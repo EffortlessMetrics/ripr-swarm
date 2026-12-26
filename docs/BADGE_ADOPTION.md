@@ -238,7 +238,8 @@ Minimum properties:
 Save as `.github/workflows/ripr-badge.yml`. It installs the released `ripr`
 with the `ripr-check` Action (checksum verified), writes and validates both
 artifacts with the commands above, and opens or updates one pull request from
-the branch `ripr-badge-refresh` when `badges/ripr.json` changed. Pin the Action
+the branch `ripr-badge-refresh` when `badges/ripr.json` differs from the
+default branch. Pin the Action
 to a release tag or commit SHA.
 
 ```yaml
@@ -257,6 +258,8 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
         with:
           install-only: true
@@ -272,17 +275,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.repository.default_branch }}
         run: |
-          if [ -z "$(git status --porcelain -- badges/ripr.json)" ]; then
-            echo "badges/ripr.json is unchanged"
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B ripr-badge-refresh
           git add badges/ripr.json
+          open="$(gh pr list --head ripr-badge-refresh --state open --json number,isCrossRepository --jq '.[] | select(.isCrossRepository | not) | .number')"
+          if git diff --cached --quiet -- badges/ripr.json; then
+            echo "badges/ripr.json matches the default branch"
+            if [ -n "$open" ]; then
+              gh pr close "$open" --comment "The badge on the default branch is already current."
+              git push origin --delete ripr-badge-refresh
+            fi
+            exit 0
+          fi
           git commit -m "chore: refresh the ripr badge"
-          git push --force origin ripr-badge-refresh
-          if [ -z "$(gh pr list --head ripr-badge-refresh --state open --json number --jq '.[].number')" ]; then
+          if git fetch --quiet --depth=1 origin ripr-badge-refresh 2>/dev/null && git diff --quiet FETCH_HEAD -- badges/ripr.json; then
+            echo "ripr-badge-refresh already proposes this badge"
+          else
+            git push --force origin HEAD:ripr-badge-refresh
+          fi
+          if [ -z "$open" ]; then
             gh pr create --base "$BASE" --head ripr-badge-refresh \
               --title "chore: refresh the ripr badge" \
               --body "Regenerated badges/ripr.json with ripr check --format repo-badge-shields."
@@ -291,20 +303,26 @@ jobs:
 
 Notes:
 
-- The default one-commit checkout is enough: the repo badge reads the whole
-  tree, not a diff.
+- The checkout names the default branch, so a manual run started from another
+  branch still measures and proposes the default branch only. The one-commit
+  checkout is enough: the repo badge reads the whole tree, not a diff.
+- `git add` fails the job when `badges/` is ignored, instead of reporting an
+  unchanged badge forever. A badge that again matches the default branch
+  closes a stale open pull request, and an unchanged proposal is not pushed
+  again.
 - The pull request step needs the repository setting **Allow GitHub Actions to
   create and approve pull requests** (Settings, Actions, General). Without it
   the push succeeds and `gh pr create` is refused; open the pull request by
   hand from the pushed branch.
-- A pull request opened with the workflow token does not start other
-  workflows. If the repository requires checks on it, close and reopen it or
-  use a token that may start workflows.
+- Workflow runs for a pull request opened with the workflow token wait until
+  a user with write access approves them. Use a GitHub App token or a
+  personal token in `GH_TOKEN` and the checkout to avoid that.
 - `target/` is not committed; upload `target/ripr/reports/repo-ripr-badge.json`
   with `actions/upload-artifact` if the native audit artifact must be kept.
-- For `ripr+`, add the conditional commands above only when the repository
-  produces `test-efficiency.json`; otherwise `ripr+` renders the neutral
-  response described above, not a measured value.
+- This workflow covers the plain `ripr` badge only. For `ripr+`, add the
+  conditional commands above only when the repository produces
+  `test-efficiency.json`, and extend `git add` and both `git diff` checks to
+  `badges/ripr-plus.json`.
 
 ## README usage
 
