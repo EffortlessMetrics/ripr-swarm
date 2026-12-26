@@ -799,17 +799,6 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &module_constants,
         &mut snapshot.owners,
     );
-    // #18358: a name dispatch is read only where `getattr` is the builtin.
-    if snapshot
-        .owners
-        .iter()
-        .any(|owner| !owner.same_class_dispatch.is_empty())
-        && !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("getattr")
-    {
-        for owner in &mut snapshot.owners {
-            owner.same_class_dispatch.clear();
-        }
-    }
     let module_objects = module_object_bindings(source, &module.body);
     let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
     let import_time_called =
@@ -821,6 +810,17 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
+    }
+    // #18358: a name dispatch is read only where `getattr` is the builtin.
+    if snapshot
+        .owners
+        .iter()
+        .any(|owner| !owner.same_class_dispatch.is_empty())
+        && !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("getattr")
+    {
+        for owner in &mut snapshot.owners {
+            owner.same_class_dispatch.clear();
+        }
     }
     let value_tables: std::collections::HashMap<String, Vec<String>> =
         super::module_callees::module_value_tables(&module.body)
