@@ -573,6 +573,12 @@ selector is deterministic:
    affinity is advisory, so it does not lift a finding over a
    higher-confidence one (#14734). A row with no recorded relation
    confidence (an older artifact) still counts.
+   Inside the shared static-limited tier one key comes before gap metadata: a
+   `weakly_exposed` or `reachable_unrevealed` finding behind a named static
+   limit ranks ahead of `no_static_path` and the unknown classes (#21212). It
+   names a possible gap but carries no gap identity, while a change `ripr`
+   could not classify does carry one, so gap metadata alone let an
+   unclassified `let` line lead the weak return value below it.
 
 Apart from the same-behavior shadowing in step 2, verdict order within one
 file role is unchanged: an unshadowed production unknown still leads a

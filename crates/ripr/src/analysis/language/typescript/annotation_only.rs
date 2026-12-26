@@ -420,9 +420,11 @@ const MAX_WRAPPED_HEADER_LINES: usize = 64;
 /// and the wrapped spelling must read the same. The header is the run from
 /// the owner's first line to the first line that ends in `{` outside the
 /// parameter list, and it counts only when the joined text passes
-/// [`is_signature_opening_line`], so a default value, a
-/// destructuring default, a parameter property, a computed key or a decorator
-/// anywhere in it keeps every line probed. Fails closed as well when a header
+/// [`is_signature_opening_line`], so a destructuring default, a parameter
+/// property, a computed key or a decorator anywhere in it keeps every line
+/// probed. A line that holds a whole parameter with its default value
+/// (`limit = 10,`) keeps its probe and the other lines lose theirs; a default
+/// that spans lines keeps every line. Fails closed as well when a header
 /// line is not an added line (`is_added_line`), when the body holds no added
 /// probe line, when a removed line names the owner (a changed signature), for
 /// a constructor or module initializer, and past
@@ -458,6 +460,11 @@ pub(crate) fn new_owner_wrapped_header_lines(
             .min(owner.start_line + MAX_WRAPPED_HEADER_LINES - 1)
             .min(source_lines.len());
         let mut joined = String::new();
+        // The header without the lines that hold a parameter default, and
+        // those lines (#21212). The default runs; the rest of the header does
+        // not.
+        let mut without_defaults = String::new();
+        let mut default_lines = Vec::new();
         // Round-bracket depth of the header read so far. It only chooses
         // where to try the parse; the parse decides. A miscount (a bracket
         // inside a string or a comment) therefore costs a missed header,
@@ -470,13 +477,22 @@ pub(crate) fn new_owner_wrapped_header_lines(
             let Some(text) = source_lines.get(line - 1) else {
                 break;
             };
+            // A comment line is no part of the signature. It can hold an `@`
+            // (`// eslint-disable-next-line @scope/rule`) or a bracket.
+            if line > owner.start_line && text.trim_start().starts_with("//") {
+                continue;
+            }
             if text.contains('@') {
                 break;
             }
-            if !joined.is_empty() {
-                joined.push('\n');
-            }
             joined.push_str(text);
+            joined.push('\n');
+            if line > owner.start_line && text.replace("=>", "").contains('=') {
+                default_lines.push(line);
+            } else {
+                without_defaults.push_str(text);
+                without_defaults.push('\n');
+            }
             for ch in text.chars() {
                 match ch {
                     '(' => depth += 1,
@@ -492,11 +508,16 @@ pub(crate) fn new_owner_wrapped_header_lines(
             // The first `{` outside the parameter list closes the header. On
             // the owner's first line that is a one-line header, which
             // `is_new_owner_opening_line` reads.
-            if line > owner.start_line
-                && is_signature_opening_line(file, &joined)
-                && (line + 1..=owner.end_line).any(&has_added_probe_line)
-            {
-                header_lines.extend(owner.start_line..=line);
+            if line > owner.start_line && (line + 1..=owner.end_line).any(&has_added_probe_line) {
+                if is_signature_opening_line(file, &joined) {
+                    header_lines.extend(owner.start_line..=line);
+                } else if !default_lines.is_empty()
+                    && is_signature_opening_line(file, &without_defaults)
+                {
+                    header_lines.extend(
+                        (owner.start_line..=line).filter(|line| !default_lines.contains(line)),
+                    );
+                }
             }
             break;
         }
