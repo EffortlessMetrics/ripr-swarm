@@ -15,7 +15,8 @@
 //! from placement while every other file keeps it.
 //!
 //! Anything this reading cannot bound answers `None`, which switches
-//! placement off for the whole workspace as before: a symlink, a file that
+//! placement off for the whole workspace as before: a symlink to a directory
+//! or named `.rs`, a file that
 //! is not a regular file, an unreadable or non-UTF-8 file, a member whose
 //! read closure passes the file or byte budget (charged before each read), a
 //! manifest target outside the member, a non-literal or nested `#[path]`,
@@ -207,7 +208,8 @@ fn manifest_targets(member_dir: &Path) -> Option<Vec<PathBuf>> {
 }
 
 /// Every `.rs` file under `member_dir`, skipping the member's own `target/`.
-/// `None` for a symlink, an unlistable directory, a `.rs` entry that is not a
+/// `None` for a symlink that [`links_to_a_file_no_target_compiles`] does not
+/// clear, an unlistable directory, a `.rs` entry that is not a
 /// regular file, or past [`MEMBER_FILES`].
 fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
     let mut files = Vec::new();
@@ -218,6 +220,9 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
             let kind = entry.file_type().ok()?;
             let path = entry.path();
             if kind.is_symlink() {
+                if links_to_a_file_no_target_compiles(&path) {
+                    continue;
+                }
                 return None;
             }
             if kind.is_dir() {
@@ -236,6 +241,17 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
         }
     }
     Some(files)
+}
+
+/// Whether the symlink at `path` leads to a regular file and is not itself
+/// named `.rs`, such as a crate's `LICENSE` linked to the workspace's copy.
+/// Rust finds a module by its `.rs` name, so this one is compiled only if an
+/// `include!`, a `#[path]` or a manifest target names it, and each of those
+/// is read through its canonical path. A linked directory, a linked `.rs`
+/// file and a dangling link stay unbounded.
+fn links_to_a_file_no_target_compiles(path: &Path) -> bool {
+    path.extension().is_none_or(|extension| extension != "rs")
+        && std::fs::metadata(path).is_ok_and(|target| target.is_file())
 }
 
 /// The UTF-8 text of the regular file at `path`, counted against the

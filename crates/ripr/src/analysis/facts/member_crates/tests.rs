@@ -1604,8 +1604,8 @@ fn target_root_answers_are_memoized_per_analysis_only() -> Result<(), String> {
 }
 
 /// #17451: an in-root link holding no manifest or Rust file keeps the
-/// library-root inventory closed; a link reaching Rust source, one leaving
-/// the root, and a `[lib] path` whose `..` steps out of a link do not.
+/// library-root inventory closed, and so does a link to a plain file such as
+/// a crate's `LICENSE-MIT`; a link reaching Rust source, one leaving the root, and a `[lib] path` whose `..` steps out of a link do not.
 #[cfg(unix)]
 #[test]
 fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(), String> {
@@ -1613,6 +1613,7 @@ fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(),
     let outside =
         std::env::temp_dir().join(format!("ripr-member-crates-outside-{}", std::process::id()));
     std::fs::create_dir_all(&outside).map_err(|error| error.to_string())?;
+    std::fs::write(outside.join("notes.txt"), "").map_err(|error| error.to_string())?;
     for (link, target, lib, closed) in [
         ("HomebrewFormula", PathBuf::from("pkg/brew"), None, true),
         ("alias", PathBuf::from("fuzz"), None, false),
@@ -1638,7 +1639,12 @@ fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(),
             None,
             false,
         ),
-        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, false),
+        // Neither name is one Cargo or rustc reads by itself.
+        ("fuzz/LICENSE-MIT", PathBuf::from("LICENSE-MIT"), None, true),
+        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, true),
+        ("notes.txt", PathBuf::from("fuzz/parse.rs"), None, false),
+        ("notes.txt", PathBuf::from("fuzz/Cargo.toml"), None, false),
+        ("notes.txt", outside.join("notes.txt"), None, false),
     ] {
         let manifest = match lib {
             Some(path) => {
@@ -1654,6 +1660,7 @@ fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(),
                 ("demo/src/lib.rs", ""),
                 ("fuzz/Cargo.toml", fuzz),
                 ("fuzz/parse.rs", ""),
+                ("LICENSE-MIT", "MIT\n"),
                 ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
                 (
                     "pkg/brew/sub.toml",

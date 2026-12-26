@@ -247,6 +247,50 @@ fn a_read_inert_fragment_in_the_library_leaves_its_tests_credited() -> Result<()
     )
 }
 
+/// gix-fsmonitor pastes one `message.rs` into its blocking and its async
+/// module. Two includers leave the fragment without one parent, but it is
+/// read all the same, so it reaches no further than a fragment with one.
+#[test]
+fn a_fragment_two_modules_include_is_judged_like_any_other() -> Result<(), String> {
+    let files = |fragment: &str| {
+        let paste = "include!(\"message.rs\");\n".to_string();
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod a;\npub mod b;\npub mod blocking;\npub mod gen;\n".to_string(),
+            ),
+            ("src/b.rs", own_unit()),
+            ("src/blocking.rs", paste.clone()),
+            ("src/gen.rs", paste),
+            ("src/message.rs", fragment.to_string()),
+        ]
+    };
+    check(
+        &[("an inert fragment", files(PLAIN))],
+        &ExposureClass::Exposed,
+    )?;
+    check(
+        &[
+            ("it declares a module", files("mod y;\n")),
+            (
+                "it mounts a file by path",
+                files("#[path = \"b.rs\"] mod again;\n"),
+            ),
+            ("it globs a foreign crate", files(GLOB)),
+        ],
+        &ExposureClass::StaticUnknown,
+    )?;
+    // As with one includer: the definition is read, so the test's assertion
+    // is known to be a different macro.
+    check(
+        &[(
+            "it exports an assertion macro",
+            files("#[macro_export]\nmacro_rules! assert_eq { ($($t:tt)*) => {} }\n"),
+        )],
+        &ExposureClass::ReachableUnrevealed,
+    )
+}
+
 #[test]
 fn an_unread_mounting_or_binding_fragment_keeps_the_refusal() -> Result<(), String> {
     let nested = "mod frag { include!(\"fixtures/frag.rs\"); }\n";

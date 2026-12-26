@@ -420,6 +420,26 @@ fn a_crate_root_linked_to_an_indexed_file_withholds_draft_placement() -> Result<
     Ok(())
 }
 
+/// gitoxide links every crate's `LICENSE-MIT` to the workspace's copy. Rust
+/// compiles nothing through such a link, so the member's sources still bound
+/// what it mounts. A linked directory may hold sources under another name.
+#[cfg(unix)]
+#[test]
+fn a_linked_licence_file_keeps_draft_placement() -> Result<(), String> {
+    let files = [("src/lib.rs", OWN_PATH), ("support.rs", SUPPORT)];
+    let found = finding_with_links(Mode::Draft, &files, &[("LICENSE-MIT", "Cargo.toml")])?;
+    assert_credited("licence linked to a file outside the member", &found);
+    let found = finding_with_links(Mode::Draft, &files, &[("shared", "app/src")])?;
+    assert_withheld("linked source directory", &found);
+    let found = finding_with_links(Mode::Draft, &files, &[("LICENSE-MIT", "missing")])?;
+    assert_withheld("dangling link", &found);
+    // The link is followed when something names it.
+    let mounts = [("src/lib.rs", "#[path = \"../par.txt\"]\nmod par;\n")];
+    let found = finding_with_links(Mode::Draft, &mounts, &[("par.txt", "app/src/par.rs")])?;
+    assert_withheld("a linked file mounted by path", &found);
+    Ok(())
+}
+
 /// #14116: a member that mounts one indexed file withholds placement from
 /// that file only. The glob in `app/src/par.rs` stays confined to its module
 /// while the member mounts `app/src/helper.rs`, and blocks credit again when
