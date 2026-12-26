@@ -111,6 +111,38 @@ pub(super) fn named_only_as_callee_or_object(code: &str, name: &str) -> bool {
     declarations == 1 && exports == 1
 }
 
+/// `true` when `visible` (comments blanked, strings kept) spells a property
+/// `name` of the function itself: `name.name`, or the quoted name as an
+/// argument (`Object.defineProperty(name, 'name', ...)`).
+///
+/// `const { name } = require(...)` then binds that property, which may run
+/// the function (`name.name = name.bind(null)`), and a named binding of such
+/// a file related before the `const` form was read. `module.exports.name =
+/// <other value>` is not listed: its named bindings never related.
+pub(super) fn has_property_of_its_own_name(visible: &str, name: &str) -> bool {
+    let word = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    visible.match_indices(name).any(|(at, _)| {
+        let before = &visible[..at];
+        let after = &visible[at + name.len()..];
+        if after.starts_with(word) {
+            return false;
+        }
+        let member = before.trim_end().strip_suffix('.').is_some_and(|object| {
+            object
+                .trim_end()
+                .strip_suffix(name)
+                .is_some_and(|rest| !rest.ends_with(word) && !rest.trim_end().ends_with('.'))
+        });
+        let quoted_argument = ['\'', '"', '`'].iter().any(|quote| {
+            after.starts_with(*quote)
+                && before
+                    .strip_suffix(*quote)
+                    .is_some_and(|rest| rest.trim_end().ends_with(','))
+        });
+        member || quoted_argument
+    })
+}
+
 /// `= value`, not `==` or `=>`.
 fn is_plain_assignment(after: &str) -> bool {
     after

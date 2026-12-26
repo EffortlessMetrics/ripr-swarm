@@ -1143,10 +1143,12 @@ fn mark_commonjs_default_binding(
     };
     // A `const` binding has no `function name` declaration to count, a
     // block-level one cannot rebind it, and nothing can assign it again. It
-    // is read only where the file never hands the function on as a value.
+    // is read only where the file never hands the function on as a value and
+    // gives the function no property of its own name.
     if const_bound
-        && !(whole_export_const::named_only_as_callee_or_object(&code, name)
-            && whole_export_const::named_only_as_callee_or_object(&division_code, name))
+        && (whole_export_const::has_property_of_its_own_name(&visible, name)
+            || !whole_export_const::named_only_as_callee_or_object(&code, name)
+            || !whole_export_const::named_only_as_callee_or_object(&division_code, name))
     {
         return;
     }

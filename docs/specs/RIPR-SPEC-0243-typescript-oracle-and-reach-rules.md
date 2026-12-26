@@ -3654,8 +3654,10 @@ a `const` cannot be assigned again, so the binding is that function wherever
 it is read. The file must spell that name only as the declaration, the
 exported value, a callee or the object of a member access; a file that
 hands the function on as a value (`module.exports.name = name`, `name.name =
-name`, an argument, an alias) keeps the reading it had before, where its
-named bindings relate and the whole-module one does not. A `let` or `var`,
+name`, an argument, an alias), or gives the exported function a property of
+its own name (`name.name = name.bind(null)`, `name['name'] = ...`,
+`Object.defineProperty(module.exports, 'name', ...)`), keeps the
+reading it had before, where its named bindings relate and the whole-module one does not. A `let` or `var`,
 and a `const` whose initializer is a call, a conditional, a parenthesized or
 cast expression or another name, keep the refusal. A test binding
 declared with `let`/`var` that the test file writes again is not a

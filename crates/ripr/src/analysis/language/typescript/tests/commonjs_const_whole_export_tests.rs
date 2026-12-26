@@ -129,9 +129,56 @@ fn named_export_of_the_same_function_keeps_its_named_relation() -> Result<(), St
             "self-property",
             "triple.triple = triple;\nmodule.exports = triple;\n",
         ),
+        (
+            "self-property-bound",
+            "module.exports = triple;\ntriple.triple = triple.bind(null);\n",
+        ),
+        (
+            "self-property-calls",
+            "module.exports = triple;\ntriple.triple = (x) => triple(x);\n",
+        ),
+        (
+            "quoted-property-bound",
+            "module.exports = triple;\ntriple['triple'] = triple.bind(null);\n",
+        ),
+        (
+            "defined-property-bound",
+            "module.exports = triple;\nObject.defineProperty(module.exports, 'triple', { value: triple.bind(null) });\n",
+        ),
     ] {
         let source = format!("const triple = (x) => {{\n  // triple\n  return x * 3;\n}};\n{tail}");
         let class = class_for(&format!("cjs-const-named-{name}"), &source, named)?;
+        assert_eq!(class, ExposureClass::Exposed, "{name}");
+    }
+    Ok(())
+}
+
+/// The nearest shapes that give the function no property of its own name keep
+/// the whole-module reading: another property, the name on another object, the
+/// name in a comment or in a message.
+#[test]
+fn a_property_of_another_name_or_object_keeps_the_whole_export() -> Result<(), String> {
+    for (name, tail) in [
+        ("other-property", "triple.fast = triple.bind(null);\n"),
+        (
+            "other-object",
+            "const table = {};\ntable.triple = triple.bind(null);\n",
+        ),
+        // A named binding of this form never related, so nothing is traded.
+        (
+            "exports-property",
+            "module.exports.triple = triple.bind(null);\n",
+        ),
+        ("longer-name", "triple.tripled = triple.bind(null);\n"),
+        ("comment", "// triple.triple = triple.bind(null);\n"),
+        ("message", "const label = 'triple';\n"),
+    ] {
+        let source = format!("{ARROW}{tail}");
+        assert!(
+            whole_export_marks(&source).contains(&("triple".to_string(), true, true)),
+            "{name}"
+        );
+        let class = class_for(&format!("cjs-const-keeps-{name}"), &source, TEST)?;
         assert_eq!(class, ExposureClass::Exposed, "{name}");
     }
     Ok(())
