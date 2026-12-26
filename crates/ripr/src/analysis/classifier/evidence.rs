@@ -32,6 +32,7 @@ use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
 };
 use crate::analysis::facts::{FunctionSummary, OracleFact, RustIndex, TestSummary};
+use crate::analysis::facts::{ProbeShapeFact, ProbeShapeKind};
 use crate::analysis::sync_memo::SyncMemo;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
@@ -3525,16 +3526,24 @@ impl ClassifiedProbeEvidence {
         // changed condition read something else, such as a method of the same
         // name on another type, or an input on which the versions agree.
         let (infect, discriminate) = match both_versions {
-            Some(reason) if context.probe.family == ProbeFamily::Predicate => {
+            // #21653: so do those of a call that changes an object.
+            Some(reason)
+                if matches!(
+                    context.probe.family,
+                    ProbeFamily::Predicate | ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+                ) =>
+            {
                 use crate::analysis::test_grip_evidence::InvisibilityReason;
                 let weak = |summary: &str| {
                     StageEvidence::new(StageState::Weak, Confidence::Medium, summary)
                 };
                 match reason {
                     InvisibilityReason::SameValueAtEveryAssertedInput => (
-                        weak(
-                            "Every related test calls the owner with inputs at which both versions return the same value, so no test input reaches a difference",
-                        ),
+                        weak(if context.probe.family == ProbeFamily::Predicate {
+                            "Every related test calls the owner with inputs at which both versions return the same value, so no test input reaches a difference"
+                        } else {
+                            "Every related test calls the owner with inputs at which both versions return and leave the same values, so no test input reaches a difference"
+                        }),
                         discriminate,
                     ),
                     _ => (
@@ -4232,8 +4241,8 @@ impl ClassifiedProbeEvidence {
 }
 
 /// What the diff replaced in `owner` and what it put there: the expression of
-/// a returned value, and the whole line of a condition, whose old expression
-/// is not split from its line.
+/// a returned value, and the whole line of a condition or a call, whose old
+/// expression is not split from its line.
 fn replaced_text<'a>(
     context: &'a ProbeContext<'_>,
     owner: &'a FunctionSummary,
@@ -4243,15 +4252,44 @@ fn replaced_text<'a>(
         ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction => {
             Some((probe.before.as_deref()?, probe.expression.as_str()))
         }
-        ProbeFamily::Predicate => {
+        ProbeFamily::Predicate | ProbeFamily::SideEffect | ProbeFamily::CallDeletion => {
             let old = context.owner_sole_change.as_deref()?;
             let line = probe.location.line.checked_sub(owner.start_line)?;
             let new = owner.body.lines().nth(line)?;
-            new.contains(probe.expression.trim())
-                .then(|| (old.trim(), new.trim()))
+            // A removed call has a finding of its own, which holds the old line.
+            let changed = context.owner_file_changed_lines.as_deref()?;
+            let removed = probe.family != ProbeFamily::Predicate
+                && old.trim() == probe.expression.trim()
+                && changed.contains(&probe.location.line);
+            if !removed && still_made(context, owner, old) {
+                return None;
+            }
+            (removed || new.contains(probe.expression.trim())).then(|| (old.trim(), new.trim()))
         }
         _ => None,
     }
+}
+
+/// Whether the finding asks about a call that the `old` line makes too, with
+/// other arguments. The tests would notice it gone, and the finding on what
+/// the call writes asks about the arguments (RIPR-SPEC-0351).
+fn still_made(context: &ProbeContext<'_>, owner: &FunctionSummary, old: &str) -> bool {
+    let probe = context.probe;
+    let called = |line: &str| {
+        line.split_once('(')
+            .map(|(called, _)| called.trim().to_string())
+    };
+    let writes = |shape: &ProbeShapeFact| {
+        shape.kind == ProbeShapeKind::SideEffect
+            && usize::try_from(shape.start_line) == Ok(probe.location.line)
+    };
+    probe.family == ProbeFamily::CallDeletion
+        && called(old).is_some_and(|before| called(&probe.expression) == Some(before))
+        && context
+            .index
+            .files()
+            .get(&owner.file)
+            .is_some_and(|file| file.data().probe_shapes.iter().any(writes))
 }
 
 pub(in crate::analysis) enum PropagationWitnessDiagnostic {

@@ -242,7 +242,9 @@ pub(super) fn example_lists(part: &super::reader::Type, spelled: &[Data]) -> Vec
         ],
         _ => Vec::new(),
     };
-    if !lists.is_empty() {
+    if lists.is_empty() {
+        lists.push(Data::Array(Vec::new()));
+    } else {
         lists.push(Data::Array(spelled.to_vec()));
     }
     lists
