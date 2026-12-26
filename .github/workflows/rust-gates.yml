@@ -886,6 +886,9 @@ jobs:
           # 60 s to reach analysis_timeout instead of refusing in under a
           # second. Raise both together only with a deliberate CI-cost change.
           RIPR_REVIEW_GUIDANCE_MAX_INDEX_FILES: "1200"
+          # Existing bounded stderr telemetry attributes long-tail analyzer cost.
+          # Diagnostics only: no analysis scope, timeout or verdict changes.
+          RIPR_REPO_EXPOSURE_LATENCY_TRACE: "1"
           # Raised from the 2000 default as the PR #3592 decision artifact, then
           # to 3500 for #3532 (3,060-line capability diff), then to 4500 for
           # #3674 (#3555 PR C, 4,321-line review-hardened capability diff),
