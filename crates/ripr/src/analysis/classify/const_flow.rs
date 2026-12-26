@@ -5,23 +5,28 @@
 //! one shape it can decide exactly: a reader that is one expression over its
 //! parameters and the constant, called by tests whose assertions compare the
 //! call to literals. It evaluates each assertion with the constant's old
-//! initializer and again with the new one. An assertion that holds before and
-//! fails after notices the change; when every related assertion holds both
-//! ways, no related test can.
+//! initializer and again with the new one. A test whose assertions hold with
+//! exactly one of the two values notices the change, whether it was written
+//! for the old value or for the new one (#21255); when every related assertion
+//! holds both ways, no related test can.
 //!
 //! Nothing here approximates. A control-flow reader, a lookup, a binding,
-//! a non-literal expected value, an unreadable assertion or an assertion that
-//! does not hold on the old value (the test is stale, or misread) ends in
-//! `None`, and the caller keeps `static_unknown`.
+//! a non-literal expected value, an unreadable assertion or a test that holds
+//! with neither value (it is stale, or misread) ends in `None`, and the caller
+//! keeps `static_unknown`.
 
+mod admission;
 mod assoc;
 pub(super) mod expr;
 
+pub(in crate::analysis) use self::admission::{
+    const_items_are_plain, readers_are_unedited, test_calls_the_readers,
+};
 pub(in crate::analysis) use self::assoc::associated_const_binding;
 use std::collections::BTreeMap;
 
 use self::expr::{
-    Assertion, Machine, Reader, Value, parse_assertion, parse_const_decl, parse_reader,
+    Assertion, Expr, Machine, Reader, Value, parse_assertion, parse_const_decl, parse_reader,
     parse_trait_reader,
 };
 use super::related_tests::normalize_path;
@@ -269,7 +274,7 @@ impl ModuleScopes {
 /// What evaluating the related tests under the old and new value showed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::analysis) enum ConstFlow {
-    /// A related assertion holds on the old value and fails on the new.
+    /// A related assertion holds on exactly one of the two values.
     Discriminated(ConstFlowDetail),
     /// Every related assertion holds on both values.
     Indistinguishable(ConstFlowDetail),
@@ -281,8 +286,8 @@ pub(in crate::analysis) struct ConstFlowDetail {
     pub old_value: String,
     pub new_value: String,
     pub reader: String,
-    /// The test and assertion the summary cites: the first to fail on the
-    /// new value, else the first evaluated.
+    /// The test and assertion the summary cites: the first to hold on only one
+    /// value, else the first evaluated.
     pub test: String,
     pub assertion: String,
     pub old_result: String,
@@ -291,6 +296,8 @@ pub(in crate::analysis) struct ConstFlowDetail {
     /// The constant value that produced `new_result`.
     pub new_result_at: String,
     pub tests_evaluated: usize,
+    /// The cited assertion holds on the new value and fails on the old one.
+    pub holds_on_new: bool,
     /// The edit kept the value; `new_value` lists the neighbours tried.
     pub rewrite: bool,
     /// For a rewrite: each neighbour with the assertion that first broke on
@@ -307,12 +314,22 @@ pub(in crate::analysis) struct ConstFlowDetail {
 /// `assoc_type` is the self type of the `impl Trait for Type` that declares an
 /// associated constant (see `associated_const_binding`): its readers are trait
 /// default methods, and every call a test makes to one must name that type.
+///
+/// `decides` answers whether each assertion of a test that calls a reader
+/// surely runs whenever the test does. A test it refuses notices neither
+/// value; another test may still decide.
+///
+/// `reaches` answers whether those calls surely reach the readers, in every
+/// build. It is asked only of a test written for the new value: that test is
+/// the one that would still pass had it called something else.
 pub(in crate::analysis) fn evaluate_const_flow(
     change: &ConstChange,
     readers: &[&FunctionSummary],
     tests: &[&TestSummary],
     functions_named: &dyn Fn(&str) -> usize,
     assoc_type: Option<&str>,
+    decides: &dyn Fn(&TestSummary) -> bool,
+    reaches: &dyn Fn(&TestSummary) -> bool,
 ) -> Option<ConstFlow> {
     let old = parse_const_decl(&change.old_declaration)?;
     let new = parse_const_decl(&change.new_declaration)?;
@@ -381,14 +398,42 @@ pub(in crate::analysis) fn evaluate_const_flow(
     let mut first_seen: Option<ConstFlowDetail> = None;
     let mut failing: Option<ConstFlowDetail> = None;
     let mut broke: Vec<Option<ConstFlowDetail>> = vec![None; afters.len()];
-    for test in tests {
+    // Whether some test was left out, so that no answer holds for "every test".
+    let mut unread = false;
+    'tests: for test in tests {
+        if !decides(test) {
+            unread = true;
+            continue;
+        }
+        // Whether every assertion read so far holds with the old value, and
+        // with the new one.
+        let (mut holds_on_old, mut holds_on_new) = (true, true);
+        let mut separating: Option<ConstFlowDetail> = None;
         let mut evaluated = 0usize;
         let mut calls_evaluated = 0usize;
+        let mut constant_reads = 0usize;
         for oracle in &test.assertions {
             if !reader_names
                 .iter()
                 .any(|name| mentions_call(&oracle.text, name))
             {
+                // `assert_eq!(LIMIT, 10)` calls no reader but fails the test
+                // with the other value all the same.
+                if !rewrite && let Some(assertion) = parse_assertion(&oracle.text) {
+                    let mut settled = true;
+                    let mut with = |value: &Value| {
+                        let literal = Expr::Literal(value.clone());
+                        let named = BTreeMap::from([(old.name.as_str(), &literal)]);
+                        let held = before.holds(&assertion.substitute(&named));
+                        settled &= held.is_some();
+                        held != Some(false)
+                    };
+                    holds_on_old &= with(&old_value);
+                    holds_on_new &= with(&new_value);
+                    if settled {
+                        constant_reads += admission::spellings(&oracle.text, &old.name);
+                    }
+                }
                 continue;
             }
             let assertion = parse_assertion(&oracle.text)?;
@@ -399,6 +444,12 @@ pub(in crate::analysis) fn evaluate_const_flow(
             {
                 return None;
             }
+            // `scale(2) - 7` may overflow in the result's type, which is not
+            // known here: this test is left out, another may still decide.
+            if assertion.computes_on_a_call() {
+                unread = true;
+                continue 'tests;
+            }
             let names = assertion.call_names();
             if !assertion.has_literal_expectation()
                 || names.is_empty()
@@ -408,9 +459,9 @@ pub(in crate::analysis) fn evaluate_const_flow(
             {
                 return None;
             }
-            // The test must pass today; a stale or misread assertion decides
-            // nothing.
-            if !before.holds(&assertion)? {
+            let held = before.holds(&assertion)?;
+            // A rewrite has one value, and the test must pass with it.
+            if rewrite && !held {
                 return None;
             }
             evaluated += 1;
@@ -426,12 +477,20 @@ pub(in crate::analysis) fn evaluate_const_flow(
             for ((after, value), first_break) in
                 afters.iter().zip(&alternatives).zip(broke.iter_mut())
             {
-                if !after.holds(&assertion)? {
+                let holds = after.holds(&assertion)?;
+                if !rewrite {
+                    holds_on_old &= held;
+                    holds_on_new &= holds;
+                }
+                if holds != held {
                     // The cited result is the one that broke the assertion,
                     // not the first value tried.
-                    let detail = explain.detail(test, &oracle.text, &assertion, (after, value));
-                    if failing.is_none() {
-                        failing = Some(detail.clone());
+                    let detail = ConstFlowDetail {
+                        holds_on_new: holds,
+                        ..explain.detail(test, &oracle.text, &assertion, (after, value))
+                    };
+                    if separating.is_none() {
+                        separating = Some(detail.clone());
                     }
                     if first_break.is_none() {
                         *first_break = Some(detail);
@@ -447,6 +506,38 @@ pub(in crate::analysis) fn evaluate_const_flow(
             .count();
         if evaluated == 0 || body_calls != calls_evaluated {
             return None;
+        }
+        // One assertion for each value: the test fails with both.
+        if !holds_on_old && !holds_on_new {
+            return None;
+        }
+        // `if LIMIT != 10 { panic!() }` or `assert_eq!(fx::LIMIT, 10)` ties
+        // the test's result to the constant in a way not evaluated here.
+        let reads_elsewhere = admission::spellings_past_imports(&test.body, &old.name)
+            != constant_reads
+            || admission::formats_inline(&test.body, &old.name);
+        if rewrite {
+            continue;
+        }
+        if holds_on_old == holds_on_new {
+            unread |= reads_elsewhere;
+            continue;
+        }
+        // The test tells the values apart. One written for the new value
+        // decides only when nothing but its reader calls depends on the
+        // constant or on a reader.
+        let settled = !holds_on_new
+            || (assoc_type.is_none()
+                && !reads_elsewhere
+                && reader_names
+                    .iter()
+                    .map(|name| admission::spellings_past_imports(&test.body, name))
+                    .sum::<usize>()
+                    == calls_evaluated
+                && reaches(test));
+        match separating.filter(|_| settled) {
+            Some(detail) => failing = failing.or(Some(detail)),
+            None => unread = true,
         }
     }
     let detail = |detail: ConstFlowDetail| ConstFlowDetail {
@@ -476,8 +567,8 @@ pub(in crate::analysis) fn evaluate_const_flow(
     }
     match (failing, first_seen) {
         (Some(failing), _) => Some(ConstFlow::Discriminated(detail(failing))),
-        (None, Some(first)) => Some(ConstFlow::Indistinguishable(detail(first))),
-        (None, None) => None,
+        (None, Some(first)) if !unread => Some(ConstFlow::Indistinguishable(detail(first))),
+        (None, _) => None,
     }
 }
 
@@ -534,6 +625,7 @@ impl Explain<'_> {
             new_result: render(after),
             new_result_at: at.render(),
             tests_evaluated: 0,
+            holds_on_new: false,
             rewrite: false,
             neighbour_breaks: Vec::new(),
         }
@@ -562,7 +654,7 @@ fn calls_name_the_type(text: &str, name: &str, self_type: &str) -> bool {
 }
 
 /// Whether `text` calls `name(`: a whole-word occurrence followed by `(`.
-pub(super) fn mentions_call(text: &str, name: &str) -> bool {
+pub(in crate::analysis) fn mentions_call(text: &str, name: &str) -> bool {
     let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     text.match_indices(name).any(|(at, _)| {
         text[..at].chars().next_back().is_none_or(|ch| !word(ch))

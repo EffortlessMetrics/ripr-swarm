@@ -227,9 +227,40 @@ evaluates the test's assertion on each result.
   a literal, with the call's arguments literals. A non-literal expected value
   (the constant itself, a value computed from it, a binding) makes it
   unevaluable.
-- An assertion that does not hold on the old initializer is stale or
-  misread; the flow is unevaluable rather than credited.
-- Integer arithmetic stays inside the declared type and `i64`; an overflow,
+- A test passes with an initializer when every one of its evaluated assertions
+  holds with it. A test that passes with neither initializer is stale or
+  misread; the flow is unevaluable rather than credited. That includes a test
+  with one assertion for the old value and one for the new.
+- A test may decide only when every assertion of it that calls a reader surely
+  runs whenever the test does, under the admission RIPR-SPEC-0096 and
+  RIPR-SPEC-0197 share.
+- A test written for the new value (one that holds only with the new
+  initializer) may decide only when, in addition:
+  - the file before the diff had the same readers of the same constant: each
+    reader spells the same apart from comments and whitespace, the constant and
+    the readers stand in the same modules, no reader calls a macro that file
+    defined under that name, and the rules on single declarations and attributes
+    hold there too. The old initializer is read through the new reader, which no
+    version had when both change (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to
+    12);
+  - each such call reaches that reader rather than another item of its name,
+    under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
+    re-export (`pub use m::f`) or a call through a module path (`m::f(2)`), so
+    such a test stays unread;
+  - the constant and its readers carry no attribute but `allow`, `deny`, `doc`,
+    `expect`, `inline` and `must_use`, no module around them and no file carries
+    a `cfg`, and no `const _` item of the file names the constant;
+  - nothing else in the test names the constant, inline format arguments
+    included, or a reader. A plain `use` does not count.
+- A test refused by these rules is left out: another test may still decide, but
+  no gap is reported. A test that holds with both initializers and names the
+  constant in a way not evaluated is left out too.
+- A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
+  deciding which initializer the test passes with, but is not evidence itself.
+- A test whose assertion does arithmetic on a reader's result, which could
+  overflow in the result's type, is left out in the same way.
+- Integer arithmetic stays inside the declared type and `i64`, and arithmetic
+  on a `len()` stays at zero or above; an overflow,
   underflow or division by zero makes the flow unevaluable.
 - Each comparison in the assertion has a literal-only side written in the test.
   `assert_eq!(read(), read())`, an expected value naming the constant, or a
@@ -241,11 +272,27 @@ evaluates the test's assertion on each result.
   block). A same-spelled constant imported into another module cannot be told
   from the edited one by name, so a reader there is not evaluated.
 
+Limits of the reading:
+
+- It assumes the rest of the test passes. A test that fails with both values for
+  a reason ripr does not evaluate (another function's assertion, a constant or
+  function derived from the changed one, the constant under another name, an
+  `unwrap`) can still be credited.
+- It assumes both values build. `[T; LIMIT]`, or a constant computed from the
+  changed one, may stop the build with the other value.
+- A test written for the old value is not asked whether its call reaches the
+  reader.
+- A `process::exit` in a module the test calls, an attribute macro on a module,
+  an `include!` in the test file and a crate's own `format!` macro (unless the
+  changed file defined it under that name) are not seen.
+- An associated constant is credited only by a test written for the old value,
+  and its type is known by name only.
+
 Outcomes, over every related test that calls a reader:
 
 | Evaluation | Class |
 | --- | --- |
-| Some assertion holds on the old initializer and fails on the new | `exposed` (credited); the test discriminates the changed value |
+| Some test passes with exactly one of the two initializers, whether it was written for the old value or for the new one (#21255) | `exposed` (credited); the test discriminates the changed value |
 | Every related test is evaluated and every assertion holds on both | `weakly_exposed` (gap); the tests reach the reader and cannot tell the values apart |
 | A value-keeping rewrite | decided by the neighbour rule below |
 | Anything else: a test, assertion or reader that is unevaluable, no related test calls a reader | unchanged: `static_unknown` with reach `weak` |
