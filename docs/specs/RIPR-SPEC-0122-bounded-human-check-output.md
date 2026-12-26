@@ -1613,12 +1613,16 @@ When every remaining finding of a `check --format agent` run is limited and
 some but not all of them carry one unresolved-edge guidance, the terminal
 `stop=` states the guidance the largest group shares, prefixed with how many
 carry it (`stop=<n> of <m> remaining findings share one analyzer limit: ...`), then counts
-the findings that name another untraced path and those that name none, and
-points at `--format json` for the list (#20723). A small group still prints
-with its count, because the generic co-located-test line would contradict a
-finding whose own step says tests through the public API cannot close the
-limit. Under that counted line the members of that group print first, so
-the rows and the `next=` drill-in show the cause the line states. When all
+the findings that name another untraced helper path and the others, which it
+says only do not share the cause, and points at `--format json` for the list
+(#20723). Only findings that carry unresolved-edge guidance are grouped; a
+finding limited another way is counted among the others. A small group still
+prints with its count, because the generic co-located-test line would
+contradict a finding whose own step says tests through the public API cannot
+close the limit. Under that counted line the members of that group print
+ahead of the other limit rows, after any row that carries a missing
+discriminator, so the rows and the `next=` drill-in show the cause the line
+states unless such a row leads. When all
 carry the same guidance the line states it without a count. A computed-arm
 limit joins no group and a selected one keeps its own line. The generic
 "ripr cannot tell from reading the code" line prints when no limited finding

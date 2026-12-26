@@ -3430,11 +3430,13 @@ fn all_limited_stop_names_the_cause_most_findings_share() {
         "{}entry `min_version` -> owner `next_above` through a transitive Rust helper path",
         crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX
     )];
+    // The smaller group comes first in finding order, so taking the first
+    // group instead of the largest would print the wrong cause.
     let check = rendered(&output(vec![
         plain.clone(),
+        other_edge,
         analyzer_limited_no_path("probe:a", 7),
         analyzer_limited_no_path("probe:b", 8),
-        other_edge,
     ]));
     let stop = check
         .lines()
@@ -3447,7 +3449,7 @@ fn all_limited_stop_names_the_cause_most_findings_share() {
         "{check}"
     );
     assert!(
-        stop.ends_with("This limitation does not establish a missing test; 1 more names another untraced path; 1 names no untraced path (`--format json` lists all); static advisory, not runtime proof"),
+        stop.ends_with("This limitation does not establish a missing test; 1 more names another untraced path; 1 other does not share it (`--format json` lists all); static advisory, not runtime proof"),
         "{stop}"
     );
     assert!(!stop.contains("co-located test"), "{stop}");
@@ -3478,13 +3480,13 @@ fn all_limited_stop_names_the_cause_most_findings_share() {
     assert!(
         minority.contains(
             "stop=1 of 4 remaining findings share one analyzer limit: Tests through the public API cannot close"
-        ) && minority.contains("; 3 name no untraced path (`--format json` lists all)"),
+        ) && minority.contains("; 3 others do not share it (`--format json` lists all)"),
         "{minority}"
     );
     assert!(!minority.contains("co-located test"), "{minority}");
 
     // A computed-arm limit is not an untraced path. Unselected, it joins no
-    // group and counts among the findings that name none.
+    // group and counts among the findings that do not share the cause.
     let mut computed = analyzer_limited_no_path("probe:arm", 2);
     computed.static_limit_kind = Some(StaticLimitKind::RustComputedArmInput);
     computed.recommended_next_step = Some("the arm's own producer step".to_string());
@@ -3497,7 +3499,7 @@ fn all_limited_stop_names_the_cause_most_findings_share() {
     assert!(
         beside.contains(
             "stop=2 of 4 remaining findings share one analyzer limit: Tests through the public API cannot close"
-        ) && beside.contains("missing test; 2 name no untraced path (`--format json` lists all)"),
+        ) && beside.contains("missing test; 2 others do not share it (`--format json` lists all)"),
         "{beside}"
     );
     assert!(!beside.contains("another untraced path"), "{beside}");
@@ -3519,6 +3521,21 @@ fn all_limited_stop_names_the_cause_most_findings_share() {
         !stop.contains(" remaining findings share one analyzer limit"),
         "{mixed}"
     );
+
+    // A preview gap that carries a missing discriminator keeps its row
+    // ahead of a group large enough to fill the row cap: the header counts
+    // it, so the body must list it.
+    let mut crowded = vec![plain.clone(), preview_weak_gap("probe:py", 30)];
+    for line in 10..16 {
+        crowded.push(analyzer_limited_no_path(&format!("probe:g{line}"), line));
+    }
+    let crowded = rendered(&output(crowded));
+    assert!(
+        crowded.contains("stop=6 of 8 remaining findings share one analyzer limit:"),
+        "{crowded}"
+    );
+    assert!(crowded.contains("|id=probe:py"), "{crowded}");
+    assert!(crowded.contains("|id=probe:g10"), "{crowded}");
 
     // No finding names an edge: the generic line stays, unchanged.
     let generic = rendered(&output(vec![plain]));

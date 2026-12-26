@@ -1063,7 +1063,8 @@ const SHARED_LIMIT_STOP: &str = "remaining findings share one analyzer limit";
 /// finding's guidance (or it is a computed-arm limit, which has its own
 /// advice) that guidance prints as before; when some but not all carry an
 /// edge, the line states the largest group's guidance, how many carry it,
-/// and how many of the rest name another edge or none; when none names an
+/// how many of the rest name another such edge and how many do not share it
+/// (only findings that carry this guidance are grouped); when none names an
 /// edge, `None`, and the caller prints the generic line.
 fn limited_edge_stop(triage: &HumanTriage<'_>) -> Option<String> {
     let limited = limited_record_findings(triage);
@@ -1089,10 +1090,17 @@ fn limited_edge_stop(triage: &HumanTriage<'_>) -> Option<String> {
             "; {other_edges} more {verb} another untraced path"
         ));
     }
-    let unnamed = limited.len() - count - other_edges;
-    if unnamed > 0 {
-        let verb = if unnamed == 1 { "names" } else { "name" };
-        rest.push_str(&format!("; {unnamed} {verb} no untraced path"));
+    // The remainder is stated only as not sharing the cause. Guidance covers
+    // the helper-path limit kinds alone, so a finding without it can still
+    // name a path of another kind (a macro expansion, a trait dispatch).
+    let unshared = limited.len() - count - other_edges;
+    if unshared > 0 {
+        let words = if unshared == 1 {
+            "other does"
+        } else {
+            "others do"
+        };
+        rest.push_str(&format!("; {unshared} {words} not share it"));
     }
     Some(format!(
         "stop={count} of {} {SHARED_LIMIT_STOP}: {}{rest} (`--format json` lists all); static advisory, not runtime proof",
@@ -1128,16 +1136,21 @@ fn render_limited_records(
     let mut records: Vec<&Finding> = limited.to_vec();
     records.sort_by_key(|finding| !limited_record_projects_missing(finding));
     // #20723: when the terminal line counts the largest unresolved-edge
-    // group, its members print first, so the rows and the `next=` drill-in
-    // show the cause the line states instead of a finding outside it. This
-    // is the later (primary) stable sort, and it runs only under that
-    // counted line: every other terminal keeps its row order.
+    // group, its members print ahead of the other limit rows, so the rows
+    // and the `next=` drill-in show the cause the line states instead of a
+    // finding outside it. Discriminator-bearing rows keep the first place:
+    // the cap must not drop a record the header counts as an unconfirmed
+    // gap. The group order runs only under that counted line: every other
+    // terminal keeps its row order.
     if terminal.contains(SHARED_LIMIT_STOP)
         && let Some((guidance, _, _)) = shared_unresolved_edge(limited.first().copied(), limited)
     {
         records.sort_by_key(|finding| {
-            crate::output::next_step::analyzer_limitation_guidance(finding).as_deref()
-                != Some(guidance.as_str())
+            (
+                !limited_record_projects_missing(finding),
+                crate::output::next_step::analyzer_limitation_guidance(finding).as_deref()
+                    != Some(guidance.as_str()),
+            )
         });
     }
     // #15320: a computed-arm-input row names the exact test that pins the
