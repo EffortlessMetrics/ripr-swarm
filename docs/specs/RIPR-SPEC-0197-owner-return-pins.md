@@ -4305,6 +4305,35 @@ definition stays withheld under `rust_indirect_owner_call_unresolved`. A
 transcriber in which the changed argument cancels (`x + $n - $n`) reads as the
 hand-written function with the same tails does.
 
+#### Added owners whose whole body reads a field (#21971)
+
+A method the diff adds, such as `fn size(&self) -> u64 { self.size }`, returns
+the field it reads. The word pairing of the propagation witness cannot say so
+(`self` and a tuple index are not words to it), so a test that pinned the whole
+result left the method `weakly_exposed` or `propagation_unknown`. The edge from
+the owner's tail to its return is settled when all of these hold:
+
+- every line of the owner is added, and the probe is the owner's whole tail;
+- the body is that one tail, built only from field reads, plain names,
+  literals, parentheses, `&`, `*`, `!`, `-`, and arithmetic or comparison
+  operators, with at least one field read. A statement, call, macro, block,
+  cast, index, `?`, `&&`, `||`, assignment, `async` owner or missing return type
+  refuses;
+- no file of the diff removes a function of the owner's name, and no trait of
+  the workspace declares or implements one, because such a function may have
+  answered the test's call before the diff;
+- some related test takes the call's whole result: `item.name().len()` pins
+  one property of the field, which another field may share.
+
+Only that edge is settled. Whether a test tells the value apart stays with the
+existing readers of its assertion, so a dropped result, `assert_ne!` and a
+comparison of the call with itself keep the reading they had.
+
+A changed getter is outside this rule. Its old field may hold the pinned value
+too (`self.cap` to `self.size` at `Item { size: 5, cap: 5 }`), and telling the
+two apart needs a reading of the receiver. The rows are in
+`crates/ripr/tests/added_field_read_owner.rs`.
+
 ## Required Evidence
 
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`

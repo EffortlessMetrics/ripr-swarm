@@ -34,6 +34,7 @@ pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
 mod field_reach;
+mod field_read_tail;
 mod flow;
 pub(in crate::analysis) use flow::inline_tail_if_has_arm;
 #[cfg(test)]
@@ -181,6 +182,7 @@ pub(in crate::analysis) use facade_reach::{
 pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
+pub(in crate::analysis) use field_read_tail::{FieldReadTail, added_field_read_tail};
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
     predicate_line_arms_all_agree, propagation_evidence_with_witness,
@@ -284,8 +286,8 @@ pub(in crate::analysis) use propagation_witness::{
 pub(in crate::analysis) use propagation_witness::{
     changes_computed_whole_body_tail, changes_constant_owner_tail,
     changes_sibling_direct_return_tail_probe, constant_tail_change_witness, constant_tail_witness,
-    early_return_literal_witness, fallible_literal_witness, format_tail_witness,
-    result_map_witness,
+    early_return_literal_witness, fallible_literal_witness, field_read_tail_witness,
+    format_tail_witness, result_map_witness,
 };
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
