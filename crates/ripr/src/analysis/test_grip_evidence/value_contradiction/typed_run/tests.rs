@@ -127,6 +127,50 @@ fn a_run_takes_values_apart() {
 }
 
 #[test]
+fn a_run_follows_statements() {
+    agrees! {
+        fn early(a: i32, n: i32) -> i32 { if n > 5 { return 0; } a * n }
+        fn local(a: i32, n: i32) -> i32 { let total = a + n; if total > 9 { 9 } else { total } }
+        fn summed(n: i32, _b: i32) -> i32 { let mut sum = 0; for i in 0..n { sum += i; } sum }
+        fn closed(n: i32, _b: i32) -> i32 { let mut sum = 0; for i in 1..=n { sum += i * i; } sum }
+        fn halved(n: i32, _b: i32) -> i32 {
+            let mut left = n;
+            let mut steps = 0;
+            while left > 1 { left /= 2; steps += 1; }
+            steps
+        }
+        fn broken(a: i32, n: i32) -> i32 {
+            let mut i = a;
+            loop { if i >= n { break; } i += 3; if i == 7 { continue; } }
+            i
+        }
+        fn leaves_a_loop(n: i32, _b: i32) -> bool {
+            if n < 2 { return false; }
+            for d in 2..n { if n % d == 0 { return false; } }
+            true
+        }
+        fn shadowed(n: i32, _b: i32) -> i32 { let n = n + 1; { let n = n * 2; let _ = n; } n }
+        fn matched(n: i32, k: i32) -> i32 {
+            let step = match n { 0 => 1, 1..=3 | 7 => 2, 8.. if k > 4 => 5, _ => 3 };
+            step * k
+        }
+        fn flagged(a: i32, n: i32) -> bool { let big = a > 3; let odd = n % 2 != 0; big ^ odd && !big || a == n }
+        fn negative(a: i32, n: i32) -> i32 { let d = a - n; if d < 0 { return -d; } d }
+        fn bits(a: i32, n: i32) -> i32 { let x = a << 2; (x | n) >> 1 & 13 }
+        fn returned_early_in_an_operand(a: i32, n: i32) -> i32 { a + if n > 3 { return 1 } else { n } }
+        fn powered(n: i32, _b: i32) -> i32 { let m = n.pow(2); m }
+        fn narrowed(a: i32, n: i32) -> i32 { let m = (a * 30 - n * 40) as u8; m as i32 }
+        fn from_the_limit(n: i32, _b: i32) -> i32 { let m = i32::MAX; m - n }
+        fn taken_apart(a: i32, n: i32) -> i32 { let (x, y) = (n, a); x * 2 + y }
+        fn borrowed(n: i32, _b: i32) -> i32 { let m = &n; *m + 1 }
+        fn flipped(n: i32, _b: i32) -> i32 { let m = !n; m }
+        fn another_type(n: i32, _b: i32) -> i32 { let m: i64 = 3; if m > 2 { n } else { 0 } }
+        fn suffixed(n: i32, _b: i32) -> i32 { let m = 3u8; if m > 2 { n } else { 0 } }
+        fn ends_in_a_return(a: i32, _b: i32) -> i32 { let b = a * 2; return b; }
+    }
+}
+
+#[test]
 fn what_the_text_does_not_decide_gives_no_answer() {
     for text in [
         "fn f(a: i32) -> i32 { other(a) }",

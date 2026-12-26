@@ -2,9 +2,9 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/statement_fold/tests.rs::a_run_returns_what_the_compiled_function_returns",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/typed_run/tests.rs::a_run_follows_statements",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/statement_fold/tests.rs::a_shape_the_text_does_not_decide_gives_no_answer",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/statement_fold/tests.rs::an_input_that_may_overflow_or_runs_long_gives_no_answer",
-  "crates/ripr/tests/invisible_change_statements_21486.rs::a_test_on_which_both_versions_agree_is_not_credited",
-  "crates/ripr/tests/invisible_change_statements_21486.rs::a_test_on_which_they_differ_keeps_its_credit",
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_test_on_which_both_versions_agree_is_not_credited",
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_test_on_which_they_differ_keeps_its_credit",
 ]

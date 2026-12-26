@@ -1,5 +1,6 @@
 //! #21085: a function that returns a record kept `exposed` for a test whose
-//! input gives the asserted part the same value on both versions.
+//! input gives the asserted part the same value on both versions. #21486: so
+//! did an owner with a `let`, an early `return` or a loop.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -238,5 +239,83 @@ fn a_constant_that_the_diff_moves_is_not_read() -> Result<(), String> {
         ("a - b", "a + b"),
         "assert_eq!(f(11, 0).total, 12);"
     )?);
+    Ok(())
+}
+
+// #21486: an owner with an early `return`, a `let` or a loop.
+
+const EARLY: &str = "pub fn f(a: i32, n: i32) -> i32 {
+    if CHANGED {
+        return 0;
+    }
+    a * n
+}
+";
+const TOTAL: &str = "pub fn f(a: i32, n: i32) -> i32 {
+    let total = a + n;
+    if CHANGED { 5 } else { total }
+}
+";
+const SUM: &str = "pub fn f(n: u32) -> u32 {
+    let mut sum = 0;
+    for i in 0..n {
+        if CHANGED {
+            sum += i;
+        }
+    }
+    sum
+}
+";
+
+#[test]
+fn a_test_on_which_both_versions_agree_is_not_credited() -> Result<(), String> {
+    for (owner, change, assertion) in [
+        (EARLY, ("n >= 5", "n > 5"), "assert_eq!(f(0, 5), 0);"),
+        (
+            TOTAL,
+            ("total > 6", "total > 5"),
+            "assert_eq!(f(1, 0), 1);\n    assert_eq!(f(1, 4), 5);",
+        ),
+        (SUM, ("i > 3", "i >= 3"), "assert_eq!(f(3), 0);"),
+        // Limits above the fixed inputs that the comparison tries.
+        (EARLY, ("n >= 50", "n > 50"), "assert_eq!(f(0, 50), 0);"),
+        (
+            TOTAL,
+            ("total > 51", "total > 50"),
+            "assert_eq!(f(1, 0), 1);\n    assert_eq!(f(1, 4), 5);",
+        ),
+    ] {
+        let lib = owner.replace("CHANGED", change.1);
+        assert!(!exposed(&lib, change, assertion)?, "{lib}{assertion}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_on_which_they_differ_keeps_its_credit() -> Result<(), String> {
+    for (owner, change, assertion) in [
+        (EARLY, ("n >= 5", "n > 5"), "assert_eq!(f(1, 5), 5);"),
+        (
+            EARLY,
+            ("n >= 5", "n > 5"),
+            "assert_eq!(f(0, 5), 0);\n    assert_eq!(f(2, 5), 10);",
+        ),
+        // A call the run refuses leaves the reading as it was.
+        (
+            "pub fn f(a: i32, n: i32) -> i32 {
+    let base = a.abs();
+    if CHANGED {
+        return 0;
+    }
+    base * n
+}
+",
+            ("n >= 5", "n > 5"),
+            "assert_eq!(f(1, 5), 5);",
+        ),
+    ] {
+        let lib = owner.replace("CHANGED", change.1);
+        assert!(exposed(&lib, change, assertion)?, "{lib}{assertion}");
+    }
     Ok(())
 }
