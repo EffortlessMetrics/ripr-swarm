@@ -170,6 +170,8 @@ process.stderr.write('unrecognized subcommand lsp ' + 'x'.repeat(5000), () => pr
         assert.ok(shown.statusReport.includes('ripr server state: ripr_missing'), shown.statusReport);
       });
     }
+    // Teardown cannot remove a locked folder unless it runs as root.
+    fs.chmodSync(unreadable, 0o700);
 
     // A ripr file that is there still says why it cannot run.
     const present = temporaryRoot();
