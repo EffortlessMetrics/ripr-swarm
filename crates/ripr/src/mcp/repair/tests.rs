@@ -375,7 +375,7 @@ fn verify_after_editing_tests_retains_the_selected_base() -> Result<(), String> 
 #[test]
 fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
     let check_route = |reason: &str, class: &str, kind: &str, verify: bool| {
-        let next = refusal_next(reason, class, "gap:x", None, None, None);
+        let next = refusal_next(reason, class, "gap:x", None, None, None, None);
         if next["kind"] != kind
             || next["reason"] != reason
             || next["after_editing_tests"].is_null() == verify
@@ -428,6 +428,7 @@ fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
         None,
         None,
         None,
+        None,
     );
     if by_hand["mcp"]["arguments"]["canonical_id"] != "gap:x"
         || by_hand["after_editing_tests"]["mcp"]["arguments"]["source"] != "worktree"
@@ -446,7 +447,15 @@ fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
 fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), String> {
     let route = ("src/pricing.rs".to_string(), 88_usize, "predicate");
     for reason in ["seam_not_found", "seam_ambiguous"] {
-        let next = refusal_next(reason, "weakly_exposed", "gap:x", Some(&route), None, None);
+        let next = refusal_next(
+            reason,
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            None,
+            None,
+            None,
+        );
         if next["stub_route"]["command"]
             != "ripr agent stub --at src/pricing.rs:88 --kind predicate"
             || next["kind"] != "write_test_by_hand"
@@ -460,7 +469,15 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
         "seam_inventory_truncated",
         "something_new",
     ] {
-        let next = refusal_next(reason, "weakly_exposed", "gap:x", Some(&route), None, None);
+        let next = refusal_next(
+            reason,
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            None,
+            None,
+            None,
+        );
         if next.get("stub_route").is_some() {
             return Err(format!("{reason} must not name a stub route: {next}"));
         }
@@ -469,6 +486,7 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
         "seam_not_found",
         "weakly_exposed",
         "gap:x",
+        None,
         None,
         None,
         None,
@@ -484,6 +502,7 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
         "weakly_exposed",
         "gap:x",
         Some(&spaced),
+        None,
         None,
         None,
     )
@@ -507,6 +526,7 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         Some(&route),
         Some("seam:src/pricing.rs:88:retries"),
         None,
+        None,
     );
     if named["stub_route"]["command"] != "ripr agent stub --seam-id seam:src/pricing.rs:88:retries"
     {
@@ -517,6 +537,7 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         "weakly_exposed",
         "gap:x",
         Some(&route),
+        None,
         None,
         None,
     );
@@ -533,9 +554,40 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         Some(&route),
         Some("seam id; rm"),
         None,
+        None,
     );
     if unsafe_id.get("stub_route").is_some() {
         return Err(format!("unquotable id must drop the route: {unsafe_id}"));
+    }
+    Ok(())
+}
+
+/// #11978: a route for another line's gap says so; the finding's own gap,
+/// and a seam-id command, carry no `at_target`.
+#[test]
+fn refusal_next_marks_a_stub_route_for_another_line() -> Result<(), String> {
+    let route = ("src/pricing.rs".to_string(), 91_usize, "predicate");
+    let next = |id, requested| {
+        refusal_next(
+            "seam_not_found",
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            id,
+            requested,
+            None,
+        )
+    };
+    let other = next(None, Some(88));
+    if other["stub_route"]["at_target"] != json!({ "requested_line": 88, "nearest_line": 91 }) {
+        return Err(format!("other line not marked: {other}"));
+    }
+    for own in [next(None, None), next(Some("seam:abc"), Some(88))] {
+        if own["stub_route"].get("command").is_none()
+            || own["stub_route"].get("at_target").is_some()
+        {
+            return Err(format!("own gap must not be marked: {own}"));
+        }
     }
     Ok(())
 }
@@ -552,6 +604,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
         "infection_unknown",
         "gap:x",
         Some(&route),
+        None,
         None,
         Some(&limit),
     );
@@ -576,6 +629,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
             "gap:x",
             None,
             None,
+            None,
             Some(&limit),
         );
         if next["kind"] != kind || next.get("static_limit").is_some() {
@@ -589,6 +643,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
             "gap:x",
             None,
             None,
+            None,
             Some(&limit),
         );
         if next["kind"] != "terminal_static_limit" {
@@ -599,6 +654,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
         "seam_not_found",
         "infection_unknown",
         "gap:x",
+        None,
         None,
         None,
         None,

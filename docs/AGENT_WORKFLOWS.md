@@ -343,7 +343,10 @@ packet` remains the full-detail compatibility route. See
 
 To go from one Rust `ripr check` finding to a test in one step, run
 `ripr agent stub --root . --at FILE:LINE --kind FAMILY` as the finding prints
-it (or `--seam-id ID`). `--kind` is the finding's probe family; only seams of
+it (or `--seam-id ID`). If `--at` names a line with no stubbable gap of its own
+while another gap is in the same function, the command refuses as
+`no_gap_at_line` (exit 3, nothing written) and names that gap; pass `--nearest`
+to stub it instead. `--kind` is the finding's probe family; only seams of
 that kind are tried, so it picks the seam the finding reported when its line
 holds several, and two separate seams of that kind on one line are refused
 with their seam IDs. With `--at` and `--kind`, selection reads that one file's seams without using
@@ -390,7 +393,7 @@ feeds: human output prints `Next repair: ripr agent repair --root <root>
 `rust_test_stub` document carries the same start command, the repair packet's
 admitted `allowed_edit_surface`, and — when the stub's placement differs from
 that surface — a `placement_divergence` naming both files. The `next_repair`
-block was introduced in schema `0.3` (#8727) and is retained in schema `0.4`.
+block was introduced in schema `0.3` (#8727) and is retained in schema `0.5`.
 `--at --kind` retains shape selection and ambiguity checks, then reuses the
 exact classified gap entry when available for placement and the divergence
 write guard. No route is invented when the packet cannot be established. A
@@ -412,7 +415,7 @@ list contains only seams of that family, filtered before the five-entry limit.
 A file with only other families offers no nearest entries. An empty list is
 rendered as `nearest: none`; a suffix selector searches reported gaps, so an
 empty list does not establish that the file has no seam of that family. These
-not-found decisions keep exit 3. With `--json`, stdout carries the schema-0.4
+not-found decisions keep exit 3. With `--json`, stdout carries the schema-0.5
 `rust_test_stub` refused envelope and stderr carries the prose; without it,
 stdout stays empty.
 

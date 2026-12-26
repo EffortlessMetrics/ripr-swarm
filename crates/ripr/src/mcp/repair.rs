@@ -1106,6 +1106,7 @@ fn refusal_next(
     canonical_id: &str,
     stub_route: Option<&(String, usize, &'static str)>,
     stub_seam_id: Option<&str>,
+    stub_requested_line: Option<usize>,
     terminal_static_limit: Option<&Value>,
 ) -> Value {
     let gap_route = json!({
@@ -1202,6 +1203,15 @@ fn refusal_next(
             "run_from": "the repository root",
             "note": "writes nothing without --write; derives a test skeleton from the changed code. Fill its todo!() values by hand, then re-check with after_editing_tests. This route does not make the item repair-ready.",
         });
+        // #11978: absent when the command is for the finding's own gap.
+        if let (Some(requested), None, Some((_, nearest, _))) =
+            (stub_requested_line, stub_seam_id, stub_route)
+        {
+            next["stub_route"]["at_target"] = json!({
+                "requested_line": requested,
+                "nearest_line": nearest,
+            });
+        }
     }
     next
 }
@@ -1685,6 +1695,7 @@ impl WorkspaceSession {
                     &item.canonical_id,
                     item.stub_route.as_ref(),
                     item.stub_seam_id.as_deref(),
+                    item.stub_requested_line,
                     item.terminal_static_limit().as_ref(),
                 )
             };

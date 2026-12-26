@@ -340,6 +340,94 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
 
+/// #11978: a finding line that resolves only to another line's gap gets no MCP
+/// command; a line inside a multi-line condition, and a changed constant's
+/// consumer, name their line and say which of the two it is.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn stub_route_seam_choice_fails_closed_off_target() -> Result<(), String> {
+    fn finding(label: &str, source: &str, diff_text: &str) -> Result<(PathBuf, Finding), String> {
+        let root = scratch_stub_crate(label, source)?;
+        let diff = root.join("change.patch");
+        std::fs::write(&diff, diff_text).map_err(|error| error.to_string())?;
+        let output = crate::app::check_workspace(crate::app::CheckInput {
+            root: root.clone(),
+            diff_file: Some(diff),
+            ..Default::default()
+        })?;
+        let finding = output
+            .findings
+            .into_iter()
+            .find(|finding| stub_route_location(finding, &root).is_some())
+            .ok_or("no stub-routed finding")?;
+        Ok((root, finding))
+    }
+    let (root, mut off_line) = finding(
+        "route-off-target",
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    if x > 100 { 0 } else { x }\n+    if x >= 100 { 0 } else { x }\n",
+    )?;
+    off_line.probe.location.line = 3;
+    assert_eq!(
+        stub_route_seam_choice(&root, &off_line),
+        StubRouteSeamChoice::Unrunnable
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    let (root, mut contained) = finding(
+        "route-contained",
+        "pub fn both(a: u32, _b: bool) -> u32 {\n    if a\n        > 10\n    {\n        1\n    } else {\n        2\n    }\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3 +3 @@\n-        >= 10\n+        > 10\n",
+    )?;
+    contained.probe.location.line = 3;
+    assert_eq!(
+        stub_route_seam_choice(&root, &contained),
+        StubRouteSeamChoice::Line {
+            line: 2,
+            kind: "predicate",
+            target: StubRouteTarget::OnTarget
+        }
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    let (root, constant) = finding(
+        "route-const",
+        "pub const LIMIT: u32 = 10;\n\npub fn over(x: u32) -> bool {\n    x > LIMIT\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 9;\n+pub const LIMIT: u32 = 10;\n",
+    )?;
+    let StubRouteSeamChoice::Line { line, kind, target } = stub_route_seam_choice(&root, &constant)
+    else {
+        return Err("a changed constant routes to its consumer's line".to_string());
+    };
+    assert_eq!((line, target), (4, StubRouteTarget::OtherLine));
+    // The consumer's kind, never the constant's own `static_unknown`, and one
+    // the `--kind` flag accepts.
+    TestStubSelector::parse_at(&format!("src/lib.rs:{line}"))?.with_kind(kind)?;
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    // A consumer whose stub is refused leaves no command: the location form
+    // would print `--kind static_unknown`.
+    let (root, refused) = finding(
+        "route-const-refused",
+        "pub const LIMIT: u32 = 10;\n\npub async fn over(x: u32) -> bool {\n    x > LIMIT\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 9;\n+pub const LIMIT: u32 = 10;\n",
+    )?;
+    let config = RiprConfig::default();
+    let route = stub_route_for_finding(&root, &config, &refused, &mut None);
+    assert!(
+        matches!(
+            route.as_ref().map(|route| &route.decision),
+            Some(StubRouteDecision::Refused { .. })
+        ),
+        "precondition, the consumer is refused: {route:?}"
+    );
+    assert_eq!(
+        stub_route_seam_choice(&root, &refused),
+        StubRouteSeamChoice::Unrunnable
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
+}
+
 /// #10710: the narrowed seam is only offered when `ripr agent stub
 /// --seam-id` itself produces a stub. Here the changed field's seam is
 /// already strongly gripped by a whole-value assertion, so the classified
@@ -1679,6 +1767,8 @@ impl Size {
         substituted.at_note.is_some(),
         "predicate still discloses nearest-gap substitution"
     );
+    assert!(substituted.at_off_target);
+    assert!(!exact.at_off_target);
     if substituted.outcome.is_err() {
         return Err(format!(
             "predicate off-line still stubs: {:?}",
@@ -2110,6 +2200,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         outcome: Ok(stub.clone()),
         grip_class: None,
         at_note: None,
+        at_off_target: false,
         next_repair: None,
         seam_line: 1,
         weak_oracle_guidance: None,
@@ -2216,4 +2307,43 @@ fn package_outside_default_members_names_only_an_excluded_root_package() -> Resu
         None
     );
     Ok(())
+}
+
+/// #11978: the repair refusal's starter command is withheld when `--at` would
+/// send it to another seam. The first field is not returned, so its own shape
+/// is refused and `--at` on its line picks the returned field instead.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn no_test_route_refusal_withholds_an_off_target_stub_command() -> Result<(), String> {
+    const SOURCE: &str = "pub struct P {\n    pub x: u32,\n}\npub struct Q {\n    pub y: u32,\n}\n\npub fn mk() -> Q {\n    let _p = P {\n        x: 1,\n    };\n    Q {\n        y: 2,\n    }\n}\n";
+    let root = scratch_stub_crate("route-refusal-off-target", SOURCE)?;
+    let config = RiprConfig::default();
+    let (classified, _) = analysis::inventory_classified_seams_at_with_config(&root, &config)?;
+    let refusal = |needle: &str| -> Result<String, String> {
+        let mut entry = classified
+            .iter()
+            .find(|entry| {
+                entry.seam.kind() == SeamKind::FieldConstruction
+                    && entry.seam.expression().contains(needle)
+            })
+            .cloned()
+            .ok_or_else(|| format!("no field seam for {needle}"))?;
+        // A non-gap class hides the shape refusal from the classified check.
+        entry.class = SeamGripClass::StronglyGripped;
+        Ok(crate::app::task_first::no_test_route_refusal(
+            &root,
+            entry.seam.id().as_str(),
+            Some(&entry),
+            Some(SOURCE),
+        ))
+    };
+    let unreturned = refusal("x: 1")?;
+    assert!(!unreturned.contains("ripr agent stub"), "{unreturned}");
+    assert!(
+        unreturned.contains("Write the test by hand"),
+        "{unreturned}"
+    );
+    let returned = refusal("y: 2")?;
+    assert!(returned.contains("ripr agent stub"), "{returned}");
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }

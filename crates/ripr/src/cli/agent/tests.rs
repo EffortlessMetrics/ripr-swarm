@@ -1833,8 +1833,20 @@ fn stub_options(
         root_explicit,
         selector,
         write,
+        nearest: false,
         json,
     }
+}
+
+#[test]
+fn agent_stub_parses_nearest_for_at_and_refuses_it_for_seam_id() {
+    let parsed =
+        parse_agent_stub_options(&args(&["--at", "src/lib.rs:3", "--nearest"])).map(|o| o.nearest);
+    assert_eq!(parsed, Ok(true));
+    assert_eq!(
+        parse_agent_stub_options(&args(&["--seam-id", "abc123def456", "--nearest"])),
+        Err("agent stub --nearest applies to --at only".to_string())
+    );
 }
 
 #[test]

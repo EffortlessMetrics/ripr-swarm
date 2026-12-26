@@ -66,7 +66,7 @@ fn not_found_refusal_renders_the_typed_envelope() -> Result<(), String> {
     .map_err(|error| format!("envelope render refused: {error:?}"))?;
     let document: serde_json::Value = serde_json::from_str(&rendered)
         .map_err(|error| format!("envelope was not parseable JSON: {error}"))?;
-    assert_eq!(document["schema_version"], "0.4");
+    assert_eq!(document["schema_version"], "0.5");
     assert_eq!(document["kind"], "rust_test_stub");
     assert_eq!(document["seam_id"], "no-such-seam");
     assert_eq!(document["state"], "refused");
@@ -314,6 +314,7 @@ fn stub_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), CommandEr
         root_explicit: true,
         selector,
         write: false,
+        nearest: false,
         json: false,
     })
 }
@@ -327,6 +328,21 @@ fn stub_write_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), Com
         root_explicit: true,
         selector,
         write: true,
+        nearest: false,
+        json: false,
+    })
+}
+
+fn stub_nearest_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), CommandError> {
+    let selector = TestStubSelector::parse_at(at)
+        .and_then(|selector| selector.with_kind(kind))
+        .map_err(CommandError::Failure)?;
+    run_agent_stub(AgentStubOptions {
+        root: root.to_path_buf(),
+        root_explicit: true,
+        selector,
+        write: false,
+        nearest: true,
         json: false,
     })
 }
@@ -503,9 +519,16 @@ const ASYNC_PREDICATE: &str =
 #[test]
 fn off_line_predicate_at_on_a_gripped_gap_stays_ready() -> Result<(), String> {
     let root = scratch_crate("gripped-predicate", GRIPPED_PREDICATE)?;
-    let result = stub_at(&root, "src/lib.rs:3", "predicate");
+    let refused = stub_at(&root, "src/lib.rs:3", "predicate");
+    let result = stub_nearest_at(&root, "src/lib.rs:3", "predicate");
     let _ = std::fs::remove_dir_all(&root);
-    result.map_err(|error| format!("off-line --at must still stub the nearest predicate: {error}"))
+    let Err(CommandError::Decision(message)) = refused else {
+        return Err(format!("off-line --at must refuse, got {refused:?}"));
+    };
+    if !message.contains("no_gap_at_line") {
+        return Err(format!("refusal must be typed: {message}"));
+    }
+    result.map_err(|error| format!("--nearest must stub the nearest predicate: {error}"))
 }
 
 /// #8444 item 3: an off-line `--at` whose nearest gap then refuses is a
@@ -516,7 +539,7 @@ fn off_line_predicate_at_on_a_gripped_gap_stays_ready() -> Result<(), String> {
 #[test]
 fn off_line_at_that_ends_in_a_refusal_names_the_nearest_seam() -> Result<(), String> {
     let root = scratch_crate("async-predicate", ASYNC_PREDICATE)?;
-    let result = stub_at(&root, "src/lib.rs:3", "predicate");
+    let result = stub_nearest_at(&root, "src/lib.rs:3", "predicate");
     let _ = std::fs::remove_dir_all(&root);
     let Err(CommandError::Decision(message)) = result else {
         return Err(format!(
@@ -534,4 +557,44 @@ fn off_line_at_that_ends_in_a_refusal_names_the_nearest_seam() -> Result<(), Str
         ));
     }
     Ok(())
+}
+
+/// #11978: a stub present at first resolution is revalidated before `--write`;
+/// a fresh resolution for another line is refused like the first would be.
+#[test]
+fn revalidation_cannot_bypass_the_off_target_refusal() -> Result<(), String> {
+    const OPEN_GAP: &str =
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+    let root = scratch_crate("revalidate-gate", OPEN_GAP)?;
+    stub_write_at(&root, "src/lib.rs:2", "predicate")
+        .map_err(|error| format!("first write must succeed: {error:?}"))?;
+    let resolve = |at: &str| {
+        let selector = TestStubSelector::parse_at(at).and_then(|s| s.with_kind("predicate"))?;
+        resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map(|resolution| (selector, resolution))
+            .map_err(|error| format!("{error:?}"))
+    };
+    let (selector, moved) = resolve("src/lib.rs:3")?;
+    let (_, present) = resolve("src/lib.rs:2")?;
+    assert!(moved.at_off_target);
+    assert!(present.outcome.as_ref().is_ok_and(|s| s.already_present));
+    let options = AgentStubOptions {
+        root: root.clone(),
+        root_explicit: true,
+        selector,
+        write: true,
+        nearest: false,
+        json: false,
+    };
+    let result = revalidate_then_gate(&options, present, || {
+        Ok(AlreadyPresentRevalidation::Rewrite(Box::new(moved)))
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    match result {
+        Err(CommandError::Decision(message)) if message.contains("no_gap_at_line") => Ok(()),
+        other => Err(format!(
+            "expected no_gap_at_line, got {:?}",
+            other.map(|(resolution, _)| resolution.seam_line)
+        )),
+    }
 }
