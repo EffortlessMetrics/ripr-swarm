@@ -48,6 +48,10 @@ pub(super) struct Definition {
     expansion: Option<Arc<str>>,
 }
 
+/// A macro's expansion and the offset in the calling file from which it is
+/// in textual scope.
+type LocalMacro = (Arc<str>, u32);
+
 /// The names one file may give to another macro.
 #[derive(Debug, Default)]
 pub(super) struct MacroRebinds {
@@ -101,7 +105,7 @@ struct Reading<'a> {
     /// Whether the reading asked what is in scope at that call.
     scope_read: Cell<bool>,
     /// [`Reading::local_macro`] answers.
-    local_macros: RefCell<BTreeMap<String, Option<(Arc<str>, u32)>>>,
+    local_macros: RefCell<BTreeMap<String, Option<LocalMacro>>>,
 }
 
 impl Reading<'_> {
@@ -227,7 +231,7 @@ impl Reading<'_> {
     /// textual scope: after it in the same file, or after a
     /// `#[macro_use] mod` that mounts its file. Kept per name, since a
     /// file may call one macro thousands of times.
-    fn local_macro(&self, called: &str) -> Option<(Arc<str>, u32)> {
+    fn local_macro(&self, called: &str) -> Option<LocalMacro> {
         if let Some(known) = self.local_macros.borrow().get(called) {
             return known.clone();
         }
@@ -238,7 +242,7 @@ impl Reading<'_> {
         found
     }
 
-    fn find_local_macro(&self, called: &str) -> Option<(Arc<str>, u32)> {
+    fn find_local_macro(&self, called: &str) -> Option<LocalMacro> {
         let below = self.macro_table().get(called)?.get(self.crate_file)?;
         let [definition] = below.as_slice() else {
             return None;
