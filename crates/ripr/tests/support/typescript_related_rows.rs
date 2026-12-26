@@ -1,6 +1,6 @@
 //! A TypeScript predicate and a JavaScript object field whose related
 //! tests carry four different reasons. The remaining rows have none.
-use crate::common::fixture_git::fixture_git_ok;
+use super::common::fixture_git::fixture_git_ok;
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 

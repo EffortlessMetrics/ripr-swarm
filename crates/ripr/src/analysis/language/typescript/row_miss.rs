@@ -19,8 +19,9 @@
 //!
 //! `weak_assertion` is limited to weak and smoke oracles; a medium oracle keeps no miss.
 //!
-//! Shipped tokens: `weak_assertion`, `missing_input`, `assertion_not_observing`
-//! and `observation_unconfirmed`.
+//! A strong class check can establish `missing_exact_assertion` on a literal
+//! error-message edit. It requires the selected check to be the row's sole
+//! statement. A broad throw matcher keeps `weak_assertion`.
 //!
 //! Deliberately not emitted:
 //!
@@ -30,9 +31,6 @@
 //!   `it.each([[owner, 1]])`), and even the affirmative shadow or unrelated
 //!   import rejections refute only the apparent call, not hooks, helpers,
 //!   re-exports or mocks. Those rows keep `miss: None`.
-//! - `assertion_not_observing`: only when row-local sink observation is
-//!   `affirmatively_other_sink` (#5528). Unresolved observation stays
-//!   `observation_unconfirmed`.
 //! - `observation_unconfirmed` on an unanchored or unresolved-alias owner
 //!   call: identity is unproved, so no row-to-owner relationship exists to
 //!   leave unconfirmed.
@@ -40,9 +38,7 @@
 //!   setup files or runner plugins (`admission.rs` known blind spots), so
 //!   `NoAssertionLike` is not strong enough to claim absence.
 //! - `assertion_not_credited`: reserved for a typed established refusal
-//!   (#5446), which TypeScript does not produce;
-//! - `missing_exact_assertion`: the coverage handoff is internal (#5529).
-//!   A separate mapping change must establish its public precedence.
+//!   (#5446), which TypeScript does not produce.
 //!
 //! Bun bridge findings are built in `bun_bridge.rs`, never reach this module,
 //! and keep `miss: None`.
@@ -80,7 +76,7 @@ pub(super) fn assign_row_misses(
     debug_assert_eq!(rows.len(), evidence.len());
     for (row, evidence) in rows.iter_mut().zip(evidence) {
         let observed = evidence.observation(context);
-        row.miss = ts_row_miss(evidence, row, observed.sink);
+        row.miss = ts_row_miss(evidence, row, &observed);
         let support = match (row.miss, observed.coverage) {
             (Some(RelatedTestMiss::MissingInput), _) => context.discriminator,
             (
@@ -102,7 +98,7 @@ fn is_strong(strength: &OracleStrength) -> bool {
 fn ts_row_miss(
     evidence: &row_evidence::RowEvidence<'_>,
     row: &RelatedTest,
-    observation: TypeScriptChangedSinkObservation,
+    observation: &row_evidence::Observation<'_>,
 ) -> Option<RelatedTestMiss> {
     use TypeScriptOwnerPathDisposition as Disp;
     let candidate = &evidence.candidate;
@@ -146,7 +142,7 @@ fn admitted_assertion_row(admission: TypeScriptAssertionAdmission, test: &TypeSc
 fn established_path_miss(
     evidence: &row_evidence::RowEvidence<'_>,
     row: &RelatedTest,
-    observation: TypeScriptChangedSinkObservation,
+    observation: &row_evidence::Observation<'_>,
 ) -> Option<RelatedTestMiss> {
     let candidate = &evidence.candidate;
     let activation = evidence.activation;
@@ -212,7 +208,18 @@ fn established_path_miss(
     // Row-local changed-sink observation (#5528): the family-relevant assertion
     // only; aggregate classification still OR-reduces the same per-candidate
     // states through `ts_changed_value_is_observed`.
-    match observation {
+    match observation.sink {
+        // Error paths use their typed payload check in place of the
+        // value/effect guard. The unchanged class pins no changed message.
+        TypeScriptChangedSinkObservation::NotApplicable
+            if row.oracle_kind == OracleKind::ExactErrorVariant
+                && matches!(
+                    observation.coverage,
+                    row_discriminator::Coverage::ObservesSurfaceButNotExact(_)
+                ) =>
+        {
+            Some(RelatedTestMiss::MissingExactAssertion)
+        }
         TypeScriptChangedSinkObservation::ConfirmedChangedSink
         | TypeScriptChangedSinkObservation::NotApplicable => None,
         TypeScriptChangedSinkObservation::AffirmativelyOtherSink => {
