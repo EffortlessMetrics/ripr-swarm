@@ -402,7 +402,6 @@ mod nested_result;
 mod no_behavior;
 mod operand_activation;
 mod oracles;
-mod output_readers;
 mod owner_exact;
 mod owner_method_result;
 mod owner_reentry;
@@ -415,6 +414,7 @@ mod parametrize;
 mod parse_budget;
 mod plain_case_bases;
 mod positional_only_marker;
+mod print_readers;
 mod probe_shape;
 mod property_read;
 mod raised_local;
@@ -2151,6 +2151,9 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
+        print_readers::mark_output_reads(&mut all_tests, &workspace_read.sources, |file| {
+            changed_paths.contains(&normalized_path(file))
+        });
         collection_config::apply_collection_config(
             &mut all_tests,
             &workspace_read.sources,

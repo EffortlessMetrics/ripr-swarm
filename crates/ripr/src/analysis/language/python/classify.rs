@@ -1160,7 +1160,7 @@ fn classify_change_for_owner_inner<'a>(
     });
     let result_unread_effect = owner_source.is_some_and(|source| {
         let unread_by = |strict: bool| {
-            super::output_readers::no_test_reads_output(
+            super::print_readers::no_test_reads_output(
                 source,
                 owner,
                 &related_candidates,

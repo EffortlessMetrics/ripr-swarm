@@ -333,7 +333,7 @@ impl UnreadStore {
         source: &str,
     ) -> bool {
         if self.printed
-            && !super::output_readers::no_test_reads_output(source, owner, related, tests, true)
+            && !super::print_readers::no_test_reads_output(source, owner, related, tests, true)
         {
             return false;
         }

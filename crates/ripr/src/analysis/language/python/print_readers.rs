@@ -32,11 +32,14 @@ use super::stream_write::{
 use super::{PythonImport, PythonOwner, PythonTest};
 use rustpython_parser::ast::{ExceptHandler, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Whether none of the tests that may run the changed line reads what it
 /// prints. `strict` is for a print under a loop or a branch: no setup code may
-/// run around the tests, and no test of the module may read any output.
+/// run around the tests, and no test file that names the module, itself or
+/// through a file it imports, may read any output.
 /// Otherwise a test that calls the owner and captures output by a known name
 /// is left to the per-test gate.
 pub(super) fn no_test_reads_output(
@@ -59,11 +62,6 @@ pub(super) fn no_test_reads_output(
         .map(|candidate| std::ptr::from_ref(candidate.test))
         .collect();
     let callers = callers_of(source, owner);
-    let stem = owner
-        .file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_default();
     let mut definitions = None;
     tests.iter().all(|test| {
         let names = |name: &str| {
@@ -81,20 +79,19 @@ pub(super) fn no_test_reads_output(
             .iter()
             .any(|effect| test_may_read_effect(effect, test, owner));
         if strict {
-            // A test may run the module as a script in another process,
-            // without naming the function.
-            let reads_output = reads_by_name
-                || [
-                    "check_output",
-                    "getoutput",
-                    "popen",
-                    "subprocess",
-                    "doctest",
-                ]
-                .iter()
-                .any(|word| test.body_text.contains(word));
-            if reads_output {
-                return !(runs_owner || names(stem) || uses_owner_module(test, owner));
+            // The test file may name the module in a constant, a fixture or an
+            // imported helper, and may run it as a script.
+            if test
+                .constant_rebinding
+                .reads_output_of
+                .contains(&owner.file)
+            {
+                return false;
+            }
+            if reads_by_name || reads_output(&test.body_text) {
+                return !(runs_owner
+                    || names(module_word(&owner.file))
+                    || uses_owner_module(test, owner));
             }
         }
         if !runs_owner {
@@ -113,6 +110,151 @@ pub(super) fn no_test_reads_output(
             }
             .cannot_capture()
     })
+}
+
+/// Words of code that reads what other code, or another process, prints.
+const OUTPUT_WORDS: [&str; 21] = [
+    "capsys",
+    "capfd",
+    "readouterr",
+    "stdout",
+    "stderr",
+    "redirect_",
+    "getvalue",
+    "StringIO",
+    "BytesIO",
+    "dup2",
+    "builtins",
+    "check_output",
+    "getoutput",
+    "popen",
+    "subprocess",
+    "system(",
+    "doctest",
+    "CliRunner",
+    "pexpect",
+    "pytester",
+    "testdir",
+];
+
+fn reads_output(text: &str) -> bool {
+    OUTPUT_WORDS.iter().any(|word| text.contains(word))
+}
+
+/// The name a module is imported or run by: the file stem, or the directory
+/// of an `__init__.py` or `__main__.py`.
+fn module_word(file: &Path) -> &str {
+    fn name(path: &Path) -> Option<&str> {
+        path.file_stem().and_then(|stem| stem.to_str())
+    }
+    match name(file) {
+        Some("__init__" | "__main__") => file.parent().and_then(name),
+        stem => stem,
+    }
+    .unwrap_or_default()
+}
+
+/// Record on each test the changed files whose printed output its file may
+/// read. The file may when it reads output, or a test helper it imports does,
+/// and when it names the changed module, or a workspace file it imports does.
+/// Imports are followed one step. The names are compared as words, so a module
+/// with a common name keeps the credit it had.
+pub(super) fn mark_output_reads(
+    tests: &mut [PythonTest],
+    sources: &HashMap<PathBuf, String>,
+    is_changed: impl Fn(&Path) -> bool,
+) {
+    let printing: Vec<&Path> = sources
+        .iter()
+        .filter(|(file, source)| source.contains("print") && is_changed(file))
+        .map(|(file, _)| file.as_path())
+        .collect();
+    if printing.is_empty() || tests.is_empty() {
+        return;
+    }
+    let mut by_word: HashMap<&str, Vec<&Path>> = HashMap::new();
+    for file in sources.keys() {
+        by_word.entry(module_word(file)).or_default().push(file);
+    }
+    let changed_words: HashSet<&str> = printing.iter().map(|file| module_word(file)).collect();
+    // The changed modules one file names, read once per file.
+    let mut named_by_file: HashMap<&Path, HashSet<&str>> = HashMap::new();
+    let mut by_test_file: HashMap<PathBuf, Arc<Vec<PathBuf>>> = HashMap::new();
+    for test in tests {
+        let reads = by_test_file.entry(test.file.clone()).or_insert_with(|| {
+            let Some((file, source)) = sources.get_key_value(&test.file) else {
+                return Arc::default();
+            };
+            let mut near: HashSet<&Path> = imported_words(source)
+                .into_iter()
+                .filter_map(|word| by_word.get(word))
+                .flatten()
+                .copied()
+                .collect();
+            near.extend(file.ancestors().skip(1).filter_map(|directory| {
+                sources
+                    .get_key_value(&directory.join("conftest.py"))
+                    .map(|(conftest, _)| conftest.as_path())
+            }));
+            // A helper beside the tests may read output for them; a module of
+            // the program that prints does not.
+            let helper_reads = |other: &Path| {
+                !printing.contains(&other)
+                    && (super::is_test_file(other) || other.parent() == file.parent())
+                    && sources.get(other).is_some_and(|text| reads_output(text))
+            };
+            if !reads_output(source) && !near.iter().any(|other| helper_reads(other)) {
+                return Arc::default();
+            }
+            near.insert(file);
+            let mut named: HashSet<&str> = HashSet::new();
+            for other in near {
+                named.extend(
+                    named_by_file
+                        .entry(other)
+                        .or_insert_with(|| {
+                            sources
+                                .get(other)
+                                .into_iter()
+                                .flat_map(|text| words(text))
+                                .filter(|word| changed_words.contains(word))
+                                .collect()
+                        })
+                        .iter()
+                        .copied(),
+                );
+            }
+            Arc::new(
+                printing
+                    .iter()
+                    .filter(|changed| named.contains(module_word(changed)))
+                    .map(|changed| changed.to_path_buf())
+                    .collect(),
+            )
+        });
+        test.constant_rebinding.reads_output_of = Arc::clone(reads);
+    }
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+}
+
+/// The words of a file's import statements, and of its `import_module` and
+/// `__import__` calls.
+fn imported_words(source: &str) -> HashSet<&str> {
+    let mut found = HashSet::new();
+    let mut open = false;
+    for line in source.lines() {
+        let code = line.trim_start();
+        let imports = code.starts_with("import ") || code.starts_with("from ");
+        if open || imports || line.contains("import_module") || line.contains("__import__") {
+            found.extend(words(line));
+        }
+        open = (open || imports && line.contains('(')) && !line.contains(')');
+    }
+    found
 }
 
 /// Whether the test's file is the owner's or imports from it.

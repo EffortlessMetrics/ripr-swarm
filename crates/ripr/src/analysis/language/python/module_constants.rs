@@ -836,6 +836,11 @@ pub(super) struct PythonTestRebinding {
     /// name the module or attribute (#11424). Empty until the workspace pass.
     #[serde(default)]
     pub(super) foreign_attributes: Arc<Vec<String>>,
+    /// Changed files that print, and whose output code of this test's file may
+    /// read (`print_readers::mark_output_reads`).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) reads_output_of: Arc<Vec<PathBuf>>,
     /// Every name the test's file spells outside its test functions and
     /// import statements: module scope, class bodies, `setUp`, helpers
     /// (#16973 review). `None` when not read, which reads as unknown. Shared
@@ -954,6 +959,7 @@ pub(super) fn python_test_rebinding(
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
+        reads_output_of: Arc::default(),
         outside_test_names: None,
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),

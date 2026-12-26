@@ -99,3 +99,88 @@ fn a_test_that_may_capture_output_is_a_reader() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Whether the tests of `test_tool.py` may read what `app/tool.py` prints,
+/// in a workspace of `files` with both changed files.
+fn file_reads(files: &[(&str, &str)]) -> Result<bool, String> {
+    let sources: HashMap<PathBuf, String> = files
+        .iter()
+        .chain(&[("app/tool.py", TOOL)])
+        .map(|(file, source)| (PathBuf::from(file), (*source).to_string()))
+        .collect();
+    let test_file = Path::new("tests/test_tool.py");
+    let source = sources.get(test_file).ok_or("expected the test file")?;
+    let mut tests = extract_tests(test_file, source);
+    mark_output_reads(&mut tests, &sources, |file| {
+        file == Path::new("app/tool.py")
+    });
+    let test = tests.first().ok_or("expected a test")?;
+    Ok(test
+        .constant_rebinding
+        .reads_output_of
+        .contains(&PathBuf::from("app/tool.py")))
+}
+
+#[test]
+fn a_test_file_that_names_the_module_outside_its_tests_reads_output() -> Result<(), String> {
+    let through_helper =
+        "from helpers import said\n\n\ndef test_a():\n    assert said([1]) == \"hello\\n\"\n";
+    let helper = "from app.tool import check\n\n\ndef said(names):\n    out = io.StringIO()\n    with redirect_stdout(out):\n        check(names)\n    return out.getvalue()\n";
+    let main_test = "from app import cli\n\n\ndef test_a(capsys):\n    cli.main([1])\n    assert capsys.readouterr().out == \"hello\\n\"\n";
+    for (case, files, reads) in [
+        (
+            "a command list in a constant",
+            vec![(
+                "tests/test_tool.py",
+                "import subprocess\n\nCMD = [\"python\", \"-m\", \"app.tool\"]\n\n\ndef test_a():\n    assert subprocess.check_output(CMD) == b\"hello\\n\"\n",
+            )],
+            true,
+        ),
+        (
+            "a fixture returns the module",
+            vec![(
+                "tests/test_tool.py",
+                "import pytest\n\n\n@pytest.fixture\ndef mod():\n    from app import tool\n    return tool\n\n\ndef test_a(mod, capsys):\n    mod.check([1])\n    assert capsys.readouterr().out == \"hello\\n\"\n",
+            )],
+            true,
+        ),
+        (
+            "an imported helper calls and captures",
+            vec![
+                ("tests/test_tool.py", through_helper),
+                ("tests/helpers.py", helper),
+            ],
+            true,
+        ),
+        (
+            "another module calls the function",
+            vec![
+                ("tests/test_tool.py", main_test),
+                (
+                    "app/cli.py",
+                    "from app.tool import check\n\n\ndef main(argv):\n    return check(argv)\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "the other module never names it",
+            vec![
+                ("tests/test_tool.py", main_test),
+                ("app/cli.py", "def main(argv):\n    print(\"hello\")\n"),
+            ],
+            false,
+        ),
+        (
+            "nothing reads output",
+            vec![(
+                "tests/test_tool.py",
+                "from app.tool import check\n\n\ndef test_a():\n    assert check([1]) == 1\n",
+            )],
+            false,
+        ),
+    ] {
+        assert_eq!(file_reads(&files)?, reads, "{case}");
+    }
+    Ok(())
+}

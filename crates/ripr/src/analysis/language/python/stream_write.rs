@@ -18,7 +18,7 @@
 //! The edit itself may change only text: every value the call evaluates is the
 //! same on both versions, so neither version runs other code or raises alone.
 //! Whether a test reads the stream is asked separately, for every test that may
-//! run the line (`output_readers`). Every unknown reads `false`,
+//! run the line (`print_readers`). Every unknown reads `false`,
 //! which keeps the existing credit.
 
 use super::PythonOwner;

@@ -1557,9 +1557,11 @@ strings, containers and files. For these two forms, every test that may run the
 owner, directly or through a same-module caller, must use only names that
 capture nothing: its own locals, builtins, `pytest`, `unittest`, those standard
 modules, quiet definitions of the owner's module and same-file helpers read the
-same way. A test of the module that reads any output (`capsys`, `stdout`,
-`subprocess`, a doctest), an imported helper, a class of the test file, or setup
-code around the test keeps the credit. A free-function owner's identity, delta-token and
+same way. A test file keeps the credit when it, or a test helper it imports,
+reads any output (`capsys`, `stdout`, `subprocess`, a doctest) and it, or a
+workspace file it imports, names the owner's module; imports are followed one
+step. So does an imported helper, a class of the test file, or setup
+code around the test. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
