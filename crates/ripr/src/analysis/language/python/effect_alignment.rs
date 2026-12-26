@@ -984,8 +984,11 @@ pub(super) fn test_may_read_effect(
         // The instance the test called the method on may be read after the
         // call (`c.total`, `c.summary()`); one built inline in the call
         // (`C().add(3)`) is gone once the assertion has its result.
+        // A receiver the test rebuilds (#20533) is another instance from its
+        // next construction on, so only the text before that can read this
+        // call's write.
         ChangedEffect::SelfField { .. } => {
-            let calls = owner_calls(test, owner);
+            let calls = owner_calls_by_class(test, owner);
             calls.is_empty()
                 || calls.iter().any(|(_, arglist)| {
                     let start = arglist.as_ptr().addr() - test.body_text.as_ptr().addr();
@@ -1008,11 +1011,26 @@ pub(super) fn test_may_read_effect(
                         return !receiver.ends_with(')');
                     }
                     let later = test.body_text.get(end..).unwrap_or_default();
+                    let later = &later[..next_plain_assignment(later, root)];
                     super::term_activation::code_mention_count(later, root) > 0
                 })
         }
         ChangedEffect::ModuleField { .. } => true,
     }
+}
+
+/// The offset in `text` of the next statement that assigns `name` plainly
+/// (`name = ...` at the start of a line or after `;`), or the text's length.
+fn next_plain_assignment(text: &str, name: &str) -> usize {
+    text.match_indices(name)
+        .find(|(at, _)| {
+            let before = text[..*at].trim_end_matches([' ', '\t']);
+            let after = text[at + name.len()..].trim_start_matches([' ', '\t']);
+            (before.is_empty() || before.ends_with(['\n', ';']))
+                && after.starts_with('=')
+                && !after.starts_with("==")
+        })
+        .map_or(text.len(), |(at, _)| at)
 }
 
 /// The compared operands that read the captured `stream` (`out` or `err`)

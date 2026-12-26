@@ -389,3 +389,54 @@ fn an_effect_the_result_cannot_read_stays_weak_behind_a_rebuilt_receiver() -> Re
     }
     Ok(())
 }
+
+/// A field store the returned value never reads is not observed by a result
+/// assertion. A rebuilt receiver reads as its one-binding control does
+/// (#20533), also when the first instance was called before the rebuild:
+/// nothing reads that instance again. Native Python passes every body on the
+/// old and the new source.
+#[test]
+fn an_unread_field_store_stays_weak_behind_a_rebuilt_receiver() -> Result<(), String> {
+    let source = "class Version:
+    def __init__(self):
+        self.total = 0
+
+    def add(self, amount, weight=1):
+        self.total += weight
+        return amount
+";
+    let diff = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -3,5 +3,5 @@
+         self.total = 0
+
+     def add(self, amount, weight=1):
+-        self.total += 1
++        self.total += weight
+         return amount
+";
+    let assertion = "    assert v.add(5, weight=9) == 5\n";
+    let cases = [
+        ("store-single", "    v = Version()\n"),
+        ("store-rebuilt", "    v = Version()\n    v = Version()\n"),
+        (
+            "store-rebuilt-first-called",
+            "    v = Version()\n    v.add(1)\n    v = Version()\n",
+        ),
+        (
+            "store-rebuilt-one-line",
+            "    v = Version(); v.add(1); v = Version()\n",
+        ),
+    ];
+    for (label, setup) in cases {
+        let classes = classes_of(label, source, diff, &format!("{setup}{assertion}"))?;
+        if classes != ["weakly_exposed"] {
+            return Err(format!(
+                "{label}: the result never reads the stored field; expected one weakly_exposed \
+                 finding, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
