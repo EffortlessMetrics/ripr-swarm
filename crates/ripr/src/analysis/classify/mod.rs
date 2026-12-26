@@ -101,6 +101,8 @@ mod value_transfer;
 mod variant_field_pattern;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
+#[cfg(feature = "lang-python")]
+pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
     LocalBoundary, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,
@@ -121,8 +123,7 @@ pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
 };
-pub(in crate::analysis) use activation::{are_one_literal, are_two_literals, sort_value_facts};
-#[cfg(feature = "lang-python")]
+pub(in crate::analysis) use activation::{are_one_literal, are_two_literals};
 pub(in crate::analysis) use argument_fold::constant_of_owner;
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
