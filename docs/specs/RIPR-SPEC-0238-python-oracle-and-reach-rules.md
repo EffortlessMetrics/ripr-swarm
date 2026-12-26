@@ -1482,18 +1482,29 @@ This order is the existing behavior and is normative:
      whose only substitutions are `Imported.attr = value` stores does not
      keep the limit when the owner cannot reach any of them (#20401). The
      owner must be a function that runs only code of its own file, builtins
-     and methods of builtin values, called with literals. No stored attribute
-     may be a name that file binds, a builtin, a part of the owner's import
-     path, `__code__` or another function internal, or a name the test
-     mentions. A store must also leave alone what imports, runs and reports
-     the test: its object is a workspace module, a class such a module defines
-     (for a test function outside a class), or a listed standard library
-     module such as `sqlite3`. `sys.meta_path`, `builtins.__import__`,
-     `pytest.Function.runtest`, a third-party module and a dunder other than
-     `__init__` keep the limit. A store counts alone, in a tuple, in a chain
-     or annotated, also when the code imports the name itself (#21099); a
-     changed `sys.path` is not followed. When the limit stays because of a store, it names the file and
-     line of the store.
+     and methods of builtin values, called with literals. Every store must be
+     on `sqlite3`, `socket`, `smtplib`, `ftplib` or `webbrowser`. Because a
+     stored attribute can also decide whether the test runs (a fixture that
+     skips when a connection fails), nothing else may read it: the test file,
+     each conftest above it and the owner's file name the stored module only
+     in its import, in the stores, and in a conftest's `real = sqlite3.connect`
+     before the store. They import only the owner's module (the test file),
+     `pytest` and standard library modules known not to use the stored ones.
+     The test is a function outside a class that requests no fixture. A
+     conftest that uses `request`, a skip, a plugin or a hook that selects or
+     runs tests keeps the limit, as does a store on any other module.
+   - A store counts alone, in a tuple, in a chain or annotated, as the target
+     of a `for` or a `with`, also when the code imports the name itself
+     (#21099). Where the store is in a form this limit did not read before
+     #21099, it keeps the limit only when it may meet the owner: it stores on
+     the owner's module a name that the owner, or a definition of its file the
+     owner names, mentions; on a module the owner uses (for a standard library
+     module, an attribute the owner names); on the test's module a name the
+     test mentions; or on what runs every test (`sys.meta_path`,
+     `builtins.__import__`, `runtest`). A changed `sys.path`, a second name
+     for the module (`u = utils`) and a store in a helper are not followed.
+   - When the limit stays because of a store, it names the file and line of
+     the store.
 
 ### Sink alignment
 

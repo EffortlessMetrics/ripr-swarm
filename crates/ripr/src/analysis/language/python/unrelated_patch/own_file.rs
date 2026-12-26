@@ -21,7 +21,7 @@ use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Builtins that can bind or change a name no statement shows.
-const REBINDING_BUILTINS: &[&str] = &[
+pub(super) const REBINDING_BUILTINS: &[&str] = &[
     "__import__",
     "delattr",
     "eval",
@@ -113,18 +113,6 @@ const VALUE_METHODS: &[&str] = &[
     "zfill",
 ];
 
-/// Whether `name` is one that code of the owner's file can look up: a name
-/// the file binds in any scope, or a builtin. A file this cannot read answers
-/// yes.
-pub(super) fn names(owner: &PythonOwner, source: &str, name: &str) -> bool {
-    let Ok(ast::Mod::Module(module)) = parse_module_result(&owner.file, source) else {
-        return true;
-    };
-    File::read(&module.body).is_none_or(|file| {
-        file.bound.contains_key(name) || BUILTINS.contains(&name) || file.is_builtin(name)
-    })
-}
-
 /// Whether `owner`, a function at the top level of `source`, runs only code
 /// written in `source` and builtins, on values the file itself writes. A test
 /// file that assigns one of the file's names from outside refuses.
@@ -132,11 +120,28 @@ pub(super) fn stays_in_own_file(owner: &PythonOwner, source: &str, test: &Python
     let Ok(ast::Mod::Module(module)) = parse_module_result(&owner.file, source) else {
         return false;
     };
-    let assigned = &test.constant_rebinding.attributes;
-    File::read(&module.body).is_some_and(|file| {
-        !assigned.iter().any(|name| file.bound.contains_key(name))
-            && file.function_stays(&owner.name, &mut BTreeSet::new())
-    })
+    OwnFile::read(owner, &module.body).is_some_and(|file| file.stays_for(test))
+}
+
+/// What [`stays_in_own_file`] asks of the owner's file, read once for every
+/// test: the names the file binds, when the owner keeps to it.
+pub(super) struct OwnFile {
+    bound: BTreeSet<String>,
+}
+
+impl OwnFile {
+    pub(super) fn read(owner: &PythonOwner, body: &[Stmt]) -> Option<Self> {
+        let file = File::read(body)?;
+        file.function_stays(&owner.name, &mut BTreeSet::new())
+            .then(|| Self {
+                bound: file.bound.into_keys().collect(),
+            })
+    }
+
+    pub(super) fn stays_for(&self, test: &PythonTest) -> bool {
+        let assigned = &test.constant_rebinding.attributes;
+        !assigned.iter().any(|name| self.bound.contains(name))
+    }
 }
 
 /// Whether the test's body calls `owner` by its name, and only with literals:

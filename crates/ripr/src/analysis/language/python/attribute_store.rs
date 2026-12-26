@@ -5,27 +5,30 @@
 //! function that never calls it. This read records which attributes such code
 //! stores, when it substitutes in no other way, so the `mocked_module` limit
 //! can ask whether the owner can reach one of them
-//! (`unrelated_patch::attribute_stores_miss_owner`).
-//!
-//! A store can also change what runs the test: `sys.meta_path`,
-//! `builtins.__import__` or `pytest.Function.runtest` hides a failure without
-//! touching the owner. So [`mark_harmless_stores`] accepts only an attribute of
-//! a workspace module, of a class it defines, or of a listed library module.
+//! (`unrelated_patch::StoreReach`).
 //!
 //! Every assigned `Imported.attr` is read, alone, in a tuple, in a chain or
-//! annotated, as the target of a `for` or a `with`, also when the code imports the name itself (#21099). Every store is
-//! blanked from the text and the caller's own substitution test runs on the
-//! rest, so a form this read does not know keeps the limit.
+//! annotated, as the target of a `for` or a `with`, also when the code imports
+//! the name itself (#21099). Every store is blanked from the text and the
+//! caller's own substitution test runs on the rest, so a form this read does
+//! not know keeps the limit.
+//!
+//! A store can also decide whether the test runs at all: a fixture may skip
+//! on what `sqlite3.connect` returns. [`read_alone`] says whether the file
+//! holds nothing that could read the stored attribute.
 
+mod alone;
+
+pub(super) use alone::{Alone, loud_imports, read_alone};
+
+use super::PythonImport;
 use super::expr_full_name;
 use super::module_constants::visit_statements;
 use super::owners_tests::collect_imports_from_statements;
-use super::related_tests::owner_module_paths;
-use super::{PythonImport, PythonOwner, PythonTest};
 use rustpython_parser::ast::{Expr, Ranged, Stmt, WithItem};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One `target = value` that replaces an attribute of an imported name.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -36,9 +39,21 @@ pub(super) struct AttributeStore {
     /// for `Database.close` after `from sqlite_utils.db import Database`.
     pub(super) origin: String,
     pub(super) line: usize,
-    /// Whether it leaves what runs the test alone ([`mark_harmless_stores`]).
-    #[serde(default)]
-    pub(super) harmless: bool,
+}
+
+/// The attribute stores of the fixtures, hooks and setup code one test runs
+/// under, with the files they are in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct AroundStores {
+    /// Stores the line read of `fixture_substitution.rs` sees. They withhold
+    /// the test's credit unless every one is known to be out of reach.
+    pub(super) plain: Vec<(PathBuf, AttributeStore)>,
+    /// Stores only the syntax read sees (#21099). They withhold the credit
+    /// when the owner may reach one.
+    pub(super) indirect: Vec<(PathBuf, AttributeStore)>,
+    /// What the test's file imports beside the known library modules, when
+    /// nothing around the test can read a stored attribute ([`read_alone`]).
+    pub(super) alone: Option<Vec<String>>,
 }
 
 impl AttributeStore {
@@ -54,7 +69,7 @@ impl AttributeStore {
 
 /// Whether `import` binds the name `root`. `import pkg.calc` binds `pkg`, and
 /// its facts keep the whole dotted name as the alias.
-pub(super) fn binds_root(import: &PythonImport, root: &str) -> bool {
+fn binds_root(import: &PythonImport, root: &str) -> bool {
     import.alias == root
         || (import.source_module.is_empty()
             && import.alias == import.imported
@@ -111,7 +126,7 @@ pub(super) fn without_attribute_stores(
         let root = target.split('.').next().unwrap_or_default();
         let start = usize::from(attribute.range().start());
         let end = usize::from(attribute.range().end());
-        // Two imports of one name to two objects leave the object unknown.
+        // Two imports of one name to two objects may store on either.
         let objects: BTreeSet<String> = imports
             .iter()
             .filter(|import| binds_root(import, root))
@@ -122,10 +137,9 @@ pub(super) fn without_attribute_stores(
                 module => format!("{module}.{}", import.imported),
             })
             .collect();
-        let [object] = objects.iter().collect::<Vec<_>>()[..] else {
+        if objects.is_empty() {
             return;
-        };
-        let origin = format!("{object}{}", &target[root.len()..]);
+        }
         let (Some(from), Some(to), Some(before)) = (
             start.checked_sub(base),
             end.checked_sub(base),
@@ -134,12 +148,12 @@ pub(super) fn without_attribute_stores(
             return;
         };
         ranges.push((from, to));
-        stores.push(AttributeStore {
-            line: before.matches('\n').count() + 1,
-            target,
-            origin,
-            harmless: false,
-        });
+        let line = before.matches('\n').count() + 1;
+        stores.extend(objects.iter().map(|object| AttributeStore {
+            target: target.clone(),
+            origin: format!("{object}{}", &target[root.len()..]),
+            line,
+        }));
     };
     visit_statements(statements, &mut |stmt| {
         let mut targets: Vec<&Expr> = match stmt {
@@ -175,68 +189,4 @@ pub(super) fn without_attribute_stores(
         })
         .collect();
     (stores, rest)
-}
-
-/// Standard-library modules that neither the interpreter nor a test runner
-/// needs to import, run or report a test.
-const LIBRARY_MODULES: &[&str] = &[
-    "ftplib",
-    "getpass",
-    "random",
-    "secrets",
-    "smtplib",
-    "socket",
-    "sqlite3",
-    "ssl",
-    "uuid",
-    "webbrowser",
-];
-
-/// Mark the stores around each test that change no part of what imports, runs
-/// and reports it. The others keep the limit, which still names their line.
-pub(super) fn mark_harmless_stores(tests: &mut [PythonTest], owners: &[PythonOwner]) {
-    if tests
-        .iter()
-        .all(|test| test.constant_rebinding.attribute_stores.is_empty())
-    {
-        return;
-    }
-    let mut modules: BTreeSet<String> = BTreeSet::new();
-    let mut classes: BTreeSet<String> = BTreeSet::new();
-    for owner in owners {
-        let class = owner.qualified_name.split_once('.').map(|(class, _)| class);
-        for module in owner_module_paths(&owner.file) {
-            classes.extend(class.map(|class| format!("{module}.{class}")));
-            modules.insert(module);
-        }
-        for module in &owner.class_reexport_modules {
-            classes.extend(class.map(|class| format!("{module}.{class}")));
-        }
-    }
-    for test in tests {
-        // A class may inherit its runner from the class a store changes.
-        let in_class = test.qualified_name.contains('.');
-        let harmless = |store: &AttributeStore| {
-            let Some((object, attribute)) = store.origin.rsplit_once('.') else {
-                return false;
-            };
-            let standard = super::module_value::names_stdlib_module(object);
-            // Their own repositories hold them as workspace modules.
-            let runner = ["pytest", "_pytest", "pluggy"]
-                .contains(&object.split('.').next().unwrap_or_default());
-            (attribute == "__init__" || !attribute.starts_with("__"))
-                && !attribute.starts_with("pytest_")
-                && attribute != "runtest"
-                && !runner
-                && if standard {
-                    LIBRARY_MODULES.contains(&object)
-                } else {
-                    modules.contains(object) || (!in_class && classes.contains(object))
-                }
-        };
-        let stores = &mut test.constant_rebinding.attribute_stores;
-        for (_, store) in stores.iter_mut() {
-            store.harmless = harmless(store);
-        }
-    }
 }

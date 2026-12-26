@@ -27,7 +27,7 @@ use super::related_tests::{
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
 use super::template_registration::is_template_registration_decorator;
-use super::unrelated_patch::{attribute_stores_miss_owner, unrelated_literal_patch};
+use super::unrelated_patch::{StoreReach, unrelated_literal_patch};
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
@@ -374,25 +374,46 @@ pub(super) fn static_limit_for_focused_change(
     let mut substituted_calls: Vec<String> = Vec::new();
     let mut mocked = false;
     let mut stored = None;
+    // Read from the owner's file once, for every test and store (#21166).
+    let store_reach = std::cell::OnceCell::new();
+    let store_reach = || store_reach.get_or_init(|| StoreReach::of(owner, owner_source));
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .filter(|candidate| {
             test_has_mocked_module(candidate.test)
                 || candidate.test.constant_rebinding.fixture_substitution
+                || !candidate
+                    .test
+                    .constant_rebinding
+                    .around_stores
+                    .indirect
+                    .is_empty()
         })
     {
         // The readings below cover the test's own body. A fixture that
         // substitutes is not in it, so the test keeps the limit (#20841).
-        if candidate.test.constant_rebinding.fixture_substitution {
-            if !attribute_stores_miss_owner(candidate.test, owner, owner_source) {
+        let rebinding = &candidate.test.constant_rebinding;
+        let around = &rebinding.around_stores;
+        if rebinding.fixture_substitution {
+            if !store_reach().clears(candidate.test) {
                 mocked = true;
-                stored = stored.or(candidate.test.constant_rebinding.attribute_stores.first());
+                stored = stored.or(around.plain.first());
                 continue;
             }
-            if !test_has_mocked_module(candidate.test) {
-                continue;
-            }
+        } else if let Some(store) = around
+            .indirect
+            .iter()
+            .find(|(_, store)| store_reach().may_meet(store, candidate.test))
+        {
+            mocked = true;
+            stored = stored.or(Some(store));
+            continue;
+        }
+        if (rebinding.fixture_substitution || !around.indirect.is_empty())
+            && !test_has_mocked_module(candidate.test)
+        {
+            continue;
         }
         match literal_patch_calls(
             candidate.test,
