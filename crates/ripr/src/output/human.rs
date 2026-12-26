@@ -484,7 +484,12 @@ fn untracked_closing_repair(
         }
         (rerun, root)
     });
-    let git = root.map_or_else(|| "git".to_string(), |root| format!("git -C {root}"));
+    // `--literal-pathspecs` keeps a name like `app/[id]/page.ts` from
+    // matching other files (the commit prerequisite spells it the same way).
+    let git = root.map_or_else(
+        || "git --literal-pathspecs".to_string(),
+        |root| format!("git -C {root} --literal-pathspecs"),
+    );
     let add = if paths.len() > SPELLED_PATHS {
         format!(
             "Run `{git} add -N -- <paths>` for the untracked files (`--json` lists the untracked paths in `untracked_working_tree_source_paths`)"

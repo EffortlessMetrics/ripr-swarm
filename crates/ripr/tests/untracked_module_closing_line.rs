@@ -150,7 +150,7 @@ fn closing_line_names_the_repair_and_the_replay_reads_the_new_function() -> Resu
 
     let root = fixture.printed_root();
     let expected = format!(
-        "No findings reported: untracked source was not analyzed, so this is not a clean result. Run `git -C {root} add -N -- src/neg.rs`, then re-run `ripr check --root {root} --worktree`."
+        "No findings reported: untracked source was not analyzed, so this is not a clean result. Run `git -C {root} --literal-pathspecs add -N -- src/neg.rs`, then re-run `ripr check --root {root} --worktree`."
     );
     for format in ["human", "human-full"] {
         let report = fixture.check(&["--format", format])?;
@@ -181,7 +181,7 @@ fn a_committed_read_and_an_outside_root_bind_the_printed_commands() -> Result<()
     let line = closing_line(&report)?;
     let root = fixture.printed_root();
     let commands = format!(
-        "Run `git -C {root} add -N -- src/neg.rs`, then re-run `ripr check --root {root} --worktree`."
+        "Run `git -C {root} --literal-pathspecs add -N -- src/neg.rs`, then re-run `ripr check --root {root} --worktree`."
     );
     assert!(line.ends_with(&commands), "{report}");
     assert!(!report.contains(ALL_CLEAR), "{report}");
@@ -216,6 +216,19 @@ fn the_printed_rerun_keeps_an_explicit_base_and_the_file_scope() -> Result<(), S
         )),
         "{report}"
     );
+
+    // A scope that leaves the new file out still names it: the refusal is
+    // root-wide. The replayed rerun keeps that scope and drops the refusal.
+    let report = fixture.check(&["--base", "HEAD", "--path", "src/lib.rs"])?;
+    let line = closing_line(&report)?;
+    assert!(line.contains("add -N -- src/neg.rs"), "{report}");
+    let scoped = Fixture::new("trunk-scoped")?;
+    scoped.git(&["branch", "-m", "trunk"])?;
+    scoped.add_untracked_module()?;
+    let scoped_report = scoped.check(&["--base", "HEAD", "--path", "src/lib.rs"])?;
+    let scoped_rerun = replay(&scoped, closing_line(&scoped_report)?, false)?;
+    assert!(!scoped_rerun.contains("not analyzed"), "{scoped_rerun}");
+    assert!(!scoped_rerun.contains("add -N"), "{scoped_rerun}");
 
     let report = fixture.check(&["--base", "HEAD"])?;
     let line = closing_line(&report)?;

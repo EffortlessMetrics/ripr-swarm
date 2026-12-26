@@ -4152,14 +4152,17 @@ fn closing_line_over_untracked_source_bounds_and_separates_the_paths() -> Result
     output.untracked_working_tree_source_paths = vec!["-x.rs".to_string()];
     let rendered = render(&output);
     assert!(
-        rendered.contains("Run `git add -N -- -x.rs`, then re-run `ripr check --base main`."),
+        rendered.contains(
+            "Run `git --literal-pathspecs add -N -- -x.rs`, then re-run `ripr check --base main`."
+        ),
         "{rendered}"
     );
 
     output.untracked_working_tree_source_paths = (1..=11).map(|n| format!("t{n}.rs")).collect();
     let rendered = render(&output);
     assert!(
-        rendered.contains("Run `git add -N -- <paths>` for the untracked files"),
+        rendered
+            .contains("Run `git --literal-pathspecs add -N -- <paths>` for the untracked files"),
         "{rendered}"
     );
 
@@ -4168,7 +4171,7 @@ fn closing_line_over_untracked_source_bounds_and_separates_the_paths() -> Result
     let rendered = render(&output);
     assert!(
         rendered.contains(
-            "No findings reported: the analysis was incomplete, so this is not a clean result. Untracked source was also not analyzed. Run `git add -N -- src/new.rs`, then re-run `ripr check --base main`."
+            "No findings reported: the analysis was incomplete, so this is not a clean result. Untracked source was also not analyzed. Run `git --literal-pathspecs add -N -- src/new.rs`, then re-run `ripr check --base main`."
         ),
         "{rendered}"
     );
