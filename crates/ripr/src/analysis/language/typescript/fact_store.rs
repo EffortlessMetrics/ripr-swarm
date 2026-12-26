@@ -503,7 +503,7 @@ impl TypeScriptFileFactStore {
                 Err(current) => remaining = current,
             }
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create typescript file fact cache dir failed: {err}"))?;
         crate::atomic_file::write_cache(
             &self.dir.join(key.filename()),

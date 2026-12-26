@@ -2522,7 +2522,7 @@ impl RepoCorpusFingerprintCache {
         if let Some(reason) = cache_store_dir_escape_reason(base, &self.dir) {
             return Err(reason);
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create corpus fingerprint cache dir failed: {err}"))?;
         let envelope = CorpusFingerprintEnvelope {
             payload_digest: None,
@@ -2697,7 +2697,7 @@ impl RepoModuleTreeScanCache {
         {
             return Err(reason);
         }
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create module tree scan cache dir failed: {err}"))?;
         let envelope = ModuleTreeScanEnvelope {
             payload_digest: None,
@@ -3834,7 +3834,7 @@ impl RepoFileFactCache {
                 message: message.clone(),
             });
         }
-        std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
+        crate::atomic_file::create_cache_dir_all(&self.dir).map_err(|err| FileFactStoreError {
             stage: FileFactStoreStage::CreateDir,
             message: format!("create file fact cache dir failed: {err}"),
         })?;
@@ -3998,7 +3998,7 @@ impl RepoSeamCountCache {
         key: &RepoSeamCacheKey,
         counts: &SeamGripClassCounts,
     ) -> Result<(), String> {
-        std::fs::create_dir_all(&self.dir)
+        crate::atomic_file::create_cache_dir_all(&self.dir)
             .map_err(|err| format!("create count cache dir failed: {err}"))?;
         let envelope = CountCacheEnvelope::new(key.clone(), counts.clone());
         let bytes = codec::encode_counts(&envelope)?;
