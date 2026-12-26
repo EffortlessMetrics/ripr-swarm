@@ -32,7 +32,7 @@ use std::rc::Rc;
 
 mod owner_name_reference;
 mod route_json;
-use route_json::{json_equivalent_keys, reads_response_json};
+use route_json::{ResponseRead, json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
 /// coverage is that a strong oracle credits `exposed` only when it *observes the
 /// changed sink*, not merely reaches the owner. This carries which token
@@ -2148,9 +2148,12 @@ pub(super) fn sink_alignment_and_rows(
         }
         names
     };
-    let gates_ok = |unit: &AlignmentUnit<'_>| {
-        helper_owner_supported(unit)
-            && field_construction_credit_ok(unit)
+    // Every gate but the changed-element one (#1290), which a whole response
+    // body read replaces with its own stricter pin of each changed key
+    // (#14149).
+    let gates_except_changed_element_ok = |unit: &AlignmentUnit<'_>| {
+        !unit.effect_only
+            && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)
             && !owner_call_only_inside_opaque_wrapper(&unit.text, &owner_reference_tokens)
@@ -2160,6 +2163,9 @@ pub(super) fn sink_alignment_and_rows(
                 edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
+    };
+    let gates_ok = |unit: &AlignmentUnit<'_>| {
+        field_construction_credit_ok(unit) && gates_except_changed_element_ok(unit)
     };
     // A mock assertion credits only through the effect branch, where it pins
     // the arguments of the very call the changed line makes.
@@ -2198,7 +2204,6 @@ pub(super) fn sink_alignment_and_rows(
                         !super::effect_alignment::test_may_read_effect(effect, test, owner)
                     })
     };
-    let gates_ok = |unit: &AlignmentUnit<'_>| !unit.effect_only && gates_ok(unit);
     // The branches that read the call's result (name, method, alias, protocol
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
@@ -2271,11 +2276,29 @@ pub(super) fn sink_alignment_and_rows(
         returns_changed_dict
             && unit.kind == OracleKind::ExactValue
             && unit.test.is_some_and(|test| {
-                super::related_tests::identified_route_response_names(test, owner)
-                    .iter()
-                    .any(|name| reads_response_json(&unit.text, name, &changed_response_keys))
+                // A response name bound once to the route call, or the route
+                // call itself read inline (#14149).
+                let names = super::related_tests::identified_route_response_names(test, owner);
+                let is_response = |prefix: &str| {
+                    let prefix = prefix.trim();
+                    names.iter().any(|name| name == prefix)
+                        || super::related_tests::identified_inline_route_call(test, owner, prefix)
+                };
+                match reads_response_json(
+                    &unit.text,
+                    &is_response,
+                    &changed_response_keys,
+                    gate_old,
+                ) {
+                    Some(ResponseRead::ChangedKey) => gates_ok(unit),
+                    // The whole-body read pins every changed key at its old
+                    // value itself, so the textual changed-element gate,
+                    // which reads `client.get("/path")` as a sibling-key
+                    // `.get`, is not consulted.
+                    Some(ResponseRead::WholeBody) => gates_except_changed_element_ok(unit),
+                    None => false,
+                }
             })
-            && gates_ok(unit)
     };
     // A method owner's result read through a bound receiver or a result
     // local (#17883): the assertion need not spell the method or a changed
