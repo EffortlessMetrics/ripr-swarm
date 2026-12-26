@@ -23,13 +23,14 @@ pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
 mod compile_time_guard;
 mod const_readers;
 mod context;
-mod custom_eq;
+pub(in crate::analysis) mod custom_eq;
 mod decision;
 mod diff_touched;
 mod discarded_owner_value;
-mod disjunction_boundary;
+pub(in crate::analysis) mod disjunction_boundary;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
+pub(in crate::analysis) mod equality_twin;
 mod element_field_pin;
 mod field_reach;
 mod flow;
@@ -99,7 +100,7 @@ mod variant_field_pattern;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 #[cfg(feature = "lang-python")]
-pub(in crate::analysis) use activation::sort_value_facts;
+pub(in crate::analysis) use activation::{are_one_literal, sort_value_facts};
 pub(in crate::analysis) use activation::{
     LocalBoundary, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,

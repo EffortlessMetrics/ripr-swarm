@@ -36,23 +36,23 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach over2: the_other_operand_is_false"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Detected test input literal matching changed boundary: 10"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `over2(10, 10)`), so no test input reaches a difference"},
         "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach over2: the_other_operand_is_false", "infection yes: Detected test input literal matching changed boundary: 10", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "related test tests/gate.rs:4 the_other_operand_is_false uses strong exact value oracle: assert_eq!(over2(10, 10), false);", "source assertion argument value false at line 5", "source function argument value a = 10 at line 5", "source function argument value b = 10 at line 5"],
+      "evidence_path": ["reach yes: Related tests appear to reach over2: the_other_operand_is_false", "infection weak: Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `over2(10, 10)`), so no test input reaches a difference", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "related test tests/gate.rs:4 the_other_operand_is_false uses strong exact value oracle: assert_eq!(over2(10, 10), false);", "source assertion argument value false at line 5", "source function argument value a = 10 at line 5", "source function argument value b = 10 at line 5"],
       "flow_sinks": [
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Detected test input literal matching changed boundary: 10", "Propagation is not statically obvious from syntax-first analysis", "Related tests appear to reach over2: the_other_operand_is_false", "Strong oracle found: exact value or pattern assertion"],
-      "missing": ["No clear propagation path from changed behavior to an observable sink"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `over2(10, 10)`), so no test input reaches a difference", "Propagation is not statically obvious from syntax-first analysis", "Related tests appear to reach over2: the_other_operand_is_false", "Strong oracle found: exact value or pattern assertion"],
+      "missing": ["No clear propagation path from changed behavior to an observable sink", "No detected boundary input for the changed predicate"],
       "assertion_texts": {
         "5": "assert_eq!(over2(10, 10), false);"
       },
@@ -144,23 +144,23 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach over2: the_other_operand_is_false"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `over2(10, 10)`), so no test input reaches a difference"},
         "propagate": {"state":"unknown","confidence":"low","summary":"Propagation unknown: no observed call establishes a changed return through the Boolean gate `b > 10`"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach over2: the_other_operand_is_false", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation unknown: no observed call establishes a changed return through the Boolean gate `b > 10`", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: a >= 10 && b > 10 (line 2)", "related test tests/gate.rs:4 the_other_operand_is_false uses strong exact value oracle: assert_eq!(over2(10, 10), false);", "source assertion argument value false at line 5", "source function argument value a = 10 at line 5", "source function argument value b = 10 at line 5"],
+      "evidence_path": ["reach yes: Related tests appear to reach over2: the_other_operand_is_false", "infection weak: Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `over2(10, 10)`), so no test input reaches a difference", "propagation unknown: Propagation unknown: no observed call establishes a changed return through the Boolean gate `b > 10`", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: a >= 10 && b > 10 (line 2)", "related test tests/gate.rs:4 the_other_operand_is_false uses strong exact value oracle: assert_eq!(over2(10, 10), false);", "source assertion argument value false at line 5", "source function argument value a = 10 at line 5", "source function argument value b = 10 at line 5"],
       "flow_sinks": [
         {"kind":"return_value","text":"a >= 10 && b > 10","line":2}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Propagation unknown: no observed call establishes a changed return through the Boolean gate `b > 10`", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach over2: the_other_operand_is_false", "Strong oracle found: exact value or pattern assertion"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `over2(10, 10)`), so no test input reaches a difference", "Propagation unknown: no observed call establishes a changed return through the Boolean gate `b > 10`", "Related tests appear to reach over2: the_other_operand_is_false", "Strong oracle found: exact value or pattern assertion"],
       "missing": ["No clear propagation path from changed behavior to an observable sink"],
       "assertion_texts": {
         "5": "assert_eq!(over2(10, 10), false);"
