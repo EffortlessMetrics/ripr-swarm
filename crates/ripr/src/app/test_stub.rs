@@ -124,6 +124,8 @@ pub(crate) struct TestStubResolution {
     /// The line of the seam this resolution stubs. It differs from a
     /// requested `--at` line when the nearest gap was substituted.
     pub(crate) seam_line: usize,
+    /// The source text of the seam this resolution stubs.
+    pub(crate) seam_expression: String,
     /// Set when a related test already reaches the boundary and only its
     /// assertion is weak (#10683): `check`'s wording plus that test. The CLI
     /// reports this instead of a second test skeleton.
@@ -413,6 +415,7 @@ impl<'a> AtCandidate<'a> {
                     // route is invented (#8727).
                     next_repair: None,
                     seam_line: seam.display_line(),
+                    seam_expression: seam.expression().to_string(),
                     weak_oracle_guidance: None,
                 }
             }
@@ -970,6 +973,19 @@ fn plan_stub_decision(
         // (#6298). Print the line that stub is for, and only when asking for
         // that line resolves to the same seam, so the command shown is the
         // command that produces the stub it promises (#8444).
+        // #20570: the nearest gap can be an unchanged line the tests already
+        // check (rust-hex: a changed `val(..)?` call routed to the
+        // `return Err(OddLength)` above it). A stub for it passes on the old
+        // and the new code alike, so name that instead of offering it.
+        Ok(_)
+            if resolution.at_note.is_some()
+                && resolution.grip_class == Some(SeamGripClass::StronglyGripped)
+                && !same_code(&resolution.seam_expression, &finding.probe.expression) =>
+        {
+            StubRouteDecision::Refused {
+                reason: checked_neighbor_reason(&file, resolution.seam_line),
+            }
+        }
         Ok(ref stub) if resolution.at_note.is_some() => {
             let seam_line = verified_seam_line(root, config, &file, kind, &resolution, seam_index)?;
             StubRouteDecision::Stub {
@@ -990,6 +1006,23 @@ fn plan_stub_decision(
         },
     };
     Some(PendingStubDecision::Known(decision))
+}
+
+/// Whether one of two expressions contains the other, whitespace aside: a
+/// changed payload line inside a split `return Err(..)` and the seam for that
+/// return are the same code, not neighbors.
+fn same_code(seam: &str, changed: &str) -> bool {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let (seam, changed) = (squeezed(seam), squeezed(changed));
+    seam.contains(&changed) || changed.contains(&seam)
+}
+
+/// Why `check` offers no stub when the changed line holds no stub target and
+/// the nearest one in the function is already discriminated by tests.
+fn checked_neighbor_reason(file: &str, seam_line: usize) -> String {
+    format!(
+        "the changed line has no spot a stub can target, and the nearest one in this function ({file}:{seam_line}) is one existing tests already appear to check, so a stub there would not check your change"
+    )
 }
 
 /// The line to print for a substituted `--at` resolution: the seam's own line,
@@ -1562,6 +1595,7 @@ fn return_value_direct_at_probe_line(
         at_note: None,
         next_repair: None,
         seam_line: line,
+        seam_expression: expression.to_string(),
         weak_oracle_guidance: None,
     })
 }
@@ -1844,6 +1878,7 @@ fn resolution_for(
         at_note: None,
         next_repair,
         seam_line: entry.seam.display_line(),
+        seam_expression: entry.seam.expression().to_string(),
         weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
     }
 }
