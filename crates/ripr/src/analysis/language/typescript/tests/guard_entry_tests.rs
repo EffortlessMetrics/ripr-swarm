@@ -364,13 +364,15 @@ fn arrow_owner_locates_by_position_or_fails_open() -> Result<(), String> {
     Ok(())
 }
 
+/// The getter enters the arm, but the test drops what it returns, so no
+/// assertion runs the changed line and the suite passes on both versions.
 #[test]
-fn a_file_level_getter_that_calls_the_owner_keeps_exposed() -> Result<(), String> {
+fn a_file_level_getter_whose_result_is_dropped_withdraws_exposed() -> Result<(), String> {
     let getter = "import { price } from \"../src/price\";\nconst h = { get value() { return price(3, 'HALF'); } };\ntest(\"price\", () => {\n  void h.value;\n  expect(price(2)).toBe(20);\n});\n";
     let finding = then_arm("guard-getter", getter)?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::ReachableUnrevealed,
         "{:?}",
         finding.missing
     );
@@ -792,7 +794,8 @@ fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<
     for (label, body) in [
         // Positive control: the entering call keeps the credit.
         ("alias-entered", "  expect(price(3, 'HALF')).toBe(15);\n"),
-        // A nested call through the alias is not the registration callee.
+        // A nested call through the alias is not the registration callee, and
+        // running the owner on `price(2)` shows the arm stays closed.
         (
             "alias-nested-call",
             "  t(\"inner\", () => {});\n  expect(price(2)).toBe(20);\n",
@@ -805,12 +808,11 @@ fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<
         ),
     ] {
         let finding = then_arm(label, &renamed_registration(prelude, "t", body))?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        let expected = match label {
+            "alias-nested-call" => ExposureClass::ReachableUnrevealed,
+            _ => ExposureClass::Exposed,
+        };
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     Ok(())
 }
@@ -832,15 +834,20 @@ fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
             ExposureClass::ReachableUnrevealed,
         ),
         ("entered", "{ kind: 'paper' }", "5", ExposureClass::Exposed),
-        ("binding", "opts", "2", ExposureClass::Exposed),
-        ("missing-key", "{}", "2", ExposureClass::Exposed),
+        ("binding", "opts", "2", ExposureClass::ReachableUnrevealed),
+        ("missing-key", "{}", "2", ExposureClass::ReachableUnrevealed),
         (
             "spread",
             "{ kind: 7, ...opts }",
             "2",
-            ExposureClass::Exposed,
+            ExposureClass::ReachableUnrevealed,
         ),
-        ("computed-key", "{ [key]: 7 }", "2", ExposureClass::Exposed),
+        (
+            "computed-key",
+            "{ [key]: 7 }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
         (
             "getter",
             "{ get kind() { return 'paper'; } }",
@@ -851,7 +858,7 @@ fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
             "undefined-binding",
             "{ kind: undefined }",
             "2",
-            ExposureClass::Exposed,
+            ExposureClass::ReachableUnrevealed,
         ),
     ] {
         let test = test_with(&[(&format!("price({argument})"), expected)]).replace(
@@ -1200,23 +1207,41 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             guard,
             &[(&format!("price({argument})"), "1")],
         )?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        // Running the owner shows that neither object enters the arm.
+        let expected = match label {
+            "absent" | "undefined-binding" => ExposureClass::ReachableUnrevealed,
+            _ => ExposureClass::Exposed,
+        };
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     // A local that is not a projection of a parameter, or is reassigned.
-    for (label, prefix, guard) in [
-        ("alias", "  const o = opts;\n", "o.kind === 'a'"),
-        ("optional-chain", "  const n = opts?.kind;\n", "n === 'a'"),
+    // The rule leaves both alone; where the guard stays closed on the tested
+    // input, running both versions still shows that nothing changed.
+    for (label, prefix, guard, expected) in [
+        (
+            "alias",
+            "  const o = opts;\n",
+            "o.kind === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "optional-chain",
+            "  const n = opts?.kind;\n",
+            "n === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
         (
             "reassigned",
             "  let n = opts.kind;\n  n = 'a';\n",
             "n === 'a'",
+            ExposureClass::Exposed,
         ),
-        ("nested-member", "", "opts.inner.kind === 'a'"),
+        (
+            "nested-member",
+            "",
+            "opts.inner.kind === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
     ] {
         let finding = member_guard(
             label,
@@ -1225,12 +1250,7 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             guard,
             &[("price({ kind: 'b', inner: { kind: 'b' } })", "2")],
         )?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     // A hoisted function replaces the parameter before the guard reads it.
     let source = "const M = 1;\nexport function price(x: any): number {\n  if (typeof x === 'function') {\n    return M + 1;\n  }\n  return 2;\n  function x() {}\n}\n";
@@ -1325,7 +1345,7 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
                 &[("price(2)", "20"), ("price(3, 'HALF')", "10")],
             ),
         ),
-        // A constant argument is not read as its literal, either way.
+        // A constant argument reads as its value.
         (
             "const-arg-enters",
             test_with_prelude("const COUPON = 'HALF';\n", &[("price(3, COUPON)", "10")]),
@@ -1358,7 +1378,7 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             "const-object-with-entry",
             test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
         ),
-        // Initializers or statements that can run code, or are not read.
+        // Initializers and statements beside a call that stays outside the arm.
         (
             "const-template",
             test_with_prelude("const C = `HALF`;\n", &[("price(2)", "20")]),
@@ -1413,12 +1433,26 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
     ];
     for (label, test) in cases {
         let finding = then_arm(label, &test)?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
+        // Every other file here makes only calls that leave the arm closed, so
+        // its tests pass on both versions. The last two named are not read:
+        // an assertion assigns, or the file calls the owner at top level.
+        let entered_or_unread = matches!(
+            label,
+            "const-enter"
+                | "const-mixed"
+                | "const-arg-enters"
+                | "const-undefined-shadow"
+                | "const-nan-shadow"
+                | "const-object-with-entry"
+                | "const-object-mutated"
+                | "const-second-statement"
         );
+        let expected = if entered_or_unread {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::ReachableUnrevealed
+        };
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     Ok(())
 }

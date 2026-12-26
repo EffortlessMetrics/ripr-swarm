@@ -1216,6 +1216,20 @@ after `^`. A class payload keeps its reading (`toThrow(RangeError)` reads
 a change that involves one is not read as class-only and keeps the
 ladder's reading.
 
+An object payload of `.rejects.toMatchObject` compares only the fields it
+lists (#20319). When one replaced line edits the arguments of a thrown
+`new X(..)` or `Promise.reject(new X(..))`, the payload credits only when it
+lists a field those arguments can move. For a built-in error class these are
+`message`, `stack` and `cause`. For a class of the same file they are the
+fields its constructor builds from the edited argument: a parameter
+property, an assignment `this.x = ..`, and the arguments of `super(..)`
+followed into the parent. `toMatchObject({ code: "E_BAD" })` with
+`code = "E_BAD"` as a class field stays the same when the message changes and
+reads `broad_error` / weak. A class of another file, a constructor this
+reading does not follow, and a payload with any other matcher keep the
+ladder's reading. When a caller of the owner is tested, a payload that
+lists no moved field reads `static_unknown` instead ("Tested callers").
+
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
 argument does not (amended 2026-12-10, #18869; a built-in error instance
@@ -1264,6 +1278,44 @@ re-reads the same one-hop local; a literal-vs-literal self-comparison
 stays strong at extraction and the observation guard refuses it credit.
 Whitespace inside a string literal is significant, so
 `expect("ab").toBe("a b")` is not self-comparing.
+
+**Rule 9c. Both sides of an assertion are read through their bindings
+(#20322, #20323).** A strong exact assertion reads `relational_check` / weak
+when the test file binds its two sides so that it passes on both versions:
+
+- *Same owner call.* After every name is replaced by the one value it is
+  bound to, the actual and the expected side are the same expression and
+  contain a call of the owner. `const first = fee(1); const second = fee(1);
+  expect(second).toBe(first)` compares a call with itself. Names are followed
+  through locals, module constants, a `let` with one write in a hook, a
+  one-line helper of the test file, `[..].map((x) => fee(x))`, and the rows
+  of `it.each(cases)` when `cases` is such a list. The owner must read
+  nothing except its arguments on both versions: two calls of an owner that
+  keeps a cache, a counter or a clock can differ, and comparing them is a
+  real check.
+- *A nearer written value.* The asserted name is declared more than once in
+  the test, and the declaration the assertion reads holds a value the test
+  wrote with literals (`const v = fee(10); for (const v of [2]) {
+  expect(v).toBe(2) }`).
+
+- *Another member of the changed object (#20426).* The owner is an object
+  literal (`export const api = { add(..) {..}, sub(..) {..} }`), the changed
+  line lies in one member, and the assertion reads the object only through
+  members that share nothing with it. Such a member uses no `this`, does not
+  name the object, and has no name of the file in common with the changed
+  member, helpers followed. `expect(api.sub(3, 2)).toBe(1)` then passes on
+  both versions of `add`. A shared variable, import or helper, a spread in
+  the object, a computed key and the object read as a whole keep the reading.
+
+A name that is written twice, changed in place, bound by an import, or handed
+to another call while it holds anything but a primitive is not followed, and
+the assertion keeps its reading. So
+does an expected side written with literals, a comparison between two
+different calls (`expect(fee(2)).toBe(fee(1) + 1)`), and a nearest
+declaration that holds the owner's result. The finding names the assertion
+and the reason. Owner: `typescript/asserted_binding_guard.rs`. When a
+caller of the owner is tested, a finding this rule or rule 2 of
+RIPR-SPEC-0247 lowers reads `static_unknown` instead ("Tested callers").
 
 **Rule 9a. Partial-value equality is not exact (#11522).** A `toBe`,
 `toEqual` or `toStrictEqual` reads `relational_check` / weak, not
@@ -1969,6 +2021,29 @@ Candidates come from the first non-empty tier:
    read by their own pass and later ones are not named. On knitwork's
    `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
    all of which the tests let through, and on no mutant the tests caught.
+   **Tested callers (#21048).** Tests that call the owner itself decide its
+   reading, and entry reach adds no credit beside them. It does limit what
+   may be said against them. Some rules withdraw the credit of the owner's
+   own tests because those pass on both versions of the edit: the rule for a
+   returned expression whose literal inputs give one value, the rule for a
+   returned literal that every assertion already expects (#18936), and every
+   rule that runs after the ladder. Such a rule sees only the owner's own tests.
+   When a test with an assertion also reaches the owner through an entry
+   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
+   `f(n) + 1`), the finding reads `static_unknown` instead of
+   `weakly_exposed`: observe and discriminate are unknown, the first missing
+   line names the callers and keeps the rule's own text, and no repair is
+   offered. This is the reading the owner has when the caller's test is the
+   only one. It does not stay `exposed`, because the caller's test may miss
+   the edit too. A caller no test calls changes nothing, and neither does a
+   test that mocks the owner's module or a test whose assertions name
+   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
+   other than the call's result still counts, because the call may have
+   changed it (`g(5); expect(totals.sum).toBe(11)`). A constant has readers
+   and no callers: `expect(GREETING).toBe('hi')` after an edit to `'hi'` keeps
+   its gap and the remedy that names the value. An owner past the
+   fan-in cap reads the same way, because the tests of its callers were not
+   looked at.
    **Exported namespace functions (#18443).** A directly exported concrete
    function in a top-level runtime TypeScript namespace owns its body as
    `Namespace.member`. An ordinary named import, including a renamed import
@@ -4183,6 +4258,116 @@ plain literal, an owner with a second `return`, a `return` inside a block, a
 nested function or class, a method, `async` or generator owner, a `finally`,
 any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
 bound to the owner call, and a subject that is not exactly one owner call.
+
+**A read that hides the changed result earns no exact credit (#20317).** Rule
+18 reads an owner call that returns the same value before and after the edit.
+When the call returns another value but a strong assertion reads it through a
+part read, a rounding or a clamp, the whole observed expression is evaluated
+on both versions: the old and the new one-line `return` on the call's literal
+arguments, then the expression around that result. `Math.round(tax(10))` is
+`2` for `amount * 0.2` and for `amount * 0.21`, and
+`greet("a b").split(" ")[0]` is `"a"` for `name + "!"` and for `name + "?"`,
+so those assertions pass on both versions. The finding reads `weakly_exposed`
+when every assertion of every oracle-eligible related test is read this way, a
+weaker one beside the exact one included, none evaluates to another value after the edit, and at least one
+hides a changed result. A bare local is read through its single initializer
+(`const cents = Math.round(tax(10))`).
+
+The expression may use literals, arithmetic, comparisons, the bitwise
+operators, `Math.round` / `floor` / `ceil` / `trunc` / `sign` / `abs` / `min`
+/ `max`, `parseInt` in base ten, `toFixed`, `.length`, an index read, a
+spread into an array literal, and the string and array part reads `slice`,
+`substring`, `charAt`, `at`, `charCodeAt`, `indexOf`, `split`, `join`,
+`replace` and `replaceAll` of plain text, `toUpperCase`, `toLowerCase` and
+`trim`, over printable ASCII text. Everything else keeps the reading the
+finding had: a read that differs (`Math.round(tax(250))`), a regex, an
+optional chain, a conditional, another call, a non-literal argument, a read
+past the end, a `toFixed` tie, `parseInt` of `0x` text without a radix, an
+expected side that names the owner, a test that binds the owner's name, a read
+through `Math` or `parseInt` in a test file that declares, assigns, spies on or
+hands on that global, and a returned expression that names `String`, `JSON` or
+`Math`.
+When a caller of the owner is tested, the finding
+reads `static_unknown` instead ("Tested callers").
+
+**A change the tested inputs cannot show earns no exact credit (#18936,
+#20427, #20428, #20429, #21000).** This is the last question before `exposed`,
+asked after every rule that reads a shape of its own. When one replaced line
+lies inside a module-level function, ripr runs the old and the new version of
+that function on the inputs that the related assertions write. The finding reads `weakly_exposed` when all of these hold:
+
+- every assertion of every oracle-eligible related test is read, a weaker one
+  beside the exact one included, and the expression it observes has the same
+  value on both versions;
+- at least one of them calls the owner;
+- those test files call the owner nowhere else in a way that may be a check
+  ripr did not extract (`const verify = expect; verify(f("x"))`), and do not
+  hand it on under another name (`const g = f`);
+- no other test file loads the owner's module, or a file that exports the owner
+  again, and names the owner or a name either file gives it (`export const h =
+  f`, `export { f as h }`), and none loads a file that discovery leaves out,
+  such as a build;
+- some input near a tested one gives different values on the two versions.
+  Where the changed line reads a missing value (`a ?? 7`), the call without
+  that argument or member is such an input. A rewrite that changes no result
+  finds none and keeps its class.
+
+`expect(f("abc")).toBe(false)` for a list that gains `"c"`,
+`expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
+`x >= 5 && enabled`, and `expect(slugify("abc")).toBe("abc")` for a changed
+`lowercase` default all pass on both versions. The finding names a call that
+tells the versions apart, with both results.
+
+The reading covers literals, operators, templates, arrays, objects,
+destructuring, defaults, `const` and `let` locals, `if`, `switch`, `for`,
+`for..of`, `while`, callbacks, other functions and constants of the same
+file, common string, array, `Math`, `Number` and `Object` functions, and
+regular expressions without lookaround or back-references, over ASCII text.
+In the test it follows locals, module constants and table rows. Everything
+else ends the reading and the class stays as it was: an import the function
+uses, `this`, `new`, `throw`, a clock or random number, module state that is
+written or exported, state that a returned function keeps between calls, a
+test file that mocks the module, rebinds the function
+or replaces a built-in the reading used, an expected side that is not
+written down, an identity matcher on an array or object, and more work than
+the step limit allows. The rule only withdraws credit. Owners:
+`typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
+`typescript/classifier/owner_mentions.rs`.
+
+**A changed line no assertion runs earns no exact credit (#20873, #21125).**
+The same reader runs the function once more for a finding still `exposed`, now
+to see whether the changed line runs at all. A deleted line is judged in the
+base version, an added one in the edited version, and a replaced one in both,
+each rebuilt from the whole diff. The finding reads `reachable_unrevealed`
+with infection `no`, and lists the calls the tests make, when all of these
+hold:
+
+- every assertion of every oracle-eligible related test is read, error
+  assertions included: the reader calls the function that `toThrow` or
+  `assert.throws` is given;
+- at least one of them calls the owner, and none runs the changed line;
+- the line opens a statement that is not a `var`, function, class or type
+  declaration, so nothing else in the owner can depend on it;
+- the limits on test files in the rule above hold.
+
+A `throw` ends the call that comes to it, so of two guards with the same
+message only the one the input enters keeps its credit, and an error the test
+throws itself is no evidence for the owner's message. Beyond the rule above
+the reader follows a method of a class without a base class, constructor or
+fields, as long as no method that runs uses `this`. An `async` function that
+throws, a `case` label, and a condition that shares its line with the `throw`
+end the reading. The existing guard reader (#8569) is asked first and keeps
+its own text. Owners: `typescript/version_run/unrun.rs` and
+`typescript/classifier/unrun_change.rs`.
+
+**A result the test rewrites is still the owner's result (#21124).** For an
+effect change (`result.push(a)`), an assertion on a local that holds the
+owner's result is not a side channel. That stays true when the test then
+changes the local itself: `got[0] = "x"`, `got.length = 0`,
+`got.splice(0, 1, "x")`, `Object.assign(got, ["x"])`, or a call of a local
+function that names nothing but its own input. A rewrite that brings in
+another value (`got.push(...log)`) can carry the effect and keeps the reading
+it had. Owner: `typescript/effect_owner_result/rewritten.rs`.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple

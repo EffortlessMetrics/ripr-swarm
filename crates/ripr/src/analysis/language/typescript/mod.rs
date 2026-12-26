@@ -146,6 +146,7 @@ mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod asserted_binding_guard;
 mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
@@ -317,6 +318,7 @@ mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
 mod unused_default_guard;
+mod version_run;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -366,6 +368,7 @@ pub(crate) use admission::{
 };
 pub(crate) use annotation_only::*;
 pub(crate) use assert_strict_equality::strict_equality_truthiness_assertion;
+pub(crate) use asserted_binding_guard::asserted_binding_demotions;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
@@ -2031,6 +2034,11 @@ impl TypeScriptAdapter {
                                 .collect();
                             context
                         });
+                        context.sides = ChangedSides {
+                            file: Some(changed),
+                            new_line: Some(added.line),
+                            old_line: counterparts.get(&added.line).map(|removed| removed.line),
+                        };
                         classify_resolved_owner(
                             &changed.path,
                             added.line,
@@ -2246,7 +2254,7 @@ impl TypeScriptAdapter {
                     .map(|source| source.as_str()),
                 &all_owners,
                 &findings,
-                |line, text, owner| {
+                |line, removed_line, text, owner| {
                     if inside_private_member_boundary(&private_boundaries, line) {
                         return None;
                     }
@@ -2291,6 +2299,11 @@ impl TypeScriptAdapter {
                             workspace_read_complete;
                         context
                     });
+                    context.sides = ChangedSides {
+                        file: Some(changed),
+                        new_line: None,
+                        old_line: Some(removed_line),
+                    };
                     classify_resolved_owner(
                         &changed.path,
                         line,

@@ -98,12 +98,17 @@ fn a_discriminating_loop_input_keeps_exposed() -> Result<(), String> {
 }
 
 #[test]
-fn unreadable_loop_inputs_keep_exposed() -> Result<(), String> {
-    for (label, call) in [
-        ("loop-scale-variable", "expect(sum(xs)).toBe(0);"),
+fn loop_inputs_the_header_rule_leaves_are_read_by_running_the_loop() -> Result<(), String> {
+    for (label, call, expected) in [
+        (
+            "loop-scale-variable",
+            "expect(sum(xs)).toBe(0);",
+            ExposureClass::WeaklyExposed,
+        ),
         (
             "loop-scale-nonnumeric",
             "expect(sum([\"0\"] as any)).toBe(0);",
+            ExposureClass::Exposed,
         ),
     ] {
         let test = if label == "loop-scale-variable" {
@@ -113,8 +118,10 @@ fn unreadable_loop_inputs_keep_exposed() -> Result<(), String> {
         } else {
             test_with(&[call])
         };
+        // The zero-only rule cannot read either input. Running the loop on
+        // `[0]` gives 0 for both factors; a coerced text ends that reading.
         let finding = finding_at(label, SUM, &test)?;
-        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+        assert_eq!(finding.class, expected, "{label}");
     }
     Ok(())
 }

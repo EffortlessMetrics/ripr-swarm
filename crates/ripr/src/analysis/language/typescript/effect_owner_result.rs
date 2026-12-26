@@ -18,7 +18,8 @@
 //! an import or outer binding, a member read of a value the owner returned
 //! (the returned object may carry the effect), a computed read, a call to
 //! anything but the owner, a local a closure writes, and a local the test
-//! passes to a call or changes through a member.
+//! passes to a call or changes through a member, unless the test wrote every
+//! value it puts there ([`rewritten`]).
 
 use super::*;
 use oxc_ast::ast::{
@@ -28,6 +29,8 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::{HashMap, HashSet};
+
+mod rewritten;
 
 thread_local! {
     /// One verdict per (file, callback text, asserted expression, owner
@@ -113,7 +116,13 @@ fn read_verdict(observed: &str, owner_names: &[&str], test: &TypeScriptTest) -> 
             };
             facts.visit_program(&parsed.program);
             let subject = summarize(&statement.expression, &owners);
-            Some(facts.reads_only_owner_result(&subject))
+            let rewritten = matches!(unwrapped(&statement.expression), Expression::Identifier(id)
+            if rewritten::holds_a_rewritten_owner_result(
+                &parsed.program,
+                id.name.as_str(),
+                &owners,
+            ));
+            Some(rewritten || facts.reads_only_owner_result(&subject))
         });
         match verdict {
             Ok(Some(verdict)) => return verdict,

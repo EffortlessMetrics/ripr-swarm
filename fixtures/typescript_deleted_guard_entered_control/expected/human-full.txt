@@ -1,0 +1,124 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_deleted_guard_entered_control/input
+config: <cwd>/fixtures/typescript_deleted_guard_entered_control/input/ripr.toml
+
+Summary: 2 changed behavior(s) checked: 1 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed (2 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 3 changed line(s), 0 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+NOTE src/m.ts:2
+  id: probe:src_m.ts:typescript_preview:423d29f9
+
+Changed
+  before:   if (a < 0) {
+  expr:     if (a < 0) {
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 2)
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/m.ts::f
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: incomplete_repair_packet
+  repair packet ready: false
+  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  raw evidence: src/m.ts:2 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:423d29f9 owner=f
+
+Static exposure
+  weakly_exposed (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `f`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator weak: TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `a == 0`
+  - related test src/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
+
+Weakness
+  - Related tests reach `f` with a strong oracle, but no strong assertion observes a `f(...)` call at the changed predicate boundary `a == 0`; inputs on one side of the boundary do not discriminate the changed comparison
+  - missing discriminator a == 0: changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_deleted_guard_entered_control/input --diff <cwd>/fixtures/typescript_deleted_guard_entered_control/diff.patch --mode fast probe:src_m.ts:typescript_preview:423d29f9
+  ripr context --root <cwd>/fixtures/typescript_deleted_guard_entered_control/input --diff <cwd>/fixtures/typescript_deleted_guard_entered_control/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:423d29f9
+
+INFO src/m.ts:2
+  id: probe:src_m.ts:typescript_preview:febeb234
+
+Changed
+  before:     return 0;
+  expr:       return 0;
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 3)
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  typescript:src/m.ts::f
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: already_observed
+  category: strong_oracle_observed
+  repair packet ready: false
+  why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
+  evidence needed: none for a repair packet; retain strong related-test evidence as non-actionable context
+  raw evidence: src/m.ts:2 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:febeb234 owner=f
+
+Static exposure
+  exposed (info, confidence 0.60)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `f`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator yes: Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
+  - local flow reaches returned value: return 0; (line 2)
+  - related test src/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)
+
+Weakness
+  - Related test reaches `f` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_deleted_guard_entered_control/input --diff <cwd>/fixtures/typescript_deleted_guard_entered_control/diff.patch --mode fast probe:src_m.ts:typescript_preview:febeb234
+  ripr context --root <cwd>/fixtures/typescript_deleted_guard_entered_control/input --diff <cwd>/fixtures/typescript_deleted_guard_entered_control/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:febeb234
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
