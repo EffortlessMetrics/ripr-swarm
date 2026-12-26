@@ -10,8 +10,9 @@
 //! unless some observed owner call folds the operand to a value where the two
 //! functions differ, or some call cannot be folded at all.
 
-use super::loop_rows::{LoopRows, ts_enclosing_loop_rows};
+use super::loop_rows::{LoopRows, enclosing_loop_rows_in};
 use super::*;
+use std::collections::{HashMap, HashSet};
 
 const ROUNDING_FUNCTIONS: [&str; 4] = ["round", "floor", "ceil", "trunc"];
 
@@ -319,6 +320,68 @@ pub(crate) fn observed_call_arguments(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<Vec<Vec<String>>> {
+    let source = owner.source_text.as_deref()?;
+    if owner
+        .params
+        .iter()
+        .any(|name| !ts_parameter_is_stable(source, name))
+    {
+        return None;
+    }
+    enumerated_call_arguments(owner, candidates, all_tests, alias_map, workspace_root)
+}
+
+/// [`observed_call_arguments`] without the parameter-stability refusal, for a
+/// reader that checks itself how the owner uses each parameter (an owner with
+/// a callback is never stable by that rule).
+pub(crate) fn enumerated_call_arguments(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    all_tests: &[TypeScriptTest],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<Vec<Vec<String>>> {
+    enumerate_calls(
+        owner,
+        candidates,
+        all_tests,
+        alias_map,
+        workspace_root,
+        false,
+    )
+}
+
+/// `true` when [`enumerated_call_arguments`], asked about each candidate on
+/// its own, answers for all of them. One pass over the candidates, so a test
+/// file is read and checked once however many of its tests relate.
+pub(crate) fn every_candidate_call_is_enumerated(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    all_tests: &[TypeScriptTest],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    enumerate_calls(
+        owner,
+        candidates,
+        all_tests,
+        alias_map,
+        workspace_root,
+        true,
+    )
+    .is_some()
+}
+
+/// `each_calls` refuses a candidate that adds no call, not only a set of
+/// candidates with none.
+fn enumerate_calls(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    all_tests: &[TypeScriptTest],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    each_calls: bool,
+) -> Option<Vec<Vec<String>>> {
     let root = workspace_root?;
     let source = owner.source_text.as_deref()?;
     if candidates.is_empty()
@@ -330,10 +393,6 @@ pub(crate) fn observed_call_arguments(
                 | OwnerKind::ClassMethod
         )
         || owner.params.is_empty()
-        || owner
-            .params
-            .iter()
-            .any(|name| !ts_parameter_is_stable(source, name))
     {
         return None;
     }
@@ -343,6 +402,11 @@ pub(crate) fn observed_call_arguments(
         return None;
     }
     let mut observed = Vec::new();
+    // Per test file: its text and that text's mask, and the name checks
+    // already passed. The check reads every body of the file, so it answers
+    // alike for each of them.
+    let mut files: HashMap<&Path, Option<(String, Option<String>)>> = HashMap::new();
+    let mut checked: HashSet<(&Path, Vec<String>, Vec<String>)> = HashSet::new();
     for candidate in candidates {
         if !candidate.relation.uses_oracle() {
             continue;
@@ -377,23 +441,46 @@ pub(crate) fn observed_call_arguments(
             .collect();
         // No hook, file-level helper or other test-file code may feed the
         // owner an input this reader never sees.
-        let loop_rows = super::read_source_text(&root.join(&test.file))
-            .map(super::bounded_read::normalize_crlf)
-            .and_then(|file| ts_enclosing_loop_rows(&file, &test.body_text));
+        let loop_rows = files
+            .entry(&test.file)
+            .or_insert_with(|| {
+                super::read_source_text(&root.join(&test.file))
+                    .map(super::bounded_read::normalize_crlf)
+                    .map(|file| {
+                        // A loop over a table is spelled `.. of ..`.
+                        let masked = file
+                            .contains(" of ")
+                            .then(|| ts_mask_literals_and_comments(&file));
+                        (file, masked)
+                    })
+            })
+            .as_ref()
+            .and_then(|(file, masked)| {
+                enclosing_loop_rows_in(file, masked.as_deref()?, &test.body_text)
+            });
         let inert_text = loop_rows.as_ref().map_or(&[][..], LoopRows::inert_text);
-        if !test_file_names_owner_only_outside_inert_text(
-            test,
-            all_tests,
-            &file_names,
-            root,
-            inert_text,
-        ) {
-            return None;
+        let key = (
+            test.file.as_path(),
+            file_names.iter().map(ToString::to_string).collect(),
+            inert_text.to_vec(),
+        );
+        if !checked.contains(&key) {
+            if !test_file_names_owner_only_outside_inert_text(
+                test,
+                all_tests,
+                &file_names,
+                root,
+                inert_text,
+            ) {
+                return None;
+            }
+            checked.insert(key);
         }
         // Match the original registration above, then read only calls the
         // test can execute, including calls through transparent wrappers.
         let body = test.execution_body();
         let masked_body = ts_mask_literals_and_comments(body);
+        let before = observed.len();
         for name in &names {
             if !every_owner_reference_is_a_call(&masked_body, name, &receivers) {
                 return None;
@@ -413,6 +500,9 @@ pub(crate) fn observed_call_arguments(
                 };
                 observed.extend(argument_sets);
             }
+        }
+        if each_calls && observed.len() == before {
+            return None;
         }
     }
     (!observed.is_empty()).then_some(observed)

@@ -9700,6 +9700,11 @@ fn out_dir_map_for(root: &Path) -> Option<TsOutDirMap> {
 #[derive(Default)]
 struct RunResolverCache {
     import_files: HashMap<(PathBuf, PathBuf), Option<bool>>,
+    /// What the `.then` handler rule (#21650) asks of a file, once per run.
+    promise_is_global: HashMap<PathBuf, bool>,
+    module_loads:
+        HashMap<PathBuf, Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>>,
+    package_manifests: HashMap<PathBuf, Option<std::sync::Arc<serde_json::Value>>>,
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
@@ -9835,6 +9840,39 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// Per-run memo of whether a test file leaves `Promise` alone.
+pub(super) fn run_cached_promise_is_global(file: &Path, compute: impl FnOnce() -> bool) -> bool {
+    run_memoized(
+        &file.to_path_buf(),
+        |cache| &mut cache.promise_is_global,
+        compute,
+    )
+}
+
+/// Per-run memo of the specifiers one module loads by.
+pub(super) fn run_cached_module_loads(
+    file: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>,
+) -> Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>> {
+    run_memoized(
+        &file.to_path_buf(),
+        |cache| &mut cache.module_loads,
+        compute,
+    )
+}
+
+/// Per-run memo of one parsed `package.json`.
+pub(super) fn run_cached_package_manifest(
+    path: &Path,
+    compute: impl FnOnce() -> Option<std::sync::Arc<serde_json::Value>>,
+) -> Option<std::sync::Arc<serde_json::Value>> {
+    run_memoized(
+        &path.to_path_buf(),
+        |cache| &mut cache.package_manifests,
+        compute,
+    )
 }
 
 /// Names with exactly one binding anywhere in a parsed test file. Counting

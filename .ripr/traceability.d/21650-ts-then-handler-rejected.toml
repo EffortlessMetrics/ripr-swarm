@@ -1,0 +1,24 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_handler_fed_only_rejected_promises_is_not_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_line_inside_a_multiline_handler_is_not_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::an_input_that_may_fulfil_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_sibling_test_that_may_run_the_handler_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::another_module_that_imports_the_owner_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::unrelated_siblings_and_modules_stay_unrevealed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::another_module_that_loads_the_owner_module_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::an_unresolved_specifier_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_module_that_cannot_load_the_owner_module_stays_unrevealed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_method_owner_or_a_spread_argument_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_promise_type_in_the_test_file_is_not_a_use_of_promise",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::other_handlers_and_receivers_keep_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::an_edit_outside_the_handler_is_not_read_as_unrun",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_one_line_chain_with_an_edited_handler_is_not_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/then_handler_rejected.rs",
+]
+fixtures = [
+  "fixtures/typescript_then_handler_rejected_input",
+]
