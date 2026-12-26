@@ -1973,6 +1973,23 @@ pub(super) fn sink_alignment_and_rows(
     // bound once to such a call (`result = utils.sign(0)`, `assert result == 0`).
     // The call or local must be an asserted operand: nested in another call
     // (`always_true(utils.sign(0))`) it is not the value the oracle compares.
+    // The owner-result locals of one test are the same for each of its
+    // assertions; a test whose assertions all miss would read them once per
+    // assertion (#21626: 100 indirect assertions took 46 s).
+    let result_locals_memo: std::cell::RefCell<
+        std::collections::HashMap<usize, std::rc::Rc<Vec<String>>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+    let result_locals = |test: &PythonTest, callees: &[String]| {
+        let key = std::ptr::from_ref(test) as usize;
+        if let Some(found) = result_locals_memo.borrow().get(&key) {
+            return std::rc::Rc::clone(found);
+        }
+        let found = std::rc::Rc::new(owner_result_locals(test, callees, owner_is_coroutine));
+        result_locals_memo
+            .borrow_mut()
+            .insert(key, std::rc::Rc::clone(&found));
+        found
+    };
     let module_call_observed = |unit: &AlignmentUnit<'_>| {
         !is_method_owner
             && unit.test.is_some_and(|test| {
@@ -1996,7 +2013,7 @@ pub(super) fn sink_alignment_and_rows(
                 };
                 callees.iter().any(|callee| {
                     oracle_operand_calls(&unit.text, callee) || raised_in_body(callee)
-                }) || owner_result_locals(test, &callees, owner_is_coroutine)
+                }) || result_locals(test, &callees)
                     .iter()
                     .any(|local| oracle_operand_names(&unit.text, local))
             })
@@ -2689,6 +2706,302 @@ fn assertion_calls_stand_in(unit: &AlignmentUnit<'_>, owner: &PythonOwner) -> bo
         .any(|name| {
             oracle_operand_calls(&unit.text, name) && function_scope_stand_in(test, name, owner)
         })
+        || module_stand_in_takes_the_calls(test, owner)
+}
+
+/// Whether every name the test body spells is one that cannot carry the
+/// owner: a replaced name, a local the body binds, `pytest` / `capsys` /
+/// `capfd` and their members, an exception class, a keyword or a plain
+/// builtin. A module constant, a fixture parameter or any other object may
+/// reach the owner through a property, an operator or a subscripted callable
+/// with no call spelled (`BILL.amount`, `str(BILL)`, `TABLE["k"](10)`), so
+/// such a body keeps its reading (#21626).
+fn body_names_are_closed(body: &str, is_stand_in: &dyn Fn(&str) -> bool) -> bool {
+    const KNOWN: [&str; 52] = [
+        "False",
+        "None",
+        "True",
+        "and",
+        "args",
+        "as",
+        "assert",
+        "bool",
+        "capfd",
+        "capsys",
+        "def",
+        "dict",
+        "elif",
+        "else",
+        "err",
+        "float",
+        "for",
+        "if",
+        "in",
+        "int",
+        "is",
+        "isinstance",
+        "len",
+        "list",
+        "match",
+        "not",
+        "or",
+        "out",
+        "pass",
+        "print",
+        "pytest",
+        "raises",
+        "approx",
+        "range",
+        "readouterr",
+        "repr",
+        "return",
+        "self",
+        "set",
+        "sorted",
+        "splitlines",
+        "str",
+        "strip",
+        "tuple",
+        "type",
+        "value",
+        "with",
+        "Exception",
+        "async",
+        "await",
+        "while",
+        "lambda",
+    ];
+    if body.contains("\"\"\"") || body.contains("\u{27}\u{27}\u{27}") {
+        return false;
+    }
+    // Code with string contents and comments blanked.
+    let mut code = String::with_capacity(body.len());
+    for line in body.lines() {
+        let mut quote = None;
+        let mut escaped = false;
+        for ch in line.chars() {
+            if escaped {
+                escaped = false;
+                code.push(' ');
+                continue;
+            }
+            match quote {
+                Some(_) if ch == '\\' => {
+                    escaped = true;
+                    code.push(' ');
+                }
+                Some(open) if ch == open => {
+                    quote = None;
+                    code.push(' ');
+                }
+                Some(_) => code.push(' '),
+                None if ch == '"' || ch == '\u{27}' => {
+                    quote = Some(ch);
+                    code.push(' ');
+                }
+                None if ch == '#' => break,
+                None => code.push(ch),
+            }
+        }
+        if quote.is_some() {
+            return false;
+        }
+        code.push('\n');
+    }
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut words: Vec<(usize, &str)> = Vec::new();
+    let mut start = None;
+    for (at, ch) in code.char_indices().chain([(code.len(), ' ')]) {
+        match (start, is_ident(ch)) {
+            (None, true) => start = Some(at),
+            (Some(from), false) => {
+                words.push((from, &code[from..at]));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    // Names the body binds: `name = ...`, `as name`, and the test's own name.
+    let mut bound: Vec<&str> = Vec::new();
+    for (position, (at, word)) in words.iter().enumerate() {
+        let after = code[at + word.len()..].trim_start_matches(' ');
+        let before = code[..*at].trim_end_matches(' ');
+        let starts_line = before.is_empty() || before.ends_with('\n');
+        let assigned = starts_line && after.starts_with('=') && !after.starts_with("==");
+        let named = position
+            .checked_sub(1)
+            .and_then(|previous| words.get(previous))
+            .is_some_and(|(_, previous)| matches!(*previous, "as" | "def"));
+        if assigned || named {
+            bound.push(word);
+        }
+    }
+    words.iter().all(|(_, word)| {
+        word.chars().next().is_some_and(|ch| ch.is_numeric())
+            || KNOWN.contains(word)
+            || word.ends_with("Error")
+            || bound.contains(word)
+            || is_stand_in(word)
+    })
+}
+
+/// Whether the test reaches the owner only through names its module replaced
+/// for good after importing them (`module_constants::module_stand_in_names`:
+/// a later top-level `def fee`, `class fee` or `fee = ...` that does not use
+/// the import). Every such call runs the stand-in, also one whose result the
+/// assertion reads through a local, a `pytest.raises` block or captured
+/// output rather than in its own text (#21626). The test keeps its reading
+/// when it imports the owner again itself, calls it through an attribute
+/// (`core.fee(...)`), or calls it under a name that is not replaced.
+fn module_stand_in_takes_the_calls(test: &PythonTest, owner: &PythonOwner) -> bool {
+    let stand_ins = &test.constant_rebinding.module_stand_ins;
+    if stand_ins.is_empty() {
+        return false;
+    }
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    // Comments spell no call. A `#` inside a string cuts a line short and
+    // can hide a call; a hidden name that is not replaced is found below,
+    // on the whole text.
+    let code: String = test
+        .body_text
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let called = |name: &str| {
+        code.match_indices(name).any(|(idx, _)| {
+            let before = code[..idx].chars().next_back();
+            before.is_none_or(|ch| !is_ident(ch) && ch != '.')
+                && code[idx + name.len()..].trim_start().starts_with('(')
+        })
+    };
+    // `.fee(`, `.fee (`: another way to the owner. Read on the whole text, so
+    // a comment or string only keeps the reading.
+    let attribute_call = test
+        .body_text
+        .match_indices(owner.name.as_str())
+        .any(|(idx, _)| {
+            test.body_text[..idx].trim_end().ends_with('.')
+                && test.body_text[idx + owner.name.len()..]
+                    .trim_start()
+                    .starts_with('(')
+        });
+    let imports_again = test.body_text.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("from ") || line.starts_with("import ")
+    });
+    if attribute_call || imports_again {
+        return false;
+    }
+    let is_stand_in = |alias: &str| stand_ins.iter().any(|name| name == alias);
+    // Each spelling of a name in the whole text (comments and strings too,
+    // which only keeps the reading), with whether a call follows it.
+    let spellings = |name: &str| {
+        let text = test.body_text.as_str();
+        text.match_indices(name)
+            .filter(|(idx, _)| {
+                !text[..*idx].chars().next_back().is_some_and(is_ident)
+                    && !text[idx + name.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(is_ident)
+            })
+            .map(|(idx, _)| text[idx + name.len()..].trim_start().starts_with('('))
+            .collect::<Vec<bool>>()
+    };
+    let owner_aliases: Vec<&str> = test
+        .imports
+        .iter()
+        .filter(|import| {
+            import.imported == owner.name
+                && import_source_module_matches_owner(import, owner, &test.file)
+        })
+        .map(|import| import.alias.as_str())
+        .collect();
+    // A name of the owner that is not replaced reaches it wherever the
+    // module spells it (passed to the stand-in, kept in a local, called by a
+    // setup hook). A replaced name
+    // the test spells without calling may be bound again inside the test
+    // (`fee, n = core.fee, 10`, `for _, fee in ...`, a parameter).
+    if owner_aliases.iter().any(|alias| {
+        let found = spellings(alias);
+        if is_stand_in(alias) {
+            found.iter().any(|call| !call)
+        } else {
+            // Also when only a setup hook or a helper of the module uses it.
+            true
+        }
+    }) {
+        return false;
+    }
+    // Another call of the test may reach the owner by a route of its own (a
+    // production function that calls it, a helper of the module), and a
+    // captured-output or raised-error assertion then observes the owner. Only
+    // calls that cannot do so are let through; any other import the test
+    // spells may be handed to the stand-in.
+    const INERT_CALLS: [&str; 19] = [
+        "bool",
+        "capfd.readouterr",
+        "capsys.readouterr",
+        "dict",
+        "float",
+        "int",
+        "isinstance",
+        "len",
+        "list",
+        "print",
+        "pytest.approx",
+        "pytest.raises",
+        "range",
+        "repr",
+        "set",
+        "sorted",
+        "str",
+        "tuple",
+        "type",
+    ];
+    const KEYWORDS: [&str; 14] = [
+        "and", "assert", "elif", "else", "for", "if", "in", "is", "not", "or", "return", "while",
+        "with", "yield",
+    ];
+    let text = test.body_text.as_str();
+    let is_path = |ch: char| is_ident(ch) || ch == '.';
+    let other_call = text.match_indices('(').any(|(idx, _)| {
+        let head = text[..idx].trim_end();
+        let start = head
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| is_path(*ch))
+            .last()
+            .map_or(head.len(), |(at, _)| at);
+        let callee = &head[start..];
+        let defines = head[..start].trim_end().ends_with("def");
+        // `capsys.readouterr().out.strip()`: a chained call of the result.
+        let chained = callee
+            .strip_prefix('.')
+            .is_some_and(|rest| matches!(rest, "out.strip" | "out.splitlines" | "err.strip"));
+        !(callee.is_empty()
+            || defines
+            || chained
+            || is_stand_in(callee)
+            || INERT_CALLS.contains(&callee)
+            || KEYWORDS.contains(&callee))
+    });
+    let other_import = test.imports.iter().any(|import| {
+        let alias = import.alias.split('.').next().unwrap_or("");
+        alias != "pytest"
+            && !is_stand_in(alias)
+            && !alias.is_empty()
+            && !spellings(alias).is_empty()
+    });
+    if other_call || other_import || !body_names_are_closed(text, &is_stand_in) {
+        return false;
+    }
+    let mut called_aliases = owner_aliases
+        .into_iter()
+        .filter(|alias| called(alias))
+        .peekable();
+    called_aliases.peek().is_some() && called_aliases.all(is_stand_in)
 }
 
 /// Whether `name` is bound in the test function's own scope by a substitute
