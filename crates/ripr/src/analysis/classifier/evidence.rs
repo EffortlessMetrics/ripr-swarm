@@ -2095,6 +2095,9 @@ impl ClassifiedProbeEvidence {
                 })
             })
         };
+        // #20277 review: whether some related assertion's owner call is not
+        // shown to leave before the probe's line, read once per finding.
+        let some_owner_pin_may_reach = std::cell::OnceCell::new();
         let reached_tail_pin = |test: &TestSummary, assertion: &OracleFact| {
             let tuple_text = pairing_returned_tuple
                 .as_ref()
@@ -2336,6 +2339,35 @@ impl ClassifiedProbeEvidence {
                             })
                 },
                 reached_tail_pin: &reached_tail_pin,
+                call_leaves_before_probe: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        let leaves = |test: &TestSummary, text: &str| {
+                            crate::analysis::classify::assertion_call_leaves_before_line(
+                                owner,
+                                context.probe.location.line,
+                                test,
+                                text,
+                                context.index,
+                            )
+                        };
+                        // #20277 review: an assertion whose call leaves early
+                        // withholds only when no related strong assertion
+                        // calls the owner in a way not shown to leave. A sibling pin
+                        // that enters the changed guard still sees the change
+                        // (`discount(2_000_000, 1)` beside `discount(-1, 1)`).
+                        leaves(test, &assertion.text)
+                            && !*some_owner_pin_may_reach.get_or_init(|| {
+                                let call = format!("{}(", owner.name);
+                                context.related_tests.iter().any(|(related, _)| {
+                                    related.assertions.iter().any(|other| {
+                                        other.strength == crate::domain::OracleStrength::Strong
+                                            && other.text.contains(&call)
+                                            && !leaves(related, &other.text)
+                                    })
+                                })
+                            })
+                    })
+                },
                 assertion_admitted: &assertion_admitted,
                 assertion_has_known_implicit_observer: &|test, assertion| {
                     if !matches!(

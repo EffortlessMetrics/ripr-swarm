@@ -63,6 +63,8 @@ pub(in crate::analysis) use value_contradiction::{
     tuple_branch_reached,
 };
 
+pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
+
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
 
