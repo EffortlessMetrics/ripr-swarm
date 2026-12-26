@@ -37,6 +37,9 @@
 mod nearest_fixture;
 
 use self::nearest_fixture::{ClassRead, ClassReads};
+use super::attribute_store::{
+    AttributeStore, binds_root, with_own_imports, without_attribute_stores,
+};
 use super::fixtures::conftest_chain;
 use super::module_constants::mentions_identifier;
 use super::owners_tests::decorator_names;
@@ -83,6 +86,10 @@ pub(super) struct SubstitutionFixture {
     autouse: bool,
     /// Its text uses a substitution form.
     patches: bool,
+    /// The attribute stores it makes, when it substitutes in no other way;
+    /// `patches` is then set as well.
+    #[serde(default)]
+    stores: Vec<AttributeStore>,
     /// Fixtures it requests, by parameter or `usefixtures`.
     requests: Vec<String>,
     /// Its body skips unconditionally before it yields or returns (#17964).
@@ -125,6 +132,13 @@ pub(super) struct SubstitutionScope {
     /// Top-level code, a module setup hook or a `pytest_*` hook substitutes:
     /// every test of this file, or below this conftest, runs under it.
     ambient: bool,
+    /// The attribute stores such code makes, where it substitutes in no
+    /// other way.
+    #[serde(default)]
+    ambient_stores: Vec<AttributeStore>,
+    /// Whether such code substitutes in another way.
+    #[serde(default)]
+    ambient_other: bool,
     /// Classes whose decorators or setup hooks substitute.
     patching_classes: Vec<String>,
     marks: Vec<UseFixturesMark>,
@@ -142,6 +156,34 @@ pub(super) struct SubstitutionScope {
     /// How much of each class the read has (#17964).
     #[serde(default)]
     classes: ClassReads,
+}
+
+impl SubstitutionScope {
+    /// Record ambient code that substitutes: through `stores` alone, or in
+    /// some other way when there are none.
+    fn add_ambient(&mut self, stores: Vec<AttributeStore>) {
+        self.ambient = true;
+        self.ambient_other |= stores.is_empty();
+        self.ambient_stores.extend(stores);
+    }
+}
+
+/// The attribute stores that substituting code makes, or none when it also
+/// substitutes in another way.
+fn only_attribute_stores(
+    source: &str,
+    imports: &[PythonImport],
+    decorators: &[String],
+    text: &str,
+    base: usize,
+    body: &[Stmt],
+) -> Vec<AttributeStore> {
+    let (stores, rest) = without_attribute_stores(source, text, base, body, imports);
+    if stores.is_empty() || text_substitutes(decorators, &rest, imports) {
+        Vec::new()
+    } else {
+        stores
+    }
 }
 
 /// Read one file's fixtures, hooks and marks.
@@ -294,11 +336,23 @@ pub(super) fn collect_substitution_scope(
                 // substitution forms count as ambient here.
                 let spelled =
                     !is_conftest && spelled_standin_assignment(other, &defs, module_imports);
-                scope.ambient |= if spelled {
-                    text_substitutes_except_attribute(&text, module_imports)
+                let imports = with_own_imports(module_imports, std::slice::from_ref(other));
+                let stores = only_attribute_stores(
+                    source,
+                    &imports,
+                    &[],
+                    &text,
+                    usize::from(other.range().start()),
+                    std::slice::from_ref(other),
+                );
+                let substitutes = if spelled {
+                    text_substitutes_except_attribute(&text, &imports)
                 } else {
-                    text_substitutes(&[], &text, module_imports)
+                    !stores.is_empty() || text_substitutes(&[], &text, &imports)
                 };
+                if substitutes {
+                    scope.add_ambient(stores);
+                }
             }
         }
     }
@@ -375,7 +429,9 @@ fn read_function(
         .unwrap_or_else(|| range.start());
     let text = text_for_range(source, TextRange::new(start, range.end()));
     let names = decorator_names(decorators);
-    let patches = text_substitutes(&names, &text, module_imports);
+    let imports = with_own_imports(module_imports, body);
+    let stores = only_attribute_stores(source, &imports, &names, &text, usize::from(start), body);
+    let patches = !stores.is_empty() || text_substitutes(&names, &text, &imports);
     let mark_names = usefixtures_names(decorators, source);
     if let Some(decorator) = fixture_decorator(decorators, aliases) {
         let decorator_text = text_for_range(source, decorator.range()).replace(' ', "");
@@ -395,6 +451,7 @@ fn read_function(
             autouse: decorator_text.contains("autouse=")
                 && !decorator_text.contains("autouse=False"),
             patches,
+            stores,
             requests,
             skips,
             stands: stands && decorators.len() == 1 && !text.contains("getfixturevalue"),
@@ -423,7 +480,7 @@ fn read_function(
             // A `pytest_*` hook can run around every test below a conftest;
             // a module setup hook around every test of the file.
             if patches && (name.starts_with("pytest_") || MODULE_SETUP_HOOKS.contains(&name)) {
-                scope.ambient = true;
+                scope.add_ambient(stores);
             }
             // pytest reads `pytest_*` hooks in a conftest and module setup
             // hooks in the module they set up, never the other way round.
@@ -629,7 +686,7 @@ fn assigns_imported_attribute(text: &str, imports: &[PythonImport]) -> bool {
         target
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
-            && imports.iter().any(|import| import.alias == root)
+            && imports.iter().any(|import| binds_root(import, root))
     })
 }
 
@@ -647,18 +704,27 @@ pub(super) fn apply_fixture_substitution(
         let unread = conftest_chain(&test.file).any(|conftest| is_unreadable_conftest(&conftest));
         // An inherited test runs under the module that writes its body and
         // under the one that collects it (`imported_mixins.rs`, #17852).
-        test.constant_rebinding.fixture_substitution = unread
-            || (!scopes.is_empty()
-                && std::iter::once(&test.file)
-                    .chain(&test.collected_from)
-                    .any(|file| test_runs_under(test, file, scopes, SetupEffect::Substitutes)));
+        let mut reach = Substitution {
+            other: unread,
+            ..Substitution::default()
+        };
+        if !scopes.is_empty() {
+            for file in std::iter::once(&test.file).chain(&test.collected_from) {
+                read_substitution(test, file, scopes, &mut reach);
+            }
+        }
+        let rebinding = &mut test.constant_rebinding;
+        rebinding.fixture_substitution = reach.other || !reach.stores.is_empty();
+        rebinding.attribute_stores = if reach.other {
+            Vec::new()
+        } else {
+            reach.stores
+        };
         // #17964: a fixture or setup hook the test runs under that skips
         // before the body runs controls the test like a skip mark does. The
         // runner applies those of the module that collects an inherited test,
         // not those of the module that writes it.
-        let skips = !scopes.is_empty()
-            && test_runs_under(test, test.collected_file(), scopes, SetupEffect::Skips);
-        if skips {
+        if !scopes.is_empty() && runs_under_a_skip(test, test.collected_file(), scopes) {
             test.activation_controls
                 .push(super::test_activation::collection_control(
                     SETUP_SKIP,
@@ -671,20 +737,12 @@ pub(super) fn apply_fixture_substitution(
 /// The activation control a skipping fixture or setup hook applies.
 const SETUP_SKIP: &str = "skip raised in a fixture or setup hook";
 
-/// What the read asks of the code a test runs under.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SetupEffect {
-    Substitutes,
-    Skips,
-}
-
-fn test_runs_under(
+/// Whether a fixture, hook or setup the test runs under skips it (#17964).
+fn runs_under_a_skip(
     test: &PythonTest,
     file: &Path,
     scopes: &BTreeMap<PathBuf, SubstitutionScope>,
-    effect: SetupEffect,
 ) -> bool {
-    let skips = effect == SetupEffect::Skips;
     let chain: Vec<&SubstitutionScope> = std::iter::once(file.to_path_buf())
         .chain(conftest_chain(file))
         .filter_map(|file| scopes.get(&file))
@@ -692,14 +750,53 @@ fn test_runs_under(
     if chain.is_empty() {
         return false;
     }
-    if chain.iter().any(|scope| {
-        if skips {
-            scope.ambient_skip
-        } else {
-            scope.ambient
-        }
-    }) {
+    if chain.iter().any(|scope| scope.ambient_skip) {
         return true;
+    }
+    let own = scopes.get(file);
+    if let (Some((class, _)), Some(own)) = (test.qualified_name.rsplit_once('.'), own)
+        && own.skipping_classes.iter().any(|listed| listed == class)
+    {
+        return true;
+    }
+    nearest_fixture::runs_a_skipping_fixture(test, &chain, own.is_some())
+}
+
+/// What the fixtures, hooks and setup a test runs under substitute.
+#[derive(Default)]
+struct Substitution {
+    /// Anything that is not an attribute store.
+    other: bool,
+    stores: Vec<(PathBuf, AttributeStore)>,
+}
+
+impl Substitution {
+    fn add(&mut self, file: &Path, stores: &[AttributeStore]) {
+        self.other |= stores.is_empty();
+        self.stores.extend(
+            stores
+                .iter()
+                .map(|store| (file.to_path_buf(), store.clone())),
+        );
+    }
+}
+
+fn read_substitution(
+    test: &PythonTest,
+    file: &Path,
+    scopes: &BTreeMap<PathBuf, SubstitutionScope>,
+    reach: &mut Substitution,
+) {
+    let (files, chain): (Vec<PathBuf>, Vec<&SubstitutionScope>) =
+        std::iter::once(file.to_path_buf())
+            .chain(conftest_chain(file))
+            .filter_map(|file| scopes.get(&file).map(|scope| (file, scope)))
+            .unzip();
+    for (file, scope) in files.iter().zip(&chain) {
+        reach.other |= scope.ambient_other;
+        if scope.ambient {
+            reach.add(file, &scope.ambient_stores);
+        }
     }
     let class = test
         .qualified_name
@@ -707,18 +804,15 @@ fn test_runs_under(
         .map(|(class, _)| class.to_string());
     let own = scopes.get(file);
     if let (Some(class), Some(own)) = (&class, own)
-        && if skips {
-            &own.skipping_classes
-        } else {
-            &own.patching_classes
-        }
-        .iter()
-        .any(|listed| listed == class)
+        && own
+            .patching_classes
+            .iter()
+            .any(|patching| patching == class)
     {
-        return true;
+        reach.other = true;
     }
-    if skips {
-        return nearest_fixture::runs_a_skipping_fixture(test, &chain, own.is_some());
+    if reach.other {
+        return;
     }
     // Fixtures the test is built on: autouse ones in reach, its parameters
     // and the `usefixtures` marks that apply to it.
@@ -773,11 +867,10 @@ fn test_runs_under(
                     continue;
                 }
                 if fixture.patches {
-                    return true;
+                    reach.add(&files[index], &fixture.stores);
                 }
                 wanted.extend(fixture.requests.iter().cloned());
             }
         }
     }
-    false
 }

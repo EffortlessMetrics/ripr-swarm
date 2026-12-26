@@ -43,6 +43,37 @@ fn assert_credited(files: &[(&str, &str)], case: &str) -> Result<(), String> {
     Ok(())
 }
 
+const KIND: &str = "def kind(text):\n    text = text.upper().strip()\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+const KIND_TEST: &str = "from utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == \"int\"\n    assert kind(\"text\") == \"str\"\n";
+
+/// The `if` of `kind` was `"INX" in text`.
+fn classify_kind(source: &str, test: &str, conftest: &str) -> Result<Finding, String> {
+    let (owners, tests) = workspace(&[
+        ("utils.py", source),
+        (
+            "db.py",
+            "class Database:\n    def __init__(self):\n        self.open = True\n",
+        ),
+        ("tests/conftest.py", conftest),
+        ("tests/test_utils.py", test),
+    ]);
+    let new = "    if \"INT\" in text:";
+    let line = source
+        .lines()
+        .position(|line| line == new)
+        .ok_or_else(|| "the changed line is in the source".to_string())?;
+    classify::classify_change_with_source(
+        Path::new("utils.py"),
+        line + 1,
+        new,
+        Some("    if \"INX\" in text:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the changed line must classify".to_string())
+}
+
 fn autouse_fixture(body: &str) -> String {
     format!(
         "import calc\nimport pytest\n\n\n@pytest.fixture(autouse=True)\ndef _m(monkeypatch):\n{body}"
@@ -89,6 +120,146 @@ fn a_harmless_body_patch_does_not_clear_a_substituting_fixture() -> Result<(), S
     let plain = read(&[("tests/test_calc.py", test)])?;
     assert_eq!(plain.static_limit_kind, None, "{:?}", plain.evidence);
     assert_eq!(plain.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// `conftest.py` replaces an attribute that `kind` and its test cannot reach
+/// (#20401). Each row was run with pytest before and after the edit: the
+/// credited rows notice it.
+#[test]
+fn an_attribute_store_the_owner_cannot_reach_keeps_its_credit() -> Result<(), String> {
+    for conftest in [
+        "import sqlite3\n\n\ndef pytest_configure(config):\n    real = sqlite3.connect\n\n    def logging(*args, **kwargs):\n        return real(*args, **kwargs)\n\n    sqlite3.connect = logging\n",
+        "import sqlite3\n\nsqlite3.connect = None\n",
+        "def pytest_configure(config):\n    import sqlite3\n\n    real = sqlite3.connect = None\n",
+        "import db\n\ndb.LIMIT, x = 1, 2\n",
+        "import pytest\nfrom db import Database\n\n\n@pytest.fixture(autouse=True)\ndef _track():\n    real = Database.__init__\n    Database.__init__ = lambda self: real(self)\n    yield\n    Database.__init__ = real\n",
+    ] {
+        let finding = classify_kind(KIND, KIND_TEST, conftest)?;
+        assert_eq!(finding.static_limit_kind, None, "{conftest}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String> {
+    let helper = "def norm(text):\n    return text.upper()\n\n\ndef kind(text):\n    text = norm(text)\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+    let imported = "import sqlite3\n\n\ndef kind(text):\n    sqlite3.connect(text)\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+    for (source, conftest) in [
+        // The owner, a function it calls, and a builtin it calls.
+        (KIND, "import utils\n\nutils.kind = lambda text: \"int\"\n"),
+        (
+            helper,
+            "import utils\n\nutils.norm = lambda text: \"INT\"\n",
+        ),
+        (KIND, "import utils\n\nutils.len = lambda text: 0\n"),
+        // The owner under another name.
+        (
+            KIND,
+            "from utils import kind as k\n\nk.__code__ = (lambda text: \"int\").__code__\n",
+        ),
+        // The module the test imports.
+        (KIND, "import pkg\n\npkg.utils = None\n"),
+        // The owner leaves its file.
+        (imported, "import sqlite3\n\nsqlite3.connect = print\n"),
+        // The store in another form (#21099).
+        (
+            KIND,
+            "def pytest_configure(config):\n    import utils\n\n    utils.kind = str\n",
+        ),
+        (
+            KIND,
+            "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef _stand_in():\n    from pkg import calc\n    import utils as u\n\n    calc.x = 1\n    u.kind = str\n    yield\n",
+        ),
+        (KIND, "import utils\n\nutils.kind, x = str, 1\n"),
+        (KIND, "import utils\n\n[x, *utils.kind] = 1, str\n"),
+        (KIND, "import utils\n\nx = utils.kind = str\n"),
+        (KIND, "import utils\n\nutils.kind: object = str\n"),
+        (
+            KIND,
+            "try:\n    import utils\n\n    utils.kind = str\nexcept ImportError:\n    pass\n",
+        ),
+        (KIND, "import utils\n\nfor utils.kind in [str]:\n    pass\n"),
+        (
+            KIND,
+            "import contextlib\nimport sqlite3\nimport utils\n\nsqlite3.connect = None\nwith contextlib.nullcontext(str) as utils.kind:\n    pass\n",
+        ),
+        (
+            KIND,
+            "import sqlite3\nimport utils\n\nsqlite3.connect = None\nfor x, utils.kind in [(1, str)]:\n    pass\n",
+        ),
+        // What imports, runs or reports the test.
+        (KIND, "import sys\n\nsys.meta_path = []\n"),
+        (KIND, "import builtins\n\nbuiltins.__import__ = None\n"),
+        (
+            KIND,
+            "import pytest\n\npytest.Function.runtest = lambda self: None\n",
+        ),
+        (
+            KIND,
+            "from unittest.case import _Outcome\n\n_Outcome.testPartExecutor = None\n",
+        ),
+        (
+            KIND,
+            "import importlib.machinery\n\nimportlib.machinery.SourceFileLoader.get_code = None\n",
+        ),
+        (KIND, "import pluggy\n\npluggy.HookCaller = None\n"),
+        (KIND, "import requests\n\nrequests.get = None\n"),
+        (KIND, "import utils\n\nutils.__class__ = type(utils)\n"),
+        (KIND, "import db\n\ndb.sys.meta_path = []\n"),
+        (KIND, "from db import sys\n\nsys.meta_path = []\n"),
+        (KIND, "import db\n\ndb.pytest_pyfunc_call = bool\n"),
+        (KIND, "from db import Database\n\nDatabase.runtest = bool\n"),
+        (
+            KIND,
+            "import sqlite3\nimport sys as sqlite3\n\nsqlite3.meta_path = []\n",
+        ),
+        // Another substitution beside the store.
+        (
+            KIND,
+            "import sqlite3\nimport utils\n\nsqlite3.connect = None\nsetattr(utils, \"kind\", None)\n",
+        ),
+    ] {
+        let finding = classify_kind(source, KIND_TEST, conftest)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::MockedModule),
+            "{conftest}"
+        );
+        assert_ne!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    // The class that runs the test inherits from the class the store changes.
+    let in_class = "from db import Database\nfrom utils import kind\n\n\nclass TestKind(Database):\n    def test_kind(self):\n        assert kind(\"int\") == \"int\"\n        assert kind(\"text\") == \"str\"\n";
+    let finding = classify_kind(
+        KIND,
+        in_class,
+        "from db import Database\n\nDatabase._callTestMethod = print\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    // What the test itself uses to compare.
+    let compares = "import sqlite3\n\nfrom utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == sqlite3.threadsafety\n";
+    let finding = classify_kind(
+        KIND,
+        compares,
+        "import sqlite3\n\nsqlite3.threadsafety = \"int\"\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn the_limit_names_the_conftest_line_that_stores() -> Result<(), String> {
+    let finding = classify_kind(
+        KIND,
+        KIND_TEST,
+        "import utils\n\n\ndef pytest_configure(config):\n    utils.kind = str\n",
+    )?;
+    let missing = finding.missing.join("\n");
+    assert!(
+        missing.contains("`tests/conftest.py:5` replaces `utils.kind`"),
+        "{missing}"
+    );
     Ok(())
 }
 
