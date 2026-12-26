@@ -39,9 +39,9 @@ Evidence
   - local flow reaches error variant: Ok(build_response(id.trim(), method)?) (line 62)
   - related test tests/protocol.rs:43 message_only_error_predicate_never_pins uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
   - related test tests/protocol.rs:55 swallowed_error_arm_never_credits uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
-  - related test tests/protocol.rs:25 variable_binding_scrutinee_keeps_existing_weaker_meaning uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
-  - related test tests/protocol.rs:34 shadowed_callee_never_credits_the_seam uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
+  - related test tests/protocol.rs:34 shadowed_callee_never_credits_the_seam uses strong exact value oracle: assert_eq!(response.id, "42"); misses: no established call path to the changed code; linked by name only
   - related test tests/protocol.rs:4 direct_owner_call_keeps_the_file_related misses: asserts, but not on the changed value; checked `expect_response("42|workspace/refresh", "42").unwrap()`
+  - related test tests/protocol.rs:25 variable_binding_scrutinee_keeps_existing_weaker_meaning misses: asserts, but not on the changed value; checked `let result = expect_response("42|workspace/refresh", "42")`
   - source function argument value expected_id = "42" at line 5
   - source function argument value raw = "42|workspace/refresh" at line 5
   - source assertion argument value "42" at line 6
@@ -91,8 +91,8 @@ Evidence
   - related test tests/protocol.rs:4 direct_owner_call_keeps_the_file_related uses strong exact value oracle: assert_eq!(response.id, "42"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/protocol.rs:43 message_only_error_predicate_never_pins uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
   - related test tests/protocol.rs:55 swallowed_error_arm_never_credits uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
-  - related test tests/protocol.rs:25 variable_binding_scrutinee_keeps_existing_weaker_meaning uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
-  - related test tests/protocol.rs:34 shadowed_callee_never_credits_the_seam uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
+  - related test tests/protocol.rs:25 variable_binding_scrutinee_keeps_existing_weaker_meaning uses strong exact value oracle: assert_eq!(response.id, "42"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/protocol.rs:34 shadowed_callee_never_credits_the_seam uses strong exact value oracle: assert_eq!(response.id, "42"); misses: no established call path to the changed code; linked by name only
   - source function argument value expected_id = "42" at line 5
   - source function argument value raw = "42|workspace/refresh" at line 5
   - source assertion argument value "42" at line 6
@@ -108,7 +108,7 @@ Weakness
   - No strong discriminator was detected
 
 Next step
-  The related test `direct_owner_call_keeps_the_file_related` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
+  The related test `variable_binding_scrutinee_keeps_existing_weaker_meaning` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/guarded_result_match_fail_closed/input --diff <cwd>/fixtures/guarded_result_match_fail_closed/diff.patch --mode fast probe:src_lib.rs:return_value:4a5bf6b6

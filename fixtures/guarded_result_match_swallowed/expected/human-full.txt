@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/guarded_result_match_swallowed/input
 
-Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 2 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Summary: 2 changed behavior(s) checked: 0 exposed, 2 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -17,11 +17,11 @@ Shared evidence and guidance
   E1 [findings 1, 2]: reach yes: Related tests appear to reach expect_ready: logs_failures_without_discriminating, wildcard_panic_without_variant_pin
   E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
   E3 [findings 1, 2]: propagation yes: Complete propagation witness reaches error variant: Result::Err(ParseError::InvalidData)
-  E4 [findings 1, 2]: observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
-  E5 [findings 1, 2]: discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  E4 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E5 [findings 1, 2]: discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   E6 [findings 1, 2]: local flow reaches error variant: Result::Err(ParseError::InvalidData) (line 9)
   E7 [findings 1, 2]: related test tests/messages.rs:4 logs_failures_without_discriminating uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
-  E8 [findings 1, 2]: related test tests/messages.rs:14 wildcard_panic_without_variant_pin uses no oracle; misses: assertion inert: this test's assertion is inside a `match` arm
+  E8 [findings 1, 2]: related test tests/messages.rs:14 wildcard_panic_without_variant_pin uses strong exact value oracle: assert_eq!(value, 12); misses: no assertion pins `ParseError::InvalidData`
   E9 [findings 1, 2]: source function argument value kind = "busy" at line 5
   E10 [findings 1, 2]: source function argument value len = 12 at line 5
   E11 [findings 1, 2]: source assertion argument value 12 at line 9
@@ -29,7 +29,6 @@ Shared evidence and guidance
   E13 [findings 1, 2]: source function argument value len = 12 at line 15
   E14 [findings 1, 2]: source assertion argument value 12 at line 16
   E15 [findings 1, 2]: assertion not credited: `assert_eq!` in logs_failures_without_discriminating at tests/messages.rs:9: the assertion is inside a `match` arm
-  N1 [findings 1, 2]: Establish that the test is collected and enabled, that the assertion runs on its executed path, and that it resolves to the intended standard macro, then check the changed returned value
 
 Finding 1: WARNING ./src/lib.rs:9
   id: probe:src_lib.rs:error_path:94d13aee
@@ -43,15 +42,14 @@ Change type
   owner:  src/lib.rs::expect_ready
   gap id (for scripts): gap:rust:src/lib.rs:expect_ready:error_variant:error_path:err_parseerror_invaliddata
 Static exposure
-  reachable_unrevealed (warning, confidence 0.79)
+  weakly_exposed (warning, confidence 0.92)
 Evidence
   shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12, E13, E14, E15
 Weakness
   - No exact error variant discriminator was detected
-  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
   - missing discriminator ParseError::InvalidData: No exact error variant assertion for ParseError::InvalidData
 Next step
-  shared guidance: N1
+  - Assert the exact error variant or payload instead of only is_err()
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/guarded_result_match_swallowed/input --diff <cwd>/fixtures/guarded_result_match_swallowed/diff.patch --mode fast probe:src_lib.rs:error_path:94d13aee
@@ -69,15 +67,14 @@ Change type
   owner:  src/lib.rs::expect_ready
   gap id (for scripts): gap:rust:src/lib.rs:expect_ready:return_value:return_value:err_parseerror_invaliddata
 Static exposure
-  reachable_unrevealed (warning, confidence 0.79)
+  weakly_exposed (warning, confidence 0.92)
 Evidence
   shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12, E13, E14, E15
 Weakness
-  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
   - No strong discriminator was detected
   - missing discriminator ParseError::InvalidData: No exact error variant assertion for ParseError::InvalidData
 Next step
-  shared guidance: N1
+  - Add a test input that reaches the changed error path and assert the exact error variant it returns
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/guarded_result_match_swallowed/input --diff <cwd>/fixtures/guarded_result_match_swallowed/diff.patch --mode fast probe:src_lib.rs:return_value:1f4cb0e7

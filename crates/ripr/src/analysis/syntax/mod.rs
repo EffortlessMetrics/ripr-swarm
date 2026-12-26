@@ -50,6 +50,7 @@ pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
 pub(crate) use owner_pin::names_bound_in_literal_range_loops;
+pub(crate) use owner_pin::payload_initializer;
 pub(crate) use owner_pin::table_binds_input_around;
 pub(crate) use owner_pin::table_input_column_around;
 #[cfg(test)]

@@ -479,7 +479,11 @@ wrong credits.
    _)`, `ref amount`, `amount @ ..` or a record shorthand introduces a new
    binding that shadows an owner result of the same name, so its body
    observes a different value. An uppercase-initial identifier with no
-   sub-pattern reads as a unit variant or constant. Nested `match` arms
+   sub-pattern reads as a unit variant or constant. One head may bind:
+   `Ok(name)`, `Some(name)` or `Err(name)` with a name that no other pattern
+   of the test binds, so it hides nothing (#21781). An `if let` with such a
+   pattern whose `else` is one of the bare panics above is read as that
+   `match`. Nested `match` arms
    apply the rule at each level, and each arm on the path must pass it.
    Limit: a panicking sibling arm makes the test fail for a different reason
    than a wrong owner value; the pass that reaches the assertion is what the
@@ -735,7 +739,13 @@ wrong credits.
    (`{ use super::*; assert_eq!(b, 12); }`) may put another `b` in scope.
    Residuals: a generic parameter or a macro-generated item named like the
    primitive in the owner's file, and a non-std glob import bringing such a
-   type into it. An expected operand naming a `let` whose initializer mentions
+   type into it. A result built from such scalars, `String`, `&str`, `Option`,
+   `Result`, `Vec` and tuples has the same exception (#21782). A test that
+   binds the name again has one variable per `let`, and an assertion reads
+   the one in scope at its line; a second binding that is an inner block's,
+   shares the assertion's line or reads the name in its value still refuses
+   (#21783). A nested `vec![..]` in the assertion changes none of this
+   (#21785). An expected operand naming a `let` whose initializer mentions
    the owner, directly or through further `let`s, compares the owner with
    itself and is refused, and so is one naming a value ripr cannot trace
    to a simple `let` (`let (same, _) = (f(4), 0);`). This binding scan runs
@@ -1299,6 +1309,13 @@ general combinator, callback or mutation adequacy.
    an unbounded macro, or a conditionally-evaluated changed value refuses
    the pin. A pin whose expected value is a sibling exit's literal does not
    confirm the changed exit's probe: only the pin at `<lit>` observes it.
+   A changed tail that computes a text beside early returns that each give
+   a fixed text (`"a"`, `"a".to_string()`, `.to_owned()`, `.into()`,
+   `String::from("a")`, `String::new()`) is pinned by an expected fixed text
+   that none of them returns (#21786). An early return that computes its
+   text, a literal with an escape, a `?`, a file that declares or imports a
+   `String`, and a call around the changed part that may give one value for
+   both versions refuse it.
    A zero-fee `return 0;` beside a parameter or computed tail keeps the
    existing under-credit, since a passing pin at `0` there never proves the
    changed exit ran (boundary-input evaluation remains a later authority).
@@ -2006,12 +2023,14 @@ its directory is gated.
 
 `format_tail_witness` in `classify/propagation_witness.rs` completes a
 DirectReturn witness for a `return_value` probe whose changed expression is
-the owner's whole body, one `format!("literal", args..)` tail (or a lone
+the owner's tail, one `format!("literal", args..)` (or a lone
 `format!("literal")`, whose format may capture identifiers, `"{name}"`), on the
 probe's line, matching the owner's local return-value sink. `format!`
 evaluates each argument once and writes it into the `String` it returns (an
 unused argument does not compile), so the changed argument reaches the
-return with nothing in between, as a constant tail does. Only the bare
+return with nothing in between, as a constant tail does. Statements may stand
+before the tail (#21786): they decide what it reads or whether it runs, not
+where its text goes. Only the bare
 `format!` with parentheses, a string-literal format and arguments free of
 macros, closures, blocks, branches, loops, `?`, `return`, `break`,
 `continue`, `.await` and `yield`; the owner's file must hold no binding site
@@ -2871,6 +2890,34 @@ owner keeps its credit (a remaining false `exposed` for such owners).
 
 Float arguments are not folded (the fold is integer-only), so `owner(0.0)` is
 unchanged.
+
+### Receiver built by a plain function (#21722)
+
+`unit().render(5)` and `let u = unit(); u.render(5)` type the receiver by what
+`unit` declares to return, as `let u: Unit = unit();` does. The workspace
+declares one function of that name, free and neither `async` nor generic, and
+nothing in the test or its file gives the name another meaning. The return type
+is one plain name that the workspace declares once. A test-local function or
+closure of the name, a second function of it, a wrapped, borrowed, generic or
+`impl` return type and a path before the function's name (`crate::unit()`) keep
+the reading they had.
+
+### Payload named by a pattern (#21781)
+
+Where an operand `owner(..).unwrap()` counts, a name that stands for the same
+payload counts too: `let Ok(v) = owner(..) else { panic!() };` in the test's
+own block, the one completing `Ok(v)` arm of `match owner(..)`, and `if let
+Ok(v) = owner(..)` whose `else` is a bare `panic!`, `todo!`, `unimplemented!`
+or `unreachable!`. The name is plain, and the local rules of rule 1 above decide
+where else the test may mention or bind it. An `else` that returns, prints or
+does nothing lets the test pass without the check and earns nothing.
+
+### Decimal in an inline receiver (#21780)
+
+`Square(3.0).area()` and `Square { side: 3.0 }.area()` are read as calls of
+`area` on that object, as `Square(3).area()` is: the point of a decimal and a
+dot in a string do not end the receiver. A dot that reads a member inside the
+receiver (`Square(row.side).area()`) still refuses the operand.
 
 ### Early error-variant pins (#7063)
 
@@ -6113,12 +6160,21 @@ reads the methods that pick, reorder, map, filter or total its parts, `collect`
 into a `Vec` or a `String`, and `push`, `sort` and the like on a local
 (#21646). Decimal numbers, characters, tuples and `parse()` are read as well
 (#21656), a `parse()` without a type only where a `let` or the return type
-gives it. A decimal function whose result depends on the platform, such as
-`sin` or `powf`, is not. An enum of the owner's file is read like a struct, in
+gives it. The functions whose last digit depends on the platform, such as `sin`
+or `powf`, are computed too (#21788): a test that does not get the value it
+expects gives no answer. An enum of the owner's file is read like a struct, in
 a pattern and in `matches!` too, and `Box`, `Rc` and `Arc` as the value they
 hold (#21660). `println!` and the macros of `log` and `tracing` count for the
 values they take, `panic!` gives no answer where it is reached, and a cut
-`[a..b]` and `std::time::Duration` are read (#21662). So are the `from` of a `From`, unless
+`[a..b]` and `std::time::Duration` are read (#21662). `format!` is read for
+numbers, characters, `bool` and text (#21786), with every operand spelling
+and, except for `{:#?}`, `{:e}` and a `{:?}` with a width, every style of the
+standard library (#21789); `{:?}` also shows an `Option`, a `Result`, a tuple
+and a list. A function with a type
+parameter is run with each of a few types in its place, one whose parameter
+takes any text with `String`, a `const` length with that of the array it
+measures, and an `impl Iterator` as a list (#21790); a parameter that is a
+closure is not read. So are the `from` of a `From`, unless
 some file of the crate or its tests may call it without its name (`into`, a
 bound such as `T: From<i32>`, or a `?` where the returned error may be of the
 type), a type with lifetimes, a constant of the body,
@@ -6138,14 +6194,16 @@ second test that only calls the owner is run like the first, also through
 `drop`, `std::hint::black_box` or `std::panic::catch_unwind` (#21754). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
-file declares, such as a constructor (#21580). A constant, function or struct
+file declares, such as a constructor (#21580). Another type's method with the
+same text as the owner does not stop the run (#21722). A constant, function or struct
 counts only when the
 file declares the name once, no `cfg` stands on it, and the diff touches
 neither its lines nor the ones beside them.
 
-A constant that the test imports from the owner's file is read too (#21596).
-It gives no answer for another imported constant or function,
-any other call, method or macro, a `&mut` that is kept in a local or returned,
+A constant that the test imports from the owner's file is read too (#21596),
+and so is a plain function of the owner's module, or one declared beside the
+test that does not call the owner (#21722). It gives no answer for another
+imported constant or function, any other call, method or macro, a `&mut` that is kept in a local or returned,
 a closure that assigns, an
 attribute in a body, a valued or labelled `break`, a panic, a failing
 assertion, more than 1,024 steps, or a test with parameters or with an

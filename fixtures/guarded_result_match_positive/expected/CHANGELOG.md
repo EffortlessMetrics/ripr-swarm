@@ -440,3 +440,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guarded_result_match_positive (37)
+
+Reason:
+RIPR-SPEC-0197: an assertion in the one match arm that completes is read as run, as after unwrap() (#21781)
+
+Command:
+`cargo xtask goldens bless guarded_result_match_positive --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

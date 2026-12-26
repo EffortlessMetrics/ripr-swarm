@@ -178,6 +178,15 @@ fn arm_the_test_may_not_take_stays_unrevealed() -> Result<(), String> {
 }
 
 #[test]
+fn arm_head_that_binds_another_name_is_credited() -> Result<(), String> {
+    assert_class(
+        "a binding other than the asserted name (#21781)",
+        "        match x {\n            Some(inner) => assert_eq!(amount, 90),\n            None => panic!(),\n        }",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
 fn arm_head_that_binds_a_name_never_credits_the_owner_result() -> Result<(), String> {
     for (label, tail) in [
         (
@@ -187,10 +196,6 @@ fn arm_head_that_binds_a_name_never_credits_the_owner_result() -> Result<(), Str
         (
             "tuple head binds the name",
             "        match (x, y) {\n            (Some(amount), other) => assert_eq!(amount, 90),\n            _ => panic!(),\n        }",
-        ),
-        (
-            "a binding other than the asserted name still refuses",
-            "        match x {\n            Some(inner) => assert_eq!(amount, 90),\n            None => panic!(),\n        }",
         ),
         (
             "whole-value binding",

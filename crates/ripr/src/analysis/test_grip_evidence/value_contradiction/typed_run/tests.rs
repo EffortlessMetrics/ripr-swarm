@@ -3,6 +3,7 @@
 
 use super::context::Context;
 use super::decimals::{self, FloatType};
+use super::instances;
 use super::machine::Machine;
 use super::reader::Program;
 use super::values::{Data, IntType, optional};
@@ -236,7 +237,7 @@ fn an_imported_name_is_not_read_as_a_local() -> Result<(), String> {
         ("#[cfg(any())] use m::Row;", false),
     ] {
         let test = format!("fn t() {{ let x = 1; {{ {import} assert_eq!(x, 1); }} }}");
-        let found = program.read_test(("t", &test), None, &context).is_some();
+        let found = program.read_test(("t", &test, 1), None, &context).is_some();
         assert_eq!(found, read, "{import}");
     }
     Ok(())
@@ -315,6 +316,114 @@ fn a_text_method_gives_what_the_standard_library_gives() {
             .and_then(|program| Machine::owner_at(&program, vec![text(source)]));
         // `Unit` stands for no answer.
         assert_eq!(found.unwrap_or(Data::Unit), expected, "{body}");
+    }
+}
+
+/// Each style of `format!` beside the text the macro gives here.
+#[test]
+fn a_format_gives_what_the_macro_gives() {
+    macro_rules! formats {
+        ($($format:literal, $n:ident, $s:ident, $c:ident;)+) => {[$((
+            concat!("format!(\"", $format, "\", n = n)"),
+            format!($format, $n, $s, $c),
+        )),+]};
+    }
+    let (n, s, c) = (-7i32, "aé\"b", 'x');
+    let rows = formats! {
+        "{}|{}|{}", n, s, c;
+        "{0}{0}|{1}|{2}", n, s, c;
+        "{{{}}}{}{}", n, s, c;
+        "{:?}|{:?}|{:?}", n, s, c;
+        "{:4}|{:6}|{:3}", n, s, c;
+        "{:<4}|{:>6}|{:^3}", n, s, c;
+        "{:04}|{:.2}|{}", n, s, c;
+        "{:^5}|{:>5.3}|{:>2}", n, s, c;
+        "{:>05}|{:<5.1}|{:<2}", n, s, c;
+        "{:+}|{:*^7}|{:<<3}", n, s, c;
+        "{:+05}|{:é>7}|{:->3}", n, s, c;
+    };
+    let run = |call: &str| {
+        let owner = format!("fn f(n: i32, s: &str, c: char) -> String {{ {call} }}");
+        let program = Program::read(&owner, &Context::alone(), &[])?;
+        let operands = vec![
+            Data::Int(n.into(), None),
+            Data::Text(s.to_string()),
+            Data::Char(c),
+        ];
+        Machine::owner_at(&program, operands)
+    };
+    for (call, expected) in rows {
+        let call = call.replace("n = n", "n, s, c");
+        assert_eq!(run(&call), Some(Data::Text(expected)), "{call}");
+    }
+    let named = Some(Data::Text(format!("{n}{s}{c}{n:>3}")));
+    assert_eq!(run("format!(\"{n}{s}{c}{n:>3}\")"), named);
+    let (w, p, a, k) = (5usize, 2usize, 2.0f64 / 3.0, 200u8);
+    let body =
+        |call: &str| format!("fn f(a: f64, w: usize, p: usize, k: u8) -> String {{ {call} }}");
+    let shown = |call: &str| {
+        let owner = body(call);
+        let program = Program::read(&owner, &Context::alone(), &[])?;
+        let double = Data::Float(a, FloatType::named("f64"));
+        let number = |value: i128, ty| Data::Int(value, IntType::named(ty));
+        let operands = vec![
+            double,
+            number(5, "usize"),
+            number(2, "usize"),
+            number(200, "u8"),
+        ];
+        Machine::owner_at(&program, operands)
+    };
+    for (call, expected) in [
+        ("{a}", format!("{a}")),
+        ("{a:?}|{:.1?}|{w:?}", format!("{a:?}|{a:.1?}|{w:?}")),
+        (
+            "{a:w$.p$}|{a:<8.1}|{a:08.3}",
+            format!("{a:w$.p$}|{a:<8.1}|{a:08.3}"),
+        ),
+        ("{a:+.3}|{k:0w$}|{k:w$}", format!("{a:+.3}|{k:0w$}|{k:w$}")),
+        (
+            "{k:x}|{k:#X}|{k:#06x}|{k:06x}",
+            format!("{k:x}|{k:#X}|{k:#06x}|{k:06x}"),
+        ),
+        (
+            "{k:o}|{k:#o}|{k:010b}|{k:#b}|{k:>9b}",
+            format!("{k:o}|{k:#o}|{k:010b}|{k:#b}|{k:>9b}"),
+        ),
+    ] {
+        let operand = if call.contains("{:") { ", a" } else { "" };
+        let call = format!("format!(\"{call}\"{operand})");
+        assert_eq!(shown(&call), Some(Data::Text(expected)), "{call}");
+    }
+    for (call, expected) in [
+        (
+            "format!(\"{:1$}|{v}\", k, w, v = w + 1)",
+            format!("{:1$}|{v}", k, w, v = w + 1),
+        ),
+        ("format!(\"{:x}\", -1i8)", format!("{:x}", -1i8)),
+        (
+            "format!(\"{:?}\", (Some(k), \"a\", 'b'))",
+            format!("{:?}", (Some(k), "a", 'b')),
+        ),
+        (
+            "format!(\"{:?}\", vec![Some(a), None])",
+            format!("{:?}", vec![Some(a), None]),
+        ),
+        ("format!(\"{:.1?}\", (a,))", format!("{:.1?}", (a,))),
+    ] {
+        assert_eq!(shown(call), Some(Data::Text(expected)), "{call}");
+    }
+    // Styles, operands and spellings that are not read.
+    for call in [
+        "format!(\"{:#?}\", n)",
+        "format!(\"{:5?}\", n)",
+        "format!(\"{:e}\", n)",
+        "format!(\"{:04}\", s)",
+        "format!(\"{:.2}\", n)",
+        "format!(\"{:99}\", n)",
+        "format!(\"{:.*}\", 1, s)",
+    ] {
+        assert_eq!(run(call), None, "{call}");
     }
 }
 
@@ -486,8 +595,27 @@ fn a_decimal_number_is_computed_as_rust_computes_it() {
         ("String", "a.to_string()", text(a.to_string())),
         // The size of the type, the platform, and another type decide.
         ("usize", "(a * 1e12) as usize", Data::Unit),
-        ("f64", "a.powf(2.0)", Data::Unit),
-        ("f64", "a.sin()", Data::Unit),
+        ("f64", "a.powi(3)", double(a.powi(3))),
+        ("f64", "a.powf(0.5)", double(a.powf(0.5))),
+        (
+            "f64",
+            "a.sin() + a.cos().atan2(a)",
+            double(a.sin() + a.cos().atan2(a)),
+        ),
+        ("f64", "a.exp().ln_1p()", double(a.exp().ln_1p())),
+        ("f64", "a.log(3.0)", double(a.log(3.0))),
+        (
+            "f64",
+            "a.hypot(1.0).mul_add(2.0, a)",
+            double(a.hypot(1.0).mul_add(2.0, a)),
+        ),
+        (
+            "f64",
+            "a.to_radians().rem_euclid(1.0)",
+            double(a.to_radians().rem_euclid(1.0)),
+        ),
+        ("f64", "a.gamma()", Data::Unit),
+        ("f64", "a.powi(a)", Data::Unit),
         ("f64", "a.clamp(3.0, 1.0)", Data::Unit),
         ("f64", "a as f32", Data::Unit),
     ] {
@@ -1364,5 +1492,42 @@ fn a_value_is_taken_out_of_its_place() {
         let found = made(&format!("let mut a: {ty} = {given}; {body}"));
         assert!(!matches!(found, Data::Unit), "{body} is evaluated");
         assert!(found.same(&made(expected)), "{body}: {found:?}");
+    }
+}
+
+/// Each spelling that stands for the parameters of a function.
+#[test]
+fn a_generic_function_is_spelled_with_types() {
+    let spelled = |text: &str| {
+        let found = instances::of_versions([text, text]).into_iter();
+        found.map(|[current, _]| current).collect::<Vec<_>>()
+    };
+    let one = |text: &str| spelled(text).into_iter().next().unwrap_or_default();
+    for (text, expected) in [
+        ("fn f(a: u8) -> u8 { a }", "fn f(a: u8) -> u8 { a }"),
+        (
+            "fn f<T: Copy>(a: T, b: &[T]) -> Option<T> { b.first().map(|b| T::max(a, *b)) }",
+            "fn f(a: i32, b: &[i32]) -> Option<i32> { b.first().map(|b| i32::max(a, *b)) }",
+        ),
+        (
+            "fn f<S>(s: S) -> usize where S: AsRef<str> { s.as_ref().len() }",
+            "fn f(s: String) -> usize  { s.as_ref().len() }",
+        ),
+        (
+            "fn f<T, const N: usize>(v: &[T; N]) -> [T; N] { g(N) }",
+            "fn f(v: &Vec<i32>) -> Vec<i32> { g((v.len())) }",
+        ),
+    ] {
+        assert_eq!(one(text), expected);
+    }
+    assert_eq!(spelled("fn f<T>(a: T) {}").len(), 8);
+    assert_eq!(spelled("fn f<const N: usize>(v: [u8; N]) {}").len(), 1);
+    for text in [
+        "fn f<F: Fn(u8) -> u8>(g: F) -> u8 { g(1) }",
+        "fn f<const N: usize>() -> usize { N }",
+        "fn f<const N: usize>(v: [u8; N]) -> usize { let v = [1]; N }",
+    ] {
+        // Read as they stand, which gives no answer.
+        assert_eq!(spelled(text), [text.to_string()], "{text}");
     }
 }

@@ -28,6 +28,7 @@ mod durations;
 mod grid;
 mod imports;
 mod inputs;
+mod instances;
 mod integers;
 mod lists;
 mod locals;
@@ -36,6 +37,7 @@ mod parsing;
 mod reader;
 mod texts;
 mod values;
+mod written;
 
 use super::{InvisibilityReason, Value, code_name_tokens, owner_name_rebinds_in_test};
 use crate::analysis::RustIndex;
@@ -106,11 +108,24 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     {
         return None;
     }
+    let mut instances = instances::of_versions([current, &baseline]).into_iter();
+    instances.find_map(|versions| instance_passes(owner, versions, &tests, &context, index))
+}
+
+/// [`tests_pass_on_both_versions`] for one choice of the owner's type
+/// parameters.
+fn instance_passes(
+    owner: &FunctionSummary,
+    [current, baseline]: [String; 2],
+    tests: &[&&TestSummary],
+    context: &Context<'_>,
+    index: &RustIndex,
+) -> Option<InvisibilityReason> {
     let bodies: Vec<&str> = tests.iter().map(|test| test.body.as_str()).collect();
-    let current = (current, Program::read(current, &context, &bodies)?);
+    let current = (current.as_str(), Program::read(&current, context, &bodies)?);
     let baseline = (
         baseline.as_str(),
-        Program::read(&baseline, &context, &bodies)?,
+        Program::read(&baseline, context, &bodies)?,
     );
     // Another file may hold a second `From`, for an argument of another type.
     let of_a_known_type = |function: &reader::Function| {
@@ -124,14 +139,14 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     let mut asserted = false;
     let mut same_values = true;
     for (test, body) in tests.iter().zip(bodies) {
-        let imports = Imports::of(test, owner, &context, index);
+        let imports = Imports::of(test, owner, context, index);
         let file = index.files().get(&test.file).map(|file| file.data());
         let file = file
             .as_ref()
             .zip(imports.as_ref())
             .map(|(file, imports)| (&*file.source, imports));
         let returned = |program: &Program| {
-            let test = program.read_test((&test.name, body), file, &context)?;
+            let test = program.read_test((&test.name, body, test.start_line), file, context)?;
             Machine::passing_test(program, &test)
         };
         let ((new, asserts), (old, _)) = (returned(&current.1)?, returned(&baseline.1)?);
@@ -142,7 +157,7 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     }
     // An equivalent rewrite passes every test too, and no test could tell it
     // apart: that is not a gap in these.
-    if !called || !versions_differ(&current, &baseline, &context) {
+    if !called || !versions_differ(&current, &baseline, context) {
         return None;
     }
     if same_values {

@@ -1556,3 +1556,137 @@ fn a_test_that_checks_nothing_gives_no_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21788: the functions of a decimal number whose last digit a platform may
+// round in its own way.
+#[test]
+fn a_float_function_that_agrees_is_not_credited() -> Result<(), String> {
+    for (change, agrees, differs) in [
+        (("a.powi(2)", "a.powi(3)"), "f(1.0), 1.0", "f(2.0), 8.0"),
+        (("a.powf(2.0)", "a.powf(3.0)"), "f(1.0), 1.0", "f(2.0), 8.0"),
+        (("a.sqrt()", "a.cbrt()"), "f(1.0), 1.0", "f(8.0), 2.0"),
+        (("a.tan()", "a.sin()"), "f(0.0), 0.0", ""),
+        (("(a * 3.0).exp()", "(a * 2.0).exp()"), "f(0.0), 1.0", ""),
+        (("a.ln()", "a.log2()"), "f(1.0), 0.0", "f(8.0), 3.0"),
+        (("a.hypot(0.0)", "a.hypot(4.0)"), "", "f(3.0), 5.0"),
+        (("a.to_degrees()", "a.to_radians()"), "f(0.0), 0.0", ""),
+        (
+            ("a.mul_add(2.0, 1.0)", "a.mul_add(3.0, 1.0)"),
+            "f(0.0), 1.0",
+            "f(1.0), 4.0",
+        ),
+    ] {
+        let lib = format!("pub fn f(a: f64) -> f64 {{\n    {}\n}}\n", change.1);
+        if !agrees.is_empty() {
+            assert!(
+                !exposed(&lib, change, &format!("assert_eq!({agrees});"))?,
+                "{lib}"
+            );
+        }
+        if !differs.is_empty() {
+            assert!(
+                exposed(&lib, change, &format!("assert_eq!({differs});"))?,
+                "{lib}"
+            );
+        }
+    }
+    Ok(())
+}
+
+// #21789: the styles of `format!`.
+#[test]
+fn a_formatted_text_that_agrees_is_not_credited() -> Result<(), String> {
+    for (ty, shown, agrees, differs) in [
+        (
+            "f64",
+            "\"{:.2}\", a + 2.0",
+            "2.0), \"4.00\"",
+            "3.0), \"5.00\"",
+        ),
+        ("f64", "\"{}\", a + 2.0", "2.0), \"4\"", "3.0), \"5\""),
+        ("f64", "\"{:?}\", a + 2.0", "2.0), \"4.0\"", "3.0), \"5.0\""),
+        ("u32", "\"{:x}\", a + 2", "2), \"4\"", "8), \"a\""),
+        (
+            "u32",
+            "\"{:08b}\", a + 2",
+            "2), \"00000100\"",
+            "1), \"00000011\"",
+        ),
+        ("u32", "\"{:+}\", a + 2", "2), \"+4\"", "3), \"+5\""),
+        ("u32", "\"{:*>4}\", a + 2", "2), \"***4\"", "3), \"***5\""),
+        ("u32", "\"{v}\", v = a + 2", "2), \"4\"", "3), \"5\""),
+        ("u32", "\"{:1$}\", a + 2, 3", "2), \"  4\"", "3), \"  5\""),
+        (
+            "u32",
+            "\"{:?}\", Some(a + 2)",
+            "2), \"Some(4)\"",
+            "3), \"Some(5)\"",
+        ),
+    ] {
+        let lib = format!("pub fn f(a: {ty}) -> String {{\n    format!({shown})\n}}\n");
+        let change = ("a * 2", "a + 2");
+        assert!(
+            !exposed(&lib, change, &format!("assert_eq!(f({agrees});"))?,
+            "{lib}"
+        );
+        assert!(
+            exposed(&lib, change, &format!("assert_eq!(f({differs});"))?,
+            "{lib}"
+        );
+    }
+    Ok(())
+}
+
+// #21790: a function with a type or const parameter.
+#[test]
+fn a_generic_function_that_agrees_is_not_credited() -> Result<(), String> {
+    for (signature, change, agrees, differs) in [
+        (
+            "<const N: usize>(v: [u32; N]) -> u32",
+            ("v.iter().sum::<u32>() + 2", "v.iter().sum::<u32>() * 2"),
+            "f([2]), 4",
+            "f([1, 2]), 6",
+        ),
+        (
+            "<const N: usize>(v: &[u32; N]) -> usize",
+            ("N + 2", "N * 2"),
+            "f(&[7, 7]), 4",
+            "f(&[7, 7, 7]), 6",
+        ),
+        (
+            "<T: Clone>(v: &[T]) -> usize",
+            ("v.len() + 2", "v.len() * 2"),
+            "f(&[\"a\", \"b\"]), 4",
+            "f(&[1.5]), 2",
+        ),
+        (
+            "<T>(v: Vec<T>) -> usize where T: Copy",
+            ("v.len() + 2", "v.len() * 2"),
+            "f(vec![1, 2]), 4",
+            "f(vec![1, 2, 3]), 6",
+        ),
+        (
+            "<S: AsRef<str>>(s: S) -> usize",
+            ("s.as_ref().len() + 2", "s.as_ref().len() * 2"),
+            "f(\"ab\"), 4",
+            "f(\"abc\"), 6",
+        ),
+        (
+            "(v: impl Iterator<Item = u32>) -> u32",
+            ("v.sum::<u32>() + 2", "v.sum::<u32>() * 2"),
+            "f(vec![2].into_iter()), 4",
+            "f(vec![1, 2].into_iter()), 6",
+        ),
+    ] {
+        let lib = format!("pub fn f{signature} {{\n    {}\n}}\n", change.1);
+        assert!(
+            !exposed(&lib, change, &format!("assert_eq!({agrees});"))?,
+            "{lib}"
+        );
+        assert!(
+            exposed(&lib, change, &format!("assert_eq!({differs});"))?,
+            "{lib}"
+        );
+    }
+    Ok(())
+}

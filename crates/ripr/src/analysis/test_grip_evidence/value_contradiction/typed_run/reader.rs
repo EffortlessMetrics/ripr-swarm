@@ -11,6 +11,7 @@ use super::lists;
 use super::locals;
 use super::parsing::wanted_type;
 use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
+use super::written;
 use crate::analysis::syntax::{
     parse_clean_expression, parse_clean_source_file, parse_clean_source_file_memoized,
 };
@@ -187,6 +188,8 @@ pub(super) enum Expression {
     Digits(IntType, Box<Expression>, Box<Expression>),
     /// The operands of `println!` or `log::debug!`.
     Dropped(Vec<Expression>),
+    /// `format!`: the parts of the text, and the operands.
+    Written(Vec<written::Part>, Vec<Expression>),
     /// `panic!` and the like.
     Panic,
     /// `whole[start..end]`, and whether the end belongs to it.
@@ -250,19 +253,20 @@ impl Program {
         })
     }
 
-    /// A test that calls this program's owner, and no other function but the
-    /// associated ones of the owner's file. `None` when anything in it is not
-    /// read. The constants it names are read when `file` gives the source
-    /// around it and what its imports mean.
+    /// A test that calls this program's owner, and no other function but those
+    /// of the owner's file and the ones beside the test. `None` when anything
+    /// in it is not read. The constants and the plain functions it names are
+    /// read when `file` gives the source around it and what its imports mean.
     pub(super) fn read_test(
         &self,
-        (name, text): (&str, &str),
+        (name, text, line): (&str, &str, usize),
         file: Option<(&str, &Imports<'_>)>,
         context: &Context<'_>,
     ) -> Option<Test> {
         let placed = file.and_then(|(source, imports)| {
             let file = parse_clean_source_file_memoized(source)?.tree();
-            Some((function_in(&file, name, text)?, imports))
+            let test = function_in(&file, name, text, (source, line))?;
+            Some((test, imports))
         });
         let (test, imports) = match placed {
             Some((test, imports)) => (test, Some(imports)),
@@ -328,14 +332,15 @@ fn read_function(
         Some(ty) if place > 0 => format!("{ty}::{name}"),
         _ => name,
     };
-    read_function_as(name, function, self_type, context, library, depth)
+    read_function_as(name, function, (self_type, None), context, library, depth)
 }
 
-/// Reads `function` under a name that finds it in the library.
+/// Reads `function` under a name that finds it in the library. With `imports`
+/// it stands beside a test, and its names mean what they mean there.
 fn read_function_as(
     name: String,
     function: &ast::Fn,
-    self_type: Option<&str>,
+    (self_type, imports): (Option<&str>, Option<&Imports<'_>>),
     context: &Context<'_>,
     library: &mut Library,
     depth: usize,
@@ -344,6 +349,7 @@ fn read_function_as(
     library.names.push(name);
     library.functions.push(None);
     let list = function.param_list()?;
+    let in_test = imports.is_some();
     let (mut mutable, names) = bound_names(function.syntax());
     let mut lent = Vec::new();
     let mut writes = Vec::new();
@@ -371,15 +377,18 @@ fn read_function_as(
     let mut reader = Reader {
         function: function.syntax().clone(),
         closures: Vec::new(),
-        inner: locals::inner_function(&function.body()?).map(|inner| (inner, None)),
+        // Its names would mean what they mean beside the test.
+        inner: locals::inner_function(&function.body()?)
+            .filter(|_| !in_test)
+            .map(|inner| (inner, None)),
         context,
         self_type,
         mutable,
         lent,
         library,
-        in_test: false,
+        in_test,
         constants: constants_of(&function.body()?),
-        imports: None,
+        imports,
         invocation: None,
         in_closure: false,
     };
@@ -548,7 +557,10 @@ pub(super) fn declared(
             let text = ty.syntax().text().to_string();
             match text.as_str() {
                 "impl Into<String>" | "impl AsRef<str>" => Type::Text,
-                _ => implementer(ty, context),
+                _ => match iterated(ty) {
+                    Some(item) => Type::List(Box::new(within(&item))),
+                    None => implementer(ty, context),
+                },
             }
         }
         ast::Type::DynTraitType(_) => implementer(ty, context),
@@ -587,6 +599,21 @@ fn ordering_variant(holder: &str, name: &str) -> Option<&'static str> {
     ];
     (["Less", "Equal", "Greater"].into_iter())
         .find(|variant| *variant == name && holds.contains(&holder))
+}
+
+/// `T` of `impl Iterator<Item = T>` or `impl IntoIterator<Item = T>`, whose
+/// values a run holds as a list.
+fn iterated(ty: &ast::Type) -> Option<ast::Type> {
+    let text: String = ty.syntax().text().to_string().split_whitespace().collect();
+    let one_bound =
+        text.starts_with("implIterator<Item=") || text.starts_with("implIntoIterator<Item=");
+    let mut items = ty
+        .syntax()
+        .descendants()
+        .filter_map(ast::AssocTypeArg::cast);
+    let item = items.next()?.ty()?;
+    let whole = text.ends_with(&format!("<Item={}>", item.syntax().text()).replace(' ', ""));
+    (one_bound && whole).then_some(item)
 }
 
 /// `impl Shape` or `dyn Shape`, for a trait of the file.
@@ -700,7 +727,7 @@ struct Reader<'a, 'c> {
     in_test: bool,
     /// The constants that the body itself declares.
     constants: Vec<ast::Const>,
-    /// What the names of constants in a test mean.
+    /// What the names of constants and functions in a test mean.
     imports: Option<&'a Imports<'a>>,
     /// The macro call whose operands are read. They are parsed by themselves,
     /// so the names in them are looked up from here.
@@ -1345,7 +1372,11 @@ impl Reader<'_, '_> {
                 return self.by_position(&declaration, arguments);
             }
         }
-        let place = match self.place_of(qualifier.as_deref(), &name, depth) {
+        let found = match self.place_of(qualifier.as_deref(), &name, depth) {
+            None if self.in_test => self.place_beside_a_test(&path, &name, depth),
+            found => found,
+        };
+        let place = match found {
             Some(place) => place,
             None if name == "default" && arguments.is_empty() => {
                 let ty = holder(qualifier.as_deref()?, self.self_type)?;
@@ -1419,7 +1450,7 @@ impl Reader<'_, '_> {
             // No path of the file is spelled like this.
             let key = format!("fn {name} {}", self.library.names.len());
             let (context, library) = (self.context, &mut *self.library);
-            let place = read_function_as(key, &inner, None, context, library, depth);
+            let place = read_function_as(key, &inner, (None, None), context, library, depth);
             self.inner = Some((inner, place));
             return place;
         }
@@ -1447,6 +1478,47 @@ impl Reader<'_, '_> {
                 let function = self.context.function(name)?;
                 read_function(&function, None, self.context, self.library, depth)
             }
+        }
+    }
+
+    /// The place of the plain function that `path` means in a test: one
+    /// declared beside the test, or one of the owner's module.
+    fn place_beside_a_test(&mut self, path: &ast::Path, name: &str, depth: usize) -> Option<usize> {
+        let imports = self.imports?;
+        let node = self.node_of(path);
+        if path.qualifier().is_none() {
+            let (_, bound) = bound_names(&self.function);
+            if bound.iter().any(|bound| bound == name) || imported_in_a_block(&node, name) {
+                return None;
+            }
+            // The diff may have changed one of the owner's module.
+            if !imports.of_the_owners_module(path, &node)
+                && let Some(function) = locals::function_beside(&self.function, name)?
+            {
+                // No path of the file is spelled like this.
+                let key = format!("beside {name}");
+                if let Some(place) = self.library.names.iter().position(|known| *known == key) {
+                    return Some(place);
+                }
+                let readable = self.library.names.len() < MAX_FUNCTIONS
+                    && locals::is_plain(&function)
+                    && only_lifetimes(function.generic_param_list())
+                    // Only what the owner returns to the test itself is kept.
+                    && !locals::names(function.syntax(), self.context.owner());
+                let (context, library) = (self.context, &mut *self.library);
+                return readable
+                    .then(|| {
+                        let within = (None, self.imports);
+                        read_function_as(key, &function, within, context, library, depth)
+                    })
+                    .flatten();
+            }
+        }
+        let function = imports.function(path, &node)?;
+        let known = self.library.names.iter().position(|known| known == name);
+        match known {
+            Some(place) => Some(place),
+            None => read_function(&function, None, self.context, self.library, depth),
         }
     }
 
@@ -1797,6 +1869,9 @@ impl Reader<'_, '_> {
             }
             return Some(Expression::Dropped(self.all(operands, depth)?));
         }
+        if name == "format" {
+            return self.written(operands, depth);
+        }
         let first = self.boxed(operands.next(), depth)?;
         let negated = match name.as_str() {
             "assert" | "debug_assert" => return Some(Expression::Assert(first)),
@@ -1807,6 +1882,51 @@ impl Reader<'_, '_> {
         let second = self.boxed(operands.next(), depth)?;
         let compared = Expression::Compare(CmpOp::Eq { negated }, first, second);
         Some(Expression::Assert(Box::new(compared)))
+    }
+
+    /// `format!("{a}-{}-{c}", b, c = 1)`. An operand with a name of its own
+    /// parses as an assignment.
+    fn written(
+        &mut self,
+        operands: impl Iterator<Item = ast::Expr>,
+        depth: usize,
+    ) -> Option<Expression> {
+        // `x = value` names an operand; no operand is an assignment.
+        let mut named: Vec<(String, ast::Expr)> = Vec::new();
+        let mut given = Vec::new();
+        for operand in operands {
+            match &operand {
+                ast::Expr::BinExpr(assigned)
+                    if matches!(
+                        assigned.op_kind(),
+                        Some(ast::BinaryOp::Assignment { op: None })
+                    ) =>
+                {
+                    named.push((assigned.lhs()?.syntax().text().to_string(), assigned.rhs()?));
+                }
+                _ if named.is_empty() => given.push(operand),
+                _ => return None,
+            }
+        }
+        if given.is_empty() {
+            return None;
+        }
+        let ast::Expr::Literal(format) = given.remove(0) else {
+            return None;
+        };
+        let Data::Text(format) = constant(&format)? else {
+            return None;
+        };
+        let (parts, names) = written::parts(&format, given.len())?;
+        let mut values = self.all(given.into_iter(), depth)?;
+        for name in names {
+            let held = named.iter().find(|(held, _)| *held == name);
+            values.push(match held {
+                Some((_, operand)) => self.expression(operand, depth)?,
+                None => self.expression(&parse_clean_expression(&name)?, depth)?,
+            });
+        }
+        Some(Expression::Written(parts, values))
     }
 
     /// `matches!(value, pattern if guard)`, as the `match` it stands for.

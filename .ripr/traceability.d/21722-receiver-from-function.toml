@@ -1,0 +1,11 @@
+# A method receiver that a plain function builds (#21722).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/built_receiver_21722.rs::a_receiver_a_function_builds_is_read_by_its_return_type",
+  "crates/ripr/tests/built_receiver_21722.rs::a_receiver_of_an_unclear_type_earns_nothing",
+  "crates/ripr/tests/built_receiver_21722.rs::a_built_receiver_on_which_both_versions_agree_earns_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/free_constructor.rs",
+]

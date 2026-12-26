@@ -448,7 +448,7 @@ pub(super) fn ordered(found: &Data) -> Option<Ordering> {
 }
 
 /// A `std::cmp::Ordering`.
-fn ordering(found: Ordering) -> Data {
+pub(super) fn ordering(found: Ordering) -> Data {
     let variant = match found {
         Ordering::Less => "Less",
         Ordering::Equal => "Equal",

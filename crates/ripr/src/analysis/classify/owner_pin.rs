@@ -47,6 +47,7 @@ mod call_term_fold;
 mod display_field;
 mod loop_range_bound;
 mod offset_core;
+mod own_variable;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
@@ -59,6 +60,7 @@ mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
+mod free_constructor;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -68,6 +70,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod text_exits;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
@@ -116,6 +119,7 @@ use crate::analysis::syntax::{
     source_binds_value_name, source_declares_value_name, source_imported_claims_macros,
     trusted_macro_binding_site_sets, trusted_macro_binding_sites,
 };
+use crate::analysis::syntax::{parse_clean_source_file_memoized, payload_initializer};
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
@@ -152,6 +156,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// ...). An immutable `let` of its result is `Copy` with no interior
     /// mutability, so no later statement can change it (cell-0094).
     returns_scalar: bool,
+    /// The owner returns scalars, text or a standard container of them, so
+    /// nothing can change an immutable `let` of its result either (#21782).
+    returns_plain_value: bool,
     /// A [`Self::returns_scalar`] owner whose return type is a built-in
     /// integer, so `.min(K)`, `.max(K)`, `* 1` and `+ 0` keep their std
     /// meaning on it (trap-ceiling-wide-min-control).
@@ -536,6 +543,10 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// a `Box<dyn Trait>` receiver only the boxed value's vtable (see
     /// `dyn_box`). Each verdict scans every file, once per run.
     dyn_box_traits: SyncMemo<BTreeMap<(String, String), bool>>,
+    /// #21722: per test and function name, the type that a call of the
+    /// function builds there. A test may bind one receiver many times, and
+    /// each assertion reads every binding.
+    free_constructors: SyncMemo<free_constructor::BuiltTypes>,
     /// #15277: whether the indexed sources are the whole program a wrapper
     /// receiver's call can resolve against (see `closed_dispatch`), a
     /// whole-workspace verdict computed once per run.
@@ -6186,6 +6197,10 @@ enum ReturnPathGate {
     /// literal, a parameter/computed exit (which may alias `<lit>` under
     /// some input), a `?`, or a nested-closure return refuses (fail closed).
     EarlyScalar { literal: String },
+    /// #21786: the changed tail computes a text, and every early `return`
+    /// gives one of these fixed texts. The pinned value must be a fixed text
+    /// that is none of them, which only the tail can have returned.
+    AfterFixedTexts(Vec<String>),
     /// The pinned value must start with this constructor. `Head("Err")`
     /// comes only from an early `return Err(..)`, and like `EarlyHead` it
     /// refuses an owner file that binds `Ok` or `Err` as a value.
@@ -7359,6 +7374,19 @@ impl OwnerReturnPin {
         }) {
             return None;
         }
+        // #21786: the early exits' `String::new()` is the standard one, and
+        // no call around the changed part returns one text for both versions.
+        if matches!(path, ReturnPathGate::AfterFixedTexts(_))
+            && (index
+                .files()
+                .get(&owner.file)
+                .is_none_or(|facts| source_binds_type_name(&facts.source, "String"))
+                || probe.before.as_deref().is_none_or(|before| {
+                    value_collapse::changed_part_may_collapse(&probe.expression, before)
+                }))
+        {
+            return None;
+        }
         // #17872: a value-collapsing call around the changed part of the
         // tail can return one value for both versions at the pinned input.
         // #19662: the comparison that settles it reads the owner's module
@@ -7468,6 +7496,7 @@ impl OwnerReturnPin {
             walked_positions,
             returns_bool,
             returns_scalar: returns_primitive_scalar(owner, index),
+            returns_plain_value: returns_plain_value(owner, index),
             returns_integer: returns_primitive_scalar(owner, index)
                 && declared_return_type(&owner.body)
                     .is_some_and(|returned| INTEGER_TYPES.contains(&returned.as_str())),
@@ -7612,6 +7641,7 @@ impl OwnerReturnPin {
             walked_positions: Vec::new(),
             returns_bool: false,
             returns_scalar: false,
+            returns_plain_value: false,
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
@@ -7784,6 +7814,7 @@ impl OwnerReturnPin {
             walked_positions: Vec::new(),
             returns_bool: false,
             returns_scalar: false,
+            returns_plain_value: false,
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
@@ -7908,6 +7939,7 @@ impl OwnerReturnPin {
             walked_positions: Vec::new(),
             returns_bool: false,
             returns_scalar: false,
+            returns_plain_value: false,
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
@@ -8545,6 +8577,7 @@ impl OwnerReturnPin {
                 unwrapped_call
             };
         let mut unwrapped = false;
+        let payloads: [Option<String>; 2];
         // RIPR-SPEC-0197 check-helper argument pins: a borrowed helper
         // assertion that compares two of the helper's own parameters reads
         // as comparing the arguments the test's eager call passes.
@@ -8847,7 +8880,7 @@ impl OwnerReturnPin {
                                     operands[at],
                                     operands[other],
                                 )?;
-                                let call = bound_owner_initializer(test, rendered, &self.name)
+                                let call = bound_owner_initializer(test, rendered, &self.name, assertion.line)
                                     .unwrap_or(rendered);
                                 let shape =
                                     self.awaited_call_shape(poll_context, call, &self.name)?;
@@ -8905,6 +8938,8 @@ impl OwnerReturnPin {
                     };
                     Some((expected, call))
                 });
+            payloads = operands
+                .map(|operand| payload_call(test, operand, unwrap_wrapper?, assertion.line));
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
                 let shape = |at: usize| {
                     unwrap_read(operands[at])
@@ -8974,7 +9009,7 @@ impl OwnerReturnPin {
                             operands[at],
                             projection,
                             &self.name,
-                            self.returns_scalar,
+                            self.returns_plain_value,
                             false,
                         )
                         .and_then(|text| {
@@ -8998,9 +9033,32 @@ impl OwnerReturnPin {
                                     ReturnPathGate::Head(_) | ReturnPathGate::EarlyHead(_)
                                 )) =>
                         {
+                            let whole_field =
+                                matches!(self.path, ReturnPathGate::WholeValueField(_));
                             let bound_whole = |at: usize| {
-                                let initializer =
-                                    bound_owner_initializer(test, operands[at], &self.name)?;
+                                let Some(initializer) = bound_owner_initializer(
+                                    test,
+                                    operands[at],
+                                    &self.name,
+                                    assertion.line,
+                                ) else {
+                                    // #21781: a pattern that names the payload.
+                                    // #21782: or the unwrapped name of the result.
+                                    let bound = unwrap_wrapper
+                                        .and(unwrap_read(operands[at]))
+                                        .and_then(|result| {
+                                            bound_owner_initializer(
+                                                test,
+                                                result,
+                                                &self.name,
+                                                assertion.line,
+                                            )
+                                        });
+                                    let call = payloads[at].as_deref().or(bound)?;
+                                    let shape =
+                                        self.awaited_call_shape(poll_context, call, &self.name)?;
+                                    return Some((shape, true, whole_field.then_some(call)));
+                                };
                                 // Each reading carries the call text its shape
                                 // resolved, with the `.unwrap()` / `.expect("..")`
                                 // or claims wrapper peeled (#7894 review).
@@ -9009,6 +9067,11 @@ impl OwnerReturnPin {
                                     .map(|call| (call, false, initializer))
                                     .or_else(|| {
                                         let inner = unwrap_wrapper.and(unwrap_read(initializer))?;
+                                        // `let v = r.unwrap();` of a bound result.
+                                        let line = line_of_text(test, inner)?;
+                                        let inner =
+                                            bound_owner_initializer(test, inner, &self.name, line)
+                                                .unwrap_or(inner);
                                         self.awaited_call_shape(poll_context, inner, &self.name)
                                             .map(|call| (call, true, inner))
                                     })
@@ -9059,8 +9122,6 @@ impl OwnerReturnPin {
                                 // the shape resolved, not the wrapped initializer, so
                                 // `owner(..).expect("..")` is read as `owner(..)`. Other
                                 // gates keep reading no call text here.
-                                let whole_field =
-                                    matches!(self.path, ReturnPathGate::WholeValueField(_));
                                 shape.map(|(call, unwraps, resolved)| {
                                     (call, unwraps, whole_field.then_some(resolved))
                                 })
@@ -9132,7 +9193,7 @@ impl OwnerReturnPin {
                             operand,
                             projection,
                             &self.name,
-                            self.returns_scalar,
+                            self.returns_plain_value,
                             false,
                         )
                         .and_then(|text| {
@@ -9239,7 +9300,7 @@ impl OwnerReturnPin {
                     operand,
                     "",
                     &self.name,
-                    self.returns_scalar,
+                    self.returns_plain_value,
                     true,
                 )
                 && let Some(call) = self.awaited_call_shape(poll_context, text, &self.name)
@@ -11260,6 +11321,8 @@ impl ReturnPathGate {
             Self::EarlyScalar { literal } => {
                 super::boundary_pairing::same_scalar_literal(expected.trim(), literal)
             }
+            Self::AfterFixedTexts(others) => text_exits::fixed_text(expected)
+                .is_some_and(|expected| others.iter().all(|other| other != expected)),
             Self::ErrVariant {
                 qualifier, variant, ..
             } => {
@@ -11611,10 +11674,11 @@ fn inline_method_receiver(receiver: &str) -> bool {
         return inline_method_receiver(inner);
     }
     // A tuple-struct constructor call (`Money(2)`), typed by the same
-    // binding authority as `let m = Money(2);` (#12796).
+    // binding authority as `let m = Money(2);` (#12796), or a call of a plain
+    // function, typed by what it returns (`unit()`, #21722).
     if let Some(open) = receiver.find('(') {
         let head = receiver[..open].trim();
-        if is_plain_identifier(head) && head.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+        if is_plain_identifier(head) {
             let masked = mask_comments_and_strings(receiver);
             return matching_close(&masked, open, b'(', b')')
                 .is_some_and(|closing| receiver[closing + 1..].trim().is_empty());
@@ -11632,6 +11696,22 @@ fn inline_method_receiver(receiver: &str) -> bool {
         return false;
     };
     receiver[closing + 1..].trim().is_empty()
+}
+
+/// The first dot of `operand` that reads a member: not one in a string or a
+/// comment, and not the point of a decimal (`Square(3.0).area()`, #21780).
+fn first_member_dot(operand: &str) -> Option<usize> {
+    let masked = mask_comments_and_strings(operand);
+    let digit = |ch: char| ch.is_ascii_digit();
+    let is_point = |at: usize| {
+        let of_a_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let whole = masked[..at].trim_end_matches(of_a_word);
+        masked[whole.len()..at].starts_with(digit)
+            && !whole.ends_with('.')
+            && masked[at + 1..].starts_with(digit)
+    };
+    let mut dots = masked.match_indices('.').map(|(at, _)| at);
+    dots.find(|at| !is_point(*at))
 }
 
 /// The operand as a complete call of `name`: `name(..)` or `recv.name(..)`
@@ -11671,7 +11751,7 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     let (call_start, constructed) = if operand.starts_with(name) {
         (0, false)
     } else {
-        let dot = operand.find('.')?;
+        let dot = first_member_dot(operand)?;
         let receiver = operand[..dot].trim();
         if receiver == "self" || !operand[dot + 1..].starts_with(name) {
             return None;
@@ -11712,14 +11792,62 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     })
 }
 
+/// Where the test first mentions `name`, when every later mention leaves the
+/// value as it was (#21782): one alone, one in the arguments of an assertion
+/// that mentions the name once, or a last one that unwraps it. The caller
+/// refuses a `mut` binding, so an assertion cannot write to it.
+fn binding_read_by_assertions(masked: &str, name: &str) -> Option<usize> {
+    let uses = whole_word_offsets(masked, name);
+    let (first, mut later) = uses.split_first()?;
+    if let Some((last, before)) = later.split_last()
+        && !before.is_empty()
+        && masked[last + name.len()..].starts_with(".unwrap()")
+    {
+        later = before;
+    }
+    if uses.len() == 2 {
+        return Some(*first);
+    }
+    let assertions = macro_invocations(masked);
+    let assertions = assertions.into_iter().filter_map(|(called, open)| {
+        let asserts = matches!(called, "assert" | "assert_eq" | "assert_ne");
+        let whole = asserts && masked.as_bytes().get(open) == Some(&b'(');
+        whole.then_some(open..matching_close(masked, open, b'(', b')')?)
+    });
+    let mentions = assertions.map(|arguments| {
+        let inside = later.iter().filter(|at| arguments.contains(*at));
+        inside.count()
+    });
+    let read = mentions.filter(|mentions| *mentions == 1).count();
+    (!later.is_empty() && read == later.len()).then_some(*first)
+}
+
 /// RIPR-SPEC-0225 rule 1: the initializer of the local binding an operand
 /// names, which the caller then reads as the owner call (or, under decision
 /// 6, its `.unwrap()`). The operand is a plain name that the test binds
 /// once, with `let name = <init>;` (an optional type annotation, never `mut`),
-/// and mentions nowhere else: any other use could borrow it mutably,
-/// shadow it, write through it or copy a field of it into the expected
-/// value. A macro that may bind the name refuses it too.
+/// and mentions nowhere else but in assertions, once in each (#21782): any other
+/// use could borrow it mutably, shadow it, write through it or copy a field of
+/// it into the expected value. A macro that may bind the name refuses it too.
+/// A name that the test binds again stands for the variable that `line` reads
+/// (#21783).
 fn bound_owner_initializer<'a>(
+    test: &'a TestSummary,
+    operand: &str,
+    owner: &str,
+    line: usize,
+) -> Option<&'a str> {
+    match own_variable::own_variable(test, operand.trim(), line) {
+        Some(own) => {
+            let initializer = once_bound_owner_initializer(&own, operand, owner)?;
+            own_variable::in_whole_test(test, &own, initializer)
+        }
+        None => once_bound_owner_initializer(test, operand, owner),
+    }
+}
+
+/// [`bound_owner_initializer`] for a name that the test binds once.
+fn once_bound_owner_initializer<'a>(
     test: &'a TestSummary,
     operand: &str,
     owner: &str,
@@ -11729,10 +11857,7 @@ fn bound_owner_initializer<'a>(
         return None;
     }
     let masked = mask_comments_and_strings(&test.body);
-    let uses = whole_word_offsets(&masked, name);
-    let [first_use, _] = uses[..] else {
-        return None;
-    };
+    let first_use = binding_read_by_assertions(&masked, name)?;
     if bound_by_macro(&masked, name) {
         return None;
     }
@@ -11946,6 +12071,34 @@ fn claims_payload_call(operand: &str) -> Option<(&'static str, &str)> {
         .trim()
         .is_empty()
         .then_some((name, operand[open + 1..close].trim()))
+}
+
+/// #21781: the expression whose `wrapper` payload the operand names by a
+/// pattern that fails the test on any other value (`let Ok(v) = f() else {
+/// panic!() }`). The mentions of the name are those that
+/// [`bound_owner_initializer`] allows.
+fn payload_call(test: &TestSummary, operand: &str, wrapper: &str, line: usize) -> Option<String> {
+    let name = operand.trim();
+    let own = own_variable::own_variable(test, name, line);
+    let test = own.as_ref().unwrap_or(test);
+    if !is_plain_identifier(name) || !test.body.contains(&format!("{wrapper}({name})")) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(&test.body);
+    if binding_read_by_assertions(&masked, name).is_none() || bound_by_macro(&masked, name) {
+        return None;
+    }
+    let parse = parse_clean_source_file_memoized(&test.body)?;
+    let mut functions = parse.tree().syntax().descendants();
+    let function = functions.find_map(ast::Fn::cast)?;
+    let (variant, value) = payload_initializer(&function, name)?;
+    (variant == wrapper).then_some(value)
+}
+
+/// The line of `text`, a part of the test's body.
+fn line_of_text(test: &TestSummary, text: &str) -> Option<usize> {
+    let at = (text.as_ptr() as usize).checked_sub(test.body.as_ptr() as usize)?;
+    Some(test.start_line + test.body.get(..at)?.matches('\n').count())
 }
 
 /// RIPR-SPEC-0225 decision 6: the call `operand` unwraps, when it is
@@ -12544,6 +12697,11 @@ fn return_path_gate_from(
         return Some(ReturnPathGate::EarlyScalar {
             literal: changed.to_string(),
         });
+    }
+    // #21786: early exits that return fixed texts leave every other text to
+    // the tail.
+    if tail_is_changed && let Some(others) = text_exits::early_texts(body, inner, inner_text) {
+        return Some(ReturnPathGate::AfterFixedTexts(others));
     }
     let (head, other) = if constructor_call_span(changed, "Ok").is_some() {
         ("Ok", "Err")
@@ -18504,13 +18662,49 @@ fn receiver_let_binding_ranges(body: &str, receiver: &str) -> Option<Vec<(usize,
 /// `bare_condition`: the reviewed assertion is a bool owner's `assert!(operand)`
 /// / `assert!(!operand)`, whose condition is the operand itself.
 ///
-/// `scalar` (cell-0094): the owner returns a primitive scalar, so the
-/// binding is `Copy` with no interior mutability and nothing can change
-/// it. Its other uses may then also sit in any other std assertion macro
+/// `scalar` (cell-0094): the owner returns a primitive scalar, or text or a
+/// container of them (#21782), so the binding has no interior mutability and
+/// nothing can change it. Its other uses may then also sit in any other std assertion macro
 /// after the `let` (`assert!(b > 3); assert_eq!(b, 12);`), and statements
 /// may stand between the `let` and the assertion. Every use still lies in
 /// an assertion, so no item, pattern or macro outside one can rebind it.
+///
+/// A name that the test binds again stands for the variable that the assertion
+/// reads (#21783).
 pub(super) fn let_bound_owner_call<'a>(
+    test: &'a TestSummary,
+    assertion: &OracleFact,
+    operand: &str,
+    projection: &str,
+    name: &str,
+    scalar: bool,
+    bare_condition: bool,
+) -> Option<&'a str> {
+    let Some(own) = own_variable::own_variable(test, operand.trim(), assertion.line) else {
+        return once_bound_owner_call(
+            test,
+            assertion,
+            operand,
+            projection,
+            name,
+            scalar,
+            bare_condition,
+        );
+    };
+    let call = once_bound_owner_call(
+        &own,
+        assertion,
+        operand,
+        projection,
+        name,
+        scalar,
+        bare_condition,
+    )?;
+    own_variable::in_whole_test(test, &own, call)
+}
+
+/// [`let_bound_owner_call`] for a name that the test binds once.
+fn once_bound_owner_call<'a>(
     test: &'a TestSummary,
     assertion: &OracleFact,
     operand: &str,
@@ -18550,7 +18744,7 @@ pub(super) fn let_bound_owner_call<'a>(
         if in_text == 0 {
             continue;
         }
-        let whole_operand = is_plain_macro(&other.text, "assert_eq")
+        let whole_operand = reads_operands(&other.text, "assert_eq")
             && assertion_comparison_operands(&other.text).is_some_and(|operands| {
                 operands
                     .iter()
@@ -18574,7 +18768,7 @@ pub(super) fn let_bound_owner_call<'a>(
             && !reviewed
             && READ_ONLY_ASSERTION_MACROS
                 .iter()
-                .any(|macro_name| is_plain_macro(&other.text, macro_name));
+                .any(|macro_name| reads_operands(&other.text, macro_name));
         if !(whole_operand || read_only) || other.line <= let_line {
             return None;
         }
@@ -18625,6 +18819,12 @@ pub(super) fn let_bound_owner_call<'a>(
         return None;
     }
     let_initializer(binding)
+}
+
+/// Whether `text` is one plain `macro_name!` invocation, whose operands may
+/// build a list with `vec!` (#21785): it reads what it names.
+fn reads_operands(text: &str, macro_name: &str) -> bool {
+    is_plain_macro(text, macro_name) || is_assert_eq_over(text, macro_name, "vec")
 }
 
 /// Whether `text` is one plain `assert!(lhs == rhs)` (RIPR-SPEC-0197
@@ -19010,15 +19210,16 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<(&'a s
     spares_wrong.then_some((subject, false))
 }
 
+const SCALARS: &[&str] = &[
+    "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32",
+    "u64", "u128", "usize",
+];
+
 /// cell-0094: whether `owner` declares a primitive scalar return type that
 /// its own file does not shadow with a same-named item or import.
 /// Residuals: a non-std glob import, a generic parameter or a
 /// macro-generated item that names a type like the primitive.
 fn returns_primitive_scalar(owner: &FunctionSummary, index: &RustIndex) -> bool {
-    const SCALARS: &[&str] = &[
-        "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16",
-        "u32", "u64", "u128", "usize",
-    ];
     let Some(returned) = declared_return_type(&owner.body) else {
         return false;
     };
@@ -19029,6 +19230,30 @@ fn returns_primitive_scalar(owner: &FunctionSummary, index: &RustIndex) -> bool 
         .files()
         .get(&owner.file)
         .is_some_and(|facts| !source_binds_type_name(&facts.source, &returned))
+}
+
+/// Whether `owner` returns a value that no shared access can change (#21782):
+/// a scalar, `String`, `&str`, or a tuple, `Option`, `Result` or `Vec` of them,
+/// under names that its own file does not declare or import.
+fn returns_plain_value(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    const OWNED: &[&str] = &["Option", "Result", "String", "Vec"];
+    let Some(returned) = declared_return_type(&owner.body) else {
+        return false;
+    };
+    let returned = returned
+        .replace("&'static str", "str")
+        .replace("&str", "str");
+    let shape = |c: char| c.is_ascii_alphanumeric() || " _<>(),".contains(c);
+    let words = returned.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+    let names: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    returned.chars().all(shape)
+        && !names.is_empty()
+        && index.files().get(&owner.file).is_some_and(|facts| {
+            names.iter().all(|name| {
+                (*name == "str" || SCALARS.contains(name) || OWNED.contains(name))
+                    && !source_binds_type_name(&facts.source, name)
+            })
+        })
 }
 
 /// Whether `source` declares a type named `name` (`type u32 = u8;`,
@@ -19972,6 +20197,11 @@ fn expected_binding_calls_owner(test: &TestSummary, expected: &str, name: &str) 
                 // can hold the owner's output. Non-constant rows stay
                 // refused through `opaque_row_names` in the caller.
                 if crate::analysis::syntax::constant_table_column(&test.body, word).is_some() {
+                    continue;
+                }
+                // #21781: `Some(w)` in a pattern names the variant, which no
+                // pattern can bind to a value.
+                if PRELUDE_VALUES.contains(&word) && !item_names_word(&masked_body, word) {
                     continue;
                 }
                 if binds_outside_let(&masked_body, word) || let_patterns_bind(&masked_body, word) {
@@ -21554,6 +21784,16 @@ fn binding_type(
     };
     if !constructor {
         return None;
+    }
+    if rest.starts_with('(') && !type_name.starts_with(|first: char| first.is_ascii_uppercase()) {
+        return free_constructor::free_constructor_type(
+            type_name,
+            test,
+            test_source,
+            index,
+            imports_foreign,
+            syntax,
+        );
     }
     named_or_slice(type_name, test, test_source, index, imports_foreign, owner)
 }

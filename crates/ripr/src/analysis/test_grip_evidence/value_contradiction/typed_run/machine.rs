@@ -5,7 +5,7 @@ use super::reader::{
     Arm, Block, Expression, Function, Pattern, Place, Program, Statement, Step, Test, Type,
 };
 use super::values::{self, Data};
-use super::{decimals, durations, integers, parsing};
+use super::{decimals, durations, integers, parsing, written};
 use ra_ap_syntax::ast::ArithOp;
 
 /// Expressions and statements one run may evaluate. A longer run gives no
@@ -293,6 +293,13 @@ impl<'p> Machine<'p> {
                     value_of!(self.expression(value));
                 }
                 Data::Unit
+            }
+            Expression::Written(parts, values) => {
+                let mut operands = Vec::new();
+                for value in values {
+                    operands.push(value_of!(self.expression(value)));
+                }
+                written::text(parts, &operands)?
             }
             // A panic that a run reaches ends it without an answer.
             Expression::Panic => return None,
