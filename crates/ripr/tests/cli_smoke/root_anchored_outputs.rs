@@ -1049,9 +1049,8 @@ fn policy_history_refuses_a_revision_that_names_no_commit() -> Result<(), String
     let fixture = Fixture::new("history-commit-refused")?;
     let root = fixture.root_text()?;
     write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
-    let absent = "1111111111111111111111111111111111111111";
 
-    for revision in ["no-such-ref", absent, "HEAD^{tree}", "-x"] {
+    for revision in ["no-such-ref", "1111111", "HEAD^{tree}", "-x"] {
         let output = fixture.run(&fixture.foreign, &history_args(root, revision))?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{revision}: {stderr}");
@@ -1066,6 +1065,51 @@ fn policy_history_refuses_a_revision_that_names_no_commit() -> Result<(), String
                 "{revision}: a refused run wrote {written}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_history_keeps_a_full_commit_id_the_checkout_does_not_hold() -> Result<(), String> {
+    // A shallow CI checkout may not hold the commit it is asked to record.
+    let fixture = Fixture::new("history-commit-absent")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+
+    for id in ["1".repeat(40), "ABCDEF0123".repeat(4), "a".repeat(64)] {
+        remove_if_present(&fixture.root.join("history.jsonl"))?;
+        fixture.run_ok(&fixture.foreign, &history_args(root, &id))?;
+        assert_eq!(
+            stored_history_commits(&fixture.root)?,
+            [id.clone(), id.clone(), id.clone()]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_history_refuses_a_full_id_of_an_object_that_is_not_a_commit() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-object")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    // Lightweight tags give the tree and blob ids a file to be read from.
+    run_git(&fixture.root, &["tag", "tree-id", "HEAD^{tree}"])?;
+    run_git(&fixture.root, &["tag", "blob-id", "HEAD:Cargo.toml"])?;
+
+    for name in ["tree-id", "blob-id"] {
+        let id = std::fs::read_to_string(fixture.root.join(".git/refs/tags").join(name))
+            .map_err(|error| format!("read {name}: {error}"))?
+            .trim()
+            .to_string();
+        let output = fixture.run(&fixture.foreign, &history_args(root, &id))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{name}: {stderr}");
+        assert!(
+            stderr.contains(&format!("--commit `{id}` names an object"))
+                && stderr.contains("is not a commit; pass a commit id"),
+            "{name}: {stderr}"
+        );
+        assert!(!fixture.root.join("history.json").exists(), "{name}");
     }
     Ok(())
 }

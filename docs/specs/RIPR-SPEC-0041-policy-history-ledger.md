@@ -119,7 +119,7 @@ Input artifacts:
 | --- | --- | --- |
 | Current policy operations JSON | required | Current ceiling, safe and blocked promotion modes, blockers, grouped actions, warnings, unknowns, and input artifact status. |
 | Policy history JSONL | optional | Prior policy snapshots for trend comparison. Missing history produces a single-snapshot report. |
-| Commit | optional | Human-supplied revision for the current snapshot. Missing commit is an unknown, not a failure. In a Git work tree at the root, the full commit id the value names is recorded and a value naming no commit is refused (exit 2); where Git reads no work tree, only a full 40- or 64-character commit id is accepted, as typed (#20553). |
+| Commit | optional | Human-supplied revision for the current snapshot. Missing commit is an unknown, not a failure. A full 40- or 64-character commit id is recorded as typed, whether or not the checkout holds it, unless it names a tree or blob there. A branch, tag, short id or `HEAD` is recorded as the full commit id it names in the Git work tree at the root; a value naming no commit is refused (exit 2) (#20553). |
 | PR number | optional | Human-supplied PR identity for the current snapshot. Missing PR number is an unknown, not a failure. A supplied `--pr-number` must be a positive integer; other values are refused (exit 2) and echoed (#15259). |
 
 The optional durable history input path is:

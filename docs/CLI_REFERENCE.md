@@ -3563,12 +3563,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit. In a
-                                        Git work tree at the root, the full
-                                        commit id REV names is recorded, and a
-                                        REV naming no commit is refused.
-                                        Without one, only a full 40- or
-                                        64-character commit id is accepted.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git work tree at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.
@@ -3724,12 +3725,13 @@ History options:
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit. In a
-                                        Git work tree at the root, the full
-                                        commit id REV names is recorded, and a
-                                        REV naming no commit is refused.
-                                        Without one, only a full 40- or
-                                        64-character commit id is accepted.
+  --commit REV                          Optional current snapshot commit. A
+                                        full 40- or 64-character commit id is
+                                        recorded as typed, even if not held
+                                        locally. A branch, tag, short id or
+                                        HEAD is recorded as the full id it
+                                        names in the Git work tree at the root,
+                                        and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to
                                         target/ripr/reports/policy-history.json.

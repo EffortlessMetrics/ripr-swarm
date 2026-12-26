@@ -971,19 +971,22 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
 }
 
-/// `rev-parse --verify` of `revision` peeled to a commit, answered by the
-/// repository `dir` itself belongs to (#20553).
+/// `rev-parse --verify` of `revision` peeled to `peel` (`commit`, or `object`
+/// for any object that exists), answered by the repository `dir` itself
+/// belongs to (#20553).
 ///
 /// Inherited repository selectors are removed, as in
 /// [`discovered_work_tree_toplevel`], so a hook's `GIT_DIR` cannot resolve the
 /// revision in another repository. `--end-of-options` keeps a spelling that
-/// starts with `-` from being read as an option. A non-zero exit is `Ok`.
-pub(crate) fn rev_parse_commit(
+/// starts with `-` from being read as an option. A promisor clone is not asked
+/// to fetch a missing object. A non-zero exit is `Ok`.
+pub(crate) fn rev_parse_peeled(
     dir: &Path,
     revision: &str,
+    peel: &str,
     timeout: Duration,
 ) -> Result<Output, CoreError> {
-    let object = format!("{revision}^{{commit}}");
+    let object = format!("{revision}^{{{peel}}}");
     let args = [
         "rev-parse",
         "--verify",
@@ -993,6 +996,9 @@ pub(crate) fn rev_parse_commit(
     ];
     let (mut command, remaining) = git_command_within(dir, &args, Some(timeout));
     clear_repository_selectors(&mut command);
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
     let describe = format!("git commit resolution in {}", dir.display());
     collect_output_with_deadline(command, remaining, &describe)
 }

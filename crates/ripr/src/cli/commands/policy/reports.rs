@@ -281,25 +281,42 @@ const HISTORY_COMMIT_DEADLINE: Duration = Duration::from_mins(1);
 
 /// The commit id a history record stores for `--commit value` (#20553).
 ///
-/// A history is read after refs have moved, so a Git work tree records the full
-/// id the value names now. Without a work tree nothing can be resolved, and
-/// only a value that is already a full commit id is kept.
+/// A history is read after refs have moved, so a branch, tag, short id or
+/// `HEAD` is recorded as the full id it names now, and refused when it names no
+/// commit. A full commit id is already an identity: it is kept as typed even
+/// when this checkout does not hold it (CI checkouts are often shallow),
+/// unless the object it names here is not a commit.
 fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
-    let resolved = crate::git::rev_parse_commit(root, value, HISTORY_COMMIT_DEADLINE);
+    let peel = |to| crate::git::rev_parse_peeled(root, value, to, HISTORY_COMMIT_DEADLINE);
+    let resolved = peel("commit");
     if let Ok(output) = &resolved
         && output.status.success()
     {
         let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if id.eq_ignore_ascii_case(value) && is_full_commit_id(value) {
+            return Ok(value.to_string());
+        }
+        // Another id: the one a ref or short id names, or a tag object's commit.
         if is_full_commit_id(&id) {
             return Ok(id);
         }
     }
     let shown = crate::terminal_text::terminal_safe(value.to_string());
     let root_shown = output::path::human_path(root);
-    match crate::git::probe_work_tree_root(root)? {
-        crate::git::WorkTreeRootProbe::Unverified if is_full_commit_id(value) => {
+    if is_full_commit_id(value) {
+        // Refuse only on Git's own answer: it found no commit, yet holds the
+        // object. A missing object, no work tree or a failed run keeps the id.
+        let other_object = resolved.is_ok_and(|output| !output.status.success())
+            && peel("object").is_ok_and(|output| output.status.success());
+        return if other_object {
+            Err(format!(
+                "policy history --commit `{shown}` names an object at root {root_shown} that is not a commit; pass a commit id"
+            ))
+        } else {
             Ok(value.to_string())
-        }
+        };
+    }
+    match crate::git::probe_work_tree_root(root)? {
         crate::git::WorkTreeRootProbe::Unverified => Err(format!(
             "policy history --commit `{shown}` cannot be resolved because Git reads no work tree at {root_shown}; pass the full 40- or 64-character commit id, or point --root at the Git checkout"
         )),

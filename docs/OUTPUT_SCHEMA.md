@@ -14465,11 +14465,11 @@ ripr policy history \
   --out-jsonl .ripr/policy-history.jsonl
 ```
 
-`--commit` takes a revision. When the root is a Git work tree, the report and
-the `--out-jsonl` line store the full commit id it names at run time, not the
-typed `HEAD`, branch or tag, and a value naming no commit is refused (exit 2).
-When Git reads no work tree at the root, only a full 40- or 64-character commit
-id is accepted, and it is stored as typed.
+`--commit` takes a revision. A full 40- or 64-character commit id is stored as
+typed, even when the checkout does not hold it (a shallow CI clone). A branch,
+tag, short id or `HEAD` is stored as the full commit id it names in the Git work
+tree at the root. A value that names no commit, or a full id of a tree or blob,
+is refused (exit 2).
 
 The report writes:
 

@@ -109,8 +109,9 @@ ripr policy history \
 ```
 
 `--commit HEAD` records the full commit id `HEAD` names at run time, so a later
-reader can tell which revision the snapshot described. A value that names no
-commit is refused.
+reader can tell which revision the snapshot described. A full commit id is
+recorded as typed, even when a shallow checkout does not hold it. Any other value
+that names no commit is refused.
 
 The command reads optional history. It does not append to
 `.ripr/policy-history.jsonl` unless `--out-jsonl` is supplied. Generated CI
