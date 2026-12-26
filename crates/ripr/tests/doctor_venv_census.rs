@@ -54,7 +54,8 @@ fn doctor_census_skips_virtualenvs_but_still_counts_real_scripts() -> Result<(),
 /// #17341: on a `src/`-layout project the printed pytest command fails at
 /// import until the project is installed into the verify interpreter, so the
 /// passing pytest line names that step. An editable install already present
-/// in the project virtualenv clears it.
+/// in the project virtualenv clears it. A build without `lang-python` cannot
+/// print that command: it says the adapter is missing and names no pytest step.
 #[cfg(not(windows))]
 #[test]
 fn doctor_names_the_install_a_src_layout_project_needs_before_verifying() -> Result<(), String> {
@@ -77,6 +78,17 @@ fn doctor_names_the_install_a_src_layout_project_needs_before_verifying() -> Res
     let site = ".venv/lib/python3.13/site-packages";
     write(&dir, &format!("{site}/pytest/__init__.py"), "")?;
     write(&dir, &format!("{site}/pytest-9.2.0.dist-info/METADATA"), "")?;
+
+    if !cfg!(feature = "lang-python") {
+        let screen = doctor_stdout(&dir)?;
+        assert!(
+            screen.contains("python (preview) [adapter not compiled]")
+                && !screen.contains("verify-route runtime: pytest"),
+            "a build without the Python adapter names no pytest step:\n{screen}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        return Ok(());
+    }
 
     let pytest_line = |screen: &str| -> Result<String, String> {
         screen
