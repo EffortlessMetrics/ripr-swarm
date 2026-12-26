@@ -4812,6 +4812,7 @@ fn gate_evaluate_exception_policy_unsupported_status_is_config_error() -> Result
         ("active", Some(0)),
         ("Final", Some(2)),
         ("finall", Some(2)),
+        ("final ", Some(2)),
         ("", Some(2)),
     ] {
         let dir = unique_temp_workspace("gate-exception-status");

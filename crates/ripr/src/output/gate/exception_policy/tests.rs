@@ -179,7 +179,7 @@ expires = "2026-09-30"
     // #21197: only `active` and `final` are ledger statuses. A capitalized
     // or misspelled `final` must not load as a ledger without final
     // enforcement.
-    for status in ["Final", "finall", "FINAL", ""] {
+    for status in ["Final", "finall", "FINAL", "final ", " final", ""] {
         let unsupported_status = format!(
             "schema_version = 1\npolicy = \"quality-gate-exceptions\"\nstatus = \"{status}\"\n"
         );
@@ -207,6 +207,16 @@ expires = "2026-09-30"
             "status {status:?}"
         );
     }
+
+    // An absent `status` is the documented default, `active`.
+    let absent_status = "schema_version = 1\npolicy = \"quality-gate-exceptions\"\n";
+    let ledger = toml::from_str::<RawExceptionLedger>(absent_status)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| validate_ledger(raw, "x.toml"));
+    assert_eq!(
+        ledger.as_ref().map(|ledger| ledger.ledger_status.as_str()),
+        Ok("active")
+    );
 
     let unsupported_due =
         "schema_version = 1\npolicy = \"quality-gate-exceptions\"\ndue_review = \"ignore\"\n";
