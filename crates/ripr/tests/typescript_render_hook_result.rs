@@ -276,6 +276,10 @@ fn a_value_the_test_can_change_after_the_render_keeps_its_reading() -> Result<()
         "  const { result } = renderHook(() => useLabel());\n  expect(() => (useOther().label = 'x')).not.toThrow();\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1), (useOther().label = 'x');\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(1)\n    .toBe((useOther().label = 'x', 1));\n  expect(result.current.label).toBe('yes');",
+        // A call inside an assertion line can drive the hook.
+        "  const { result } = renderHook(() => useLabel());\n  expect(act(useOther)).toBeDefined();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1), act(useOther);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1)\n    .toBe(1), act(useOther);\n  expect(result.current.label).toBe('yes');",
         // No asserted read of the value at all.
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1);",
     ] {
@@ -499,6 +503,11 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "tsconfig.json",
             "{ \"compilerOptions\": { \"paths\": { \"@testing-library/*\": [\"./src/test-utils.ts\"] } } }\n",
         ),
+        // A mapping value the text read cannot follow.
+        (
+            "vitest.config.ts",
+            "const mappings = { '@testing-library/react': './src/test-utils.ts' };\nexport default { resolve: { alias: mappings } };\n",
+        ),
         (
             "test/setup.ts",
             "jest.spyOn(require('@testing-library/react'), 'renderHook');\n",
@@ -570,6 +579,9 @@ fn a_title_or_a_similar_name_does_not_cost_the_reading() -> Result<(), String> {
         titled.class_of(MEMBER, "renderHook returns the label")?,
         "exposed"
     );
+    // A comment between `expect(` and the read.
+    let body = "  const { result } = renderHook(() => useLabel());\n  expect(/* actual */ result.current.label).toBe('yes');";
+    assert_eq!(class_for(MEMBER, body)?, "exposed", "{body}");
     // A comment or a string before the render that repeats the asserted
     // text, many times over, is left alone and costs nothing.
     let repeated = "expect(result.current) ".repeat(30);

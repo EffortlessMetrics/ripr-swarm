@@ -103,13 +103,62 @@ fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
         one_statement
             && !assigns
             && !line.contains("=>")
+            && !line.contains("++")
+            && !line.contains("--")
             && bare_occurrences(line, "function").is_empty()
-            && (line.starts_with("expect(")
-                || line.starts_with('.')
+            && bare_occurrences(line, "delete").is_empty()
+            && (plain_assertion_line(line)
+                || line.starts_with('.') && no_top_level_comma(line)
                 || line
                     .chars()
                     .all(|c| matches!(c, ')' | '}' | ']' | ';' | ',')))
     })
+}
+
+/// `true` when `line` is `expect(<argument>)` followed by nothing or by a
+/// matcher chain, the argument makes no call (a call there, `act(flush)`,
+/// can drive the hook), and no comma joins a second expression to it.
+fn plain_assertion_line(line: &str) -> bool {
+    let Some(argument) = line.strip_prefix("expect(") else {
+        return false;
+    };
+    let mut depth = 1usize;
+    let mut close = None;
+    for (offset, c) in argument.char_indices() {
+        match c {
+            // Any call inside the argument refuses.
+            '(' => return false,
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close = Some(offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return false;
+    };
+    let chain = &argument[close + 1..];
+    (chain.is_empty() || chain.starts_with('.') || chain == ";") && no_top_level_comma(chain)
+}
+
+/// `true` when no comma of `text` sits outside every bracket.
+fn no_top_level_comma(text: &str) -> bool {
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The length of a pure read path at the start of `rest`, the text after an
@@ -383,6 +432,11 @@ fn rewrite(text: &str, reading: &Reading<'_>) -> String {
         };
         edits.push((at, code.len() - after_read.len(), reading.hook_call));
     }
+    // With no read rewritten (a fallback scan that disagrees with the
+    // reading), the test stays as written.
+    if edits.is_empty() {
+        return text.to_string();
+    }
     // The assertions now hold the hook call, so the callback's copy is
     // dropped: the rules that count a test's owner calls must see the calls
     // a direct test would make, not one more.
@@ -613,6 +667,15 @@ fn mapping_names_library(text: &str) -> bool {
     ["moduleNameMapper", "alias", "paths"].iter().any(|key| {
         text.match_indices(key).any(|(at, _)| {
             let rest = &text[at + key.len()..];
+            // A value that is not a literal object or array here (a
+            // variable, a call) cannot be read: any mention of the library
+            // in the file then counts.
+            let value = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '=')
+            });
+            if !value.starts_with(['{', '[']) {
+                return text.contains("testing-library");
+            }
             let Some(open) = rest.find(['{', '[']) else {
                 return false;
             };

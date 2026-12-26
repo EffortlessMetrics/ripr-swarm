@@ -2873,14 +2873,16 @@ read the call's arguments see them. The test must establish the reading:
   `jest.config.*`, `vitest.config.*`, `vite.config.*`, `babel.config.*`,
   `.babelrc`) in the test's directory or above it, up to the analysis root,
   spells `testing-library` inside a `moduleNameMapper`, `alias` or `paths`
-  value. This is a text read of those names only: a mapping held in a
-  variable, a pattern that matches the package without spelling it, or a
-  config under another name is not seen.
+  value. A mapping value that is not a literal object or array there (a
+  variable, a call) refuses when the file mentions `testing-library` at
+  all. This is a text read of those names only: a pattern that matches the
+  package without spelling it, or a config under another name, is not seen.
 - Only assertions follow the render: the declaration binds the result alone
   (`const { result } = ..`, `const { result: hook } = ..` or `const view =
   ..`), the `renderHook` call ends its line, and every later line starts with
-  `expect(`, continues a matcher chain or closes one, holds one statement,
-  and has no callback and no assignment in it. A returned function called
+  `expect(` with an argument that makes no call, continues a matcher chain
+  or closes one, holds one statement, and has no callback, no assignment,
+  no `++`, `--` or `delete` and no comma that joins a second expression. A returned function called
   (`result.current.open()`), `act`, a rerender, a store written, a timer
   advance or a wait can change the hook's state between the render and the
   assertion, and a direct call does not model that, so such a test keeps its
