@@ -1,0 +1,6 @@
+# Closures in locals and functions in a body in a whole test run (#21683).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::what_the_body_declares_is_evaluated",
+]

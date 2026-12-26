@@ -8,6 +8,7 @@ use super::durations;
 use super::imports::{Imports, declared_name, imported_in_a_block};
 use super::inputs::default_value;
 use super::lists;
+use super::locals;
 use super::parsing::wanted_type;
 use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
 use crate::analysis::syntax::{
@@ -168,6 +169,12 @@ pub(super) enum Expression {
     Total(ArithOp, Type, Box<Expression>),
     /// Only as the last argument of a method.
     Closure(Vec<(Pattern, Type)>, Box<Expression>),
+    /// A closure that a local holds, in the place of one.
+    Held(Rc<Expression>),
+    /// A call of one.
+    Apply(Rc<Expression>, Vec<Expression>),
+    /// `u32::from_str_radix(..)`.
+    Digits(IntType, Box<Expression>, Box<Expression>),
     /// The operands of `println!` or `log::debug!`.
     Dropped(Vec<Expression>),
     /// `panic!` and the like.
@@ -266,6 +273,9 @@ impl Program {
         };
         let (mutable, _) = bound_names(test.syntax());
         let body = Reader {
+            function: test.syntax().clone(),
+            closures: Vec::new(),
+            inner: None,
             context,
             self_type: None,
             mutable,
@@ -304,10 +314,24 @@ fn read_function(
     }
     let place = library.names.len();
     let name = function.name()?.text().to_string();
-    library.names.push(match self_type {
+    let name = match self_type {
         Some(ty) if place > 0 => format!("{ty}::{name}"),
         _ => name,
-    });
+    };
+    read_function_as(name, function, self_type, context, library, depth)
+}
+
+/// Reads `function` under a name that finds it in the library.
+fn read_function_as(
+    name: String,
+    function: &ast::Fn,
+    self_type: Option<&str>,
+    context: &Context<'_>,
+    library: &mut Library,
+    depth: usize,
+) -> Option<usize> {
+    let place = library.names.len();
+    library.names.push(name);
     library.functions.push(None);
     let list = function.param_list()?;
     let (mut mutable, names) = bound_names(function.syntax());
@@ -335,6 +359,9 @@ fn read_function(
         writes.push(by_reference);
     }
     let mut reader = Reader {
+        function: function.syntax().clone(),
+        closures: Vec::new(),
+        inner: locals::inner_function(&function.body()?).map(|inner| (inner, None)),
         context,
         self_type,
         mutable,
@@ -426,7 +453,7 @@ fn only_lifetimes(parameters: Option<ast::GenericParamList>) -> bool {
 }
 
 /// The names that `node` binds with `mut`, and every name it binds.
-fn bound_names(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
+pub(super) fn bound_names(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
     let mut mutable = Vec::new();
     let mut all = Vec::new();
     for bound in node.descendants().filter_map(ast::IdentPat::cast) {
@@ -529,6 +556,11 @@ fn holder<'n>(path: &'n str, self_type: Option<&'n str>) -> Option<&'n str> {
     }
 }
 
+fn of_a_character(named: &ast::PathExpr) -> bool {
+    let qualifier = named.path().and_then(|path| path.qualifier());
+    qualifier.is_some_and(|holder| holder.syntax().text() == "char")
+}
+
 /// What names a method of the library in `map(str::len)`.
 const LIBRARY_HOLDERS: [&str; 9] = [
     "Clone", "Option", "Result", "String", "ToOwned", "ToString", "Vec", "char", "str",
@@ -616,6 +648,12 @@ fn parts_of_a_result(path: &ast::Path) -> Option<(ast::Type, Option<ast::Type>)>
 }
 
 struct Reader<'a, 'c> {
+    /// The whole function that is read.
+    function: SyntaxNode,
+    /// The closures that the locals of the blocks around hold.
+    closures: Vec<(String, Rc<Expression>)>,
+    /// The function that the body declares, and its place once it is read.
+    inner: Option<(ast::Fn, Option<usize>)>,
     context: &'a Context<'c>,
     /// The type of the `impl` around the function.
     self_type: Option<&'a str>,
@@ -645,6 +683,13 @@ impl Reader<'_, '_> {
     }
 
     fn block(&mut self, block: &ast::BlockExpr, depth: usize) -> Option<Block> {
+        let outer = self.closures.len();
+        let read = self.statements(block, depth);
+        self.closures.truncate(outer);
+        read
+    }
+
+    fn statements(&mut self, block: &ast::BlockExpr, depth: usize) -> Option<Block> {
         let depth = depth.checked_sub(1)?;
         if block.modifier().is_some() {
             return None;
@@ -656,6 +701,10 @@ impl Reader<'_, '_> {
                 ast::Stmt::LetStmt(statement) => {
                     if has_attribute(statement.syntax()) {
                         return None;
+                    }
+                    if let Some(ast::Expr::ClosureExpr(closure)) = statement.initializer() {
+                        self.hold(&statement, &closure, depth)?;
+                        continue;
                     }
                     let otherwise = match statement.let_else() {
                         Some(otherwise) => Some(self.block(&otherwise.block_expr()?, depth)?),
@@ -679,6 +728,11 @@ impl Reader<'_, '_> {
                 }
                 // Its value is read where its name is.
                 ast::Stmt::Item(ast::Item::Const(item)) if self.holds_constant(&item) => continue,
+                ast::Stmt::Item(ast::Item::Fn(item))
+                    if (self.inner.as_ref()).is_some_and(|(inner, _)| *inner == item) =>
+                {
+                    continue;
+                }
                 ast::Stmt::Item(_) => return None,
             });
         }
@@ -687,6 +741,31 @@ impl Reader<'_, '_> {
             None => None,
         };
         Some(Block { statements, tail })
+    }
+
+    /// `let name = |..| ..;`, which is read again where the name is called.
+    fn hold(
+        &mut self,
+        statement: &ast::LetStmt,
+        closure: &ast::ClosureExpr,
+        depth: usize,
+    ) -> Option<()> {
+        let ast::Pat::IdentPat(name) = statement.pat()? else {
+            return None;
+        };
+        let name = name.name()?.text().to_string();
+        if statement.ty().is_some() || !locals::stands_still(&self.function, &name, closure) {
+            return None;
+        }
+        let read = self.closure(closure, depth)?;
+        self.closures.push((name, Rc::new(read)));
+        Some(())
+    }
+
+    fn held(&self, name: &str) -> Option<Rc<Expression>> {
+        let mut held = self.closures.iter();
+        let (_, closure) = held.find(|(held, _)| held == name)?;
+        Some(Rc::clone(closure))
     }
 
     fn holds_constant(&self, item: &ast::Const) -> bool {
@@ -1088,6 +1167,11 @@ impl Reader<'_, '_> {
         let qualifier = path
             .qualifier()
             .map(|qualifier| qualifier.syntax().text().to_string());
+        if qualifier.is_none()
+            && let Some(closure) = self.held(&name)
+        {
+            return Some(Expression::Apply(closure, arguments));
+        }
         if let Some(variant) = self.variant(&path) {
             return self.by_position(&variant, arguments);
         }
@@ -1100,6 +1184,12 @@ impl Reader<'_, '_> {
                 && let Some(ty) = IntType::named(qualifier)
             {
                 return Some(Expression::Fit(ty, argument(&mut arguments)?));
+            }
+            if name == "from_str_radix"
+                && let Some(ty) = IntType::named(qualifier)
+            {
+                let radix = Box::new(arguments.pop()?);
+                return Some(Expression::Digits(ty, argument(&mut arguments)?, radix));
             }
             if name == "from" {
                 if let Some(ty) = IntType::named(qualifier) {
@@ -1177,6 +1267,20 @@ impl Reader<'_, '_> {
 
     /// The place of `crate::m::f`, or of `Row::f` for an associated function.
     fn place_of(&mut self, qualifier: Option<&str>, name: &str, depth: usize) -> Option<usize> {
+        if qualifier.is_none()
+            && let Some((inner, place)) = self.inner.clone()
+            && inner.name().is_some_and(|inner| inner.text() == name)
+        {
+            if place.is_some() {
+                return place;
+            }
+            // No path of the file is spelled like this.
+            let key = format!("fn {name} {}", self.library.names.len());
+            let (context, library) = (self.context, &mut *self.library);
+            let place = read_function_as(key, &inner, None, context, library, depth);
+            self.inner = Some((inner, place));
+            return place;
+        }
         let holder = match qualifier {
             Some(path) => Some(holder(path, self.self_type)?),
             None => None,
@@ -1214,6 +1318,11 @@ impl Reader<'_, '_> {
     ) -> Option<Expression> {
         let path = named.path()?;
         let segment = path.segment()?;
+        if let Some(name) = path.as_single_name_ref()
+            && let Some(closure) = self.held(name.text())
+        {
+            return Some(Expression::Held(closure));
+        }
         if segment.generic_arg_list().is_some() {
             return None;
         }
@@ -1285,7 +1394,11 @@ impl Reader<'_, '_> {
         let mut arguments = Vec::new();
         let mut given = call.arg_list()?.args().peekable();
         while let Some(argument) = given.next() {
-            let taken = closures::taken(&name).filter(|_| given.peek().is_none());
+            let mut taken = closures::taken(&name).filter(|_| given.peek().is_none());
+            // `text.split(char::is_whitespace)`.
+            if matches!(&argument, ast::Expr::PathExpr(named) if of_a_character(named)) {
+                taken = Some(1);
+            }
             arguments.push(match (&argument, taken) {
                 (ast::Expr::ClosureExpr(closure), _) => self.closure(closure, depth)?,
                 (ast::Expr::PathExpr(named), Some(taken)) => {

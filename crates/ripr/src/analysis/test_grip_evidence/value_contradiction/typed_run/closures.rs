@@ -7,6 +7,7 @@
 use super::lists::MAX_PARTS;
 use super::machine::Machine;
 use super::reader::Expression;
+use super::texts;
 use super::values::{Data, optional};
 
 /// How many parts the closure takes that ends the arguments of the method.
@@ -46,6 +47,17 @@ impl<'p> Machine<'p> {
                     held = self.apply(closure, vec![held, part.clone()])?;
                 }
                 Some(held)
+            }
+            (Data::Text(text), []) => {
+                let mut characters: Vec<char> = Vec::new();
+                for character in text.chars() {
+                    if !characters.contains(&character)
+                        && self.apply(closure, vec![Data::Char(character)])?.truth()?
+                    {
+                        characters.push(character);
+                    }
+                }
+                texts::by_character(name, text, &characters)
             }
             (Data::Bool(holds), []) if name == "then" => Some(optional(if *holds {
                 Some(self.apply(closure, Vec::new())?)

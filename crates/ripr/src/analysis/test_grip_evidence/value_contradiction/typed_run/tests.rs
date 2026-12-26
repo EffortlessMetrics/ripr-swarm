@@ -180,7 +180,7 @@ fn what_the_text_does_not_decide_gives_no_answer() {
         "fn f(a: i32) -> i32 { other(a) }",
         "fn f(a: i32) -> i32 { a.unusual() }",
         "fn f(a: i32) -> i32 { LIMIT + a }",
-        "fn f(a: i32) -> i32 { let g = |x: i32| x; g(a) }",
+        "fn f(a: i32) -> i32 { let mut n = 1; let mut g = |x: i32| { n += x; n }; g(a) }",
         "fn f(a: i32) -> i32 { let mut b = a; let c = &mut b; *c += 1; b }",
         "fn f<T>(a: T) -> T { a }",
         "fn f(a: u128) -> u128 { a }",
@@ -1045,5 +1045,185 @@ fn a_list_collects_into_a_result_or_an_option() {
             text(at),
         );
         assert!(found.same(&expected), "{returns} {body}: {found:?}");
+    }
+}
+
+#[test]
+fn a_closure_in_a_local_and_a_function_in_the_body_run_as_written() {
+    let int = |value: i128| Data::Int(value, None);
+    for (body, expected) in [
+        ("let g = |x: i32| x * 2; g(a) + g(1)", int(8)),
+        ("let n = 5; let g = |x| x + n; g(a)", int(8)),
+        (
+            "let g = |x| x + a; [1, 2].iter().copied().map(g).sum()",
+            int(9),
+        ),
+        (
+            "let g = |x: i32| { if x > 2 { return 0; } x }; g(a) + g(2)",
+            int(2),
+        ),
+        ("fn g(x: i32) -> i32 { x * 2 } g(a) + 1", int(7)),
+        (
+            "fn g(x: i32) -> i32 { x * 2 } [a].iter().copied().map(g).sum()",
+            int(6),
+        ),
+        // What the closure read may have another value or meaning by then.
+        (
+            "let mut n = 5; let g = move |x: i32| x + n; n = 1; g(a) + n",
+            Data::Unit,
+        ),
+        (
+            "let n = 5; let g = |x: i32| x + n; let n = 1; g(a) + n",
+            Data::Unit,
+        ),
+        (
+            "let g = |x: i32| x + 1; let g = |x: i32| x + 2; g(a)",
+            Data::Unit,
+        ),
+        // Out of its block it is some other function.
+        ("{ let g = |x: i32| x + 1; g(1); } g(a)", Data::Unit),
+        // One that calls itself, and one beside another item.
+        (
+            "fn g(x: i32) -> i32 { if x < 1 { 0 } else { g(x - 1) } } g(a)",
+            Data::Unit,
+        ),
+        (
+            "const N: i32 = 2; fn g(x: i32) -> i32 { x * N } g(a)",
+            Data::Unit,
+        ),
+        (
+            "let mut n = 0; let mut g = |x: i32| { n += x; n }; g(a)",
+            Data::Unit,
+        ),
+    ] {
+        let found = answer(
+            &format!("fn f(a: i32) -> i32 {{ {body} }}"),
+            Data::Int(3, IntType::named("i32")),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+}
+
+/// The expected values are computed by the standard library.
+#[test]
+fn an_integer_turned_rounded_or_read_from_digits_gives_what_rust_gives() {
+    let pair = |(value, past): (i8, bool)| {
+        Data::Tuple(vec![Data::Int(value.into(), None), Data::Bool(past)])
+    };
+    for value in [-128i8, -7, -1, 0, 1, 5, 127] {
+        let int = |value: i8| Data::Int(value.into(), None);
+        for (returns, body, expected) in [
+            ("i8", "a.rotate_left(1)", int(value.rotate_left(1))),
+            ("i8", "a.rotate_right(3)", int(value.rotate_right(3))),
+            ("i8", "a.rotate_left(8)", int(value)),
+            ("i8", "a.swap_bytes()", int(value)),
+            ("i8", "a.reverse_bits()", int(value.reverse_bits())),
+            (
+                "(i8, bool)",
+                "a.overflowing_add(1)",
+                pair(value.overflowing_add(1)),
+            ),
+            (
+                "(i8, bool)",
+                "a.overflowing_sub(9)",
+                pair(value.overflowing_sub(9)),
+            ),
+            (
+                "(i8, bool)",
+                "a.overflowing_mul(-3)",
+                pair(value.overflowing_mul(-3)),
+            ),
+        ] {
+            let owner = format!("fn f(a: i8) -> {returns} {{ {body} }}");
+            let found = answer(&owner, Data::Int(value.into(), IntType::named("i8")));
+            assert!(found.same(&expected), "{body} at {value}: {found:?}");
+        }
+    }
+    for value in [0u32, 1, 3, 4, 1_000, 0x8000_0001, u32::MAX] {
+        let int = |value: Option<u32>| match value {
+            Some(value) => Data::Int(value.into(), None),
+            None => Data::Unit,
+        };
+        for (body, expected) in [
+            ("a.swap_bytes()", Some(value.swap_bytes())),
+            ("a.ilog2()", value.checked_ilog2()),
+            ("a.ilog10()", value.checked_ilog10()),
+            ("a.next_power_of_two()", value.checked_next_power_of_two()),
+            ("a.next_multiple_of(4)", value.checked_next_multiple_of(4)),
+        ] {
+            let owner = format!("fn f(a: u32) -> u32 {{ {body} }}");
+            let found = answer(&owner, Data::Int(value.into(), IntType::named("u32")));
+            assert!(found.same(&int(expected)), "{body} at {value}: {found:?}");
+        }
+    }
+    for text in ["", "7", "+7", "-7", "-0", "ff", "100", "+-1", "g"] {
+        for radix in [10u32, 16] {
+            let owner =
+                format!("fn f(s: &str) -> Option<u8> {{ u8::from_str_radix(s, {radix}).ok() }}");
+            let found = answer(&owner, Data::Text(text.to_string()));
+            let expected = u8::from_str_radix(text, radix).ok();
+            let expected = expected.map(|value| Data::Int(value.into(), None));
+            let expected = super::values::optional(expected);
+            assert!(found.same(&expected), "{text} at {radix}: {found:?}");
+        }
+    }
+}
+
+/// The expected values are computed by the standard library.
+#[test]
+fn a_text_cut_by_a_closure_or_once_gives_what_rust_gives() {
+    let list = |parts: Vec<&str>| {
+        let parts = parts.into_iter();
+        Data::Array(parts.map(|part| Data::Text(part.to_string())).collect())
+    };
+    let digit = |c: char| c.is_numeric();
+    for text in ["", "a1b2", "11", "1,2,", ",a"] {
+        for (body, expected) in [
+            (
+                "s.split(char::is_numeric).collect()",
+                text.split(digit).collect(),
+            ),
+            (
+                "s.split(|c: char| c.is_numeric()).collect()",
+                text.split(digit).collect(),
+            ),
+            (
+                "s.matches(char::is_numeric).collect()",
+                text.matches(digit).collect(),
+            ),
+            ("s.matches(\"1\").collect()", text.matches('1').collect()),
+            (
+                "s.split_inclusive(',').collect()",
+                text.split_inclusive(',').collect(),
+            ),
+            (
+                "s.split_terminator(',').collect()",
+                text.split_terminator(',').collect(),
+            ),
+            (
+                "vec![s.trim_matches(char::is_numeric)]",
+                vec![text.trim_matches(digit)],
+            ),
+            (
+                "vec![s.trim_start_matches(char::is_numeric)]",
+                vec![text.trim_start_matches(digit)],
+            ),
+            (
+                "vec![s.trim_end_matches(char::is_numeric)]",
+                vec![text.trim_end_matches(digit)],
+            ),
+            (
+                "vec![s.replacen('1', \"x\", 1)]",
+                vec![text.replacen('1', "x", 1).as_str()],
+            ),
+            (
+                "vec![s.contains(char::is_numeric).to_string()]",
+                vec![text.contains(digit).to_string().as_str()],
+            ),
+        ] {
+            let owner = format!("fn f(s: &str) -> Vec<String> {{ {body} }}");
+            let found = answer(&owner, Data::Text(text.to_string()));
+            assert!(found.same(&list(expected)), "{body} at {text}: {found:?}");
+        }
     }
 }

@@ -227,6 +227,7 @@ impl<'p> Machine<'p> {
             | Expression::Variant(..) => self.composite(expression),
             Expression::Call(..)
             | Expression::Method(..)
+            | Expression::Apply(..)
             | Expression::Total(..)
             | Expression::Lent(_)
             | Expression::Change(..) => self.invocation(expression),
@@ -252,6 +253,10 @@ impl<'p> Machine<'p> {
                 integers::fitted(&value_of!(self.expression(inner)), *ty)?
             }
             Expression::Parse(ty, inner) => parsing::parse(&value_of!(self.expression(inner)), ty)?,
+            Expression::Digits(ty, text, radix) => {
+                let text = value_of!(self.expression(text));
+                parsing::digits(&text, &value_of!(self.expression(radix)), *ty)?
+            }
             Expression::Negate(inner) => {
                 values::negate(&value_of!(self.expression(inner)), unlinked)?
             }
@@ -508,7 +513,9 @@ impl<'p> Machine<'p> {
             Expression::Method(name, receiver, arguments, places, stands) => {
                 let mut found = vec![value_of!(self.expression(receiver))];
                 let (closure, arguments) = match arguments.split_last() {
-                    Some((closure @ Expression::Closure(..), before)) => (Some(closure), before),
+                    Some((closure @ (Expression::Closure(..) | Expression::Held(_)), before)) => {
+                        (Some(closure), before)
+                    }
                     _ => (None, arguments.as_slice()),
                 };
                 for argument in arguments {
@@ -535,6 +542,16 @@ impl<'p> Machine<'p> {
                     }
                     (None, None) => values::method(name, found.first()?, found.get(1..)?)?,
                 }
+            }
+            Expression::Apply(closure, arguments) => {
+                let mut found = Vec::new();
+                for argument in arguments {
+                    if lent_place(argument).is_some() {
+                        return None;
+                    }
+                    found.push(value_of!(self.expression(argument)));
+                }
+                self.apply(closure, found)?
             }
             // An empty list has no part to take the type from.
             Expression::Total(op, ty, list) => {
@@ -567,8 +584,10 @@ impl<'p> Machine<'p> {
 
     /// What `closure` gives for `arguments`.
     pub(super) fn apply(&mut self, closure: &Expression, arguments: Vec<Data>) -> Option<Data> {
-        let Expression::Closure(parameters, body) = closure else {
-            return None;
+        let (parameters, body) = match closure {
+            Expression::Closure(parameters, body) => (parameters, body),
+            Expression::Held(closure) => return self.apply(closure, arguments),
+            _ => return None,
         };
         if parameters.len() != arguments.len() {
             return None;

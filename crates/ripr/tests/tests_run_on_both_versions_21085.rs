@@ -1199,3 +1199,70 @@ fn a_result_that_holds_a_list_or_any_error_is_evaluated() -> Result<(), String> 
     }
     Ok(())
 }
+
+// #21683: a closure in a local, a function in the body, and more methods.
+#[test]
+fn what_the_body_declares_is_evaluated() -> Result<(), String> {
+    for (signature, before, change, agrees, separates) in [
+        (
+            "(a: i32) -> i32",
+            "let double = |x: i32| x * 2;",
+            ("double(a)", "double(a) + a - 2"),
+            "assert_eq!(value(2), 4);",
+            "assert_eq!(value(3), 7);",
+        ),
+        (
+            "(a: i32) -> i32",
+            "fn double(x: i32) -> i32 {\n        x * 2\n    }",
+            ("double(a)", "double(a) + a - 2"),
+            "assert_eq!(value(2), 4);",
+            "assert_eq!(value(3), 7);",
+        ),
+        (
+            "(a: &str) -> Option<u32>",
+            "",
+            (
+                "u32::from_str_radix(a, 16).ok()",
+                "u32::from_str_radix(a, 10).ok()",
+            ),
+            "assert_eq!(value(\"7\"), Some(7));",
+            "assert_eq!(value(\"10\"), Some(10));",
+        ),
+        (
+            "(a: u8) -> u8",
+            "",
+            ("a.rotate_left(1)", "a << 1"),
+            "assert_eq!(value(1), 2);",
+            "assert_eq!(value(128), 0);",
+        ),
+        (
+            "(a: &str) -> &str",
+            "",
+            (
+                "a.trim_start_matches(char::is_numeric)",
+                "a.trim_start_matches('1')",
+            ),
+            "assert_eq!(value(\"1a\"), \"a\");",
+            "assert_eq!(value(\"2a\"), \"2a\");",
+        ),
+        (
+            "(a: &[&str]) -> Result<Vec<i32>, std::num::ParseIntError>",
+            "",
+            (
+                "a.iter().map(|s| s.parse::<i32>()).collect()",
+                "a.iter().map(|s| s.trim().parse::<i32>()).collect()",
+            ),
+            "assert_eq!(value(&[\"1\"]), Ok(vec![1]));",
+            "assert_eq!(value(&[\" 1\"]), Ok(vec![1]));",
+        ),
+    ] {
+        let lib = format!(
+            "pub fn value{signature} {{\n    {before}\n    {}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}

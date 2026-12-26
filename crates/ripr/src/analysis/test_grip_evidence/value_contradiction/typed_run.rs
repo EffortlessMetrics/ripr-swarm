@@ -15,7 +15,7 @@
 //! Everything a run could do that the sources do not decide gives no answer: a
 //! function outside the owner's module, a method beyond a short list, another
 //! macro, a mutable reference that is kept or returned, an attribute, a closure that assigns, a `collect`
-//! into anything but a list or a text, and an input where the
+//! into anything but a list, a text, or an `Option` or `Result` of one, and an input where the
 //! arithmetic leaves its type or anything else panics. The reading only
 //! withholds credit, so no answer keeps the reading of the test as it was.
 
@@ -30,6 +30,7 @@ mod imports;
 mod inputs;
 mod integers;
 mod lists;
+mod locals;
 mod machine;
 mod parsing;
 mod reader;
