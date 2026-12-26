@@ -51,6 +51,7 @@ struct Entry {
     default_features: Option<BTreeSet<String>>,
     reading: Arc<OwnerPinAssertions>,
     /// What this entry was charged against the byte limit.
+    #[cfg(test)]
     charged: usize,
 }
 
@@ -179,6 +180,7 @@ impl ProcessReadings {
             matches_context,
             default_features: default_features.cloned(),
             reading: Arc::clone(&reading),
+            #[cfg(test)]
             charged,
         }));
         reading
