@@ -30,7 +30,7 @@ use super::syntax::fn_signature::{
 };
 use super::syntax::{
     GovernedCfgTestModule, governed_cfg_test_modules, has_test_attribute,
-    owner_gated_by_parent_mod_declarations, parse_clean_source_file,
+    owner_gated_by_parent_mod_declarations, parse_clean_expression, parse_clean_source_file,
 };
 use super::test_grip_evidence::TestKind;
 use ra_ap_syntax::ast::{self, HasName, HasVisibility};
@@ -1245,7 +1245,10 @@ fn stub_body(
                 written_inputs.push((binding.clone(), value.to_string()));
             }
             (None, None) => {
-                let label = format!("ripr: choose `{binding}`{}", input_hint(seam, &binding));
+                let label = format!(
+                    "ripr: choose `{binding}`{}",
+                    input_hint(source, seam, &binding)
+                );
                 lines.push(format!(
                     "{keyword} {binding}: {binding_ty} = todo!(\"{}\");",
                     escape(&label)
@@ -2223,24 +2226,15 @@ fn variant_pattern(variant: &str, self_type: Option<&str>, scope: PathScope<'_>)
     Some(format!("{path} {{ .. }}"))
 }
 
-/// True when `text` names `binding` as a whole identifier that is not a
-/// field or method after `.` (#20654). A substring test let `n` and `d`
-/// match the word `bound`, and a parameter `limit` match `cfg.limit`, so
-/// inputs that cannot affect the boundary were told to meet it. This reads
-/// text, not syntax: a name inside a string literal, a path segment
-/// (`Kind::n`) or a shadowing local still counts.
-fn names_input(text: &str, binding: &str) -> bool {
-    word_offsets(text, binding).into_iter().any(|at| {
-        let head = &text[..at];
-        // `a.n` is a field, `0..n` is a range end.
-        !head.ends_with('.') || head.ends_with("..")
-    })
-}
-
-fn input_hint(seam: &RepoSeam, binding: &str) -> String {
+fn input_hint(source: &str, seam: &RepoSeam, binding: &str) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description }
-            if names_input(description, binding) =>
+            if boundary_reads::reads_parameter(
+                source,
+                seam.byte_offset(),
+                description,
+                binding,
+            ) =>
         {
             match relational_boundary(seam).or_else(|| logical_split(seam)) {
                 Some(boundary) => format!(" so that {boundary}"),
@@ -2943,6 +2937,7 @@ fn escape(text: &str) -> String {
         .replace('}', "}}")
 }
 
+mod boundary_reads;
 mod expected_value;
 pub(in crate::analysis) use expected_value::condition_value;
 mod format_alignment;
