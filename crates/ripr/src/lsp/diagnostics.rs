@@ -1012,10 +1012,14 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
         snapshot.analysis_outcome.as_ref(),
         requested_base,
         false,
+        &snapshot.untracked_routed_paths,
     )
     .unwrap_or_else(|| super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE.to_string());
+    // #20388: untracked files are the unread input, so the route stages them.
     // #16992: a deletion-only saved diff gets no base retry.
-    let recovery = if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
+    let recovery = if !snapshot.untracked_routed_paths.is_empty() {
+        super::backend::EMPTY_SCOPE_LSP_UNTRACKED_ROUTE
+    } else if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
         super::backend::deletion_only_scope_disclosure(outcome, requested_base).is_some()
     }) {
         super::backend::EMPTY_SCOPE_LSP_DELETION_ROUTE
@@ -1790,6 +1794,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     let root = output.root;
     let base = output.base;
     let analysis_outcome = output.analysis_outcome;
+    // #20388: named by the producer only for an empty analysis scope.
+    let untracked_routed_paths = output.untracked_working_tree_source_paths;
     // Harness facts on the snapshot distinguish three states: no
     // registrations (repositories keep byte-identical output), facts
     // established by this run, and limited runs that disclose the run-status
@@ -2127,6 +2133,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         out_of_scope_test_file_findings,
         owner_opt_out_findings,
         unavailable_adapter,
+        untracked_routed_paths,
         language_view,
         rust_diagnostic_origins: origins,
     };
@@ -3067,6 +3074,7 @@ fn git_timeout_limited_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -3176,6 +3184,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
