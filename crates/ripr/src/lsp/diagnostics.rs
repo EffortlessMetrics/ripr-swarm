@@ -1307,6 +1307,10 @@ impl AnalysisPendingRecovery {
                 };
                 // The bounded detail can end before its remedy, so a step the
                 // server knows works here replaces "that cause" (#21109).
+                // Outside Git the detail already gives the step.
+                let next_step = next_step
+                    .as_deref()
+                    .filter(|_| !detail.contains("Open a folder inside a Git repository"));
                 return match next_step {
                     Some(step) => format!(
                         "The last analysis attempt failed: {detail}{separator}{step} Then save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again."
@@ -1742,7 +1746,8 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                     config.diagnostic_profile.as_str()
                 ),
                 "set the diagnosticProfile session setting (VS Code setting \
-                 ripr.diagnosticProfile) to full, then run ripr.refresh",
+                 ripr.diagnosticProfile) to full, then run \
+                 `ripr: Refresh Full Analysis` (`ripr.refresh`)",
             )
         } else {
             (
@@ -1755,10 +1760,10 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                 // well as ripr.toml; an explicit ripr.toml value names only
                 // ripr.toml.
                 if source_of("diagnostic_profile") == Some("repo") {
-                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
                 } else {
                     "set the diagnostic profile to full (VS Code setting ripr.diagnosticProfile, \
-                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run ripr.refresh"
+                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
                 },
             )
         };
@@ -1773,12 +1778,13 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
             (
                 "repo-wide spot diagnostics are disabled by a session setting",
                 "set the seamDiagnostics session setting (VS Code setting \
-                 ripr.seamDiagnostics) to true, then run ripr.refresh",
+                 ripr.seamDiagnostics) to true, then run \
+                 `ripr: Refresh Full Analysis` (`ripr.refresh`)",
             )
         } else {
             (
                 "repo-wide spot diagnostics are disabled by configuration",
-                "set [lsp] seam_diagnostics = true in ripr.toml, then run ripr.refresh",
+                "set [lsp] seam_diagnostics = true in ripr.toml, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
             )
         };
         ComponentOutcome::unavailable_recoverable(
@@ -1792,7 +1798,7 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
             AnalysisComponent::SeamInventory,
             "seam_diagnostics_not_enabled",
             "repo-wide spot diagnostics require the rust language to be enabled",
-            "enable the rust language in the [languages] configuration, then run ripr.refresh",
+            "enable the rust language in the [languages] configuration, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
         )
     }
 }
@@ -5101,11 +5107,15 @@ fn related_information_for_finding(
         .collect::<Vec<_>>();
     let mut examined = examined_test_related_information(root, finding);
     // The test to fix is usually also the first one examined. One row says
-    // both: which test to open, and why it does not notice the change.
+    // both: which test to open, and why it does not notice the change. Two
+    // tests can share a line, so the name has to match too.
+    let fixed_test = DiagnosticWitness::selected_related_test(finding)
+        .map(|test| format!("Related test `{}` ", test.name));
     if let Some(site) = related.first_mut()
-        && let Some(index) = examined
-            .iter()
-            .position(|(row, _)| row.location == site.location)
+        && let Some(fixed_test) = fixed_test
+        && let Some(index) = examined.iter().position(|(row, _)| {
+            row.location == site.location && row.message.starts_with(&fixed_test)
+        })
     {
         let (_, reason) = examined.remove(index);
         site.message = format!("{}; {reason}", site.message);
@@ -5175,7 +5185,9 @@ fn fix_site_related_information(
     let oracle = fix_site
         .current_oracle
         .as_deref()
-        .map_or_else(String::new, |oracle| format!(": {oracle}"));
+        .map_or_else(String::new, |oracle| {
+            format!(": {}", oracle.trim_end_matches(';'))
+        });
     related_information_row(
         root,
         Path::new(&fix_site.file),
@@ -5476,15 +5488,15 @@ fn lsp_message(finding: &Finding) -> String {
 /// missing check `X`; <rest>` reads `missing check `X`: <action>; <rest>`. A
 /// Problems row shows about 80 characters, which ended before the check.
 ///
-/// The check quotes source text, so it can hold a TypeScript template literal.
-/// It ends at the backtick that a `;` or a `.` follows, not at the first one.
+/// The check quotes source text, which can hold a backtick before any
+/// punctuation. Only the producers' own endings close it: the refusal every
+/// TypeScript step ends with, or the backtick and full stop that end a Python
+/// step. A step with neither is left as it is.
 fn missing_check_first(step: &str) -> std::borrow::Cow<'_, str> {
     const LINK: &str = " for the missing check `";
     let split = step.split_once(LINK).and_then(|(action, tail)| {
-        let end = ["`; ", "`. "]
-            .iter()
-            .filter_map(|end| tail.find(end))
-            .min()
+        let end = tail
+            .rfind("`; no actionable repair packet")
             .or_else(|| tail.strip_suffix("`.").map(str::len))?;
         let (check, rest) = (&tail[..end], &tail[end + 1..]);
         (!action.is_empty() && !check.is_empty()).then_some((action, check, rest))

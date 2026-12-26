@@ -114,3 +114,31 @@ fn a_repository_gets_no_outside_git_step() -> Result<(), String> {
     assert_eq!(editor_next_step_outside_git(root.path(), None), None);
     Ok(())
 }
+
+/// `git checkout --orphan` in a repository with commits: "commit once" would
+/// not make the base resolve.
+#[test]
+fn an_orphan_branch_is_told_to_set_a_base_that_exists() -> Result<(), String> {
+    let root = repository("next-step-orphan", "main")?;
+    commit(root.path())?;
+    git(root.path(), &["checkout", "-q", "--orphan", "fresh"])?;
+    let step = editor_next_step_for_unresolved_base(root.path(), Some("no-such-ref"), None)
+        .ok_or("an orphan branch must give a step")?;
+    assert!(
+        step.starts_with("Set `ripr.baseRef` to a branch this repository has"),
+        "{step}"
+    );
+    Ok(())
+}
+
+/// Git calls a repository with an empty `HEAD` file "not a git repository".
+/// `git init` would leave it broken, so no such step is given.
+#[test]
+fn a_damaged_repository_is_not_told_to_run_git_init() -> Result<(), String> {
+    let root = repository("next-step-damaged", "main")?;
+    commit(root.path())?;
+    std::fs::write(root.path().join(".git/HEAD"), "")
+        .map_err(|error| format!("empty HEAD: {error}"))?;
+    assert_eq!(editor_next_step_outside_git(root.path(), None), None);
+    Ok(())
+}

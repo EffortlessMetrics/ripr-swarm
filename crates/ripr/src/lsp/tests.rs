@@ -3569,7 +3569,7 @@ fn hover_for_position_returns_none_when_no_diagnostic_matches() -> Result<(), St
 /// listing each one pushed the rest of the hover out of view.
 #[test]
 fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), String> {
-    let hover_text = |count: usize| -> Result<String, String> {
+    let hover_text_matched = |count: usize, matched: Option<usize>| -> Result<String, String> {
         let mut finding = sample_finding();
         finding.related_tests = (0..count)
             .map(|index| RelatedTest {
@@ -3586,6 +3586,7 @@ fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), St
                 role: crate::domain::RelatedTestRole::Contributing,
             })
             .collect();
+        finding.related_tests_matched_total = matched;
         let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
         let uri = test_uri("file:///workspace/src/pricing.rs")?;
         let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
@@ -3607,6 +3608,7 @@ fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), St
             _ => Err("expected markup hover".to_string()),
         }
     };
+    let hover_text = |count: usize| hover_text_matched(count, None);
     let rows = |text: &str| text.matches("`tests/pricing.rs:").count();
 
     let five = hover_text(5)?;
@@ -3624,6 +3626,15 @@ fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), St
     assert!(
         many.contains("- 60 more related tests; `ripr explain`"),
         "{many}"
+    );
+
+    // A Rust finding keeps 8 of its 40 matched tests, so `explain` cannot list
+    // them all either.
+    let dropped = hover_text_matched(8, Some(40))?;
+    assert!(
+        dropped.contains("- 35 more related tests not shown")
+            && !dropped.contains("lists them all"),
+        "{dropped}"
     );
     Ok(())
 }
@@ -19585,9 +19596,22 @@ fn preview_diagnostic_keeps_a_template_literal_in_the_missing_check() {
             "TypeScript preview advisory: strengthen the existing related test for the missing check `label == `big` + k`.",
             "TypeScript preview (advisory): missing check `label == `big` + k`: strengthen the existing related test.",
         ),
+        // The quoted source holds a backtick before `;` and before `. `.
+        (
+            "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching \"Use `n`. It must be `>= 0`; stop\"`.",
+            "Python preview (advisory): missing check `raises ValueError matching \"Use `n`. It must be `>= 0`; stop\"`: strengthen the existing related test with an exception assertion.",
+        ),
+        (
+            "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == \"z`; w`. q\" + k`; no actionable repair packet is emitted yet.",
+            "TypeScript preview (advisory): missing check `return value == \"z`; w`. q\" + k`: add or strengthen a focused assertion; no actionable repair packet is emitted yet.",
+        ),
     ] {
         let mut finding = sample_finding();
-        finding.language = Some(LanguageId::TypeScript);
+        finding.language = Some(if step.starts_with("Python") {
+            LanguageId::Python
+        } else {
+            LanguageId::TypeScript
+        });
         finding.language_status = Some(LanguageStatus::Preview);
         finding.recommended_next_step = Some(step.to_string());
         let message = diagnostic_for_finding(Path::new("/workspace"), &finding).message;

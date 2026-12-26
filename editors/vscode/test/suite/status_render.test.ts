@@ -96,6 +96,17 @@ suite('Passive stale status presentation (#5319)', () => {
       statusForRunStatus('full', { outcomeKind: 'no_scope', unavailableLanguages: [{ language: 'python' }] }).kind,
       'languageNotEnabled'
     );
+    // A finished spot inventory can list gaps in a clean checkout, so "nothing
+    // to check" would contradict the Problems panel. A deferred one did not run.
+    const inventory = (state: string) => [{ component: 'seam_inventory', state }];
+    assert.notStrictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', components: inventory('complete') }).kind,
+      'analysisNothingToCheck'
+    );
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', components: inventory('unavailable') }).kind,
+      'analysisNothingToCheck'
+    );
   });
 
   test('a finding-level static limit is disclosed without warning styling (#19689)', () => {

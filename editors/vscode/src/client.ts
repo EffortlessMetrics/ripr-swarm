@@ -4515,10 +4515,15 @@ function presentRunStatus(
   }
   // A clean checkout, or a diff with no changed behavior: "changes checked"
   // would claim work the run did not do. An unavailable language explains the
-  // empty scope better, and names what to do about it.
+  // empty scope better, and names what to do about it. A run that completed the
+  // spot inventory checked the whole workspace, and may list gaps beside an
+  // empty diff.
   if (
     (runStatus === 'seams_deferred' || runStatus === 'full')
     && EMPTY_SCOPE_OUTCOME_KINDS.has(input.outcomeKind ?? '')
+    && !(runStatus === 'full' && input.components?.some(
+      (component) => component.component === 'seam_inventory' && component.state === 'complete'
+    ))
     && validUnavailableLanguages(input.unavailableLanguages).length === 0
   ) {
     return {

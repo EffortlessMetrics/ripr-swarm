@@ -944,14 +944,19 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
                 oracle_text
             ));
         }
-        let omitted = finding
-            .related_tests
-            .len()
-            .saturating_sub(HOVER_RELATED_TESTS);
+        // A Rust finding keeps only its first rows, so the matched total says
+        // how many are left out and whether `explain` still has them.
+        let total = finding.related_tests_total();
+        let omitted = total.saturating_sub(HOVER_RELATED_TESTS);
         if omitted > 0 {
             let tests = if omitted == 1 { "test" } else { "tests" };
             lines.push(format!(
-                "- {omitted} more related {tests}; `ripr explain` lists them all"
+                "- {omitted} more related {tests}{}",
+                if total == finding.related_tests.len() {
+                    "; `ripr explain` lists them all"
+                } else {
+                    " not shown"
+                }
             ));
         }
     }

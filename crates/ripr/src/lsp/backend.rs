@@ -5524,7 +5524,7 @@ fn untracked_scope_disclosure_with(
     let untracked = crate::output::analyzed_revisions::working_tree_untracked_message_then(
         untracked_routed_paths,
         |path| literal(path.chars().filter(|ch| !ch.is_control()).collect()),
-        "run ripr.refresh",
+        "run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
     )?;
     Some(format!("{untracked} This is not an all-clear."))
 }
@@ -5609,7 +5609,7 @@ pub(super) fn deletion_only_scope_disclosure(
 }
 
 /// The recovery when untracked routed files are the unread input (#20388).
-pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run ripr.refresh to analyze them.";
+pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze them.";
 
 /// The recovery for a deletion-only saved diff (#16992): nothing to retry,
 /// the next saved edit to a file ripr reads is analyzed on refresh.
