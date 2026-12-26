@@ -311,6 +311,7 @@ impl<'a> ConditionReach<'a> {
             .collect(),
             elements: Default::default(),
             dict_keys: Default::default(),
+            lengths: Default::default(),
         };
         self.path_blocker(&row).is_some()
     }
