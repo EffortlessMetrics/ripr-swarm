@@ -468,14 +468,16 @@ fn committed_history_overlay(
     };
     if crate::stderr_diagnostics() {
         let dirty = overlay.dirty_paths().collect::<Vec<_>>();
-        eprintln!(
-            "{}",
-            terminal_safe(format!(
-                "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
-                dirty.len(),
-                dirty.join(", ")
-            ))
-        );
+        if !dirty.is_empty() {
+            eprintln!(
+                "{}",
+                terminal_safe(format!(
+                    "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
+                    dirty.len(),
+                    dirty.join(", ")
+                ))
+            );
+        }
     }
     if let Some(message) =
         committed_paths_missing_disclosure(&overlay.committed_paths_missing_on_disk())
