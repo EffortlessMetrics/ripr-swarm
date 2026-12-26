@@ -55169,45 +55169,39 @@ fn native_command_count(workflow: &str, command: &str) -> usize {
 
 #[test]
 fn ci_policy_invocation_count_requires_one_exact_workflow_command() {
-    for (workflow, measured, side) in [
-        (
-            include_str!("../../.github/workflows/rust-gates.yml"),
-            NATIVE_GATE,
-            "gate",
-        ),
-        (
-            include_str!("../../.github/workflows/rust-test-shards.yml"),
-            NATIVE_READER,
-            "ripr",
-        ),
+    let gates = include_str!("../../.github/workflows/rust-gates.yml");
+    let shards = include_str!("../../.github/workflows/rust-test-shards.yml");
+    check_native_command(gates, NATIVE_GATE, "gate");
+    check_native_command(shards, NATIVE_READER, "ripr");
+}
+
+fn check_native_command(workflow: &str, measured: &str, side: &str) {
+    assert_eq!(workflow.matches(measured).count(), 1);
+    assert_eq!(native_command_count(workflow, measured), 1);
+    assert!(
+        super::ci_enforced_xtask_invocations(workflow)
+            .contains(&("ci-policy-native".to_string(), side.to_string()))
+    );
+    for replacement in [
+        "echo omitted".to_string(),
+        format!("# {measured}"),
+        format!("{measured} || true"),
+        format!("{measured} --skip"),
+        measured.replace("xtask", "other"),
+        format!("cargo xtask ci-policy-native {side}"),
     ] {
-        assert_eq!(workflow.matches(measured).count(), 1);
-        assert_eq!(native_command_count(workflow, measured), 1);
-        assert!(
-            super::ci_enforced_xtask_invocations(workflow)
-                .contains(&("ci-policy-native".to_string(), side.to_string()))
-        );
-        for replacement in [
-            "echo omitted".to_string(),
-            format!("# {measured}"),
-            format!("{measured} || true"),
-            format!("{measured} --skip"),
-            measured.replace("xtask", "other"),
-            format!("cargo xtask ci-policy-native {side}"),
-        ] {
-            let changed = workflow.replace(measured, &replacement);
-            assert_ne!(changed, workflow);
-            assert_eq!(native_command_count(&changed, measured), 0);
-            assert!(super::workflow_run_xtask_invocation(&replacement).is_none());
-        }
-        let duplicated = workflow.replace(measured, &format!("{measured}\n          {measured}"));
-        assert_eq!(native_command_count(&duplicated, measured), 2);
-        for standalone in [
-            "cargo xtask ci-policy",
-            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
-        ] {
-            assert_eq!(native_command_count(workflow, standalone), 0);
-        }
+        let changed = workflow.replace(measured, &replacement);
+        assert_ne!(changed, workflow);
+        assert_eq!(native_command_count(&changed, measured), 0);
+        assert!(super::workflow_run_xtask_invocation(&replacement).is_none());
+    }
+    let duplicated = workflow.replace(measured, &format!("{measured}\n          {measured}"));
+    assert_eq!(native_command_count(&duplicated, measured), 2);
+    for standalone in [
+        "cargo xtask ci-policy",
+        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+    ] {
+        assert_eq!(native_command_count(workflow, standalone), 0);
     }
 }
 

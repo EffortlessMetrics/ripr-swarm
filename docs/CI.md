@@ -178,21 +178,22 @@ fails any other way, returns several frames or answers with another ref or a
 non-commit leaves that run alone, a refused
 cancel is skipped, and nothing is cancelled unless the run's own live ref first
 reads back exactly. Each case still succeeds. A queue edit rebuilds every later
-composition under new refs, so this stops the old compositions' three hosted
-jobs within about a minute instead of at their next guard boundary (3 to 20
-minutes later). The main-health observer accepts the job as optional
-housekeeping, never as proof.
+composition under new refs. Obsolete jobs can stop before reaching the
+next guard. The main-health observer accepts the job as optional
+housekeeping outside the required checks.
 
-The checks precede gate setup, repository policy, Clippy, verdict corpora and
-PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
-Clippy. Ordinary test failure still reaches that lint; an earlier guard's
-supersession cannot be cleared by a later unknown read. Each invocation makes
-at most two GETs, each limited to five seconds plus one second of termination
-grace, with no retries. A full two-shard qualification therefore adds at most
-twenty reads and 120 raw runner-seconds of API wait; local validation is
-additional. Logs and step summaries report the decision, reason, call count
-and measured API seconds. This is a phase-boundary cost limit; savings require
-native measurement after deployment and are not implied by a passing fixture.
+#### Queue API bounds for merge groups
+
+The gates job checks the queue ref before setup, package CLI preparation,
+repository policy, goldens, Clippy, verdict corpora and PR evidence. The
+packed worker checks before build, the two readers, Perl and Rust-only
+Clippy. An ordinary test failure still reaches that lint. A later unknown
+read cannot clear an earlier supersession.
+
+Each of the 11 checks makes at most two GETs, each limited to five seconds
+plus one second of termination grace, with no retries. Together they can
+take 22 reads and 132 runner-seconds, plus local validation time. Logs and
+step summaries record the decision, reason, call count and API seconds.
 
 Result separately distinguishes supersession from genuine exact-tree failure
 (#17183). It reads this run's job/step metadata on merge-group events, counts
@@ -202,12 +203,13 @@ ordinary hosted or sharded-test failure remains the primary message and the
 supersession evidence is appended rather than hidden; when only queue guards
 failed, supersession itself is the failure cause. Shard verification uses the
 same narrow evidence to skip artifact download/cover verification only when
-both shards never started after guard failure. A malformed or incomplete jobs
-frame leaves the existing proof in place.
+a guard withheld the packed test step. A malformed or incomplete jobs
+frame still requires full verification.
 
-Five of those checkpoints also read the groups ahead (#17438): repository
-policy, goldens and Clippy in the gates job, and the build and the tests in each
-shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+Six of those checks also inspect predecessors. The gates job does this
+before package CLI preparation, repository policy, goldens and Clippy.
+The packed worker does it before the build and before the readers.
+Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
@@ -227,8 +229,9 @@ that is not the parent, a `main` that is not among the 65 commits behind the
 head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
-eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 28 reads; the first group of a window adds one per
+eight seconds plus one second of termination grace, so a packed
+qualification adds up to 24 reads and 216 runner-seconds for predecessors.
+The first group of a window adds one per
 checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
 fails its own job and cancels nothing. The stop rests on two facts about the
 queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
@@ -890,7 +893,7 @@ and single-platform CI was the root cause enabling both.
   the path with `if-no-files-found: ignore` is not admission.
 - **`Rust Test Shards`** (`rust-test-shards.yml`) runs beside `rust-gates.yml` when
   [the plan](ci/PRODUCT_GATE_PLAN.md#hosted-qualification-plan) selects `test-shards: 2`.
-  One worker prepares the workspace without xtask, then with it. Two isolated readers run three threads each.
+  One worker builds test targets outside xtask, then the full workspace. Two isolated readers run three threads each.
   Reader one lists the full suite. [Both readers](../tools/ci/README.md#required-linux-test-partitions) require the gate CLI.
   Result checks both native policy inventories and the RIPR binary and producer manifests. A separate runner uses stripped producer xtask
   to verify both partitions, native commands, compiler outputs, the graph and Git blobs for `Cargo.lock`, `.config/nextest.toml`, `rust-gates.yml` and `rust-test-shards.yml`.
@@ -1366,7 +1369,7 @@ its own preview.
 Only exit zero with the same clean tracked checkout before and after the command
 emits a formatting receipt, bound to repository, checkout, run, attempt and
 pinned toolchain. Result requires that exact receipt for full proof and refuses
-one on H or docs-only proof. The hosted two-shard gate validates the same-run
+one on H or docs-only proof. The hosted gate validates the same-run
 handoff instead of repeating formatting. Empty handoffs retain the mandatory
 local formatter for legacy, unsharded and scratch callers; invalid nonempty
 handoffs fail. Rollback must restore the local check and remove the shared
@@ -2115,7 +2118,7 @@ an H admission Result cannot open or heal the monitor.
 
 `tools/ci/main-qualification.py` requires exact G=M, one native routed run,
 current attempt, complete jobs, the authenticated Actions Result and local
-workflow sources at M. Result owns applicability; hosted two-shard and docs-only
+workflow sources at M. Result owns applicability. Hosted packed, parallel and docs-only
 layouts are supported. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.

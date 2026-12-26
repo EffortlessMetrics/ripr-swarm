@@ -549,6 +549,7 @@ jobs:
 
       - name: Classify shards never started after queue supersession
         id: shards-never-started
+        if: ${{ needs.rust-test-shard.result == 'failure' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -557,7 +558,7 @@ jobs:
           frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-shard-jobs.XXXXXX" 2>/dev/null) || frame=
           if [ -n "$frame" ]; then
             if timeout --kill-after=1s 10s gh api --hostname github.com \
-              "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > "$frame" 2>/dev/null; then
+              "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > "$frame" 2>/dev/null; then
               bytes=$(wc -c < "$frame" 2>/dev/null) || bytes=999999999
               [ "$bytes" -le 1048576 ] && observed=$(jq -r '
                 def invalid_job:
@@ -565,19 +566,22 @@ jobs:
                   (.name | type) != "string" or
                   (.steps | type) != "array" or
                   any(.steps[]; type != "object" or (.name | type) != "string" or (has("conclusion") | not) or (.conclusion != null and (.conclusion | type) != "string"));
-                def guard_failed:
-                  any(.steps[]; ((.name | startswith("Check native queue group")) and .conclusion == "failure"));
-                def test_steps:
-                  [.steps[] | select(.name == "Required Rust tests (concurrent native partitions)")];
+                def verdict($name): [.steps[] | select(.name == $name) | .conclusion];
+                def withheld:
+                  .run_id == (env.GITHUB_RUN_ID | tonumber) and .run_attempt == (env.GITHUB_RUN_ATTEMPT | tonumber) and
+                  .head_sha == env.GITHUB_SHA and .status == "completed" and .conclusion == "failure" and
+                  (verdict("Required Rust tests (concurrent native partitions)") == ["skipped"]) and
+                  ([verdict("Check native queue group before test build"), verdict("Check native queue group before required tests")] |
+                    . == [["failure"], ["skipped"]] or . == [["success"], ["failure"]]);
                 if (.total_count | type) != "number" or
                   (.jobs | type) != "array" or
-                  .total_count > (.jobs | length) or
+                  .total_count != (.jobs | length) or
                   any(.jobs[]; invalid_job)
                 then "unknown"
                 else
-                  [.jobs[] | select(.name | endswith(" / Rust tests packed workspace"))] as $shards |
-                  if ($shards | length) != 1 then "unknown"
-                  elif all($shards[]; guard_failed and ((test_steps | length) == 0 or all(test_steps[]; .conclusion == "skipped"))) then "never_started"
+                  [.jobs[] | select(.name == "Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace")] |
+                  if length != 1 then "unknown"
+                  elif .[0] | withheld then "never_started"
                   else "started_or_unproven" end
                 end
               ' "$frame" 2>/dev/null) || observed=

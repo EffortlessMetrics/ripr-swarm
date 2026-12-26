@@ -134,6 +134,17 @@ def clean_source():
     require(not output("git", "ls-files", "--others", "--exclude-standard"), "untracked workspace inputs")
 
 
+def sample(phase):
+    try:
+        io = Path("/proc/self/io").read_text().splitlines()
+    except OSError:
+        io = []
+    child = os.times()
+    print("packed-sample", *sys.argv[1:], phase, f"ns={time.monotonic_ns()} cpu_ns={time.process_time_ns()}",
+          f"child_s={child.children_user + child.children_system:.3f}",
+          *(row for row in io if row.startswith(("rchar:", "read_bytes:"))), file=sys.stderr)
+
+
 def snapshot(libraries):
     clean_source()
     nx = shutil.which("cargo-nextest")
@@ -153,8 +164,10 @@ def snapshot(libraries):
     }
     # Two readers can validate at once. Keep both within four hashing threads.
     paths = sorted(files)
+    sample("hash")
     with ThreadPoolExecutor(max_workers=2) as pool:
         identities = dict(zip(map(str, paths), pool.map(file_identity, paths), strict=True))
+    sample("hashed")
     return {"subject": subject(), "files": identities}
 
 
@@ -163,20 +176,25 @@ WORKSPACE_ARGS = ["--color=auto", "test", "--no-run", "--message-format",
                   "json-render-diagnostics", "--workspace", "--locked"]
 
 
-def workspace_preparation(argv, units, bins, cargo_exit, nextest_exit):
-    require(argv == WORKSPACE_ARGS and cargo_exit == nextest_exit == 0, "unexpected workspace preparation")
+def workspace_preparation(argv, cargo_exit, nextest_exit):
+    require(argv == WORKSPACE_ARGS and type(cargo_exit) is type(nextest_exit) is int
+            and cargo_exit == nextest_exit == 0, "unexpected workspace preparation")
+    evidence, listing = (ROOT / "compiler-artifacts.json").read_bytes(), BINS.read_bytes()
+    units, bins = json.loads(evidence), json.loads(listing)
     require(units and all(type(row["fresh"]) is bool for row in units), "missing compiler freshness evidence")
-    compiled = {(row["package_id"], row["executable"]) for row in units
-                if row["profile"]["test"] is True and row["executable"]}
+    images = [(u["package_id"], u["executable"]) for u in units if u["profile"]["test"] is True and u["executable"]]
+    compiled = set(images)
+    require(len(compiled) == len(images), "duplicate compiler record for a native test")
     selected = bins["rust-binaries"]
     require(selected and all(key and key == row["binary-id"] for key, row in selected.items())
             and len(selected) == len(compiled)
             and {(row["package-id"], row["binary-path"]) for row in selected.values()} == compiled,
             "Nextest inventory differs from the compiled workspace tests")
     fresh = sum(row["fresh"] for row in units)
-    return {"schema": "ripr-workspace-preparation-v1", "cargo_argv": argv, "cargo_exit": cargo_exit,
-            "nextest_exit": nextest_exit, "compiler_artifacts_sha256": digest(ROOT / "compiler-artifacts.json"),
-            "binaries_sha256": digest(BINS), "fresh_units": fresh, "rebuilt_units": len(units) - fresh}
+    receipt = dict(schema="ripr-workspace-preparation-v1", cargo_argv=argv, cargo_exit=cargo_exit,
+                   nextest_exit=nextest_exit, compiler_artifacts_sha256=hashlib.sha256(evidence).hexdigest(),
+                   binaries_sha256=hashlib.sha256(listing).hexdigest(), fresh_units=fresh, rebuilt_units=len(units) - fresh)
+    return receipt, units, bins
 
 
 def workspace_ripr():
@@ -200,15 +218,20 @@ def prepared_cli(units, manifest):
 PACKAGE_ARGS = ["build", "--locked", "--offline", "-p", "ripr", "--bin", "ripr", "--message-format=json-render-diagnostics"]
 
 
+def build_messages(raw):
+    messages = list(map(json.loads, raw.splitlines()))
+    require(messages and messages[-1]["reason"] == "build-finished" and messages[-1]["success"] is True
+            and set(messages[-1]) == {"reason", "success"}
+            and sum(r["reason"] == "build-finished" for r in messages) == 1, "incomplete Cargo stream")
+    return messages
+
+
 def package_cli(cargo, frozen):
     start = time.monotonic()
     build = subprocess.run([cargo, *PACKAGE_ARGS], stdout=subprocess.PIPE)
     if build.returncode:
         raise SystemExit(build.returncode)
-    messages = [json.loads(line) for line in build.stdout.splitlines()]
-    require(messages and messages[-1] == {"reason": "build-finished", "success": True}
-            and sum(r["reason"] == "build-finished" for r in messages) == 1, "incomplete package build")
-    units = [r for r in messages if r["reason"] == "compiler-artifact"]
+    units = [r for r in build_messages(build.stdout) if r["reason"] == "compiler-artifact"]
     binary = Path.cwd() / "target/debug/ripr"
     require([u["executable"] for u in units if u["executable"]] == [str(binary)]
             and not binary.is_symlink() and binary.is_file(), "missing package-only ripr")
@@ -282,34 +305,29 @@ esac
         argv = (capture / "argv").read_bytes().split(b"\0")
         require(argv[-1] == b"", "unterminated Cargo invocation")
         argv = list(map(os.fsdecode, argv[:-1]))
-        shutil.copyfile(Path(directory)/"metadata", GRAPH)
+        shutil.copyfile(capture / "metadata", GRAPH)
         package = workspace_ripr()
-        library_builds = []
-        units = []
-        with (Path(directory)/"artifacts").open() as messages:
-            for line in messages:
-                msg = json.loads(line)
-                if msg["reason"] == "build-script-executed" and msg["package_id"] == package:
-                    library_builds.append(msg["cfgs"])
-                if msg["reason"] == "compiler-artifact":
-                    units.append({k:msg[k] for k in ("package_id", "target", "features", "profile", "fresh", "executable")})
-        # Dependency and Guide capture need original compiler messages including filenames.
-        with (Path(directory) / "artifacts").open("rb") as captured:
-            shutil.copyfileobj(captured, sys.stdout.buffer)
-        require(units and all(type(row["fresh"]) is bool for row in units), "missing Cargo compiler artifact evidence")
+        # Seed attribution and Guide use the original stream, including filenames.
+        raw = (capture / "artifacts").read_bytes()
+        sys.stdout.buffer.write(raw)
+        messages = build_messages(raw)
+        library_builds = [m["cfgs"] for m in messages if m["reason"] == "build-script-executed" and m["package_id"] == package]
+        keys = ("package_id", "target", "features", "profile", "fresh", "executable")
+        units = [{k: m[k] for k in keys} for m in messages if m["reason"] == "compiler-artifact"]
         require(len(library_builds) == 1, "missing or ambiguous ripr build script output")
         full_library(library_builds[0])
         require(any(u["package_id"] == package and u["target"]["kind"] == ["lib"] and
                     u["profile"]["test"] and u["executable"] for u in units), "missing ripr library tests")
         (ROOT/"compiler-artifacts.json").write_text(json.dumps(units, separators=(",", ":")))
-    libraries = dynamic_libraries(json.loads(BINS.read_bytes()))
+    preparation, observed, bins = workspace_preparation(argv, cargo_exit, nextest.returncode)
+    require(observed == units, "workspace compiler record changed")
+    libraries = dynamic_libraries(bins)
     manifest = snapshot(libraries)
     manifest["ripr_library_cfgs"] = library_builds[0]
     manifest["cli"] = prepared_cli(units, manifest)
-    manifest["workspace_preparation"] = workspace_preparation(argv, units, json.loads(BINS.read_bytes()),
-                                                             cargo_exit, nextest.returncode)
+    manifest["workspace_preparation"] = preparation
     manifest["native_libraries"] = libraries
-    manifest["compiler_artifacts_sha256"] = digest(ROOT/"compiler-artifacts.json")
+    manifest["compiler_artifacts_sha256"] = preparation["compiler_artifacts_sha256"]
     STAGE.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"workspace={digest(STAGE)}", file=out)
@@ -448,24 +466,20 @@ def validate_product():
     original = manifest.copy()
     full_library(original.pop("ripr_library_cfgs"))
     cli, package = original.pop("cli"), original.pop("package_cli")
-    compiler_digest = original.pop("compiler_artifacts_sha256")
-    require(compiler_digest == digest(ROOT/"compiler-artifacts.json"), "compiler evidence changed")
-    # Re-hash the producer's inventory and every executable before each use.
-    prepare = original.pop("workspace_preparation")
-    require(prepare["schema"] == "ripr-workspace-preparation-v1" and prepare["cargo_argv"] == WORKSPACE_ARGS
-            and prepare["cargo_exit"] == prepare["nextest_exit"] == 0
-            and prepare["compiler_artifacts_sha256"] == compiler_digest
-            and prepare["binaries_sha256"] == original["files"][str(BINS)]["sha256"],
-            "workspace preparation changed")
+    claim = original.pop("workspace_preparation")
+    prepared, units, _ = workspace_preparation(claim["cargo_argv"], claim["cargo_exit"], claim["nextest_exit"])
+    require(prepared == claim
+            and prepared["compiler_artifacts_sha256"] == original.pop("compiler_artifacts_sha256")
+            and prepared["binaries_sha256"] == original["files"][str(BINS)]["sha256"], "workspace preparation changed")
     libraries = original.pop("native_libraries")
     require(snapshot(libraries) == original, "prepared product, metadata, tool or source changed")
-    require(prepared_cli(json.loads((ROOT / "compiler-artifacts.json").read_bytes()), original) == cli,
-            "foreign prepared CLI")
+    require(prepared_cli(units, original) == cli, "foreign prepared CLI")
     check_package_cli(package, original)
     return manifest
 
 
 def read(partition, operation):
+    sample("start")
     product = validate_product()
     if operation == "run":
         # Copy up both hard-link sources before exec to preserve inode identity (#10168, #3051).
@@ -504,6 +518,7 @@ def read(partition, operation):
     phase = {"run": "run", "list": "partition", "all": "full"}[operation]
     receipt = CONTEXT.parent / f"native-argv-{phase}.bin"
     receipt.write_bytes(b"".join(os.fsencode(a) + b"\0" for a in args))
+    sample("exec")
     os.execvp(args[0], args)
 
 

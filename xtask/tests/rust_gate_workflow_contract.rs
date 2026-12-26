@@ -18,8 +18,10 @@ mod matcher_replay;
 /// The only condition the required test step may carry: the hosted caller passes
 /// `test-shards: 2` and runs the same tests in `rust-test-shards.yml` instead (#10507).
 const SHARDED_TEST_CONDITION: &str = "        if: inputs.test-shards == 1";
-const SHARDED_TEST_COMMAND: &str = "python3 tools/ci/packed-nextest.py read \"$partition\" run";
-const SHARDED_LIST_COMMAND: &str = "python3 tools/ci/packed-nextest.py read \"$partition\" list | sort > target/nextest/ci/list-${partition}.txt";
+const SHARDED_TEST_COMMAND: &str =
+    "time python3 tools/ci/packed-nextest.py read \"$partition\" run";
+const SHARDED_LIST_COMMAND: &str = "time python3 tools/ci/packed-nextest.py read \"$partition\" list | sort > target/nextest/ci/list-${partition}.txt";
+const SHARDED_FULL_LIST_COMMAND: &str = "time python3 tools/ci/packed-nextest.py read \"$partition\" all | sort > target/nextest/ci/list-all.txt";
 const SHARDED_RECEIPT_COMMAND: &str = "printf 'profile=ci\\nshard=%s/2\\nproducer_sha256=%s\\n' \"$partition\" \"${PACKED_PRODUCER:?}\"";
 const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_evidence scope | %s |\\n' \"${PR_EVIDENCE_RESULT:-not_reported}\" \"${PR_EVIDENCE_SCOPE:-not_reported}\"";
 const AGENT_SKILLS_COMMAND: &str =
@@ -1378,7 +1380,7 @@ fn background_disk_removal_is_confirmed_before_tests(shards: &str) -> bool {
         location(DISK_REMOVAL_STEP),
         location("Build the test binaries one memory-heavy crate at a time"),
         location(DISK_REMOVAL_CONFIRM_STEP),
-        location("Required Rust tests (shard ${{ matrix.shard }} of 2)"),
+        location("Required Rust tests (concurrent native partitions)"),
     ) else {
         return false;
     };
@@ -1426,7 +1428,7 @@ fn background_disk_removal_keeps_its_wait_and_report_before_the_tests() -> Resul
     assert_ne!(early, removed, "control must move the confirm step");
     assert!(!background_disk_removal_is_confirmed_before_tests(&early));
     // Confirmed only after the tests.
-    let upload = "      - name: Upload shard results\n";
+    let upload = "      - name: Upload partition 1 results\n";
     let late = removed.replacen(upload, &format!("{step}{upload}"), 1);
     assert_ne!(late, removed, "control must move the confirm step");
     assert!(!background_disk_removal_is_confirmed_before_tests(&late));
@@ -1545,17 +1547,6 @@ fn packed_steps_are_closed(shards: &str) -> bool {
             == Some("${{ steps.packed-partitions.outputs.path }}")
 }
 
-fn discovery_hook_is_closed(shards: &str, script: &str, reader: &str) -> bool {
-    packed_steps_are_closed(shards)
-        && shards.contains("--packed --producer-id \"$PACKED_PRODUCER\" --plan-digest \"$RIPR_PLAN_DIGEST\" --require-native-list-supervision")
-        && [SHARDED_LIST_COMMAND, SHARDED_TEST_COMMAND, "python3 tools/ci/packed-nextest.py read \"$partition\" all | sort > target/nextest/ci/list-all.txt",
-            "rm -rf -- target/nextest/ci/discovery", "set -euo pipefail"].iter().all(|c|script.lines().any(|l|l.trim()==*c))
-        && script.contains("native_list_supervision=native-list-v1")
-        && reader.contains("\"--tool-config-file\", \"ripr-ci:\" + os.environ[\"RIPR_PACKED_LIST_CONFIG\"]")
-        && reader.contains("receipt.write_bytes(b\"\".join(os.fsencode(a) + b\"\\0\" for a in args))")
-        && reader.contains("os.execvp(args[0], args)")
-}
-
 #[test]
 fn packed_reader_rejects_ambiguous_or_advisory_job() {
     assert!(!packed_steps_are_closed(&format!(
@@ -1575,36 +1566,127 @@ fn packed_reader_rejects_ambiguous_or_advisory_job() {
     }
 }
 
+fn discovery_hook_is_closed(shards: &str, run: &str, reader: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let Some(verify_steps) = document["jobs"]["rust-test-shards-verify"]["steps"].as_vec() else {
+        return false;
+    };
+    let verify_calls: Vec<_> = verify_steps
+        .iter()
+        .filter_map(|step| step["run"].as_str())
+        .filter(|run| run.contains("-- verify-test-shards"))
+        .collect();
+    let [verify_run] = verify_calls.as_slice() else {
+        return false;
+    };
+    if !verify_run.contains("-- verify-test-shards \\\n  --packed --producer-id \"$PACKED_PRODUCER\" --plan-digest \"$RIPR_PLAN_DIGEST\" --require-native-list-supervision \\\n") {
+        return false;
+    }
+    for command in [
+        SHARDED_LIST_COMMAND,
+        SHARDED_FULL_LIST_COMMAND,
+        SHARDED_TEST_COMMAND,
+        "rm -rf -- target/nextest/ci/discovery",
+        "cp -- \"$RIPR_PACKED_LIST_CONFIG\" target/nextest/ci/nextest-list-tool-config.toml",
+        "export RIPR_PACKED_LIST_CONFIG=\"$RUNNER_TEMP/ripr-packed-list-config.toml\"",
+    ] {
+        if run.lines().filter(|line| line.trim() == command).count() != 1 {
+            return false;
+        }
+    }
+    let actual_calls = run
+        .lines()
+        .filter(|line| line.contains("packed-nextest.py read "))
+        .count();
+    actual_calls == 3
+        && run.contains("command_semantics=normalized-test-selection")
+        && run.contains("native_list_supervision=native-list-v1")
+        && run.starts_with("#!/usr/bin/env bash\nset -euo pipefail\n")
+        && packed_steps_are_closed(shards)
+        && reader.contains(
+            "\"--tool-config-file\", \"ripr-ci:\" + os.environ[\"RIPR_PACKED_LIST_CONFIG\"]",
+        )
+        && reader
+            .contains("receipt.write_bytes(b\"\".join(os.fsencode(a) + b\"\\0\" for a in args))")
+        && reader.contains("os.execvp(args[0], args)")
+}
+
+fn replace_command_line(workflow: &str, command: &str, replacement: &str) -> String {
+    let matching_lines = workflow.lines().filter(|line| line.trim() == command);
+    assert_eq!(
+        matching_lines.count(),
+        1,
+        "control must select exactly one complete command line"
+    );
+    workflow
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.trim() == command {
+                line.replacen(command, replacement, 1)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
 #[test]
 fn native_discovery_hook_preserves_calls_and_scope() {
     let check = |workflow: &str| discovery_hook_is_closed(workflow, PACKED_SCRIPT, PACKED_READER);
     assert!(check(SHARDS));
-    for needle in [
-        "list-wrapper =",
-        "filter = 'all()'",
-        "target_os = \"linux\"",
-        "target/debug/xtask",
-        "--require-native-list-supervision",
-        "--plan-digest",
-        "run-packed-partitions.sh parallel",
-        "RIPR_LIB_TEST_AREAS: ''",
-        "RIPR_PACKED_TESTS_ROOT: ${{ github.workspace }}/crates/ripr",
-    ] {
-        let changed = SHARDS.replace(needle, "changed");
-        assert_ne!(changed, SHARDS);
-        assert!(!check(&changed), "accepted a change to {needle}");
-    }
-    for needle in [
+    let valid = |script: &str| discovery_hook_is_closed(SHARDS, script, PACKED_READER);
+    for command in [
         SHARDED_LIST_COMMAND,
+        SHARDED_FULL_LIST_COMMAND,
         SHARDED_TEST_COMMAND,
-        "native_list_supervision=native-list-v1",
         "rm -rf -- target/nextest/ci/discovery",
+        "cp -- \"$RIPR_PACKED_LIST_CONFIG\" target/nextest/ci/nextest-list-tool-config.toml",
+        "export RIPR_PACKED_LIST_CONFIG=\"$RUNNER_TEMP/ripr-packed-list-config.toml\"",
     ] {
-        assert!(!discovery_hook_is_closed(
-            SHARDS,
-            &PACKED_SCRIPT.replace(needle, "true"),
-            PACKED_READER
-        ));
+        for value in [
+            "true".into(),
+            format!("# {command}"),
+            format!("{command}\n{command}"),
+        ] {
+            let changed = replace_command_line(PACKED_SCRIPT, command, &value);
+            assert!(!valid(&changed), "accepted {value}");
+        }
+    }
+    for (before, after) in [
+        ("list-wrapper =", "run-wrapper ="),
+        ("filter = 'all()'", "filter = 'package(ripr)'"),
+        ("target_os = \"linux\"", "target_os = \"windows\""),
+        (
+            "command-line = [\"target/debug/xtask\"",
+            "command-line = [\"target/debug/other\"",
+        ),
+        ("--require-native-list-supervision", ""),
+        ("  --packed --producer-id", "  # --packed --producer-id"),
+        ("--plan-digest", "--unbound"),
+        ("run-packed-partitions.sh parallel", "true"),
+        ("RIPR_LIB_TEST_AREAS: ''", "RIPR_LIB_TEST_AREAS: cli"),
+        (
+            "RIPR_PACKED_TESTS_ROOT: ${{ github.workspace }}/crates/ripr",
+            "",
+        ),
+    ] {
+        let changed = SHARDS.replacen(before, after, 1);
+        assert_ne!(changed, SHARDS);
+        assert!(!check(&changed), "{before}");
+    }
+    assert!(!valid(&format!(
+        "{PACKED_SCRIPT}\ntime python3 tools/ci/packed-nextest.py read 2 run\n"
+    )));
+    for needle in [
+        "native_list_supervision=native-list-v1",
+        "set -euo pipefail",
+    ] {
+        assert!(!valid(&PACKED_SCRIPT.replace(needle, ":")));
     }
     for needle in [
         "--tool-config-file",
@@ -1812,18 +1894,12 @@ fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transpor
 }
 
 #[test]
-fn packed_partition_selector_reaches_the_native_runner() -> Result<(), String> {
+fn packed_partition_selector_reaches_the_native_runner() {
+    let export = "export RIPR_PACKED_TEST_PARTITION=\"$partition\"";
     let lines: Vec<_> = PACKED_SCRIPT.lines().map(str::trim).collect();
-    let run = lines
-        .iter()
-        .position(|line| *line == SHARDED_TEST_COMMAND)
-        .ok_or("missing native run")?;
-    let previous = run.checked_sub(1).ok_or("missing selector export")?;
-    assert_eq!(
-        lines[previous],
-        "export RIPR_PACKED_TEST_PARTITION=\"$partition\""
-    );
-    Ok(())
+    assert_eq!(PACKED_SCRIPT.matches(SHARDED_TEST_COMMAND).count(), 1);
+    let expected = [export, SHARDED_TEST_COMMAND];
+    assert!(lines.windows(2).any(|pair| pair == expected));
 }
 
 #[test]
@@ -2662,9 +2738,22 @@ fn rust_only_library_lint_runs_once_on_each_test_route() {
 
 #[test]
 fn rust_only_library_lint_rejects_removal_weakening_and_condition_drift() {
+    let matrix = "strategy: { matrix: { shard: [1, 2] } }";
+    let moved = "runs-on: ubuntu-latest\n  unrelated:";
+    for (key, reason) in [
+        (matrix, "job must run as a singleton"),
+        ("if: false", "job must be unconditional and required"),
+        (moved, "must run in rust-test-shard"),
+    ] {
+        let job = "  rust-test-shard:";
+        let changed = SHARDS.replace(job, &format!("{job}\n    {key}"));
+        assert_ne!(changed, SHARDS);
+        let expected = format!("shards: Rust-only library Clippy {reason}");
+        assert!(rust_only_clippy_violations(WORKFLOW, &changed).contains(&expected));
+    }
     let run_line = format!("run: {RUST_ONLY_CLIPPY_COMMAND}");
     let without_deny = RUST_ONLY_CLIPPY_COMMAND.replace(" -- -D warnings", "");
-    let cases: [(&str, String, String, &str); 9] = [
+    let cases: [(&str, String, String, &str); 6] = [
         (
             "removed from rust-gates",
             WORKFLOW.replace(&run_line, "run: true"),
@@ -2698,37 +2787,10 @@ fn rust_only_library_lint_rejects_removal_weakening_and_condition_drift() {
             "shards: the Rust-only library Clippy step must carry only `if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}`, found [\"if: ${{ matrix.shard == 2 && !cancelled() }}\"]",
         ),
         (
-            "packed producer duplicates lint in a matrix",
-            WORKFLOW.to_owned(),
-            SHARDS.replace(
-                "  rust-test-shard:\n",
-                "  rust-test-shard:\n    strategy:\n      matrix:\n        shard: [1, 2]\n",
-            ),
-            "shards: Rust-only library Clippy job must run as a singleton",
-        ),
-        (
-            "packed job itself is skipped",
-            WORKFLOW.to_owned(),
-            SHARDS.replace(
-                "  rust-test-shard:\n",
-                "  rust-test-shard:\n    if: false\n",
-            ),
-            "shards: Rust-only library Clippy job must be unconditional and required",
-        ),
-        (
             "packed toolchain does not install Clippy",
             WORKFLOW.to_owned(),
             SHARDS.replace("components: llvm-tools-preview, clippy", "components: llvm-tools-preview"),
             "shards: packed runner must install Clippy",
-        ),
-        (
-            "packed lint moved out of its owning producer",
-            WORKFLOW.to_owned(),
-            SHARDS.replace(
-                "  rust-test-shard:\n",
-                "  rust-test-shard:\n    runs-on: ubuntu-latest\n  unrelated:\n",
-            ),
-            "shards: Rust-only library Clippy must run in rust-test-shard",
         ),
         (
             "shard step made advisory",

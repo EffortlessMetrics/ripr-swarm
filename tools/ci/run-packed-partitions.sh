@@ -95,7 +95,9 @@ if [[ "${1:-}" == enter ]]; then
   # An inherited host session appears as SID 0 here. Child cleanup needs a visible session.
   /usr/bin/python3 -I -c 'import os, sys; sys.exit(os.getsid(0) != 1 or os.getpgrp() != 1)'
   (IFS= read -r _ < "$RIPR_READER_SCRATCH/$1.stop"; exit 143) &
-  /bin/bash tools/ci/run-packed-partitions.sh worker "$1" "$2" &
+  if [[ "$2" == probe ]]; then trap '' TERM; fi
+  # Namespace setup can leave TERM ignored. Restore it for both readers below PID 1.
+  /usr/bin/env --default-signal=TERM /bin/bash tools/ci/run-packed-partitions.sh worker "$1" "$2" &
   wait -n
   exit "$?"
 fi
@@ -104,6 +106,7 @@ if [[ "${1:-}" == worker ]]; then
   if [[ $2 == probe ]]; then
     grep -q '^CapEff:[[:space:]]*0*$' /proc/self/status
     grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status
+    /usr/bin/python3 -I -c 'import signal, subprocess, sys; sys.exit(subprocess.call(["/bin/sh", "-c", "kill -TERM $$"]) != -signal.SIGTERM)'
     marker="$GITHUB_WORKSPACE/target/${RIPR_READER_SCRATCH##*/}"
     peer=$((3 - $1))
     touch "$marker-$1" "$RIPR_READER_SCRATCH/$1.ready"
@@ -201,13 +204,16 @@ done
   } > target/nextest/ci/run-context.txt
   # List the same binaries before running them (#12915). The verifier uses
   # the full list on partition one to require a disjoint workspace cover.
-  python3 tools/ci/packed-nextest.py read "$partition" list | sort > target/nextest/ci/list-${partition}.txt
+  TIMEFORMAT="packed-total read $partition list wall=%3R user=%3U sys=%3S"
+  time python3 tools/ci/packed-nextest.py read "$partition" list | sort > target/nextest/ci/list-${partition}.txt
   if [ "$partition" = 1 ]; then
-    python3 tools/ci/packed-nextest.py read "$partition" all | sort > target/nextest/ci/list-all.txt
+    TIMEFORMAT="packed-total read $partition all wall=%3R user=%3U sys=%3S"
+    time python3 tools/ci/packed-nextest.py read "$partition" all | sort > target/nextest/ci/list-all.txt
   fi
   set +e
+  TIMEFORMAT="packed-total read $partition run wall=%3R user=%3U sys=%3S"
   export RIPR_PACKED_TEST_PARTITION="$partition"
-  python3 tools/ci/packed-nextest.py read "$partition" run
+  time python3 tools/ci/packed-nextest.py read "$partition" run
   test_exit=$?
   set -e
   printf 'nextest_exit=%s\n' "$test_exit" >> target/nextest/ci/run-context.txt

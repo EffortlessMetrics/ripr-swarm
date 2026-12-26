@@ -1142,25 +1142,7 @@ class NativeFactsControls(SourceFixture):
         self.assertEqual(observed, anchor)
 
     def test_complete_packed_producer_restores_and_rechecks_the_native_attempt(self):
-        api, artifact, archive, sha, anchor = self.native(NATIVE_FIXTURES.packed_fixture())
-        selected, run, observed = SEED.eligible_artifact(api, KEY)
-        self.assertEqual((selected, run["id"], observed), (artifact, NATIVE_FIXTURES.RUN, anchor))
-        shutil.rmtree(self.target)
-        result = SEED.restore(self.root, KEY, api, self.root,
-                              lambda _artifact, destination: shutil.copyfile(archive, destination))
-        self.assertEqual((result["status"], result["artifact_id"], result["producer"]["sha"]),
-                         ("hit", artifact["id"], sha))
-        self.assertEqual(result["members"], len(self.files))
-        self.assertFalse((self.target / "debug" / "product").exists())
-        self.assertFalse((self.target / "credentials").exists())
-        shutil.rmtree(self.target)
-        def changed(_artifact, destination):
-            shutil.copyfile(archive, destination)
-            api.facts[NATIVE_FIXTURES.RUN_PATH]["run_attempt"] += 1
-        with self.assertRaises(ValueError):
-            SEED.restore(self.root, KEY, api, self.root, changed)
-        self.assertFalse(self.target.exists())
-        self.assertEqual(list(self.root.glob(".ripr-dep-stage-*")), [])
+        self.check_native_restore(NATIVE_FIXTURES.packed_fixture())
 
     def test_packed_seed_still_requires_complete_native_rust_qualification(self):
         api, _, _, _, _ = self.native(NATIVE_FIXTURES.packed_fixture())
@@ -1488,12 +1470,17 @@ class NativeFactsControls(SourceFixture):
                                      else "artifact_changed_after_download")
 
     def test_validated_download_restores_only_dependencies_and_fences_late_change(self):
-        api, _, archive, _, _ = self.native()
+        self.check_native_restore(NATIVE_FIXTURES.fixture())
+
+    def check_native_restore(self, facts):
+        api, artifact, archive, sha, anchor = self.native(facts)
+        selected, run, observed = SEED.eligible_artifact(api, KEY)
+        self.assertEqual((selected, run["id"], observed), (artifact, NATIVE_FIXTURES.RUN, anchor))
         shutil.rmtree(self.target)
-        def download(_artifact, destination):
-            shutil.copyfile(archive, destination)
-        result = SEED.restore(self.root, KEY, api, self.root, download)
-        self.assertEqual(result["status"], "hit")
+        result = SEED.restore(self.root, KEY, api, self.root,
+                              lambda _artifact, destination: shutil.copyfile(archive, destination))
+        self.assertEqual((result["status"], result["artifact_id"], result["producer"]["sha"]),
+                         ("hit", artifact["id"], sha))
         self.assertEqual(result["members"], len(self.files))
         self.assertFalse((self.target / "debug" / "product").exists())
         self.assertFalse((self.target / "credentials").exists())

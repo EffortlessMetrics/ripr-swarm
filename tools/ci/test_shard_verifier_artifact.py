@@ -453,13 +453,10 @@ class PackedLink(unittest.TestCase):
             self.assertEqual(flags(PROFILE="release"), [])
 
 
-class PackedNextest(unittest.TestCase):
+class PackedProductFixture(unittest.TestCase):
     """Drive the actual adapter. Only the native tools and their output are fixtures."""
 
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name).resolve()
+    def checkout(self, root):
         self.cwd = root / "checkout"
         target = self.cwd / "target"
         self.prepared = target / "nextest/ci/prepared"
@@ -485,6 +482,10 @@ class PackedNextest(unittest.TestCase):
                         GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(root / "event"),
                         CARGO_TERM_COLOR="always", RIPR_LIB_TEST_AREAS="",
                         RIPR_PACKED_TESTS_ROOT=str(self.cwd / "crates/ripr"))
+        for name in ("tools/ci/run-packed-partitions.sh", "tools/ci/packed-nextest.py",
+                     ".github/workflows/rust-gates.yml", ".github/workflows/rust-test-shards.yml"):
+            (self.cwd / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, self.cwd / name)
         for args in [["init", "-q"], ["add", "."], ["-c", "user.name=fixture", "-c",
                      "user.email=fixture@localhost", "commit", "-qm", "fixture"]]:
             subprocess.run(["git", *args], cwd=self.cwd, env=self.env, check=True)
@@ -514,6 +515,7 @@ class PackedNextest(unittest.TestCase):
         units.append(dict(units[1], package_id="tool", executable=str(tool_test)))
         bins["rust-binaries"]["xtask::bin/xtask"] = {
             "binary-id":"xtask::bin/xtask", "binary-path":str(tool_test), "package-id":"tool"}
+        units.append(package[-1])  # Both streams must end with build-finished.
         (root / "units").write_text("".join(json.dumps(u) + "\n" for u in units))
         (root / "inventory").write_text(json.dumps(bins))
         self.calls = root / "calls"
@@ -528,7 +530,7 @@ case "$*" in
   *) echo "$*" >> "$HOME/calls"; printf workspace > target/debug/ripr; cat "$HOME/units" ;;
 esac
 ''')
-        (self.tools / "cargo-nextest").write_text('''#!/bin/sh
+        (self.tools / "cargo-nextest").write_text('''#!/usr/bin/env bash
 set -eu
 case "$*" in
   *--version) echo cargo-nextest 0.9.149 ;;
@@ -538,6 +540,25 @@ case "$*" in
     cat "$HOME/inventory" ;;
   *) echo "$*" >> "$HOME/calls"; test -x "$RIPR_TEST_BINARY"; test "$(cat "$RIPR_TEST_BINARY")" = package ;;
 esac
+[[ -n "${STAGE_CASE:-}" ]] || exit 0
+case "$*" in
+  *" list "*) echo 'bin test' ;;
+  *" run "*)
+    n=$RIPR_PACKED_TEST_PARTITION
+    [[ "$RIPR_PACKED_PARTITION_TMP" == "$PWD/target/ripr-partition-$n."* ]]
+    touch "$RIPR_PACKED_PARTITION_TMP/test-owned-file"
+    [[ "$*" == *"--partition hash:$n/2 --config target/nextest/ci/packed-partition-$n.toml" ]]
+    [[ "$STAGE_CASE:$n" != signal:1 ]] || kill -TERM "$$"
+    if [[ "$STAGE_CASE:$n" != missing-junit:1 ]]; then
+      echo '<testsuites name="test" tests="1"/>' > target/nextest/ci/junit.xml
+    fi
+    if [[ "$STAGE_CASE:$n" == mutated-index:1 ]]; then
+      echo changed > Cargo.lock
+    fi
+    if [[ "$STAGE_CASE:$n" == broken-index:1 || "$STAGE_CASE:$n" == mutated-index:1 ]]; then
+      printf invalid > .git/index
+    fi ;;
+esac
 ''')
         for tool in self.tools.iterdir():
             tool.chmod(0o755)
@@ -546,6 +567,10 @@ esac
         result = subprocess.run([sys.executable, "-I", str(SCRIPT.with_name("packed-nextest.py")), *args],
                                 cwd=self.cwd, env={**self.env, **env}, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
+        if ok and args[0] == "read":
+            rows = [s.split() for s in result.stderr.splitlines() if s.startswith("packed-sample ")]
+            self.assertEqual([s[4] for s in rows if s[1:4] == list(args)], ["start", "hash", "hashed", "exec"])
+            self.assertNotIn("packed-sample ", result.stdout)
         return result.stdout
 
     def refuse_changed(self, path, *args):
@@ -573,6 +598,22 @@ esac
             result = json.loads((self.prepared / "producer.json").read_bytes())["package_cli"]
             issued = (root / "issued").read_text().strip().removeprefix("receipt=")
             self.assertEqual(result["transfer"] + ":" + result["sha256"], "24:" + issued)
+            self.prepare_readers()
+
+    def prepare_readers(self):
+        self.env["PACKED_PRODUCER"] = Path(self.env["GITHUB_OUTPUT"]).read_text().strip().removeprefix("producer=")
+        tool = self.calls.parent / "ripr-packed-list-config.toml"
+        workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        config = workflow.split("<<'NEXTEST_LIST_CONFIG'\n")[1].split("          NEXTEST_LIST_CONFIG")[0]
+        tool.write_text("".join(line.removeprefix("          ") for line in config.splitlines(keepends=True)))
+        self.env["RIPR_PACKED_LIST_CONFIG"] = str(tool)
+
+
+class PackedNextest(PackedProductFixture):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.checkout(Path(temporary.name).resolve())
 
     def test_gate_cli_is_required_without_a_second_build(self):
         self.prepare_pair(join=False)
@@ -678,6 +719,17 @@ esac
         self.invoke("select-guide", ok=False)
         self.assertEqual(self.calls.read_bytes(), calls)
 
+    def test_workspace_capture_requires_unique_test_images_and_a_complete_stream(self):
+        for case in ("missing", "duplicate", "early", "failed", "repeated image"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                self.checkout(Path(tmp).resolve())
+                records = self.calls.parent / "units"
+                *units, done = records.read_text().splitlines(keepends=True)
+                changed = {"missing": units, "duplicate": [*units, done, done], "early": [done, *units],
+                           "failed": [*units, done.replace("true", "false")], "repeated image": [*units, units[1], done]}
+                records.write_text("".join(changed[case]))
+                self.invoke("produce", ok=False)
+
     def test_refuses_partial_library_even_with_nominally_full_environment(self):
         self.invoke("produce", ok=False, RIPR_LIB_TEST_AREAS="cli")
         self.invoke("produce", ok=False, GITHUB_SHA="0" * 40)
@@ -711,14 +763,7 @@ esac
     def test_one_build_per_domain_then_only_pinned_reads(self):
         self.prepared.mkdir(parents=True)  # Restored empty by rust-cache.
         self.prepare_pair()
-        self.env["PACKED_PRODUCER"] = Path(self.env["GITHUB_OUTPUT"]).read_text().strip().removeprefix("producer=")
         self.invoke("verify-product")
-        runner = self.calls.parent
-        tool = runner / "list.toml"
-        workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
-        config = workflow.split("<<'NEXTEST_LIST_CONFIG'\n")[1].split("          NEXTEST_LIST_CONFIG")[0]
-        tool.write_text("".join(line.removeprefix("          ") for line in config.splitlines(keepends=True)))
-        self.env["RIPR_PACKED_LIST_CONFIG"] = str(tool)
         for partition in ("1", "2"):
             tmp = self.cwd / "target" / f"ripr-partition-{partition}.X"
             tmp.mkdir(parents=True)
@@ -754,7 +799,7 @@ esac
         self.assertEqual(self.calls.read_text().splitlines(), calls)
 
 
-class PackedPartitionReceipts(unittest.TestCase):
+class PackedPartitionReceipts(PackedProductFixture):
     def test_parallel_reader_limit_is_bound_before_environment_handoff(self):
         launch = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
         self.assertEqual([line.strip() for line in launch.splitlines() if "NEXTEST_TEST_THREADS" in line],
@@ -772,71 +817,16 @@ class PackedPartitionReceipts(unittest.TestCase):
             ("broken-index", 0, 1), ("mutated-index", 0, 1)
         ]:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                repo, bin_dir, runner = root / "checkout", root / "bin", root / "runner"
-                for directory in (repo, bin_dir, runner):
-                    directory.mkdir()
+                self.checkout(Path(tmp).resolve())
+                (self.tools / "python3").symlink_to(sys.executable)
+                self.prepare_pair()
+                repo, runner = self.cwd, self.calls.parent
                 sibling = repo / "target/ripr-partition-1.unrelated"
-                sibling.mkdir(parents=True)
+                sibling.mkdir()
                 (sibling / "keep").touch()
-                output = root / "output"
-                for name in ["Cargo.lock", ".config/nextest.toml", ".github/workflows/rust-gates.yml",
-                             ".github/workflows/rust-test-shards.yml", "subject.rs"]:
-                    path = repo / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.touch()
-                script = Path("tools/ci/run-packed-partitions.sh")
-                (repo / script.parent).mkdir(parents=True)
-                shutil.copyfile(ROOT / script, repo / script)
-                # Isolate wait/status staging from metadata production. The reader
-                # adapter keeps the process exit and signal behavior of Nextest.
-                (repo / script.parent / "packed-nextest.py").write_text(
-                    'import os, sys\n'
-                    '_, _, shard, op = sys.argv\n'
-                    'cmd = ["cargo", "nextest", "run" if op == "run" else "list", '
-                    '"--partition", f"hash:{shard}/2", "--config", '
-                    'f"target/nextest/ci/packed-partition-{shard}.toml"]\n'
-                    'os.execvp(cmd[0], cmd)\n')
-                (repo / ".gitignore").write_text("/target/\n")
-                env = {"PATH": f"{bin_dir}:{os.defpath}", "HOME": str(root),
-                       "RUNNER_TEMP": str(runner), "GITHUB_OUTPUT": str(output),
-                       "GITHUB_REPOSITORY": "fixture/repo", "GITHUB_RUN_ID": "17",
-                       "GITHUB_RUN_ATTEMPT": "2", "PACKED_PRODUCER": "a" * 64, "CASE": case}
-                for args in [["init", "-q"], ["add", "."], ["-c", "user.name=fixture", "-c",
-                             "user.email=fixture@localhost", "commit", "-qm", "fixture"]]:
-                    subprocess.run(["git", *args], cwd=repo, env=env, check=True)
-                (bin_dir / "rustc").write_text("#!/bin/sh\necho rustc-fixture\n")
-                (bin_dir / "cargo").write_text('''#!/usr/bin/env bash
-set -eu
-case "$*" in
-  *--version) echo version-fixture ;;
-  "nextest list "*) echo 'bin test' ;;
-  "nextest run "*)
-    n=$RIPR_PACKED_TEST_PARTITION
-    [[ "$RIPR_PACKED_PARTITION_TMP" == "$PWD/target/ripr-partition-$n."* ]]
-    touch "$RIPR_PACKED_PARTITION_TMP/test-owned-file"
-    [[ "$*" == *"--partition hash:$n/2 --config target/nextest/ci/packed-partition-$n.toml" ]]
-    [[ "$CASE:$n" != signal:1 ]] || kill -TERM "$$"
-    if [[ "$CASE:$n" != missing-junit:1 ]]; then
-      echo '<testsuites name="test" tests="1"/>' > target/nextest/ci/junit.xml
-    fi
-    if [[ "$CASE:$n" == mutated-index:1 ]]; then
-      echo changed > subject.rs
-    fi
-    if [[ "$CASE:$n" == broken-index:1 || "$CASE:$n" == mutated-index:1 ]]; then
-      printf invalid > .git/index
-    fi ;;
-  *) exit 99 ;;
-esac
-''')
-                for tool in bin_dir.iterdir():
-                    tool.chmod(0o755)
-                prepared = repo / "target/nextest/ci/prepared"
-                prepared.mkdir(parents=True)
-                for name in ("producer.json", "compiler-artifacts.json", "binaries.json", "cargo.json"):
-                    (prepared / name).write_text("{}")
-                (runner / "ripr-packed-list-config.toml").write_text("fixture")
-                (bin_dir / "cargo-nextest").symlink_to(bin_dir / "cargo")
+                output = runner / "evidence"
+                env = dict(self.env, STAGE_CASE=case, GITHUB_OUTPUT=str(output))
+                script = "tools/ci/run-packed-partitions.sh"
                 subprocess.run(["bash", script, "prepare"], cwd=repo, env=env, check=True)
                 env["PACKED_EVIDENCE"] = output.read_text().strip().removeprefix("path=")
                 identity_failure = case in {"broken-index", "mutated-index"}
@@ -844,6 +834,9 @@ esac
                     result = subprocess.run(["bash", script, str(partition)], cwd=repo,
                                             env=env, capture_output=True, text=True, timeout=20)
                     self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    if case == "success":
+                        self.assertEqual(re.findall(r"packed-total read %s (\w+) wall=" % partition, result.stderr),
+                                         ["list", "all", "run"] if partition == 1 else ["list", "run"])
                     self.assertEqual(list(sibling.parent.glob("ripr-partition-*")), [sibling])
                     self.assertTrue((sibling / "keep").is_file())
                 stage = Path(output.read_text().strip().removeprefix("path="))
@@ -856,9 +849,12 @@ esac
                     receipts = stage / f"shard-{shard}/nextest/ci"
                     if shard == 1:
                         for member in ("producer.json", "compiler-artifacts.json", "binaries.json", "cargo.json"):
-                            self.assertEqual((receipts / "producer" / member).read_bytes(), (prepared / member).read_bytes())
+                            self.assertEqual((receipts / "producer" / member).read_bytes(), (self.prepared / member).read_bytes())
                     else:
                         self.assertFalse((receipts / "producer").exists())
+                    argv = (receipts / "native-argv-run.bin").read_bytes().decode().split("\0")
+                    self.assertEqual(argv[-5:], ["--partition", f"hash:{shard}/2", "--config",
+                                                f"target/nextest/ci/packed-partition-{shard}.toml", ""])
                     self.assertEqual((receipts / f"shard-{shard}.status").read_text(), f"{status}\n")
                     self.assertIn(f"nextest_exit={status}\n", (receipts / "run-context.txt").read_text())
                     self.assertEqual((receipts / "junit.xml").exists(), shard == 2 or case not in {"signal", "missing-junit"})

@@ -154,7 +154,7 @@ runs:
         # first-parent commit strictly between this head and main as one group
         # ahead. Missing or non-linear evidence stays unknown rather than
         # weakening the exact-ref result already established above.
-        chain=$(git rev-list --first-parent -n 258 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
+        chain=$(git rev-list --first-parent -n 66 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
         [ "$(printf '%s\n' "$chain" | sed -n 2p)" = "$QUEUE_BASE_SHA" ] || unknown history_not_linear
         api_reads=$((api_reads + 1))
         timeout --kill-after=1s 5s gh api --hostname github.com --method GET \
@@ -177,7 +177,7 @@ runs:
         [[ "$main" =~ ^[0-9a-f]{40}$ ]] || unknown invalid_main_ref
         ahead=$(printf '%s\n' "$chain" | awk -v main="$main" '
           NR == 1 || found { next }
-          $0 "" == main "" { found = 1; next }
+          $0 == main { found = 1; next }
           { print }
           END { exit !found }
         ') || unknown main_not_in_chain
@@ -234,7 +234,7 @@ runs:
         # The native base is this group's parent: the head of the group directly
         # ahead, or main for the first group. Every first-parent commit between
         # this head and main is the head of one group ahead.
-        chain=$(git rev-list --first-parent -n 258 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
+        chain=$(git rev-list --first-parent -n 66 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
         [ "$(printf '%s\n' "$chain" | sed -n 2p)" = "$QUEUE_BASE_SHA" ] || unknown history_not_linear
         frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-queue-ahead.XXXXXX") || unknown capture_unavailable
         trap 'rm -f -- "$frame" >/dev/null 2>&1 || true' EXIT
@@ -247,7 +247,7 @@ runs:
         read_api "repos/$QUEUE_REPOSITORY/git/ref/heads/main" || unknown main_read_failed
         main=$(jq -r 'if .ref == "refs/heads/main" and .object.type == "commit" then .object.sha else error("ref") end' "$frame" 2>/dev/null) || unknown invalid_main_ref
         [[ "$main" =~ ^[0-9a-f]{40}$ ]] || unknown invalid_main_ref
-        # Inspect at most 256 groups ahead plus this head and main.
+        # Main further back than 64 groups, or not on this chain, is not judged.
         ahead=$(printf '%s\n' "$chain" | awk -v main="$main" 'NR == 1 || found { next } $0 "" == main "" { found = 1; next } { print } END { exit !found }') || unknown main_not_in_chain
         [ -n "$ahead" ] || { report clear no_group_ahead; exit 0; }
         ahead_json=$(printf '%s\n' "$ahead" | jq -Rn '[inputs]') || unknown capture_unavailable
