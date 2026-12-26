@@ -387,9 +387,9 @@ fn a_std_macro_name_the_file_respells_stays_unestablished() -> Result<(), String
         ),
         (
             format!(
-                "{RIVAL}pub mod fake {{\n    #[macro_export]\n    macro_rules! fake_dbg {{\n        () => {{\n            {alias}\n        }};\n    }}\n    pub use fake_dbg as dbg;\n}}\nuse crate::fake as core;\n"
+                "{RIVAL}pub mod fake {{\n    #[macro_export]\n    macro_rules! fake_dbg {{\n        () => {{\n            {alias}\n        }};\n    }}\n    pub use fake_dbg as dbg;\n}}\n"
             ),
-            format!("{GLOB}        core::dbg!();\n{TYPED}{CALL}"),
+            format!("{GLOB}        use crate::fake as core;\n        core::dbg!();\n{TYPED}{CALL}"),
         ),
     ] {
         let found = findings(&lib(&before, "", &body))?;
@@ -413,6 +413,13 @@ fn ordinary_spellings_around_a_body_parent_glob_keep_the_call() -> Result<(), St
         (
             "",
             format!("        use std::assert_eq;\n{GLOB}{TYPED}{CALL}"),
+        ),
+        // A local named like the macro beside it.
+        (
+            "",
+            format!(
+                "{GLOB}{TYPED}        let vec = vec![1];\n        assert_eq!(vec.len(), 1);\n{CALL}"
+            ),
         ),
         // A receiver the parent's own factory returns.
         (

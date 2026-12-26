@@ -10997,12 +10997,20 @@ fn body_parent_glob_adds_nothing(
 /// passed over: its root must be no `crate`/`self`/`super` and no name this
 /// file declares.
 fn file_rebinds_macro(root: &SyntaxNode, name: &str) -> bool {
-    let declared = |wanted: &str| {
-        root.descendants()
-            .filter_map(ast::Name::cast)
-            .any(|bound| bound.text().trim_start_matches("r#") == wanted)
+    // Any name at all, for a module or crate spelling (`std`, an import's
+    // root); for the macro itself only a `macro_rules!` or a rename, since a
+    // local, field or function of the name (`let vec = vec![..];`) is no macro.
+    let declared = |wanted: &str, any_item: bool| {
+        root.descendants().filter_map(ast::Name::cast).any(|bound| {
+            bound.text().trim_start_matches("r#") == wanted
+                && (any_item
+                    || bound.syntax().parent().is_some_and(|holder| {
+                        ast::MacroRules::can_cast(holder.kind())
+                            || ast::Rename::can_cast(holder.kind())
+                    }))
+        })
     };
-    declared(name)
+    declared(name, matches!(name, "std" | "core"))
         || root.descendants().filter_map(ast::Use::cast).any(|item| {
             let imports = super::reveal::flattened_use_paths(&item.syntax().text().to_string());
             imports.is_empty()
@@ -11028,7 +11036,7 @@ fn file_rebinds_macro(root: &SyntaxNode, name: &str) -> bool {
                     }
                     let foreign = segments.len() >= 2
                         && segments.first().is_some_and(|first| {
-                            !matches!(*first, "crate" | "self" | "super") && !declared(first)
+                            !matches!(*first, "crate" | "self" | "super") && !declared(first, true)
                         });
                     alias.is_some() || !foreign
                 })
