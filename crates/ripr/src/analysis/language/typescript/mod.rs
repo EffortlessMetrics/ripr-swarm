@@ -272,6 +272,7 @@ mod parse;
 mod paths;
 mod probe_shape;
 mod rebound_export_names;
+mod reindented_lines;
 #[cfg(test)]
 mod rejection_equality_tests;
 mod related_tests;
@@ -1915,6 +1916,7 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
+            let first_finding_of_file = findings.len();
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
@@ -2406,6 +2408,22 @@ impl TypeScriptAdapter {
                 test_index_consumed = true;
                 finding.evidence.extend(discovery_evidence.clone());
                 findings.push(finding);
+            }
+            // #21326: a line the diff only re-indented is not the change.
+            if let Some(kept) = source_by_normalized.get(&changed_norm).and_then(|source| {
+                reindented_lines::drop_reindented_line_findings(
+                    changed,
+                    source,
+                    &counterparts,
+                    &mut findings,
+                    first_finding_of_file,
+                )
+            }) {
+                minted_owners = kept
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(now, before)| Some((now, minted_owners.remove(before)?)))
+                    .collect();
             }
         }
         let mut changed_files_by_language = Vec::new();

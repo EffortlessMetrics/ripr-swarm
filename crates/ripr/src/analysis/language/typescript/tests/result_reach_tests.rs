@@ -131,17 +131,27 @@ fn the_added_condition_keeps_its_own_reading() -> Result<(), String> {
     Ok(())
 }
 
+/// Wrapping the line only indents it, so the new condition is the change
+/// (RIPR-SPEC-0348 Rule 8).
+#[test]
+fn wrapping_the_line_reports_only_the_condition() -> Result<(), String> {
+    let (old, new) = (with("  text += \"; HttpOnly\";\n"), with(BLOCK));
+    assert_ne!(
+        edited("one-side-moved", &old, &new, "if (on)", EXPECTS)?,
+        ExposureClass::Exposed
+    );
+    assert!(
+        edited("one-side-moved", &old, &new, "HttpOnly", EXPECTS)
+            .is_err_and(|reason| reason.contains("no finding holds HttpOnly"))
+    );
+    Ok(())
+}
+
 #[test]
 fn text_that_can_come_from_elsewhere_is_not_credited() -> Result<(), String> {
     let row = "HttpOnly";
     for (label, old, new, test) in [
-        // The edit only moved the text, or spelled it another way.
-        (
-            "one-side-moved",
-            &with("  text += \"; HttpOnly\";\n"),
-            &with(BLOCK),
-            EXPECTS,
-        ),
+        // The edit only spelled the text another way.
         (
             "one-side-spelled",
             &with("  text += attr(\"HttpOnly\");\n"),
