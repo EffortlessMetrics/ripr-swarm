@@ -682,6 +682,27 @@ second edit in the owner receives no additional credit. Only the proven
 assertion loses its unresolved dynamic argument limitation.
 `crates/ripr/tests/typescript_argument_boundary.rs` checks both cases.
 
+A JavaScript test can also observe the boundary through a callback argument
+(#21728). The supported CommonJS module declares and exports one synchronous
+function. Its only statement changes the upper bound in
+`if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must
+allow the original branch to send `n` to a method on the first parameter.
+The new branch must call that same method on the same receiver with a
+different integer. Only a single line replacement and safe integer literals
+qualify. The preview checks this shape for up to 16 related tests, with
+each source file at most 64 KiB.
+
+In a single top-level `node:test` registration after plain imports, a fresh
+`let` local receives the method's sole parameter by direct assignment.
+The call takes the method on an inline object and the exact upper bound.
+The next statement must be `assert.strictEqual(local, high)` from
+`node:assert`. An extra write, a deferred method, a different receiver,
+a mismatch in the checked value or a check before the call earns no
+callback credit. A matching check reads `exposed` with no repair packet.
+When equally strong tests check other inputs, the preview card, verification
+command and assertion reference point to the test at the changed bound.
+`crates/ripr/tests/typescript_argument_boundary.rs` checks these cases.
+
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):
 

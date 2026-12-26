@@ -1,5 +1,5 @@
-//! RIPR-SPEC-0027 (#18988). Only an observed mutation at the changed
-//! comparison counts, including a literal case inside a table.
+//! RIPR-SPEC-0027 (#18988, #21728). Observe the effect on an argument
+//! at the changed comparison, including a write through a callback.
 #![cfg(feature = "lang-typescript")]
 
 use serde_json::Value;
@@ -64,9 +64,19 @@ fn findings(before: &str, tests: &str) -> Result<Vec<Value>, Box<dyn Error>> {
             "import {{ it, expect }} from 'vitest';\nimport {{ {imports} }} from './ops';\n{tests}\n"
         ),
     )?;
+    check(root, "src/ops.ts", before, &after)
+}
+
+fn check(
+    root: &std::path::Path,
+    path: &str,
+    before: &str,
+    after: &str,
+) -> Result<Vec<Value>, Box<dyn Error>> {
     let count = before.lines().count();
+    assert_eq!(count, after.lines().count());
     let mut patch = format!(
-        "diff --git a/src/ops.ts b/src/ops.ts\n--- a/src/ops.ts\n+++ b/src/ops.ts\n@@ -1,{count} +1,{count} @@\n"
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{count} +1,{count} @@\n"
     );
     for (left, right) in before.lines().zip(after.lines()) {
         if left == right {
@@ -202,6 +212,210 @@ fn a_state_table_must_reach_the_boundary_and_distinguish_the_two_results()
             "exposed",
             "{source}"
         );
+    }
+    Ok(())
+}
+
+// #21728. The same threshold edit makes both node:test examples fail with
+// 500 instead of 599. The callback test observes a write through an argument.
+const PICK: &str = r#"'use strict'
+function pick (reply, code) {
+  if (code >= 400 && code <= 599) reply.code(code)
+  else reply.code(500)
+}
+module.exports = { pick }
+"#;
+const CAPTURE: &str = r#"'use strict'
+const { test } = require('node:test')
+const assert = require('node:assert')
+const { pick } = require('../lib/s')
+test('keeps 599', () => {
+  let got
+  pick({ code (c) { got = c } }, 599)
+  assert.strictEqual(got, 599)
+})
+"#;
+
+fn node_boundary(before: &str, test: &str) -> Result<Value, Box<dyn Error>> {
+    node_check(before, test, r#"{"name":"r","version":"1.0.0"}"#, false)
+}
+
+fn node_check(
+    before: &str,
+    test: &str,
+    package: &str,
+    with_neighbors: bool,
+) -> Result<Value, Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    fs::create_dir(root.join("lib"))?;
+    fs::create_dir(root.join("test"))?;
+    fs::write(root.join("package.json"), package)?;
+    fs::write(root.join("test/s.test.js"), test)?;
+    if with_neighbors {
+        // Both adjacent tests have an equally strong assertion, but neither
+        // runs at the changed upper bound. Check both tie-break directions.
+        for (file, value) in [("a", "598"), ("z", "597")] {
+            fs::write(
+                root.join(format!("test/{file}.test.js")),
+                test.replace("599", value),
+            )?;
+        }
+    }
+    let after = before.replacen(" <= ", " < ", 1);
+    assert_ne!(before, after);
+    fs::write(root.join("lib/s.js"), &after)?;
+    let rows = check(root, "lib/s.js", before, &after)?;
+    let [row] = rows.as_slice() else {
+        return Err("expected one predicate".into());
+    };
+    assert_eq!(row["probe"]["owner"], "javascript:lib/s.js::pick");
+    Ok(row.clone())
+}
+
+#[test]
+fn node_check_observes_the_boundary_through_the_callback_or_the_return()
+-> Result<(), Box<dyn Error>> {
+    let direct = PICK
+        .replace("reply, code", "code")
+        .replace("reply.code(code)", "return code")
+        .replace("else reply.code(500)", "return 500");
+    let direct_test = CAPTURE.replace(
+        "{\n  let got\n  pick({ code (c) { got = c } }, 599)\n  assert.strictEqual(got, 599)\n}",
+        "{ assert.strictEqual(pick(599), 599) }",
+    );
+    for row in [
+        node_boundary(PICK, CAPTURE)?,
+        node_boundary(&direct, &direct_test)?,
+        node_boundary(
+            &PICK
+                .replace("400", "12")
+                .replace("599", "23")
+                .replace("500", "30"),
+            &CAPTURE.replace("599", "23"),
+        )?,
+        node_boundary(
+            &PICK.replace("reply.code", "reply.send"),
+            &CAPTURE.replace("code (c) { got = c }", "send (n) { got = n }"),
+        )?,
+    ] {
+        assert_eq!(row["classification"], "exposed", "{}", row["evidence_path"]);
+        let observed = &row["related_tests"][0];
+        assert_eq!(observed["oracle_kind"], "exact_value");
+        assert_eq!(observed["oracle_strength"], "strong");
+        assert_eq!(observed["file"], "test/s.test.js");
+        assert!(observed.get("miss").is_none());
+        assert_eq!(row["ripr"]["observe"]["state"], "yes");
+        assert_eq!(row["ripr"]["discriminate"]["state"], "yes");
+        assert_eq!(row["missing_discriminators"], serde_json::json!([]));
+        assert_eq!(
+            row["preview_actionability"]["gap_state"],
+            "already_observed"
+        );
+        assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
+        assert_eq!(row["typescript_preview_card"]["repair_packet_ready"], false);
+        assert!(
+            !row["recommended_next_step"]
+                .as_str()
+                .ok_or("missing advice")?
+                .contains("add or strengthen")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn callback_must_write_the_checked_local_once_before_the_assertion() -> Result<(), Box<dyn Error>> {
+    // A .js file inside an ES module package cannot register this require-based test.
+    let esm = node_check(PICK, CAPTURE, r#"{"type":"module"}"#, false)?;
+    assert_ne!(esm["classification"], "exposed");
+    let invoke = "pick({ code (c) { got = c } }, 599)";
+    let check = "assert.strictEqual(got, 599)";
+    for test in [
+        CAPTURE.replace("code (c)", "code () {}, other (c)"),
+        CAPTURE.replace("code (c)", "*code (c)"),
+        CAPTURE.replace("code (c)", "async code (c)"),
+        CAPTURE.replace("got = c }", "got = c }, code () {}"),
+        CAPTURE.replace("got = c", "if (false) got = c"),
+        CAPTURE.replace("got = c", "const later = () => { got = c }"),
+        CAPTURE.replace("got = c", "got = 599"),
+        CAPTURE.replace("code (c) { got = c }", "code (got) { got = got }"),
+        CAPTURE.replace(invoke, &format!("if (false) {invoke}")),
+        CAPTURE.replace(check, &format!("if (false) {check}")),
+        CAPTURE.replace(check, &format!("got = 599\n  {check}")),
+        CAPTURE.replace(
+            &format!("{invoke}\n  {check}"),
+            &format!("{check}\n  {invoke}"),
+        ),
+        CAPTURE.replace(check, "assert.strictEqual(got, 598)"),
+        CAPTURE.replace(check, "assert.strictEqual(got, 500)"),
+        CAPTURE.replace(check, "const other = 599\n  assert.strictEqual(other, 599)"),
+        CAPTURE.replace("599", "598"),
+        CAPTURE.replace("test('keeps", "assert.strictEqual = () => {}\ntest('keeps"),
+    ] {
+        assert_ne!(
+            node_boundary(PICK, &test)?["classification"],
+            "exposed",
+            "{test}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_guard_must_select_different_values_on_the_same_receiver() -> Result<(), Box<dyn Error>> {
+    // Distinct spellings can round to the same JavaScript Number.
+    let rounded = node_boundary(
+        &PICK
+            .replace("599", "9007199254740992")
+            .replace("500", "9007199254740993"),
+        &CAPTURE.replace("599", "9007199254740992"),
+    )?;
+    assert_ne!(rounded["classification"], "exposed");
+    let nested = node_boundary(
+        &PICK.replace("reply.code(", "reply.other.code("),
+        &CAPTURE.replace("code (c)", "other: { code () {} }, code (c)"),
+    )?;
+    assert_ne!(nested["classification"], "exposed");
+    for source in [
+        PICK.replace("reply.code(code)", "return code"),
+        PICK.replace("reply.code(500)", "reply.code(599)"),
+        PICK.replace("reply.code(500)", "reply.code(code)"),
+        PICK.replace("reply.code(500)", "reply.send(500)"),
+        PICK.replace("reply.code(500)", "reply.code(500)\n  reply.code(599)"),
+        PICK.replace("reply.code(", "other.code("),
+        PICK.replace(">= 400", ">= 600"),
+        PICK.replace("function pick", "async function pick"),
+        PICK.replace(
+            "module.exports = { pick }",
+            "module.exports = { pick: (r, n) => r.code(n) }",
+        ),
+    ] {
+        assert_ne!(
+            node_boundary(&source, CAPTURE)?["classification"],
+            "exposed",
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn verify_and_oracle_reference_select_the_callback_at_the_boundary() -> Result<(), Box<dyn Error>> {
+    let row = node_check(PICK, CAPTURE, "{}", true)?;
+    assert_eq!(row["classification"], "exposed");
+    assert_eq!(row["related_tests_total"], 3);
+    let card = &row["typescript_preview_card"];
+    assert_eq!(card["related_test"]["file"], "test/s.test.js");
+    assert_eq!(card["verify"]["command"], "node --test test/s.test.js");
+    assert_eq!(card["repair_packet_ready"], false);
+    let evidence = row["evidence"].as_array().ok_or("missing evidence")?;
+    for expected in [
+        "related_test_observer: test/s.test.js:5",
+        "typescript_oracle_expected: 599",
+        "typescript_oracle_evidence_ref: test/s.test.js:8",
+    ] {
+        assert!(evidence.iter().any(|line| line == expected), "{evidence:?}");
     }
     Ok(())
 }

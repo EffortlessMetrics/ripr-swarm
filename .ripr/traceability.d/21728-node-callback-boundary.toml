@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_argument_boundary.rs::node_check_observes_the_boundary_through_the_callback_or_the_return",
+  "crates/ripr/tests/typescript_argument_boundary.rs::callback_must_write_the_checked_local_once_before_the_assertion",
+  "crates/ripr/tests/typescript_argument_boundary.rs::changed_guard_must_select_different_values_on_the_same_receiver",
+  "crates/ripr/tests/typescript_argument_boundary.rs::verify_and_oracle_reference_select_the_callback_at_the_boundary",
+]

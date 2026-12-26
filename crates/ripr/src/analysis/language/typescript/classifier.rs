@@ -11783,27 +11783,13 @@ fn classify_resolved_owner_once(
         related_candidates,
         alias_map,
         workspace_root,
+        sources.filter(|_| context.single_line_replacement),
     );
     let named_limitations_from_oracle = named_limitations_for_oracle_candidates(
         owner,
         related_candidates,
         &probe_shape.family,
-        &argument_witnesses,
-    );
-    // Oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
-    // Emitted from the strongest owner-call-observing assertion across
-    // candidates. ADDITIVE: does not change oracle_kind, oracle_strength,
-    // static_limit_kind, or repair_packet_ready. At most one assertion's
-    // metadata is emitted (the strongest, by oracle_strength rank) to avoid
-    // redundant evidence.
-    let oracle_metadata_lines: Vec<String> = collect_oracle_metadata_evidence_lines(
-        &probe_shape.family,
-        related_candidates,
-        owner,
-        reexport_index,
-        sources,
-        alias_map,
-        workspace_root,
+        &argument_witnesses.rows,
     );
     let has_oracle_eligible_relation = related_candidates
         .iter()
@@ -12208,7 +12194,7 @@ fn classify_resolved_owner_once(
     };
     for (index, row) in row_evidence.iter_mut().enumerate() {
         row.activation = if matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
-            && argument_witnesses.get(index) == Some(&true)
+            && argument_witnesses.rows.get(index) == Some(&true)
         {
             TypeScriptPredicateActivation::Witnessed
         } else {
@@ -14058,6 +14044,7 @@ fn classify_resolved_owner_once(
     }
 
     let mut evidence = vec![format!("owner: {}", owner.name)];
+    let mut oracle_candidates = related_candidates.as_slice();
     // Both the boundary activation and the exact-return witness pair a live
     // assertion with its input. Their indices follow the same candidate order
     // as the public rows. An assertion-site reference alone cannot do this.
@@ -14071,6 +14058,16 @@ fn classify_resolved_owner_once(
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
+        // #21728: the card uses the first equally strong row and oracle
+        // metadata uses the last. Once all row-indexed decisions are final,
+        // keep both on the test whose capture actually saw the boundary.
+        if argument_witnesses.callback_observer == Some(index)
+            && let Some(observer) = related_candidates.get(index)
+            && let Some(prefix) = related.get_mut(..=index)
+        {
+            prefix.rotate_right(1);
+            oracle_candidates = std::slice::from_ref(observer);
+        }
     }
     if let Some(witness) = &loop_count_credit {
         evidence.push(format!(
@@ -14203,7 +14200,15 @@ fn classify_resolved_owner_once(
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
     // repair_packet_ready are unchanged. These lines surface the structured
     // metadata needed for a future repair packet.
-    evidence.extend(oracle_metadata_lines);
+    evidence.extend(collect_oracle_metadata_evidence_lines(
+        &probe_shape.family,
+        oracle_candidates,
+        owner,
+        reexport_index,
+        sources,
+        alias_map,
+        workspace_root,
+    ));
     evidence.extend(actionability.evidence(typescript_raw_evidence_ref(
         file,
         line,
