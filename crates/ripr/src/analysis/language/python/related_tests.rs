@@ -36,6 +36,7 @@ mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
 mod keyword_binds;
+pub(super) mod own_definitions;
 mod project_names;
 mod repair_receiver;
 mod route_response;
@@ -2778,7 +2779,8 @@ fn path_is_below_dotted_dir(file: &str, dir: &str) -> bool {
 /// Records on each free-function owner the module paths of other workspace
 /// files defining a free function of the same name (#8759), the affirmative
 /// evidence [`bare_name_bound_to_other_module`] needs. `test_definitions` are
-/// the own functions of files that a test pattern names ([`defined_here`]).
+/// the functions of files named like a test that do their own work
+/// ([`own_definitions`]).
 pub(super) fn apply_rival_definition_modules(
     owners: &mut [PythonOwner],
     test_definitions: &[PythonOwner],
@@ -2833,17 +2835,6 @@ impl RivalDefinitionIndex {
                 .collect();
         }
     }
-}
-
-/// Whether a free function of a file named like a test (`pkg/ends_in_test.py`,
-/// `tests/helpers.py`) is a definition of its own (#20405). A file that also
-/// imports the name (at the top or inside a function), reads it as an attribute
-/// or star-imports may hand the call on to the owner, so its function rules
-/// nothing out.
-pub(super) fn defined_here(owner: &PythonOwner, source: &str) -> bool {
-    is_free_function(owner)
-        && !super::workspace_reach::an_import_may_bring(source, &owner.name)
-        && super::route_client::attribute_word_count(source, &owner.name) == 0
 }
 
 fn is_free_function(owner: &PythonOwner) -> bool {

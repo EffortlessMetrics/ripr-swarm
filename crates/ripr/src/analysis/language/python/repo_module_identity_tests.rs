@@ -106,6 +106,10 @@ fn given_import_from_module_named_like_a_test_when_repo_mode_then_no_relation_el
             "forwarded-attribute",
             "import pkg.b\n\n\ndef quote(total):\n    return pkg.b.quote(total)\n",
         ),
+        (
+            "forwarded-client",
+            "from pkg.app import Client\n\n\ndef quote(total):\n    return Client().post('/quote', total)\n",
+        ),
     ] {
         assert_eq!(related(tag, module)?, 1, "{tag}");
     }

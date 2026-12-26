@@ -754,9 +754,13 @@ defines its own function of that name, when no import reaches the owner's module
 is not related to the owner even if its call text matches the name (#8759). The
 evidence must be affirmative: the import's source module is exactly the module
 path of another workspace source file defining the same free function. A file
-named like a test (`pkg/names_end_in_test.py`, `tests/helpers.py`) counts when it
-neither imports the name (a function body included), nor reads it as an
-attribute, nor star-imports (#20405). A facade
+named like a test (`pkg/names_end_in_test.py`, `tests/helpers.py`) counts only
+when its function does its own work (#20405): the function, and each definition
+of the file it uses, reads nothing but its own names, builtins that compute and
+standard library modules that start no other code, and calls no parameter, nor a
+method of one other than a text or collection method. A helper that wraps an
+operation under its own name (`return Client().post("/quote", total)`) may run
+the owner, so it rules nothing out. A facade
 or package re-export, an unresolved or third-party source, a source the owner's
 path could also be spelled as under an import root the adapter cannot see, an
 ambiguous src-layout name, a test with no import of the name, a star import, and

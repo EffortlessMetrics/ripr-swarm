@@ -1,0 +1,461 @@
+//! Which functions of a file named like a test do their own work (#20405).
+//!
+//! `pkg/ends_in_test.py` and `tests/helpers.py` are both named like a test. A
+//! function there that shares the owner's name rules the owner out for a test
+//! that imports it only when it cannot hand the call on: a helper
+//! `def quote(total): return Client().post("/quote", total)` runs the owner
+//! `quote` although nothing in it spells that name.
+//!
+//! So a function counts only when everything it uses can be read here: its own
+//! names, builtins that compute, standard library modules that start no other
+//! code, and definitions of the same file for which the same holds. It may not
+//! call a parameter, nor a method of one other than a text or collection
+//! method. Anything else is unknown and rules nothing out.
+
+use super::super::admission::INERT_BUILTINS;
+use super::super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
+use super::super::module_parse::parse_module_shared;
+use super::{PythonOwner, is_free_function};
+use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+#[cfg(test)]
+mod tests;
+
+/// Standard library modules whose functions run no code of the workspace.
+/// `subprocess`, `importlib`, `runpy`, `functools`, `itertools`, `urllib` and
+/// the like are deliberately absent.
+const SELF_CONTAINED_MODULES: &[&str] = &[
+    "__future__",
+    "abc",
+    "argparse",
+    "ast",
+    "base64",
+    "bisect",
+    "calendar",
+    "collections",
+    "contextlib",
+    "copy",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "enum",
+    "fractions",
+    "glob",
+    "hashlib",
+    "heapq",
+    "io",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "random",
+    "re",
+    "shutil",
+    "statistics",
+    "string",
+    "sys",
+    "tempfile",
+    "textwrap",
+    "time",
+    "typing",
+    "unicodedata",
+    "uuid",
+];
+
+/// Methods of text and collections. `get`, `format`, `count` and other names
+/// a client or an application may use too are absent.
+const VALUE_METHODS: &[&str] = &[
+    "append",
+    "endswith",
+    "extend",
+    "items",
+    "join",
+    "keys",
+    "lower",
+    "lstrip",
+    "rsplit",
+    "rstrip",
+    "split",
+    "splitlines",
+    "startswith",
+    "strip",
+    "upper",
+    "values",
+];
+
+/// The functions of `functions` (free functions of files named like a test)
+/// that share a name with one of `owners` and do their own work. `source`
+/// gives the text of a file. Each file is read once.
+pub(in crate::analysis::language::python) fn own_definitions<'s>(
+    mut functions: Vec<PythonOwner>,
+    owners: &[PythonOwner],
+    source: impl Fn(&Path) -> Option<&'s str>,
+) -> Vec<PythonOwner> {
+    let names: BTreeSet<&str> = owners
+        .iter()
+        .filter(|owner| is_free_function(owner))
+        .map(|owner| owner.name.as_str())
+        .collect();
+    let mut files: BTreeMap<PathBuf, Option<FileDefinitions>> = BTreeMap::new();
+    functions.retain(|function| {
+        is_free_function(function)
+            && names.contains(function.name.as_str())
+            && files
+                .entry(function.file.clone())
+                .or_insert_with(|| FileDefinitions::read(&function.file, source(&function.file)?))
+                .as_ref()
+                .is_some_and(|file| file.stands_alone(&function.name))
+    });
+    functions
+}
+
+/// What one module-level name stands for.
+#[derive(Default)]
+struct Definition {
+    /// Something in it cannot be read here.
+    unknown: bool,
+    /// The other names it uses that its own scope does not bind.
+    uses: BTreeSet<String>,
+}
+
+/// The names a file binds at module level.
+pub(in crate::analysis::language::python) struct FileDefinitions {
+    by_name: BTreeMap<String, Definition>,
+}
+
+impl FileDefinitions {
+    /// None when the file does not parse or a star import of it may bind any
+    /// name.
+    pub(in crate::analysis::language::python) fn read(file: &Path, source: &str) -> Option<Self> {
+        let module = parse_module_shared(file, source).ok()?;
+        let Mod::Module(module) = module.as_ref() else {
+            return None;
+        };
+        let mut by_name = BTreeMap::new();
+        read_module_level(&module.body, &mut by_name)?;
+        Some(Self { by_name })
+    }
+
+    /// Whether the module-level `name` and everything it uses can be read
+    /// here, so that calling it runs no code of another workspace file.
+    pub(in crate::analysis::language::python) fn stands_alone(&self, name: &str) -> bool {
+        let mut seen = BTreeSet::from([name]);
+        let mut open = vec![name];
+        while let Some(name) = open.pop() {
+            match self.by_name.get(name) {
+                Some(definition) if definition.unknown => return false,
+                Some(definition) => open.extend(
+                    definition
+                        .uses
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|used| seen.insert(used)),
+                ),
+                None if computes(name) => {}
+                None => return false,
+            }
+        }
+        true
+    }
+}
+
+/// Whether the builtin `name` only computes. `map` and `filter` call what they
+/// are given.
+fn computes(name: &str) -> bool {
+    (INERT_BUILTINS.contains(&name) && !matches!(name, "map" | "filter"))
+        || matches!(name, "__name__" | "__file__" | "__doc__")
+        || matches!(
+            name,
+            "SystemExit" | "KeyboardInterrupt" | "StopIteration" | "Exception"
+        )
+        || name.ends_with("Error")
+}
+
+/// Adds the bindings of `statements` and of the blocks nested in them, function
+/// and class bodies excluded. None at a star import.
+fn read_module_level(
+    statements: &[Stmt],
+    by_name: &mut BTreeMap<String, Definition>,
+) -> Option<()> {
+    for statement in statements {
+        let mut bound = BTreeSet::new();
+        match statement {
+            Stmt::Import(_) | Stmt::ImportFrom(_) => {
+                for (name, known) in imported_names(statement)? {
+                    by_name.entry(name).or_default().unknown |= !known;
+                }
+                continue;
+            }
+            Stmt::FunctionDef(function) => {
+                bound.insert(function.name.to_string());
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                bound.insert(function.name.to_string());
+            }
+            Stmt::ClassDef(class) => {
+                bound.insert(class.name.to_string());
+            }
+            _ => {
+                visit_statement_exprs(statement, &mut |expression| {
+                    if let Expr::Name(name) = expression
+                        && !matches!(name.ctx, ExprContext::Load)
+                    {
+                        bound.insert(name.id.to_string());
+                    }
+                });
+                for block in super::super::admission::nested_blocks(statement) {
+                    read_module_level(block, by_name)?;
+                }
+            }
+        }
+        if bound.is_empty() {
+            continue;
+        }
+        let read = Scope::read(statement);
+        for name in bound {
+            let definition = by_name.entry(name).or_default();
+            definition.unknown |= read.unknown;
+            definition.uses.extend(read.uses.iter().cloned());
+        }
+    }
+    Some(())
+}
+
+/// The names an import statement binds, and whether each comes from a module
+/// that runs no workspace code. None for a star import.
+fn imported_names(statement: &Stmt) -> Option<Vec<(String, bool)>> {
+    let known =
+        |module: &str| SELF_CONTAINED_MODULES.contains(&module.split('.').next().unwrap_or(module));
+    match statement {
+        Stmt::Import(import) => Some(
+            import
+                .names
+                .iter()
+                .map(|alias| {
+                    let module = alias.name.as_str();
+                    let name = alias.asname.as_ref().map_or_else(
+                        || module.split('.').next().unwrap_or(module),
+                        |name| name.as_str(),
+                    );
+                    (name.to_string(), known(module))
+                })
+                .collect(),
+        ),
+        Stmt::ImportFrom(import) => {
+            let level = import.level.as_ref().map_or(0, |level| level.to_u32());
+            let known = level == 0
+                && import
+                    .module
+                    .as_ref()
+                    .is_some_and(|module| known(module.as_str()));
+            import
+                .names
+                .iter()
+                .map(|alias| {
+                    let imported = alias.name.as_str();
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                    (imported != "*")
+                        .then(|| (name.to_string(), known && !starts_other_code(imported)))
+                })
+                .collect()
+        }
+        _ => Some(Vec::new()),
+    }
+}
+
+/// Members of `os` and `sys` that run a program or give out loaded modules.
+fn starts_other_code(member: &str) -> bool {
+    matches!(member, "system" | "popen" | "startfile" | "modules")
+        || ["exec", "spawn", "posix_spawn", "fork"]
+            .iter()
+            .any(|prefix| member.starts_with(prefix))
+}
+
+/// What one module-level statement, nested scopes included, binds and uses.
+struct Scope;
+
+impl Scope {
+    fn read(statement: &Stmt) -> Definition {
+        let one = std::slice::from_ref(statement);
+        let mut result = Definition::default();
+        // Names whose value the statement's caller or an iteration decides.
+        let mut given: BTreeSet<String> = BTreeSet::new();
+        // Functions and classes defined inside, whose bodies are read too.
+        let mut defined: BTreeSet<String> = BTreeSet::new();
+        // Names bound by an import inside.
+        let mut imported: BTreeSet<String> = BTreeSet::new();
+        // `name = value` and `with value as name`, and every store of a name.
+        let mut values: Vec<(String, BTreeSet<String>)> = Vec::new();
+        let mut stores: BTreeMap<String, usize> = BTreeMap::new();
+        let mut loads: BTreeSet<String> = BTreeSet::new();
+        let mut value_of = |target: &Expr, value: &Expr| {
+            if let Expr::Name(name) = target {
+                let mut names = BTreeSet::new();
+                walk_expr(value, &mut |part| {
+                    if let Expr::Name(part) = part {
+                        names.insert(part.id.to_string());
+                    }
+                });
+                values.push((name.id.to_string(), names));
+            }
+        };
+        let mut outermost = true;
+        visit_statements(one, &mut |inner| {
+            let first = std::mem::take(&mut outermost);
+            match inner {
+                Stmt::FunctionDef(function) => {
+                    given.extend(parameter_names(&function.args));
+                    if !first {
+                        defined.insert(function.name.to_string());
+                    }
+                }
+                Stmt::AsyncFunctionDef(function) => {
+                    given.extend(parameter_names(&function.args));
+                    if !first {
+                        defined.insert(function.name.to_string());
+                    }
+                }
+                Stmt::ClassDef(class) if !first => {
+                    defined.insert(class.name.to_string());
+                }
+                Stmt::Assign(assign) => {
+                    if let [target] = assign.targets.as_slice() {
+                        value_of(target, &assign.value);
+                    }
+                }
+                Stmt::With(with) => {
+                    for item in &with.items {
+                        if let Some(target) = &item.optional_vars {
+                            value_of(target, &item.context_expr);
+                        }
+                    }
+                }
+                Stmt::Try(block) => given.extend(handler_names(&block.handlers)),
+                Stmt::TryStar(block) => given.extend(handler_names(&block.handlers)),
+                Stmt::Import(_) | Stmt::ImportFrom(_) => match imported_names(inner) {
+                    Some(names) => {
+                        for (name, known) in names {
+                            result.unknown |= !known;
+                            imported.insert(name);
+                        }
+                    }
+                    None => result.unknown = true,
+                },
+                _ => {}
+            }
+            visit_statement_exprs(inner, &mut |expression| match expression {
+                Expr::Name(name) if matches!(name.ctx, ExprContext::Load) => {
+                    loads.insert(name.id.to_string());
+                }
+                Expr::Name(name) => *stores.entry(name.id.to_string()).or_default() += 1,
+                Expr::Lambda(lambda) => given.extend(parameter_names(&lambda.args)),
+                _ => {}
+            });
+        });
+        // A local made only from names that are read here is no value the
+        // caller supplies: `parser = argparse.ArgumentParser()`.
+        let mut made: BTreeSet<String> = BTreeSet::new();
+        loop {
+            let before = made.len();
+            for (name, count) in &stores {
+                let own: Vec<_> = values.iter().filter(|(bound, _)| bound == name).collect();
+                if own.len() == *count
+                    && !given.contains(name)
+                    && own.iter().flat_map(|(_, names)| names).all(|used| {
+                        made.contains(used) || !(given.contains(used) || stores.contains_key(used))
+                    })
+                {
+                    made.insert(name.clone());
+                }
+            }
+            if made.len() == before {
+                break;
+            }
+        }
+        let supplied = |name: &str| {
+            given.contains(name) || (stores.contains_key(name) && !made.contains(name))
+        };
+        visit_statements(one, &mut |inner| {
+            visit_statement_exprs(inner, &mut |expression| match expression {
+                Expr::Attribute(attribute) => {
+                    result.unknown |= starts_other_code(attribute.attr.as_str());
+                }
+                Expr::Call(call) => {
+                    result.unknown |= !callee_is_read(&call.func, &supplied, &stores);
+                    // `sorted(rows, key=rank)` calls `rank`.
+                    result.unknown |= call.keywords.iter().any(|keyword| {
+                        keyword.arg.as_ref().is_some_and(|name| name.as_str() == "key")
+                            && matches!(&keyword.value, Expr::Name(name) if supplied(name.id.as_str()))
+                    });
+                }
+                _ => {}
+            });
+        });
+        result.uses = loads
+            .into_iter()
+            .filter(|name| {
+                !given.contains(name)
+                    && !stores.contains_key(name)
+                    && !defined.contains(name)
+                    && !imported.contains(name)
+            })
+            .collect();
+        result
+    }
+}
+
+/// Whether what a call runs is a name the scan follows, or a method that runs
+/// no code the caller supplies.
+fn callee_is_read(
+    callee: &Expr,
+    supplied: &impl Fn(&str) -> bool,
+    stores: &BTreeMap<String, usize>,
+) -> bool {
+    match callee {
+        // A local's value is not followed to a function.
+        Expr::Name(name) => !supplied(name.id.as_str()) && !stores.contains_key(name.id.as_str()),
+        Expr::Attribute(attribute) => {
+            if VALUE_METHODS.contains(&attribute.attr.as_str()) {
+                return true;
+            }
+            let mut root = attribute.value.as_ref();
+            loop {
+                root = match root {
+                    Expr::Attribute(attribute) => &attribute.value,
+                    Expr::Call(call) => &call.func,
+                    Expr::Name(name) => return !supplied(name.id.as_str()),
+                    Expr::Constant(_) | Expr::JoinedStr(_) => return true,
+                    _ => return false,
+                };
+            }
+        }
+        _ => false,
+    }
+}
+
+fn parameter_names(arguments: &ast::Arguments) -> Vec<String> {
+    arguments
+        .posonlyargs
+        .iter()
+        .chain(&arguments.args)
+        .chain(&arguments.kwonlyargs)
+        .map(|argument| argument.def.arg.to_string())
+        .chain(
+            [&arguments.vararg, &arguments.kwarg]
+                .into_iter()
+                .flatten()
+                .map(|argument| argument.arg.to_string()),
+        )
+        .collect()
+}
+
+fn handler_names(handlers: &[ast::ExceptHandler]) -> impl Iterator<Item = String> + '_ {
+    handlers
+        .iter()
+        .filter_map(|ast::ExceptHandler::ExceptHandler(handler)| {
+            handler.name.as_ref().map(ToString::to_string)
+        })
+}

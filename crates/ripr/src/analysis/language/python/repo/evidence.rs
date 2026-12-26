@@ -53,10 +53,11 @@ use super::super::assertion_selection::PythonAssertionFocus;
 use super::super::classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 use super::super::probe_shape::{canonical_python_gap_for, classify_probe_shape};
 use super::super::reexports::apply_package_reexports_from;
+use super::super::related_tests::own_definitions::FileDefinitions;
 use super::super::related_tests::{
     ProjectNameIndex, PythonRelatedCandidate, RivalDefinitionIndex, SrcModuleIndex,
-    TestLocalShadowIndex, apply_class_facts, apply_project_module_names_with, defined_here,
-    find_related_tests, owner_module_paths, related_test_candidates, related_tests_for_candidates,
+    TestLocalShadowIndex, apply_class_facts, apply_project_module_names_with, find_related_tests,
+    owner_module_paths, related_test_candidates, related_tests_for_candidates,
 };
 use super::super::sink_alignment::classify_sink_alignment_with_old;
 use super::super::source_facts::{
@@ -768,7 +769,7 @@ pub(in crate::analysis::language::python) fn partial_disclosure(
 
 /// The free-function definitions of every file a test imports a name from
 /// (`from M import name`), for [`RivalDefinitionIndex::apply`]. A file named
-/// like a test counts with the functions it defines itself (#20405).
+/// like a test counts with the functions that do their own work (#20405).
 /// Only such an import can bind a name to a rival module, so other files are
 /// not needed. A file whose text never spells an imported name defines none
 /// of them and is not parsed. An unreadable or unparsable file contributes no
@@ -842,12 +843,13 @@ fn rival_definition_index<'a>(
         }
         let facts = extract_source_facts(relative, &source);
         if source_facts_parse_error(&facts).is_none() {
-            index.extend(
-                facts
-                    .owners
-                    .iter()
-                    .filter(|owner| !named_like_test || defined_here(owner, &source)),
-            );
+            if !named_like_test {
+                index.extend(facts.owners.iter());
+            } else if let Some(file) = FileDefinitions::read(relative, &source) {
+                index.extend(facts.owners.iter().filter(|owner| {
+                    names.contains(owner.name.as_str()) && file.stands_alone(&owner.name)
+                }));
+            }
         }
     }
     index
