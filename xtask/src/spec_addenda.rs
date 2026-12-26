@@ -30,7 +30,9 @@ pub(crate) fn spec_addenda_violations(root: &Path) -> Result<Vec<String>, String
         let name = entry.file_name().to_string_lossy().into_owned();
         if entry.path().is_dir() {
             directories.push(name);
-        } else if let Some(id) = super::spec_id_from_file_name(&name) {
+        } else if name.ends_with(".md")
+            && let Some(id) = super::spec_id_from_file_name(&name)
+        {
             spec_ids.insert(id);
         }
     }
@@ -91,6 +93,39 @@ fn read_dir_sorted(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
     Ok(entries)
 }
 
+/// The bytes a review of the spec at `spec_path` covers: the spec file, then
+/// each addendum in file-name order behind a marker line that names it.
+///
+/// A spec with no addenda yields exactly its own bytes, so a digest taken
+/// before addenda existed still matches. Adding, changing or removing an
+/// addendum changes the result, which reopens a closed review of the spec.
+pub(crate) fn contract_bytes(spec_path: &Path, spec_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut bytes = spec_bytes.to_vec();
+    let Some(spec_id) = spec_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(super::spec_id_from_file_name)
+    else {
+        return Ok(bytes);
+    };
+    let directory = spec_path.with_file_name(format!("{spec_id}{SPEC_ADDENDA_DIR_SUFFIX}"));
+    if !directory.is_dir() {
+        return Ok(bytes);
+    }
+    for entry in read_dir_sorted(&directory)? {
+        let path = entry.path();
+        if path.is_dir() || path.extension().and_then(|value| value.to_str()) != Some("md") {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        bytes.extend_from_slice(format!("\n<!-- addendum: {name} -->\n").as_bytes());
+        bytes.extend(
+            fs::read(&path).map_err(|err| format!("failed to read {}: {err}", path.display()))?,
+        );
+    }
+    Ok(bytes)
+}
+
 /// Whether `path` is a file directly inside a spec's addenda directory. Such a
 /// file is not a spec and has no row of its own in the spec index.
 pub(crate) fn is_addendum_path(path: &Path) -> bool {
@@ -129,7 +164,8 @@ fn is_addendum_file_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        addenda_dir_spec_id, is_addendum_file_name, is_addendum_path, spec_addenda_violations,
+        addenda_dir_spec_id, contract_bytes, is_addendum_file_name, is_addendum_path,
+        spec_addenda_violations,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -218,6 +254,42 @@ mod tests {
         for (violation, prefix) in violations.iter().zip(expected) {
             assert!(violation.starts_with(prefix), "{violation} vs {prefix}");
         }
+        fs::remove_dir_all(&root).map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn review_bytes_are_the_spec_alone_until_an_addendum_exists() -> Result<(), String> {
+        let root = scratch_root("contract")?;
+        let spec = root.join("docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md");
+        let spec_bytes = fs::read(&spec).map_err(|err| err.to_string())?;
+        assert_eq!(contract_bytes(&spec, &spec_bytes)?, spec_bytes);
+
+        let dir = "docs/specs/RIPR-SPEC-0238.d";
+        write(
+            &root,
+            &format!("{dir}/2-b.md"),
+            "# RIPR-SPEC-0238 addendum: b\n\nsecond\n",
+        )?;
+        write(
+            &root,
+            &format!("{dir}/1-a.md"),
+            "# RIPR-SPEC-0238 addendum: a\n\nfirst\n",
+        )?;
+        let with_two = contract_bytes(&spec, &spec_bytes)?;
+        let text = String::from_utf8(with_two.clone()).map_err(|err| err.to_string())?;
+        assert_eq!(
+            text,
+            "# RIPR-SPEC-0238: Python oracle and reach rules\n\
+             \n<!-- addendum: 1-a.md -->\n# RIPR-SPEC-0238 addendum: a\n\nfirst\n\
+             \n<!-- addendum: 2-b.md -->\n# RIPR-SPEC-0238 addendum: b\n\nsecond\n"
+        );
+
+        write(
+            &root,
+            &format!("{dir}/1-a.md"),
+            "# RIPR-SPEC-0238 addendum: a\n\nedited\n",
+        )?;
+        assert_ne!(contract_bytes(&spec, &spec_bytes)?, with_two);
         fs::remove_dir_all(&root).map_err(|err| err.to_string())
     }
 

@@ -16500,6 +16500,10 @@ fn check_doc_artifacts_with_unregistered_baseline(
     let mut unregistered: Vec<(String, String)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        // `RIPR-SPEC-NNNN.d` is a spec's addenda directory, not another spec.
+        if path.is_dir() {
+            continue;
+        }
         if let Some(spec_id) = spec_id_from_path(&path)
             && !registered.contains(&spec_id)
         {

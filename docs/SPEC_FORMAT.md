@@ -102,9 +102,10 @@ contract.
 
 A spec that many pull requests extend is a shared file. Each pull request that
 appends a sentence to the same numbered rule conflicts with every other one
-that does, although the rules they add are independent. Between 2026-12-10 and
-2026-12-24 `RIPR-SPEC-0238` was edited by 83 merged pull requests and was the
-conflicting file in 48 merges of `main` (#20594).
+that does, although the rules they add are independent. In the measurement
+recorded on #20594, `RIPR-SPEC-0238` was edited by 83 pull requests merged
+between 2026-12-10 and 2026-12-24 and was the conflicting file in 48 merges of
+`main`.
 
 An addendum carries new rule text in a file of its own:
 
@@ -113,23 +114,33 @@ docs/specs/RIPR-SPEC-NNNN.d/<pr-or-issue>-<slug>.md
 ```
 
 - The directory is named after the spec it extends, and that spec must exist.
+  Only addendum files go in it: no README, no subdirectory.
 - The file name is the pull request or issue number, a hyphen and a short
   lowercase slug. Pick a slug no other pull request for that issue uses.
 - The first line is `# RIPR-SPEC-NNNN addendum: <what changes>`.
 - The body is normative and has the same force as the spec. Say which rule or
-  section of the spec it extends, narrows or replaces, by its number or
-  heading, and cite the issue.
+  section of the spec it adds to or narrows, by its number or heading, and
+  cite the issue.
 - An addendum has no `Status:` line and no required sections. It takes the
   status of its spec, and it is not listed in the spec index.
 
-Use an addendum when a change adds to or refines a rule of an existing spec.
-Edit the spec itself only to correct a sentence that is wrong; a new behavior
-contract with its own acceptance examples is still a new spec. Tests,
-fixtures and traceability entries cite the spec ID as before.
+Use an addendum when a change adds a case to a rule of an existing spec or
+narrows one. An addendum never contradicts the spec or another addendum: a
+change that replaces or removes a rule edits the spec, and when two addenda
+would disagree the later pull request edits the earlier addendum instead of
+adding its own. A new behavior contract with its own acceptance examples is
+still a new spec.
 
-Read a spec together with the files in its `.d` directory. When a spec is next
-revised as a whole, its addenda may be folded into it and deleted in that same
-pull request.
+Acceptance examples, Test Mapping and Implementation Mapping stay in the spec
+file. The verdict-corpus coverage report and `cargo xtask specs source-links`
+read only that file, so an example written in an addendum is not counted.
+Tests, fixtures and traceability entries cite the spec ID as before.
+
+Read a spec together with the files in its `.d` directory. A spec review
+(`cargo xtask specs close`, `specs maintenance`) digests the spec and its
+addenda together, so adding or changing an addendum reopens a closed review of
+that spec. When a spec is next revised as a whole, its addenda may be folded
+into it and deleted in that same pull request.
 
 ## Checks
 

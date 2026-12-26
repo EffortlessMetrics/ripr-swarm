@@ -495,6 +495,14 @@ fn spec_id_from_file_name(file_name: &str) -> Option<String> {
     .then(|| format!("{prefix}-{kind}-{number}"))
 }
 
+/// The spec a `docs/specs/RIPR-SPEC-NNNN.d/<file>.md` addendum extends.
+fn spec_addendum_spec_id(rel: &str) -> Option<String> {
+    let (directory, file) = rel.strip_prefix("docs/specs/")?.split_once('/')?;
+    let spec_id = directory.strip_suffix(".d")?;
+    (!file.contains('/') && file.ends_with(".md") && spec_id_from_file_name(spec_id).is_some())
+        .then(|| spec_id.to_string())
+}
+
 /// Every spec id present under `docs/specs/`, mapped to its file names, so
 /// duplicate detection and index membership see the whole inventory and
 /// not only the changed files.
@@ -861,7 +869,19 @@ fn check_scoped_tree(root: &Path, changed: &[String]) -> Result<DocsGateReport, 
             check_markdown_links(root, &rel, &text, &mut violations);
         }
         // Directory READMEs are indexes, not spec records or fragments.
-        if rel.starts_with("docs/specs/") && rel.ends_with(".md") && rel != "docs/specs/README.md" {
+        if let Some(spec_id) = spec_addendum_spec_id(&rel) {
+            // A spec addendum (docs/SPEC_FORMAT.md) is not a spec record;
+            // `cargo xtask check-spec-format` owns the rest of its shape.
+            let title = format!("# {spec_id} addendum: ");
+            if !text.lines().next().unwrap_or_default().starts_with(&title) {
+                violations.push(format!(
+                    "{rel}:1 title must start with `{title}` [check-spec-format]"
+                ));
+            }
+        } else if rel.starts_with("docs/specs/")
+            && rel.ends_with(".md")
+            && rel != "docs/specs/README.md"
+        {
             check_spec(root, &rel, &text, &mut violations, &inventory);
         }
         if rel.starts_with("changelog.d/") && rel != "changelog.d/README.md" {
@@ -1326,11 +1346,31 @@ fn markdown_blob(checkout: &Path, oid: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_files, create_staging_dir, resolve_commit, verify_checkout_at};
+    use super::{
+        changed_files, create_staging_dir, resolve_commit, spec_addendum_spec_id,
+        verify_checkout_at,
+    };
     use std::path::Path;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn only_a_file_directly_in_a_spec_addenda_directory_is_an_addendum() {
+        assert_eq!(
+            spec_addendum_spec_id("docs/specs/RIPR-SPEC-0238.d/20594-closure.md").as_deref(),
+            Some("RIPR-SPEC-0238")
+        );
+        for other in [
+            "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md",
+            "docs/specs/RIPR-SPEC-0238.d/nested/20594-closure.md",
+            "docs/specs/RIPR-SPEC-0238.d/20594-closure.txt",
+            "docs/specs/notes.d/20594-closure.md",
+            "docs/specs/README.md",
+        ] {
+            assert_eq!(spec_addendum_spec_id(other), None, "{other}");
+        }
     }
 
     #[test]

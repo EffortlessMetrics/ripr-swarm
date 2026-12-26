@@ -417,8 +417,11 @@ pub(crate) fn spec_close(args: &[String]) -> Result<(), String> {
         .filter(|value| !value.is_empty())
         .unwrap_or("unknown")
         .to_string();
+    // The same bytes `specs maintenance` digests: the spec and its addenda.
+    let contract =
+        crate::spec_addenda::contract_bytes(&root.join(&spec.relative_path), &spec_bytes)?;
     let mut hasher = Sha256::new();
-    hasher.update(&spec_bytes);
+    hasher.update(&contract);
     let content_digest = format!("sha256:{:x}", hasher.finalize());
     let reviews_dir = root.join(RECEIPTS_DEFAULT_DIR);
     let predecessor_receipt_id =
