@@ -82,11 +82,18 @@ pub(crate) fn build_gate_decision_report(
     }
     let pr_guidance = match input.pr_guidance.as_ref() {
         Some(path) => {
-            let pr_guidance_path = resolve_root_path(&input.root, path);
             // Read once: the bytes parsed here are the bytes the subject
             // hashes, so the receipt cannot bind the decision to contents
             // it never evaluated (review round 1, #5263).
-            match read_json_value_and_bytes_with_display(&pr_guidance_path, path) {
+            let read = input::contained_input_path(&input.root, path)
+                .map_err(|reason| {
+                    format!(
+                        "read {} failed: it {reason}; then rerun",
+                        display_path(path)
+                    )
+                })
+                .and_then(|resolved| read_json_value_and_bytes_with_display(&resolved, path));
+            match read {
                 Ok((value, bytes)) => {
                     pr_guidance_bytes = bytes;
                     if let Some(defect) = pr_guidance_document_defect(&value) {
@@ -585,12 +592,10 @@ fn build_gate_subject(
             // repo_exposure, sarif_policy, agent_verify, agent_receipt are
             // validated readable but not parsed for decisions; they hash a
             // fresh read at subject-build time.
-            _ => {
-                let resolved = resolve_root_path(&input.root, path);
-                crate::bounded_input::read_regular_bytes(&resolved)
-                    .ok()
-                    .map(|bytes| format!("sha256:{:x}", Sha256::digest(bytes)))
-            }
+            _ => input::contained_input_path(&input.root, path)
+                .ok()
+                .and_then(|resolved| crate::bounded_input::read_regular_bytes(resolved).ok())
+                .map(|bytes| format!("sha256:{:x}", Sha256::digest(bytes))),
         };
         let producer_subject = if name == "pr_guidance" {
             pr_guidance.and_then(producer_subject_from_pr_guidance)

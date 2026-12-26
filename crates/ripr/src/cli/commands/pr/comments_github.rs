@@ -5,7 +5,7 @@
 
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::unknown_argument;
-use crate::output::ci_summary::gate_verdict::GateVerdict;
+use crate::output::ci_summary::gate_verdict::{GATE_DECISION_JSON, GateVerdict};
 use crate::output::pr_inline_comment_github::{existing_comments, publish_requests};
 use crate::output::pr_summary_comment::{GateState, head_identity_mismatch, summary_request};
 use serde_json::Value;
@@ -367,8 +367,19 @@ pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     // #15718: the job's gate mode, read raw as `reports ci-packet` reads it,
     // and the verdict the gate stage left for that mode.
     let gate_mode = std::env::var("RIPR_GATE_MODE").unwrap_or_default();
+    let verdict = GateVerdict::for_run(&options.root, &gate_mode);
+    // A refused decision file would otherwise drop a blocked notice silently.
+    if verdict.is_none()
+        && !gate_mode.is_empty()
+        && let Err(reason) =
+            crate::bounded_input::contained_report_file(&options.root, GATE_DECISION_JSON)
+    {
+        eprintln!(
+            "ripr: warning: {SUMMARY} did not read `{GATE_DECISION_JSON}`: {reason}. The comment carries no gate verdict; rerun `ripr gate evaluate` so it writes a regular file there."
+        );
+    }
     let gate = GateState {
-        verdict: GateVerdict::for_run(&options.root, &gate_mode),
+        verdict,
         mode: gate_mode,
     };
     let request = summary_request(

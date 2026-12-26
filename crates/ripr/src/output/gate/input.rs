@@ -1,5 +1,5 @@
 use super::model::*;
-use super::{display_path, read_json_value_with_display, resolve_root_path, string_field};
+use super::{display_path, read_json_value_with_display, string_field};
 use crate::output::gap_decision_ledger::{self, GapRecord};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -27,12 +27,14 @@ impl ConsumedInputHashes {
     /// Bytes-once helper: reads the file and returns the parsed JSON value
     /// together with `sha256:<hex>` of the exact bytes parsed. The caller
     /// records the digest under its own input name.
-    fn read_json_and_record(
-        &self,
-        resolved: &Path,
-        display: &Path,
-    ) -> Result<(Value, String), String> {
-        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
+    fn read_json_and_record(&self, root: &Path, display: &Path) -> Result<(Value, String), String> {
+        let resolved = contained_input_path(root, display).map_err(|reason| {
+            format!(
+                "read {} failed: it {reason}; then rerun",
+                display_path(display)
+            )
+        })?;
+        let bytes = crate::bounded_input::read_regular_bytes(&resolved).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 format!("read {} failed: not found", display_path(display))
             } else {
@@ -61,7 +63,8 @@ impl ConsumedInputHashes {
         display: &str,
         flag: &str,
     ) -> Result<(String, String), String> {
-        let resolved = contained_ledger_path(root, requested, display, flag)?;
+        let resolved = contained_input_path(root, requested)
+            .map_err(|reason| format!("{flag} `{display}` {reason}"))?;
         let bytes = crate::bounded_input::read_regular_bytes(&resolved).map_err(|err| {
             format!(
                 "failed to read {flag} `{display}`: {}",
@@ -78,37 +81,51 @@ impl ConsumedInputHashes {
     }
 }
 
-/// Where a TOML ledger named by `requested` is read from. A relative path
-/// names a repository file, and a committed link there can point anywhere, so
-/// one that resolves outside `root` is refused (#17514). An absolute path, or
-/// one the caller wrote with `..`, is the caller's own choice of location.
-fn contained_ledger_path(
-    root: &Path,
-    requested: &Path,
-    display: &str,
-    flag: &str,
-) -> Result<PathBuf, String> {
+/// Why a gate input path was not read; follows the input's name in messages.
+const OUTSIDE_ROOT: &str = "resolves outside the repository root, so it was not read; keep it as a regular file inside the repository, or pass its absolute path if that outside file is the one you mean";
+
+/// Whether `requested` names a location the caller chose outside `root`: an
+/// absolute path, or a relative one that still starts with `..` once `.` and
+/// `..` are folded lexically.
+fn caller_left_root(requested: &Path) -> bool {
+    use std::path::Component;
+    if requested.is_absolute() {
+        return true;
+    }
+    let mut depth = 0usize;
+    for part in requested.components() {
+        match part {
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(above) => depth = above,
+                None => return true,
+            },
+            Component::Normal(_) => depth += 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Where the gate input named by `requested` is read from. A relative path
+/// that stays inside `root` names a repository file, and a committed link
+/// there can point anywhere, so one that resolves outside is refused (#17514).
+/// Every gate input read goes through this.
+pub(super) fn contained_input_path(root: &Path, requested: &Path) -> Result<PathBuf, &'static str> {
     let resolved = super::resolve_root_path(root, requested);
-    let caller_chose = requested.is_absolute()
-        || requested
-            .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir));
-    if caller_chose {
+    if caller_left_root(requested) {
         return Ok(resolved);
     }
     match (root.canonicalize(), resolved.canonicalize()) {
         (Ok(root), Ok(path)) if path.starts_with(&root) => Ok(path),
-        (Ok(_), Ok(_)) => Err(format!(
-            "{flag} `{display}` resolves outside the repository root, so it was not read; keep it as a regular file inside the repository, or pass its absolute path if that outside file is the one you mean"
-        )),
-        // Missing or unresolvable: the read below names the cause.
+        (Ok(_), Ok(_)) => Err(OUTSIDE_ROOT),
+        // Missing or unresolvable: the read names the cause.
         _ => Ok(resolved),
     }
 }
 
 /// A TOML parse failure as the parser's message plus line and column. The
-/// parser's own rendering quotes the offending source line, and gate reports
-/// must not copy file content (#17514).
+/// parser's own rendering adds the offending source line, which this leaves
+/// out (#17514). The message itself can still name a key or value.
 pub(super) fn toml_error_without_excerpt(text: &str, error: &toml::de::Error) -> String {
     let message = error.message().trim().replace('\n', " ");
     let Some(before) = error.span().and_then(|span| text.get(..span.start)) else {
@@ -135,8 +152,7 @@ pub(super) fn read_labels_impl(
         .cloned()
         .collect::<BTreeSet<_>>();
     if let Some(path) = &input.labels_json {
-        let resolved = resolve_root_path(&input.root, path);
-        match consumed.read_json_and_record(&resolved, path) {
+        match consumed.read_json_and_record(&input.root, path) {
             Ok((value, digest)) => {
                 consumed.labels_json = Some(digest);
                 for label in labels_from_value(&value) {
@@ -161,7 +177,15 @@ pub(super) fn warn_for_optional_json_impl(
     let Some(path) = path else {
         return;
     };
-    if let Err(error) = read_json_value_with_display(&resolve_root_path(root, path), path) {
+    let read = contained_input_path(root, path)
+        .map_err(|reason| {
+            format!(
+                "read {} failed: it {reason}; then rerun",
+                display_path(path)
+            )
+        })
+        .and_then(|resolved| read_json_value_with_display(&resolved, path));
+    if let Err(error) = read {
         warnings.push(format!(
             "optional {name} {} is unavailable: {error}",
             display_path(path)
@@ -178,11 +202,15 @@ pub(super) fn read_gap_ledger_impl(
     owner_opt_outs: &mut Option<Value>,
 ) -> Option<Vec<GapRecord>> {
     let path = input.gap_ledger.as_ref()?;
-    let resolved = resolve_root_path(&input.root, path);
     // Read once: the subject hash is computed from exactly the bytes parsed
     // here, so the receipt cannot bind the decision to other contents
     // (review round 1, #5263).
-    let bytes = match crate::bounded_input::read_regular_bytes(&resolved) {
+    let read = contained_input_path(&input.root, path)
+        .map_err(|reason| format!("it {reason}"))
+        .and_then(|resolved| {
+            crate::bounded_input::read_regular_bytes(&resolved).map_err(|error| error.to_string())
+        });
+    let bytes = match read {
         Ok(bytes) => bytes,
         Err(error) => {
             config_errors.push(format!(
@@ -399,8 +427,7 @@ pub(super) fn read_recommendation_calibration_impl(
     let Some(path) = &input.recommendation_calibration else {
         return index;
     };
-    let resolved = resolve_root_path(&input.root, path);
-    let value = match consumed.read_json_and_record(&resolved, path) {
+    let value = match consumed.read_json_and_record(&input.root, path) {
         Ok((v, digest)) => {
             consumed.recommendation_calibration = Some(digest);
             v
@@ -446,13 +473,13 @@ pub(super) fn read_mutation_calibration_impl(
     let Some(path) = &input.mutation_calibration else {
         return index;
     };
-    let resolved = resolve_root_path(&input.root, path);
-    let calibration = consumed
-        .read_json_and_record(&resolved, path)
-        .and_then(|(value, digest)| {
-            crate::output::mutation_calibration::check_calibration_context_shape(&value)?;
-            Ok((value, digest))
-        });
+    let calibration =
+        consumed
+            .read_json_and_record(&input.root, path)
+            .and_then(|(value, digest)| {
+                crate::output::mutation_calibration::check_calibration_context_shape(&value)?;
+                Ok((value, digest))
+            });
     let (value, digest) = match calibration {
         Ok(calibration) => calibration,
         Err(error) => {
@@ -540,8 +567,7 @@ pub(super) fn read_baseline_impl(
     let Some(path) = &input.baseline else {
         return BaselineIndex::default();
     };
-    let resolved = resolve_root_path(&input.root, path);
-    match consumed.read_json_and_record(&resolved, path) {
+    match consumed.read_json_and_record(&input.root, path) {
         Ok((value, digest)) => {
             consumed.baseline = Some(digest);
             // #5203: a baseline built from a findings-bounded run is a

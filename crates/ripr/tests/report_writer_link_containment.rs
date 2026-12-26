@@ -151,7 +151,15 @@ impl Project {
 
     /// Exit status, and stdout followed by stderr.
     fn ripr(&self, args: &[&str]) -> Result<(Option<i32>, String), String> {
-        let output = spawn(env!("CARGO_BIN_EXE_ripr"), args, &self.repo, &[])?;
+        self.ripr_with(args, &[])
+    }
+
+    fn ripr_with(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &Path)],
+    ) -> Result<(Option<i32>, String), String> {
+        let output = spawn(env!("CARGO_BIN_EXE_ripr"), args, &self.repo, envs)?;
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&output.stderr));
         Ok((output.status.code(), text))
@@ -288,19 +296,24 @@ fn gate_accepts_a_regular_exception_policy() -> Result<(), String> {
 
 #[test]
 fn gate_does_not_read_a_ledger_linked_from_outside() -> Result<(), String> {
-    for flag in ["--exception-policy", "--acknowledgements"] {
+    for (flag, ledger) in [
+        ("--exception-policy", "policy.toml"),
+        ("--acknowledgements", "policy.toml"),
+        // A `..` that stays inside the root is no exemption.
+        ("--exception-policy", "sub/../policy.toml"),
+        ("--acknowledgements", "./sub/../policy.toml"),
+    ] {
         let project = Project::new("gate-link")?;
+        fs::create_dir_all(project.repo.join("sub")).map_err(|e| e.to_string())?;
         let secret = project.outside.join("secret.txt");
         Project::write(&secret, OUTSIDE_MARKER)?;
         project.link(&secret, "policy.toml")?;
 
-        let text = gate(&project, flag, "policy.toml")?;
+        let text = gate(&project, flag, ledger)?;
 
         ensure_that(!text.contains(OUTSIDE_MARKER), "outside content", &text)?;
         ensure_that(
-            text.contains(&format!(
-                "{flag} `policy.toml` resolves outside the repository root, so it was not read"
-            )),
+            text.contains("policy.toml` resolves outside the repository root, so it was not read"),
             "refusal does not name the file",
             &text,
         )?;
@@ -308,8 +321,187 @@ fn gate_does_not_read_a_ledger_linked_from_outside() -> Result<(), String> {
     Ok(())
 }
 
+/// A guidance document with one candidate, whose identity fields are `tag`.
+fn guidance_with_candidate(tag: &str) -> String {
+    format!(
+        r#"{{"schema_version":"0.1","tool":"ripr","status":"advisory","comments":[{{"id":"{tag}","seam_id":"{tag}","canonical_gap_id":"{tag}","class":"weakly_exposed","severity":"warning","confidence":"high","placement":{{"path":"{tag}.rs","line":1,"side":"RIGHT"}}}}],"summary_only":[],"suppressed":[]}}"#
+    )
+}
+
+/// Run `gate evaluate` over `guidance.json` with any extra flags, then return
+/// everything it printed or wrote.
+fn gate_on_guidance(project: &Project, extra: &[&str]) -> Result<String, String> {
+    let mut args = vec![
+        "gate",
+        "evaluate",
+        "--root",
+        ".",
+        "--pr-guidance",
+        "guidance.json",
+    ];
+    args.extend(extra);
+    let (_, mut text) = project.ripr(&args)?;
+    for name in ["gate-decision.json", "gate-decision.md"] {
+        let path = project.repo.join("target/ripr/reports").join(name);
+        let written = fs::read_to_string(&path).map_err(|e| format!("{name}: {e}\n{text}"))?;
+        text.push_str(&written);
+    }
+    Ok(text)
+}
+
 #[test]
-fn gate_reports_a_ledger_parse_error_without_quoting_the_file() -> Result<(), String> {
+fn gate_reads_regular_guidance() -> Result<(), String> {
+    let project = Project::new("guidance-regular")?;
+    Project::write(
+        &project.repo.join("guidance.json"),
+        &guidance_with_candidate("INSIDE_CANDIDATE"),
+    )?;
+
+    let text = gate_on_guidance(&project, &[])?;
+
+    ensure_that(
+        text.contains("INSIDE_CANDIDATE"),
+        "candidate missing",
+        &text,
+    )
+}
+
+#[test]
+fn gate_does_not_read_guidance_or_other_inputs_linked_from_outside() -> Result<(), String> {
+    let project = Project::new("guidance-link")?;
+    let outside = project.outside.join("guid.json");
+    Project::write(&outside, &guidance_with_candidate(OUTSIDE_MARKER))?;
+    project.link(&outside, "guidance.json")?;
+    // Guidance alone first: a gap ledger would supply the candidates instead.
+    let alone = gate_on_guidance(&project, &[])?;
+    ensure_that(!alone.contains(OUTSIDE_MARKER), "outside content", &alone)?;
+    let flags = [
+        "--gap-ledger",
+        "--baseline",
+        "--labels-json",
+        "--recommendation-calibration",
+        "--mutation-calibration",
+        "--repo-exposure",
+        "--sarif-policy",
+    ];
+    for flag in flags {
+        project.link(&outside, &format!("{}.json", &flag[2..]))?;
+    }
+    let files: Vec<String> = flags.iter().map(|f| format!("{}.json", &f[2..])).collect();
+    let mut extra = Vec::new();
+    for (flag, file) in flags.iter().zip(&files) {
+        extra.extend([*flag, file.as_str()]);
+    }
+
+    let text = gate_on_guidance(&project, &extra)?;
+
+    ensure_that(!text.contains(OUTSIDE_MARKER), "outside content", &text)?;
+    for file in files.iter().map(String::as_str).chain(["guidance.json"]) {
+        ensure_that(
+            text.contains(&format!(
+                "{file} failed: it resolves outside the repository root"
+            )) || text.contains(&format!(
+                "{file} is invalid: read failed: it resolves outside the repository root"
+            )),
+            file,
+            &text,
+        )?;
+    }
+    ensure_that(
+        !text.contains(r#""content_hash": "sha256:"#),
+        "an outside file was hashed",
+        &text,
+    )
+}
+
+#[test]
+fn ci_summary_neither_reads_nor_lists_a_report_directory_outside() -> Result<(), String> {
+    let project = Project::new("summary-directory")?;
+    let review = project.outside.join("review");
+    let reports = project.outside.join("reports");
+    Project::write(
+        &review.join("comment-publish-plan.json"),
+        &format!(r#"{{"status":"{OUTSIDE_MARKER}"}}"#),
+    )?;
+    Project::write(
+        &reports.join(format!("preview-promotion-{OUTSIDE_MARKER}-x.json")),
+        "{}",
+    )?;
+    Project::write(
+        &reports.join(format!("preview-promotion-{OUTSIDE_MARKER}-x.md")),
+        "x\n",
+    )?;
+    project.link(&review, "target/ripr/review")?;
+    project.link(&reports, "target/ripr/reports")?;
+    // With the cache moved, the write guard does not stop the run first.
+    let cache = project.base.join("cache");
+
+    let (code, text) = project.ripr_with(CI_SUMMARY, &[("RIPR_CACHE_DIR", &cache)])?;
+
+    ensure_that(code == Some(0), "exit", &text)?;
+    ensure_that(
+        !text.contains(OUTSIDE_MARKER),
+        "outside name or content",
+        &text,
+    )?;
+    for name in ["target/ripr/reports", "target/ripr/review"] {
+        ensure_that(
+            text.contains(&format!(
+                "- `{name}`: its report directory resolves outside the project"
+            )),
+            name,
+            &text,
+        )?;
+    }
+    ensure_that(
+        text.contains("PR test guidance report: not generated yet"),
+        "outside directory counted as present",
+        &text,
+    )
+}
+
+#[test]
+fn pr_comments_summary_says_a_linked_gate_decision_was_not_read() -> Result<(), String> {
+    const DECISION: &str = "target/ripr/reports/gate-decision.json";
+    let blocked = r#"{"mode":"acknowledgeable","status":"blocked","decisions":[]}"#;
+    let args = [
+        "pr-comments",
+        "summary",
+        "--root",
+        ".",
+        "--pull-request",
+        "1",
+        "--head-sha",
+        "abc123",
+        "--pr-guidance",
+        "guidance.json",
+    ];
+    let mode = [("RIPR_GATE_MODE", Path::new("acknowledgeable"))];
+    for linked in [false, true] {
+        let project = Project::new("comments-gate")?;
+        Project::write(&project.repo.join("guidance.json"), PR_GUIDANCE)?;
+        if linked {
+            let outside = project.outside.join("decision.json");
+            Project::write(&outside, blocked)?;
+            project.link(&outside, DECISION)?;
+        } else {
+            Project::write(&project.repo.join(DECISION), blocked)?;
+        }
+
+        let (code, text) = project.ripr_with(&args, &mode)?;
+
+        ensure_that(code == Some(0), "exit", &text)?;
+        ensure_that(
+            text.contains(&format!("did not read `{DECISION}`: it is a link")) == linked,
+            "warning",
+            &text,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn gate_reports_a_ledger_parse_error_without_the_source_line() -> Result<(), String> {
     for flag in ["--exception-policy", "--acknowledgements"] {
         let project = Project::new("gate-excerpt")?;
         // An absolute path is the caller's own choice and is still read.
@@ -318,7 +510,7 @@ fn gate_reports_a_ledger_parse_error_without_quoting_the_file() -> Result<(), St
 
         let text = gate(&project, flag, &outside.display().to_string())?;
 
-        ensure_that(!text.contains(OUTSIDE_MARKER), "file content", &text)?;
+        ensure_that(!text.contains(OUTSIDE_MARKER), "source line", &text)?;
         ensure_that(
             text.contains("is not valid TOML: ") && text.contains("(line 1, column "),
             "parse error lost its location",

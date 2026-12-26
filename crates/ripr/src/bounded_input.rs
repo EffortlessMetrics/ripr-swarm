@@ -308,12 +308,28 @@ pub(crate) fn contained_report_file(
         );
     };
     if !path.starts_with(&root) {
-        return Err(
-            "it resolves outside the repository root; replace the linked parent directory with a real one",
-        );
+        return Err(OUTSIDE_REPORT_DIRECTORY);
     }
     Ok(path.is_file().then_some(path))
 }
+
+/// [`contained_report_file`] for a directory the reader lists or looks for.
+/// A link that stays inside the root is followed; one that leaves it is
+/// refused before anything below it is listed.
+pub(crate) fn contained_report_directory(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let (Ok(root), Ok(path)) = (root.canonicalize(), root.join(relative).canonicalize()) else {
+        return Ok(None);
+    };
+    if !path.starts_with(&root) {
+        return Err(OUTSIDE_REPORT_DIRECTORY);
+    }
+    Ok(path.is_dir().then_some(path))
+}
+
+const OUTSIDE_REPORT_DIRECTORY: &str = "its report directory resolves outside the project; rerun with `target/ripr` as a regular directory inside the repository";
 
 /// Refuse a cache entry or derived report under ripr's own output directory
 /// that is a FIFO, device or socket, before a caller opens it (#20526).

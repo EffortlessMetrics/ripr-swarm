@@ -234,7 +234,9 @@ fn panel_input(
 }
 
 /// The report files one render reads under the checkout, and the ones it
-/// refused to read (#17514). Every read and presence check goes through here.
+/// refused to read (#17514). Every report read, listing and presence check
+/// goes through here; the panel replay's declared inputs are contained by
+/// `checkout_ledger_path`.
 struct ReportFiles {
     root: PathBuf,
     refused: RefCell<BTreeMap<String, &'static str>>,
@@ -262,6 +264,29 @@ impl ReportFiles {
 
     fn doc(&self, name: &str) -> Option<Doc> {
         self.path(name).map(|path| Doc::read(&path))
+    }
+
+    /// The contained directory at `name`; a refused one is recorded.
+    fn directory(&self, name: &str) -> Option<PathBuf> {
+        crate::bounded_input::contained_report_directory(&self.root, name).unwrap_or_else(
+            |reason| {
+                self.refused.borrow_mut().insert(name.to_string(), reason);
+                None
+            },
+        )
+    }
+
+    /// Whether anything sits at `name`, readable or not. A refused link counts;
+    /// a file seen only through a directory outside the root does not.
+    fn occupied(&self, name: &str) -> bool {
+        let leaf = self.root.join(name).symlink_metadata();
+        match crate::bounded_input::contained_report_file(&self.root, name) {
+            Ok(_) => leaf.is_ok(),
+            Err(reason) => {
+                self.refused.borrow_mut().insert(name.to_string(), reason);
+                leaf.is_ok_and(|metadata| metadata.file_type().is_symlink())
+            }
+        }
     }
 }
 
@@ -1580,9 +1605,7 @@ impl Summary {
             .doc(WORKFLOW_AGENT_REVIEW_SUMMARY_ARTIFACT)
             .map(|doc| doc.optional(&["static_movement.state"]))
             .unwrap_or_default();
-        if movement == "missing_artifact"
-            && self.root.join(WORKFLOW_AGENT_RECEIPT_ARTIFACT).exists()
-        {
+        if movement == "missing_artifact" && self.files.occupied(WORKFLOW_AGENT_RECEIPT_ARTIFACT) {
             // Something is at the receipt path but the review summary read no
             // static movement from it (unreadable, not JSON, or no seam).
             // "No receipt yet" would send the reader to start a repair over
@@ -1622,7 +1645,7 @@ impl Summary {
         self.line("- Agent compatibility copies: `ripr/agent/`");
         self.line("- Repo reports, badges, SARIF, and receipts: `ripr/reports/`");
         self.line("- CI labels and plan inputs: `ci/`");
-        if self.root.join("target/ripr/review").is_dir() {
+        if self.files.directory("target/ripr/review").is_some() {
             self.line("- PR test guidance report: `ripr/review/`");
         } else {
             self.line("- PR test guidance report: not generated yet");
@@ -2013,7 +2036,11 @@ impl Summary {
     /// `target/ripr/reports/preview-promotion-*-*<suffix>`, in the shell's
     /// glob order.
     fn preview_promotion_files(&self, suffix: &str) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(self.root.join(REPORTS)) else {
+        // Checked before listing: no name from an outside directory is shown.
+        let Some(reports) = self.files.directory(REPORTS) else {
+            return Vec::new();
+        };
+        let Ok(entries) = fs::read_dir(reports) else {
             return Vec::new();
         };
         let mut names = entries
