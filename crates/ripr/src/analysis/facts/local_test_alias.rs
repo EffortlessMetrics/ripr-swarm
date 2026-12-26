@@ -47,6 +47,7 @@
 use super::index::{FactArena, IndexedFileFacts};
 use super::member_crates::MemberCrates;
 use super::model::FunctionFact;
+use crate::analysis::process_text_memo::{self, ProcessTextMemo};
 use crate::analysis::syntax::{
     name_scope_for_file, parse_clean_source_file, rust_module_tree_scan,
 };
@@ -180,6 +181,7 @@ fn proc_macro_files(
 }
 
 /// What a `use ... as test` import names: the leading and last path segments.
+#[derive(Clone)]
 struct AliasTarget {
     first: String,
     name: String,
@@ -232,6 +234,30 @@ fn test_alias_target(source: &str) -> Option<AliasTarget> {
     if !spells_test_alias(source) {
         return None;
     }
+    static MEMO: std::sync::LazyLock<AliasTargetMemo> =
+        std::sync::LazyLock::new(ProcessTextMemo::default);
+    test_alias_target_through(process_text_memo::enabled(&MEMO), source)
+}
+
+type AliasTargetMemo = ProcessTextMemo<(), Option<AliasTarget>>;
+
+/// #13754: the alias target is a pure reading of the text, asked for the
+/// same unchanged files by every index build; a long-lived server keeps it.
+fn test_alias_target_through(memo: Option<&AliasTargetMemo>, source: &str) -> Option<AliasTarget> {
+    process_text_memo::answer_through(
+        memo,
+        source,
+        &(),
+        |target| {
+            target
+                .as_ref()
+                .map_or(1, |target| target.first.len() + target.name.len() + 1)
+        },
+        || read_test_alias_target(source),
+    )
+}
+
+fn read_test_alias_target(source: &str) -> Option<AliasTarget> {
     let parse = parse_clean_source_file(source)?;
     let mut found = Vec::new();
     for item in parse.tree().items() {
@@ -420,4 +446,50 @@ fn binary_alias_root_is_unambiguous(
             let scan = rust_module_tree_scan(&facts.source);
             scan.complete && scan.edges.is_empty()
         })
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+
+    fn shown(target: Option<AliasTarget>) -> Option<(String, String, bool)> {
+        target.map(|target| (target.first, target.name, target.binary_direct))
+    }
+
+    /// The kept alias target is the fresh one, for an aliasing file, a file
+    /// that only spells the words, and the same file after an edit.
+    #[test]
+    fn a_kept_alias_target_equals_a_fresh_reading() {
+        let memo = AliasTargetMemo::default();
+        let aliasing = "use app_macros::wrapped_test as test;\n";
+        let edited = "use app_macros::other_test as test;\n";
+        let spelled = "// use app_macros::wrapped_test as test;\nfn f() {}\n";
+        let fresh = shown(read_test_alias_target(aliasing));
+        assert_eq!(
+            fresh
+                .as_ref()
+                .map(|(first, name, _)| (first.as_str(), name.as_str())),
+            Some(("app_macros", "wrapped_test")),
+            "fixture premise: the file aliases `test`"
+        );
+        assert_eq!(shown(read_test_alias_target(spelled)), None);
+        for _ in 0..2 {
+            for source in [aliasing, edited, spelled] {
+                assert_eq!(
+                    shown(test_alias_target_through(Some(&memo), source)),
+                    shown(read_test_alias_target(source)),
+                    "{source}"
+                );
+                assert_eq!(
+                    shown(test_alias_target_through(None, source)),
+                    shown(read_test_alias_target(source))
+                );
+            }
+        }
+        assert_ne!(
+            shown(test_alias_target_through(Some(&memo), edited)),
+            fresh,
+            "an edited file is read again"
+        );
+    }
 }

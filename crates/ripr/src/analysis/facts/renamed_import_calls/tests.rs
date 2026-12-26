@@ -63,3 +63,113 @@ fn a_path_or_declaration_named_like_the_alias_is_not_renamed() -> Result<(), Box
     assert!(!owner_at(19), "{calls:?}");
     Ok(())
 }
+
+/// #13754: name scopes kept by a long-lived server equal the fresh reading,
+/// are read once per text and test position, and are read again when the
+/// text or the position differs.
+#[test]
+fn kept_name_scopes_equal_a_fresh_reading_and_follow_the_text() -> Result<(), Box<dyn Error>> {
+    use super::{KeptScopes, ScopeMemo};
+    use std::cell::Cell;
+
+    let source = format!(
+        "{HEADER}        assert_eq!(dt(100), 100);\n    }}\n    #[test]\n    fn u() {{\n        let dt = |x: i32| x;\n        assert_eq!(dt(1), 1);\n    }}\n}}\n"
+    );
+    let root = std::env::temp_dir().join(format!(
+        "ripr-renamed-import-scopes-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='t'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    std::fs::write(root.join("src/lib.rs"), &source)?;
+    let index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    let _ = std::fs::remove_dir_all(&root);
+    let tests = index.tests();
+    assert_eq!(tests.len(), 2, "fixture premise: two tests");
+
+    let memo = ScopeMemo::default();
+    let reads = Cell::new(0);
+    let fresh = |test: &crate::analysis::facts::TestFact| {
+        index
+            .source_syntax
+            .get(&index, &test.file)
+            .and_then(|snapshot| snapshot.name_scopes(test))
+    };
+    // Each lookup starts a new file visit, as each index build does.
+    let asked = |memo: Option<&ScopeMemo>, text: &str, test: &crate::analysis::facts::TestFact| {
+        KeptScopes::of(memo, text).name_scopes(test, || {
+            reads.set(reads.get() + 1);
+            fresh(test)
+        })
+    };
+    let kept = |text: &str, test: &crate::analysis::facts::TestFact| asked(Some(&memo), text, test);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        for test in tests {
+            let scopes = kept(&source, test);
+            assert_eq!(scopes, fresh(test), "{}", test.name);
+            assert!(
+                scopes.is_some(),
+                "fixture premise: {} has scopes",
+                test.name
+            );
+            seen.push(scopes);
+        }
+    }
+    assert_eq!(reads.get(), 2, "one reading per test");
+    assert_ne!(
+        seen[0], seen[1],
+        "fixture premise: the two tests differ in scopes"
+    );
+    // One visit serves all of a file's tests.
+    let mut visit = KeptScopes::of(Some(&memo), &source);
+    for (test, earlier) in tests.iter().zip(&seen) {
+        let scopes = visit.name_scopes(test, || {
+            reads.set(reads.get() + 1);
+            fresh(test)
+        });
+        assert_eq!(&scopes, earlier);
+    }
+    assert_eq!(reads.get(), 2);
+
+    // Each part of the position is its own question: a test differing in
+    // name, first line or last line alone is read, never answered by its
+    // neighbour.
+    let mut expected = 2;
+    for part in 0..3 {
+        let mut other = tests[0].clone();
+        match part {
+            0 => other.name.push('x'),
+            1 => other.start_line += 1,
+            _ => other.end_line += 1,
+        }
+        for _ in 0..2 {
+            let _ = kept(&source, &other);
+        }
+        expected += 1;
+        assert_eq!(reads.get(), expected, "part {part} is in the key");
+    }
+    // A generated test is outside the key and always reads.
+    let mut generated = tests[0].clone();
+    generated.generated = Some(crate::analysis::facts::MacroGeneratedOrigin {
+        body_declares_items: false,
+    });
+    for _ in 0..2 {
+        let _ = kept(&source, &generated);
+    }
+    expected += 2;
+    assert_eq!(reads.get(), expected);
+    // Any other text is read, even for the same test.
+    let _ = kept(&format!("{source}\n"), &tests[0]);
+    expected += 1;
+    assert_eq!(reads.get(), expected);
+    // Without a memo every lookup reads.
+    for _ in 0..2 {
+        assert_eq!(asked(None, &source, &tests[0]), seen[0]);
+    }
+    assert_eq!(reads.get(), expected + 2);
+    Ok(())
+}
