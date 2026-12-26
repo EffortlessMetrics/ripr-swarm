@@ -931,6 +931,7 @@ const CHECK_PARSER_RS: &str = include_str!("../commands/check.rs");
 const CI_PACKET_PARSER_RS: &str = include_str!("../commands/ci_packet.rs");
 const PR_COMMENTS_GITHUB_PARSER_RS: &str = include_str!("../commands/pr/comments_github.rs");
 const PR_COMMENTS_PARSER_RS: &str = include_str!("../commands/pr/comments.rs");
+const PR_REVIEW_PARSER_RS: &str = include_str!("../commands/pr/review.rs");
 const CI_SUMMARY_PARSER_RS: &str = include_str!("../commands/ci_summary.rs");
 const REVIEW_COMMENTS_PARSER_RS: &str = include_str!("../commands/review_comments.rs");
 const CAPABILITIES_PARSER_RS: &str = include_str!("../commands/capabilities.rs");
@@ -1189,7 +1190,7 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "pr-review front-panel",
-        CLI_COMMANDS_RS,
+        PR_REVIEW_PARSER_RS,
         &["parse_pr_review_front_panel_options"],
     ),
     ("pr-summary", PR_SUMMARY_PARSER_RS, &["parse_options"]),
