@@ -3536,6 +3536,21 @@ fn all_limited_stop_names_the_cause_most_findings_share() {
     );
     assert!(crowded.contains("|id=probe:py"), "{crowded}");
     assert!(crowded.contains("|id=probe:g10"), "{crowded}");
+    // The same holds for a preview gap with no discriminator: the header
+    // still counts it as an unconfirmed gap.
+    let mut bare_py = preview_weak_gap("probe:barepy", 31);
+    bare_py.activation.missing_discriminators.clear();
+    let mut crowded_bare = vec![plain.clone(), bare_py];
+    for line in 10..16 {
+        crowded_bare.push(analyzer_limited_no_path(&format!("probe:g{line}"), line));
+    }
+    let crowded_bare = rendered(&output(crowded_bare));
+    assert!(
+        crowded_bare.contains("stop=6 of 8 remaining findings share one analyzer limit:"),
+        "{crowded_bare}"
+    );
+    assert!(crowded_bare.contains("id=probe:barepy"), "{crowded_bare}");
+    assert!(crowded_bare.contains("|id=probe:g10"), "{crowded_bare}");
 
     // No finding names an edge: the generic line stays, unchanged.
     let generic = rendered(&output(vec![plain]));

@@ -1138,9 +1138,9 @@ fn render_limited_records(
     // #20723: when the terminal line counts the largest unresolved-edge
     // group, its members print ahead of the other limit rows, so the rows
     // and the `next=` drill-in show the cause the line states instead of a
-    // finding outside it. Discriminator-bearing rows keep the first place:
-    // the cap must not drop a record the header counts as an unconfirmed
-    // gap. The group order runs only under that counted line: every other
+    // finding outside it. Discriminator-bearing rows, then the other
+    // preview gap records, keep the first places: the group must not push
+    // a record the header counts as an unconfirmed gap below the cap. The group order runs only under that counted line: every other
     // terminal keeps its row order.
     if terminal.contains(SHARED_LIMIT_STOP)
         && let Some((guidance, _, _)) = shared_unresolved_edge(limited.first().copied(), limited)
@@ -1148,6 +1148,7 @@ fn render_limited_records(
         records.sort_by_key(|finding| {
             (
                 !limited_record_projects_missing(finding),
+                !is_unconfirmed_preview_gap(finding),
                 crate::output::next_step::analyzer_limitation_guidance(finding).as_deref()
                     != Some(guidance.as_str()),
             )
