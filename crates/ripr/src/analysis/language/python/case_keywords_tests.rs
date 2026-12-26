@@ -151,6 +151,16 @@ fn keywords_the_decorator_does_not_fix_stay_undecidable() -> Result<(), String> 
             "triple-quoted value",
             TEST.replace(row, "{\"max_items\": 1, \"label\": \"\"\"x\"\"\"}, \"a\""),
         ),
+        // A method: its class can carry marks and setup of its own.
+        (
+            "method",
+            TEST.replace(
+                "@pytest.mark.parametrize(",
+                "class TestOptions:\n  @pytest.mark.parametrize(",
+            )
+            .replace("def test_options(items", "  def test_options(self, items")
+            .replace("    assert natural", "      assert natural"),
+        ),
         // Not a parametrize argname: a fixture.
         (
             "fixture",

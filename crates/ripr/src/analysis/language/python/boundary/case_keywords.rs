@@ -19,8 +19,8 @@ use rustpython_parser::{Mode, parse};
 
 use super::super::PythonTest;
 use super::{
-    call_segment_keyword_name, case_name_may_be_rebound, is_python_identifier_char,
-    length_boundary, literal_value, split_top_level_args, test_body_binds_local,
+    call_segment_keyword_name, case_name_may_be_rebound, length_boundary, literal_value,
+    split_top_level_args, test_body_binds_local,
 };
 
 /// The call's argument list once per parametrize case, with the `**NAME`
