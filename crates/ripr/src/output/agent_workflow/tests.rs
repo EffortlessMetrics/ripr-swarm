@@ -243,7 +243,7 @@ fn commands_say_when_the_named_test_does_not_call_the_changed_function() {
     manifest.seam.imitate_form_only = true;
     let unrelated = render_agent_workflow_commands_md(&manifest);
     assert!(
-        unrelated.contains("- Imitate: `applies_discount_above_threshold` (ripr did not see it call the changed function; copy only the form of its assertion)\n"),
+        unrelated.contains("- Imitate: `applies_discount_above_threshold` (ripr did not see it call the changed function; check that it does before copying more than the form of its assertion)\n"),
         "{unrelated}"
     );
 }

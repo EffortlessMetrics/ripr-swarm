@@ -19580,8 +19580,9 @@ Field contract:
   test with `oracle_strength: "strong"`, or `null` when no strong
   related test is visible. This is an imitation target, not a
   requirement to clone that test. When `relation_reason` does not say that
-  the test calls the changed function, `reason` says so and asks to copy only
-  the form of its assertion.
+  the test calls the changed function, `reason` says so and asks to check that
+  it does before copying more than the form of its assertion. `reason` in
+  `packets[].patterns_to_imitate[]` carries the same note.
 - `packets[].evidence` — per-stage `StageState` strings.
 - `packets[].observed_values` — literal scalars seen in owner-call
   arguments across related tests.

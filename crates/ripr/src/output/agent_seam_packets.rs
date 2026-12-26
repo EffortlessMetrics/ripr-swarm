@@ -2806,7 +2806,11 @@ fn push_packet_json(
     let nearest_strong = nearest_strong_test_to_imitate(seam.kind(), evidence);
     out.push_str("      \"nearest_strong_test_to_imitate\": ");
     if let Some(test) = nearest_strong {
-        push_related_test_reference(out, test, imitation_reason(test.relation_reason.as_str()));
+        let reason = imitation_reason(
+            "nearest strong related test by ranked evidence",
+            test.relation_reason.as_str(),
+        );
+        push_related_test_reference(out, test, &reason);
     } else {
         out.push_str("null");
     }
@@ -3633,7 +3637,9 @@ pub(crate) fn nearest_strong_test_to_imitate(
 /// Whether the test named to imitate was only matched by a shared name, file
 /// or assertion word, not seen calling the changed function (#21103). Such a
 /// test shows how the project writes an assertion; it says nothing about the
-/// changed code, so the surfaces that name it say to copy only its form.
+/// changed code. A test that reaches the function through a wrapper, a trait
+/// object or a renamed re-export reads the same here, so the surfaces that
+/// name it ask the reader to check rather than call it unrelated.
 pub(crate) fn imitate_form_only(relation_reason: &str) -> bool {
     use crate::analysis::test_grip_evidence::RelationReason;
     ![
@@ -3645,11 +3651,14 @@ pub(crate) fn imitate_form_only(relation_reason: &str) -> bool {
     .any(|called| called.as_str() == relation_reason)
 }
 
-fn imitation_reason(relation_reason: &str) -> &'static str {
+/// The words every surface uses beside a test that [`imitate_form_only`] picks.
+pub(crate) const IMITATE_FORM_ONLY_NOTE: &str = "ripr did not see it call the changed function; check that it does before copying more than the form of its assertion";
+
+fn imitation_reason(base: &str, relation_reason: &str) -> String {
     if imitate_form_only(relation_reason) {
-        "nearest strong related test by ranked evidence; ripr did not see it call the changed function, so copy only the form of its assertion"
+        format!("{base}; {IMITATE_FORM_ONLY_NOTE}")
     } else {
-        "nearest strong related test by ranked evidence"
+        base.to_string()
     }
 }
 
@@ -3948,11 +3957,14 @@ fn patterns_to_imitate_for(evidence: &TestGripEvidence) -> Vec<ImitationPattern<
         .take(3)
         .map(|test| ImitationPattern {
             test,
-            reason: format!(
-                "{} {} oracle with {} relation",
-                test.oracle_strength.as_str(),
-                test.oracle_kind.as_str(),
-                test.relation_confidence.as_str()
+            reason: imitation_reason(
+                &format!(
+                    "{} {} oracle with {} relation",
+                    test.oracle_strength.as_str(),
+                    test.oracle_kind.as_str(),
+                    test.relation_confidence.as_str()
+                ),
+                test.relation_reason.as_str(),
             ),
         })
         .collect()

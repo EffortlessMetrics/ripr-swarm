@@ -196,9 +196,12 @@ mod markdown {
         }
         if let Some(test) = &manifest.seam.related_test_to_imitate {
             let form_only = if manifest.seam.imitate_form_only {
-                " (ripr did not see it call the changed function; copy only the form of its assertion)"
+                format!(
+                    " ({})",
+                    crate::output::agent_seam_packets::IMITATE_FORM_ONLY_NOTE
+                )
             } else {
-                ""
+                String::new()
             };
             lines.push(format!("- Imitate: `{test}`{form_only}"));
         }
