@@ -49,7 +49,7 @@ The 7-GB whole-workspace archive rejected by #11594 is not restored.
 
 `workflow_action_pins::compiler_setups_use_the_build_pin_or_a_named_exception`
 checks every `dtolnay/rust-toolchain@` step per file against the reviewed pins,
-and also asserts one repo-wide totals literal `[69, 1, 2]` (owned-build setups,
+and also asserts one repo-wide totals literal `[70, 1, 2]` (owned-build setups,
 one source MSRV setup, two intentional stable controls). That literal is the
 registration point: when a workflow adds or removes a correctly pinned
 owned-build setup, bump the first number in the same commit as the workflow

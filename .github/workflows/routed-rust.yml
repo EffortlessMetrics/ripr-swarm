@@ -925,7 +925,12 @@ jobs:
   # code. The required Result must stay non-green; a run cancellation can
   # reach it before or after it starts. Check the Result disposition, queue
   # removal and remaining runner time on the next native failure. PR admission
-  # and manual dispatch keep complete diagnostics.
+  # and manual dispatch keep complete diagnostics. `rust-github` is one result
+  # for the Rust gates and PR evidence jobs of rust-gates.yml (#20606): it exists
+  # only once both have ended, so a gate failure waits here for a running
+  # evidence job. Its guard before the producers also reads the groups ahead
+  # (#17438), so evidence does not start behind an entry whose required result
+  # has already failed; evidence that has started runs to its end.
   stop-group-after-gate-failure:
     name: Stop the merge group after a hosted gate failure
     needs: [rust-github]
@@ -961,7 +966,7 @@ jobs:
   # #17438: a queue edit (an ejection, removal or reorder ahead) rebuilds every
   # later composition under new native refs, but the old runs keep their Rust
   # runners until their next exact-ref guard step (#17183): 3 to 20 minutes of
-  # three hosted jobs per superseded run. Each new queue run cancels the other
+  # four hosted jobs per superseded run. Each new queue run cancels the other
   # in-progress queue runs of this workflow whose exact native ref is now
   # absent or names a different commit; that is the guard's own `superseded`
   # fact, read once from a ref collection that must also show this run's own
@@ -1698,7 +1703,7 @@ jobs:
                     if $last_success != null and $first_failure != null and $first_failure >= $last_success
                     then $first_failure - $last_success else null end;
                   def proof_lane:
-                    .name == "Ripr Rust Small on GitHub Hosted / Rust gates" or
+                    (.name | test("^Ripr Rust Small on GitHub Hosted / (Rust gates|PR evidence)$")) or
                     (.name | test("Rust tests shard [12] of 2$"));
                   if (.total_count | type) != "number" or
                     (.jobs | type) != "array" or

@@ -881,6 +881,49 @@ fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<
         "{report}"
     );
 
+    // #20606: a failed step of the PR evidence job is a product failure too; a
+    // job of another name is not a proof lane.
+    for (name, kind) in [
+        (
+            "Ripr Rust Small on GitHub Hosted / PR evidence",
+            "product_or_lane_failure",
+        ),
+        ("Ripr Rust Small / PR evidence notes", "guard_only"),
+    ] {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&queue_guard_jobs(&lanes)).map_err(|error| error.to_string())?;
+        let jobs = value["jobs"].as_array_mut().ok_or("jobs array")?;
+        jobs.push(serde_json::json!({
+            "name": name,
+            "conclusion": "failure",
+            "steps": [{
+                "name": "PR evidence",
+                "conclusion": "failure",
+                "completed_at": "2026-12-06T00:16:30Z",
+            }],
+        }));
+        let total = jobs.len();
+        value["total_count"] = serde_json::json!(total);
+        let frame = value.to_string();
+        let (success, report) = run_result(
+            &workflow()?,
+            "merge_group",
+            "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+            "success",
+            "admitted",
+            &[
+                ("GITHUB_RESULT", "failure"),
+                ("GITHUB_TESTS_RESULT", "failure"),
+                ("MOCK_JOBS", frame.as_str()),
+            ],
+        )?;
+        assert!(!success, "{report}");
+        assert!(
+            report.contains(&format!("- queue supersession: `superseded:3:3060:{kind}`")),
+            "{name}: {report}"
+        );
+    }
+
     for malformed in [
         "{}",
         r#"{"total_count":2,"jobs":[]}"#,

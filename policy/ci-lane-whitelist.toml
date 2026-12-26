@@ -91,11 +91,11 @@ description = "Documentation structure, links, and doc-index safety."
 id = "rust"
 posture = "required"
 workflow = ".github/workflows/rust-gates.yml"
-jobs = ["rust-gates"]
+jobs = ["rust-gates", "pr-evidence"]
 commands = ["cargo fmt --check", "cargo xtask ci-policy", "cargo clippy -p ripr --all-targets --all-features -- -D warnings", "cargo clippy --workspace --all-targets -- -D warnings", "cargo nextest run --workspace --profile ci", "cargo test --workspace --doc"]
 estimated_lem = 12
 artifact_families = []
-description = "Reusable required Rust compile, lint, nextest, and doctest contract invoked by the routed lane."
+description = "Reusable required Rust compile, lint, nextest, doctest and diff-scoped PR evidence contract invoked by the routed lane. PR evidence runs in its own job (#20606)."
 
 [[lane]]
 id = "routed-rust-small"
