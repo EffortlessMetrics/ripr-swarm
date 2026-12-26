@@ -384,6 +384,11 @@ fn admit_any(_test_file: &Path, _entry_symbol: &str) -> bool {
     true
 }
 
+/// The test-name rule of a consumer without one.
+fn any_name(_test_name: &str) -> bool {
+    true
+}
+
 /// An entry's receiver types, split for [`ReachGraph::test_calls_on_any_type`].
 /// `method_call_resolves_to_impl_type_in` accepts an identifier-shaped type
 /// only where the type is an identifier run of the test's masked body or of
@@ -2567,7 +2572,7 @@ impl<'a> TransitiveReachIndex<'a> {
                 if reaching.is_empty() {
                     return None;
                 }
-                self.witness_through(owner_name, &reaching, &admit_any)
+                self.witness_through(owner_name, &reaching, &admit_any, &any_name)
             })
     }
 
@@ -2600,7 +2605,7 @@ impl<'a> TransitiveReachIndex<'a> {
         if reaching.is_empty() {
             return None;
         }
-        self.witness_through(owner_name, &reaching, &admit_any)
+        self.witness_through(owner_name, &reaching, &admit_any, &any_name)
     }
 
     /// Production functions that call `callee`, using path-aware resolution
@@ -2681,7 +2686,7 @@ impl<'a> TransitiveReachIndex<'a> {
         self.witnesses
             .get_or_compute(&self.witnesses.deep, owner_name, || {
                 self.graph().walk_past_bound(owner_name, |deeper| {
-                    self.witness_through(owner_name, deeper, &admit_any)
+                    self.witness_through(owner_name, deeper, &admit_any, &any_name)
                 })
             })
     }
@@ -2704,7 +2709,7 @@ impl<'a> TransitiveReachIndex<'a> {
         if reaching.is_empty() {
             return None;
         }
-        self.witness_through(owner_name, &reaching, admit)
+        self.witness_through(owner_name, &reaching, admit, &any_name)
     }
 
     /// [`Self::deep_transitive_witness`] limited to witnesses `admit` accepts;
@@ -2718,7 +2723,7 @@ impl<'a> TransitiveReachIndex<'a> {
             return None;
         }
         self.graph().walk_past_bound(owner_name, |deeper| {
-            self.witness_through(owner_name, deeper, admit)
+            self.witness_through(owner_name, deeper, admit, &any_name)
         })
     }
 
@@ -2845,12 +2850,49 @@ impl<'a> TransitiveReachIndex<'a> {
         })
     }
 
+    /// [`Self::transitive_witness`] limited to tests whose name
+    /// `names_test` accepts. The rule is on the test alone, so a refused test
+    /// that ranks first cannot hide an accepted one (#11481). Not memoized:
+    /// callers ask only when the memoized witness is a refused test.
+    pub(in crate::analysis) fn transitive_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<TransitiveWitness> {
+        if owner_name.is_empty() {
+            return None;
+        }
+        let reaching = self.names_reaching(owner_name);
+        if reaching.is_empty() {
+            return None;
+        }
+        self.witness_through(owner_name, &reaching, &admit_any, names_test)
+    }
+
+    /// [`Self::deep_transitive_witness`] with the rule of
+    /// [`Self::transitive_witness_named`]; a level whose tests are all refused
+    /// does not end the walk.
+    pub(in crate::analysis) fn deep_transitive_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<TransitiveWitness> {
+        if owner_name.is_empty() {
+            return None;
+        }
+        self.graph().walk_past_bound(owner_name, |deeper| {
+            self.witness_through(owner_name, deeper, &admit_any, names_test)
+        })
+    }
+
     /// The best witnessing test among those calling a name in `reaching`.
+    /// A test `names_test` refuses is counted but never named.
     fn witness_through(
         &self,
         owner_name: &str,
         reaching: &HashSet<&'a str>,
         admit: &dyn Fn(&Path, &str) -> bool,
+        names_test: &dyn Fn(&str) -> bool,
     ) -> Option<TransitiveWitness> {
         let graph = self.graph();
 
@@ -2982,6 +3024,9 @@ impl<'a> TransitiveReachIndex<'a> {
                 continue;
             };
             witness_count += 1;
+            if !names_test(&test.name) {
+                continue;
+            }
             if best.as_ref().is_none_or(|current| witness < *current) {
                 best = Some(witness);
             }
@@ -3415,6 +3460,16 @@ impl<'a> TransitiveReachIndex<'a> {
         &self,
         owner_name: &str,
     ) -> Option<MacroReachWitness> {
+        self.macro_reach_witness_named(owner_name, &any_name)
+    }
+
+    /// [`Self::macro_reach_witness`] limited to tests whose name `names_test`
+    /// accepts, as [`Self::transitive_witness_named`] is.
+    pub(in crate::analysis) fn macro_reach_witness_named(
+        &self,
+        owner_name: &str,
+        names_test: &dyn Fn(&str) -> bool,
+    ) -> Option<MacroReachWitness> {
         if owner_name.is_empty() {
             return None;
         }
@@ -3423,7 +3478,7 @@ impl<'a> TransitiveReachIndex<'a> {
             return None;
         }
         let mut sweep = ReachSweep::new(graph, owner_name);
-        macro_reach_witness_with(graph, &mut sweep, owner_name)
+        macro_reach_witness_with(graph, &mut sweep, owner_name, names_test)
     }
 
     /// Like [`Self::macro_reach_witness`], scoped to `owner` when rivals
@@ -3446,6 +3501,7 @@ fn macro_reach_witness_with(
     graph: &ReachGraph<'_>,
     sweep: &mut ReachSweep<'_, '_>,
     owner_name: &str,
+    names_test: &dyn Fn(&str) -> bool,
 ) -> Option<MacroReachWitness> {
     // Existence follows the reverse-walk candidate set, not every test.
     // Witnesses sort by test first, and each test yields at most one, so
@@ -3462,6 +3518,7 @@ fn macro_reach_witness_with(
             graph
                 .all_tests
                 .get(index)
+                .filter(|test| names_test(&test.name))
                 .map(|test| (test_key(test), index))
         })
         .min()
@@ -3523,7 +3580,9 @@ fn macro_reach_witness_with(
         // Only when no indexed test has a macro edge: a generated test is
         // a weaker witness than a test whose body ripr can read.
         for site in &graph.generated_tests {
-            if graph.macro_definition_mentions_owner(&site.macro_name, owner_name) {
+            if names_test(&site.test_name)
+                && graph.macro_definition_mentions_owner(&site.macro_name, owner_name)
+            {
                 witnesses.push(MacroWitnessCandidate {
                     test_file: site.file.to_path_buf(),
                     test_line: site.invocation_line,

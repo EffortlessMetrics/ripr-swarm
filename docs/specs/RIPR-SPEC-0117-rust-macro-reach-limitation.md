@@ -175,25 +175,25 @@ unresolved macro path. The subprocess-binary and property-macro limits stay
 
 The same trigger also admits an `infection_unknown` finding with `weak` reach
 whose related tests are all proximity-only or `owner_named_test` (a test
-related only by naming the owner; it never has to call it). Only the
-`infection_unknown` class admits `owner_named_test`: a `weakly_exposed`
-finding related solely by `owner_named_test`, and any set that also holds a
-non-proximity relation (`import_path_affinity`, `fixture_owner_affinity`, a
-direct or helper owner call), stays unlimited. The `weakly_exposed` asymmetry is
-a decided, fail-closed boundary (#11481 follow-up), not a pending extension.
-Whether an owner-named test runs the owner is equally unknown for both classes.
-The difference is the claim at stake: `infection_unknown` makes no assertion
-claim, while `weakly_exposed` exists only because a related test carries a
-credited weak assertion and publishes a gap for it. The witness is repo-wide
-and not tied to that test, so limiting the finding would withdraw that gap and
-its next step on name evidence alone, a change to actionable output that no
-corpus case justifies. Soundness of the extension is therefore not established
-and the finding is left unchanged; a corpus case showing a mislabeled gap would
-reopen it. The pinned pair
-`a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
-shows the owner-named shape unlimited and the proximity-only twin limited. The
-witness walk is name-only, so a same-named function in another module can name
-the limit; the finding stays advisory.
+related only by naming the owner; it never has to call it). Any set that also
+holds a non-proximity relation (`import_path_affinity`,
+`fixture_owner_affinity`, a direct or helper owner call) stays unlimited.
+
+A `weakly_exposed` finding with an owner-named test is admitted too, but only a
+test that does not name the owner can be its witness. While only owner-named
+tests reach the owner, the gap is about their weak assertions and stays
+(`a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`).
+Once another test reaches it, that test may already check the change, so the
+finding names the limit instead of a gap, whichever test sorts first
+(`the_reading_does_not_depend_on_which_reaching_test_sorts_first`). Often the
+owner-named test only shares a word with the owner (`read`, `walk`) and never
+runs it. Without a witness the finding is unchanged. A `reachable_unrevealed`
+finding with an owner-named test stays unlimited.
+
+This revises the earlier #11481 decision to admit no `weakly_exposed`
+owner-named test: ripr's own code supplied the mislabeled gaps that decision
+asked for (#14116). The witness walk is name-only, so a same-named function in
+another module can name the limit; the finding stays advisory.
 
 ### Weak direct test beside a macro witness (#7542)
 
@@ -1036,8 +1036,11 @@ unresolved rather than credited.
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_through_a_macro_names_the_macro_limit`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weak_direct_test_preserves_the_unresolved_macro_witness`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_without_a_witness_keeps_the_gap`
-- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_owner_named_admission_is_limited_to_infection_unknown_all_owner_named`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_owner_named_admission_needs_every_row_and_excludes_reachable_unrevealed`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_test_that_only_shares_the_owner_name_does_not_hide_the_test_that_reaches_it`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_shared_owner_name_without_any_reaching_test_keeps_its_gap`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_reading_does_not_depend_on_which_reaching_test_sorts_first`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_through_a_helper_names_the_transitive_limit`
 - `crates/ripr/src/analysis/classify/call_identity/tests.rs::attribute_macro_on_a_generated_test_takes_no_invocation_scopes`
 - `crates/ripr/src/analysis/classify/call_identity/tests.rs::std_rooted_import_keeps_invocation_scopes_unless_the_root_is_shadowed`
