@@ -481,6 +481,10 @@ Stale or wrong-root artifact:
 
 - Given a stale or wrong-root gap ledger, the packet suppresses repair
   interruption and shows a refresh or rerun command.
+- Given evidence for the current revision that is older than the changed source
+  or the test file it names, the packet reports `stale_artifact` and the command
+  that writes the evidence again. Rust, Python, TypeScript and JavaScript
+  evidence follow the same rule.
 
 Version-mismatched start-here packet:
 

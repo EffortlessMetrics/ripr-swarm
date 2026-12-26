@@ -58,6 +58,8 @@ fn resolve_path_drops_the_roots_own_cur_dir() {
     );
 }
 
+mod rust_stale_evidence;
+
 use super::freshness::producing_ripr_version;
 use super::git_support::{command_problem, fetch_base_command, git_rev_exists, run_git_within};
 use super::*;
