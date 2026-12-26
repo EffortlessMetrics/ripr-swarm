@@ -1481,6 +1481,38 @@ A workspace assignment to a function's `__code__`, `__defaults__`, `__kwdefaults
 `__closure__` can replace a reader without rebinding its name, so it withholds the module
 constant's credit for scalar and table constants alike (#10626).
 
+A method written under an `if` or `try` in a class body is its own owner, named
+like any other method of the class (#21803). A test of another method does not
+credit it. When another branch, or the class body itself, also defines the name,
+a test that calls it may run the other version. A related test then leaves the
+finding `static_unknown` with a limit that names the method. One case stays
+decided: when every other version only raises, the working version keeps the
+credit a test of its result earns. `x = None`, an `@x.setter` pair and an
+`if TYPE_CHECKING:` block are not second versions.
+
+A `def` inside a `with`, `match`, `for` or `while` of the class body is its own
+method too, except in a loop that also reads the function by name. These
+bindings count as another version: a `def`, a plain, annotated or tuple
+assignment, an import, a loop or `with` target and a nested class. One that
+always runs later in the class body (`dump = alt`, a second `def dump`, `del
+dump`) replaces the method: a finding an assertion would credit reads
+`static_unknown` instead. One that a later `def` always overwrites does not
+count, nor does a wrapper that receives the method (`dump = decorator(dump)`).
+A stand-in may assign its message before it raises. The `else` of `if not
+TYPE_CHECKING:` never runs. When the class body or a line of the file gives
+`TYPE_CHECKING` a value other than `False`, it is an ordinary condition. When a
+branch may leave the method out, an assertion credits it only if a failed call
+would fail the test: not after a `try`, `suppress(...)` or `hasattr(...)`, nor
+inside a `raises(...)` block. The same limit applies when something else may
+supply the name: a base class, `__getattr__`, a class decorator, a metaclass,
+`Box.dump = ...` or `setattr(Box, ...)`. A base in the same file with no bases
+of its own is ruled out when the file defines the method only once; so are
+`object`, `ABC`, and `dict` or `list` for a name they lack. A base class and
+`__getattr__` do not count when the other arm of the same `if` defines the
+method too. For a method the class body always defines, a walrus target, a
+write through `vars()` and a write from outside the class body are not read
+here.
+
 A method owner's boundary input comes only from a call that runs the owner
 (#11044). A `.method(...)` call whose receiver is bound to another class
 supplies none: an inline construction `Other(...).method(...)`, a test-body

@@ -322,6 +322,7 @@ mod coarse_projection;
 mod computed_argument;
 mod conditional_defs;
 mod conditional_expression;
+mod conditional_methods;
 mod constructor_store;
 mod dataclass_default;
 mod deleted_lines;

@@ -46,6 +46,25 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// Anything else may run a regenerated or replaced method. Set at
     /// extraction; `false` when unknown.
     pub(in crate::analysis::language::python) plain: bool,
+    /// For a method: another branch of the class body's `if` or `try` blocks
+    /// defines it too, so a test that calls it may run the other version
+    /// (`conditional_methods.rs`, #21803). Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) other_branch_defines: bool,
+    /// For a method: a later statement of the class body always replaces it
+    /// (`dump = alt`, a second `def dump`), so no call by name runs it. Set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) replaced_in_class: bool,
+    /// For a method: the class body may skip its `def`, so a call may raise
+    /// instead of running it. Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) definition_may_be_skipped: bool,
+    /// For a method the class body may skip: a base class, `__getattr__`, a
+    /// class decorator or an assignment may supply the name instead. Set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) another_source_may_supply: bool,
     /// The class lists no base class. A base may define `__ne__`.
     pub(in crate::analysis::language::python) no_bases: bool,
     /// Trimmed text of the single-line expression statements written directly
