@@ -36,6 +36,9 @@ pub(crate) use input_facts::{
     publish_scoped_intake as publish_scoped_intake_facts, published as published_input_facts,
     with_input_facts_capture,
 };
+// Syntax-first Go package ownership from a selected snapshot. Crate-internal:
+// no command reaches it yet, and it is not part of the published library surface.
+pub(crate) mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
