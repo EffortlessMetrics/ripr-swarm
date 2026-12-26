@@ -1,0 +1,9 @@
+diff --git a/app/writer.py b/app/writer.py
+--- a/app/writer.py
++++ b/app/writer.py
+@@ -3,4 +3,4 @@ class Writer:
+         self.parts = []
+ 
+     def is_full(self, limit):
+-        return len(self.parts) >= limit
++        return len(self.parts) > limit
