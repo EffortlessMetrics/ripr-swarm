@@ -480,7 +480,7 @@ pub(super) fn admission_query(
             (changed.path.clone(), lines)
         })
         .collect::<Vec<_>>();
-    let cached = build_index(root, core_files, test_harnesses, consumed)?;
+    let cached = build_admission_core(root, core_files, test_harnesses, consumed)?;
     let query = AdmissionQuery::from_core_index(&cached.index, &changed_lines);
     Ok((query, cached))
 }
@@ -1423,6 +1423,23 @@ fn parse_index(
 }
 
 fn build_index(
+    root: &Path,
+    files: &[PathBuf],
+    test_harnesses: &[crate::config::TestHarnessRegistration],
+    consumed: &mut ConsumedRustSources,
+) -> Result<crate::analysis::facts::CachedRustIndex, String> {
+    let loaded = load(root, files, consumed)?;
+    crate::analysis::rust_index::build_analysis_index_from_loaded_files(
+        root,
+        &loaded,
+        test_harnesses,
+    )
+}
+
+/// [`build_index`] for the admission core, the one index the main build
+/// later extends: it keeps its parsed copy for that extension (#21723). The
+/// reach indexes are read as built, so they do not pay for the copy.
+fn build_admission_core(
     root: &Path,
     files: &[PathBuf],
     test_harnesses: &[crate::config::TestHarnessRegistration],
