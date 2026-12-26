@@ -808,6 +808,49 @@ fn names_are_unshadowed(program: &oxc_ast::ast::Program<'_>, imports: &TestImpor
     })
 }
 
+/// Runner settings under which a test may not run, or may not run this
+/// module: none is read further here.
+const RUNNER_SETTINGS: [&str; 7] = [
+    "setupFiles",
+    "setupFilesAfterEnv",
+    "setupTestFrameworkScriptFile",
+    "globalSetup",
+    "automock",
+    "exclude",
+    "testPathIgnorePatterns",
+];
+
+/// Whether no runner config beside or above `file` names one of
+/// `RUNNER_SETTINGS`.
+fn runner_config_is_plain(root: &Path, file: &Path) -> bool {
+    let plain = |text: &str| !RUNNER_SETTINGS.iter().any(|key| text.contains(key));
+    file.ancestors().skip(1).all(|directory| {
+        let in_config = [
+            "vitest.config",
+            "vite.config",
+            "vitest.workspace",
+            "jest.config",
+        ]
+        .iter()
+        .flat_map(|stem| {
+            MODULE_EXTENSIONS
+                .iter()
+                .chain(&["json"])
+                .map(move |extension| directory.join(format!("{stem}.{extension}")))
+        })
+        .filter_map(|config| read_source(root, &config))
+        .all(|text| plain(&text));
+        in_config
+            && read_source(root, &directory.join("package.json")).is_none_or(|text| {
+                serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|package| {
+                    package
+                        .get("jest")
+                        .is_none_or(|jest| plain(&jest.to_string()))
+                })
+            })
+    })
+}
+
 /// The exact assertions of the related `tests` of one file.
 fn test_file_cases(
     root: &Path,
@@ -818,7 +861,7 @@ fn test_file_cases(
     let Some(source) = read_source(root, file) else {
         return Vec::new();
     };
-    if !test_text_is_closed(&source) {
+    if !test_text_is_closed(&source) || !runner_config_is_plain(root, file) {
         return Vec::new();
     }
     let specifiers = {

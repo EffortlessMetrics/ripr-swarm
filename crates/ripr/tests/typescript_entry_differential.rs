@@ -65,6 +65,15 @@ fn helper_findings(old: &str, new: &str, test: &str) -> Result<Findings, String>
 type Findings = Vec<(u64, String, bool)>;
 
 fn findings_for(change: &str, new: &str, test: &str) -> Result<Findings, String> {
+    findings_in(change, new, test, &[])
+}
+
+fn findings_in(
+    change: &str,
+    new: &str,
+    test: &str,
+    extra: &[(&str, &str)],
+) -> Result<Findings, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-entry-differential-{}-{}",
@@ -78,6 +87,9 @@ fn findings_for(change: &str, new: &str, test: &str) -> Result<Findings, String>
     write_file(root, "src/lib.ts", new)?;
     write_file(root, "tests/lib.test.ts", test)?;
     write_file(root, "change.diff", change)?;
+    for (path, contents) in extra {
+        write_file(root, path, contents)?;
+    }
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args(["check", "--quiet", "--format", "json", "--root"])
@@ -590,5 +602,36 @@ export function show(n: number): string {
     assert_eq!(credited(&findings), [4], "{findings:?}");
     let findings = findings_for(change, new, &test)?;
     withheld("cancelling lines", &findings);
+    Ok(())
+}
+
+/// A runner config can skip, exclude or automock the test without any line of
+/// the test file saying so.
+#[test]
+fn a_runner_setting_that_may_stop_the_test_earns_nothing() -> Result<(), String> {
+    let (new, test) = (added(), test_of(AT_BOUNDARY));
+    let change = diff(OLD, &new);
+    let plain = "export default { test: { environment: 'node' } };\n";
+    let findings = findings_in(&change, &new, &test, &[("vitest.config.ts", plain)])?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    for (path, contents) in [
+        (
+            "vitest.config.ts",
+            "export default { test: { setupFiles: ['./s.ts'] } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "export default { test: { exclude: ['tests/**'] } };\n",
+        ),
+        ("jest.config.js", "module.exports = { automock: true };\n"),
+        ("package.json", r#"{"jest":{"automock":true}}"#),
+    ] {
+        let findings = findings_in(&change, &new, &test, &[(path, contents)])?;
+        assert!(!findings.is_empty(), "{contents}: no finding");
+        assert!(
+            findings.iter().all(|(_, _, evaluated)| !evaluated),
+            "{contents}: {findings:?}"
+        );
+    }
     Ok(())
 }

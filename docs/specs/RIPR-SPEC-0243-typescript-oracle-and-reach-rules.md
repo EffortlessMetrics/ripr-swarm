@@ -2678,8 +2678,12 @@ the module evaluates and no assertion tells the versions apart.
   `before*`, `only`, `skip`, `skipIf`, `runIf`, `extend` and the like),
   `process` or reflective global; writes or deletes no member of `Math` or
   `Number`; and declares none of the names the case is read through. A related
-  test with a module or setup-file mock refuses. Runner configuration and setup
-  files are otherwise not read here.
+  test with a module or setup-file mock refuses. A `vitest.config`,
+  `vite.config`, `vitest.workspace` or `jest.config` file, or a `package.json`
+  `jest` section, in the test file's directory or above refuses when it names
+  `setupFiles`, `setupFilesAfterEnv`, `setupTestFrameworkScriptFile`,
+  `globalSetup`, `automock`, `exclude` or `testPathIgnorePatterns`. Other
+  runner settings, command-line flags and presets are not read here.
 - **The module is closed.** Its top level holds only function declarations,
   `const` declarations whose values the evaluator computes or inert literals,
   type declarations, type-only imports and export lists. No value import, `let`,
