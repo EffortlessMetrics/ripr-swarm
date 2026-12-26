@@ -1,0 +1,9 @@
+# The digest names the boundary case a first test should include (#20297).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/boundary_case/tests.rs::one_plain_comparison_names_its_boundary",
+  "crates/ripr/src/output/human/boundary_case/tests.rs::a_condition_without_one_plain_boundary_names_none",
+  "crates/ripr/src/output/human/boundary_case/tests.rs::a_project_without_tests_gets_the_case_its_first_test_should_include",
+  "crates/ripr/src/output/human/boundary_case/tests.rs::a_project_that_may_hold_a_test_gets_no_case",
+]

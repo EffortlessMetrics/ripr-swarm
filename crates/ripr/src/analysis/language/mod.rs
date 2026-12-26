@@ -21,6 +21,8 @@
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
 pub(crate) mod adapter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
