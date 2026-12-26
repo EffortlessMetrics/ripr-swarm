@@ -3526,10 +3526,11 @@ line names `raises E matching "<text>"` (#20586). The shapes are a wrapped
 `raise E(<message>)`, and `name = <message>` directly followed by
 `raise E(name)`. The text is one plain run of the message: it stops at an
 interpolated value and at any character a regular expression reads specially
-except `.`, has at least 8 bytes, and comes from the changed line when that
-line holds message text. Text over 50 bytes is cut at a word end when the cut
-text still differs from the old line. Text the old line already held is not
-named. Any other shape keeps its wording. A local that only a raise reads is
+except `.`, has at least 8 bytes, and as a pattern (`.` matches any character)
+finds no match in the message the raise had before the edit. When that old
+message cannot be read, the text must come from the changed line, or that line
+must only open the raise. Text over 50 bytes is cut at word ends to a part the
+old message still does not match. Any other shape keeps its wording. A local that only a raise reads is
 an `error_path` finding with one gap name, open or closed, so the repair its
 check starts can be verified. This never changes the class.
 
