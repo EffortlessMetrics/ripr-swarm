@@ -76,6 +76,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #19602: agreeing literal operands on an operator call withhold both
+    /// the owner pin and constructor-name token confirmation (rule 6).
+    pub(in crate::analysis) agreeing_tuple_token_withhold:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
     /// of a test that the owner pin admits, already graded as the exact pin
     /// they are read as. Everything else a tolerance call is stays unlisted.
@@ -334,6 +338,7 @@ fn reveal_evidence_with_test_answers(
             primitive_bool_projected_result_identity: &|_, _| false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -404,6 +409,7 @@ fn reveal_evidence_with_exit(
             primitive_bool_projected_result_identity: &|_, _| false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -492,6 +498,7 @@ fn reveal_evidence_proximity_reach_pinning(
             primitive_bool_projected_result_identity: &|_, _| false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            agreeing_tuple_token_withhold: &|_, _| false,
             tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -6164,6 +6171,11 @@ fn analyze_related_assertions(
             {
                 has_token_match = false;
             }
+            let agreeing_tuple_rule6_withhold =
+                (return_admission.agreeing_tuple_token_withhold)(test, assertion);
+            if has_token_match && agreeing_tuple_rule6_withhold {
+                has_token_match = false;
+            }
             // #17327: in a test that calls the owner itself, a shared name
             // confirms a value probe only in an assertion that names a call
             // of the owner or a local that may hold its value there
@@ -6457,6 +6469,7 @@ fn analyze_related_assertions(
                     matches!(probe.family, ProbeFamily::SideEffect)
                         && (return_admission.self_copy_comparison_admitted)(test, assertion);
                 let observation_confirmed = !self_computed
+                    && !agreeing_tuple_rule6_withhold
                     && !constant_receipt
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
