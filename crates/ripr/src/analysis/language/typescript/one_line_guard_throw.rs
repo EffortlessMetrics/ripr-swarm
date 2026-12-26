@@ -180,7 +180,8 @@ pub(crate) fn entry_is_witnessed(
     } else {
         ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
     };
-    if old.message_value == new.message_value && (old.class == new.class || !facts.builtin_class_only)
+    if old.message_value == new.message_value
+        && (old.class == new.class || !facts.builtin_class_only)
     {
         return false;
     }

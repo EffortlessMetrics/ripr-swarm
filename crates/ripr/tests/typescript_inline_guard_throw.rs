@@ -397,7 +397,10 @@ fn inline_guarded_throw_needs_the_guard_to_run_first_and_escape() -> Result<(), 
             guarded,
         ),
         owner(header, "  if (id) {\n  @G\n  }\n  return id;"),
-        owner(header, "  [\"a\"].forEach((id) => {\n  @G\n  });\n  return id;"),
+        owner(
+            header,
+            "  [\"a\"].forEach((id) => {\n  @G\n  });\n  return id;",
+        ),
         format!(
             "{DENY}{}",
             owner(
@@ -406,7 +409,10 @@ fn inline_guarded_throw_needs_the_guard_to_run_first_and_escape() -> Result<(), 
             )
         ),
         format!("{DENY}{}", owner(header, "  deny``;\n  @G\n  return id;")),
-        format!("{DENY}{}", owner(header, "  id = deny();\n  @G\n  return id;")),
+        format!(
+            "{DENY}{}",
+            owner(header, "  id = deny();\n  @G\n  return id;")
+        ),
     ];
     for template in &templates {
         let class = one_line(template, CONDITION, (OLD, NEW), PIN)?;
@@ -419,7 +425,10 @@ fn inline_guarded_throw_needs_the_guard_to_run_first_and_escape() -> Result<(), 
     let class = one_line(
         &format!(
             "{DENY}{}",
-            owner("export function guard(id: string, x?: string): string {", guarded)
+            owner(
+                "export function guard(id: string, x?: string): string {",
+                guarded
+            )
         ),
         CONDITION,
         (OLD, NEW),
@@ -453,10 +462,7 @@ fn inline_guarded_throw_needs_an_observable_message_or_class_edit() -> Result<()
             (OLD, r#"throw new Error("n" + "o");"#),
             (OLD, r#"throw new Error("n\u006f");"#),
             (r#"throw Error("no");"#, OLD),
-            (
-                r#"throw new AError("no");"#,
-                r#"throw new BError("no");"#,
-            ),
+            (r#"throw new AError("no");"#, r#"throw new BError("no");"#),
         ] {
             let class = one_line(FUNCTION, CONDITION, statements, assertion)?;
             assert_ne!(class, "exposed", "{statements:?} {assertion}");
