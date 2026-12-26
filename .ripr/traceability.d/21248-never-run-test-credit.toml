@@ -5,4 +5,5 @@ fixtures = [
   "fixtures/rust_ignored_test_match_arm_equality",
   "fixtures/rust_ignored_test_variant_field_matches",
   "fixtures/rust_ignored_test_after_should_panic",
+  "fixtures/rust_ignored_test_cfg_attr_beside_doc_word",
 ]

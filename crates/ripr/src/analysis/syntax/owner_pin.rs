@@ -235,6 +235,17 @@ pub(crate) enum AssertionContextRefusal {
     StaleSource,
 }
 
+/// Whether one attribute keeps a default `cargo test` from running the test:
+/// `#[ignore]`, `#[ignore = ".."]`, or a `cfg_attr` that applies `ignore`
+/// under a predicate known true in a test build (#21248). An attribute that
+/// merely spells the word (`#[doc = "ignore"]`) is not one.
+pub(crate) fn attribute_ignores_test(attr_text: &str) -> bool {
+    let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "#[ignore]"
+        || compact.starts_with("#[ignore=")
+        || crate::analysis::facts::cfg_predicates::attribute_introduces_bare(attr_text, "ignore")
+}
+
 /// An attribute that decides the test's outcome whatever its assertions do:
 /// `#[ignore]` or a `cfg`/`cfg_attr` disabled in every test build keeps it
 /// from running by default, and `#[should_panic]` absorbs a failing
@@ -242,8 +253,7 @@ pub(crate) enum AssertionContextRefusal {
 /// (RIPR-SPEC-0240).
 pub(crate) fn attribute_settles_test_outcome(attr_text: &str) -> bool {
     let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "#[ignore]"
-        || compact.starts_with("#[ignore=")
+    attribute_ignores_test(attr_text)
         || compact == "#[should_panic]"
         || compact.starts_with("#[should_panic(")
         || attribute_test_build_availability(attr_text) == Some(false)
