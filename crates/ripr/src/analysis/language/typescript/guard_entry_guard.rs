@@ -1160,11 +1160,15 @@ fn strip_comments(text: &str) -> String {
             continue;
         } else if c == '/' && chars.get(at + 1) == Some(&'*') {
             at += 2;
+            // A block comment holding a line break ends a statement the way
+            // the line break does, so the break is kept.
+            let mut broke = false;
             while at + 1 < chars.len() && !(chars[at] == '*' && chars[at + 1] == '/') {
+                broke |= chars[at] == '\n';
                 at += 1;
             }
             at += 2;
-            out.push(' ');
+            out.push(if broke { '\n' } else { ' ' });
             continue;
         } else {
             out.push(c);

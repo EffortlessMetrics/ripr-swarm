@@ -1270,6 +1270,18 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             "{ kind: 'b' }",
         ),
         (
+            "asi-block-comment-break-then-call",
+            "opts: any",
+            "  let seen: string /* note\n  */ mutate(opts)\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-block-comment-break-then-write",
+            "opts: any",
+            "  let seen: string /* note\n  */ opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
             "asi-initializer-then-parenthesized-write",
             "opts: any",
             "  const n = 1\n  ;(opts.kind = 'a')\n",
