@@ -414,7 +414,7 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
         {
             let omitted = gate_decision_cap_omission_notice(report).unwrap_or_default();
             return format!(
-                ": the review cap left seams in the changed code out of the gate input, so nothing was judged for them; {omitted}"
+                ": the review cap may have left seams in the changed code out of the gate input, and nothing was judged for the omitted seams; {omitted}"
             );
         }
     }

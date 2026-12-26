@@ -13247,9 +13247,10 @@ Field contract:
   judged, so a blocking gap among them is not reported there. The statement
   is conservative: the block means a placed seam may have been dropped, not
   that one was. No acknowledgement label lifts the `calibrated-gate` block.
-  Splitting the change across functions brings each diff under the cap; one
-  changed function with more seams than the cap cannot be judged in full yet
-  and stays blocked in that mode. An absent count
+  Splitting the change across functions usually brings each diff under the
+  cap; one changed function with more seams than the cap, or a change inside
+  a nested function, cannot be judged in full yet and stays blocked in that
+  mode. An absent count
   is silent, and with `--gap-ledger` the ledger's candidates are not capped,
   so the review's count is not carried over. The gate carries
   `parser_declined_files`, `absent_changed_files`, `excluded_languages` and

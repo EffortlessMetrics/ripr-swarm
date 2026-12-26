@@ -54,7 +54,7 @@ pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks 
 
 /// The warning that marks a calibrated-gate block caused by the review cap
 /// dropping seams that a card would place on a changed line (#21204).
-pub(crate) const CAP_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the review cap left seams in the changed code out of the gate input: no decision was made for them, so the listed decisions are not evidence that the whole change is tested; split the change so each diff touches fewer functions, or run in a mode that does not block on unjudged changes";
+pub(crate) const CAP_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the review cap may have left seams in the changed code out of the gate input: no decision was made for the omitted seams, so the listed decisions are not evidence that the whole change is tested; split the change so each diff touches fewer functions, or run in a mode that does not block on unjudged changes";
 /// The closed top-level `status` set a gate decision may carry
 /// (`schemas/ripr/gate-decision.schema.json`, in schema order), mirrored
 /// from the `top_level_status` producer. Consumers validating an unknown
@@ -1767,7 +1767,7 @@ fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
                  functions; no gate decision was made for them, so the decisions listed here \
                  are not evidence that the whole change is tested; split the change so each \
                  diff touches fewer functions, then rerun (a single function with more seams \
-                 than the cap cannot be judged in full yet)"
+                 than the cap, or a change inside a nested function, cannot be judged in full yet)"
             )
         }
         Some(_) => "analysis_scope has a malformed cap_omitted_seams_may_include_changed_lines, \

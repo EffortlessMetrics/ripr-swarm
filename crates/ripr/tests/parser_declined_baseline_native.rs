@@ -905,8 +905,9 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
     assert_eq!(blocked.status.code(), Some(3), "{blocked_gate}");
     let stderr = String::from_utf8_lossy(&blocked.stderr);
     assert!(
-        stderr.contains("the review cap left seams in the changed code out of the gate input")
-            && stderr.contains(&expected),
+        stderr.contains(
+            "the review cap may have left seams in the changed code out of the gate input"
+        ) && stderr.contains(&expected),
         "{stderr}"
     );
     assert_eq!(stderr.matches(&expected).count(), 1, "{stderr}");
