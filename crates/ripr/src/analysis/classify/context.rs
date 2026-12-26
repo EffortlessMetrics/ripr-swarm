@@ -90,6 +90,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// owner through a generic entry's trait dispatch. No hop is shown to
     /// hand the owner's result to the asserted value, so propagation abstains.
     pub generic_dispatch_only_reach: bool,
+    /// #5330: the related tests reach the owner only through the method that
+    /// delegates to it under its own name. That edge is reach only.
+    pub namesake_delegation_only_reach: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
     /// stop reason and withholds a ruled-out reach (`no_static_path`) as
@@ -199,6 +202,7 @@ impl<'a> ProbeContext<'a> {
             deleted_guard_agreement: None,
             owner_may_be_swapped: false,
             generic_dispatch_only_reach: false,
+            namesake_delegation_only_reach: false,
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,

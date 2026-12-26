@@ -42,6 +42,7 @@ pub(in crate::analysis::classify) use dispatch_target::{
 };
 mod drop_dispatch;
 mod equality_dispatch;
+mod factory_receiver;
 mod generic_sibling;
 mod implicit_dispatch;
 mod instantiation_sibling;
@@ -1154,6 +1155,9 @@ struct MethodEntryHop<'a> {
     /// entity-identity refusals.
     self_type: String,
     identity: super::call_identity::OwnerCallIdentity,
+    /// #5330: the caller delegates to the free function of its own name, the
+    /// one entry whose receivers a test factory's return type may type.
+    namesake: bool,
 }
 
 /// #5334: a helper-chain hop whose caller is an inherent associated function
@@ -1559,8 +1563,8 @@ fn find_related_tests_with_candidates<'a>(
                     prefix.iter().all(|hop| !hop.through_macro)
                         && prefix.iter().any(|hop| hop.module_qualified)
                 })
-                .map(|(_, hop)| &hop.caller)
-                .filter(|caller| {
+                .map(|(at, hop)| (delegates_to_namesake(chain, at, owner_name), &hop.caller))
+                .filter(|(namesake, caller)| {
                     matches!(
                         caller.item.container,
                         crate::analysis::facts::FunctionContainer::Inherent { .. }
@@ -1568,11 +1572,20 @@ fn find_related_tests_with_candidates<'a>(
                         && !fmt_dispatch::is_fmt_dispatch_owner(caller)
                         // #19010: the one function of its name, or the one
                         // inherent method of its name for its impl type.
-                        && super::helper_transfer::inherent_entry_is_unique(caller, index)
+                        && (super::helper_transfer::inherent_entry_is_unique(caller, index)
+                            // #5330: or a method that delegates to the free
+                            // function of its own name; a receiver call cannot
+                            // run the free function, so the pair is not
+                            // ambiguous.
+                            || (*namesake
+                                && super::helper_transfer::inherent_entry_type_is_unambiguous(
+                                    index, caller,
+                                )))
                 })
-                .filter_map(|caller| {
+                .filter_map(|(namesake, caller)| {
                     Some(MethodEntryHop {
                         caller,
+                        namesake,
                         self_type: impl_self_type_name(&caller.id.0)?,
                         identity: super::call_identity::inherent_entry_type_identity(
                             index, caller,
@@ -1907,8 +1920,12 @@ fn find_related_tests_with_candidates<'a>(
         // the entry's terminal name is not callee identity.
         let calls_helper_entry = helper_chain.is_some_and(|chain| {
             test.calls.iter().any(|call| {
-                chain.hops.iter().any(|hop| {
+                chain.hops.iter().enumerate().any(|(at, hop)| {
                     hop.caller.name == call.name
+                        // #5330: a delegating method named like its callee is
+                        // never called bare or by a crate path; a test reaches
+                        // it only through the typed receiver route below.
+                        && !delegates_to_namesake(chain, at, owner_name)
                         && entry_result_is_read(index, &hop.caller, owner_fn, probe)
                         && ((is_spaced_direct_call_site(
                             &masked_call_line_for(candidates, index, test, call.line, &call.text),
@@ -2210,27 +2227,32 @@ fn find_related_tests_with_candidates<'a>(
                 // #19010: the receiver call sits in a same-file assertion
                 // helper the test calls; the helper's own body types it.
                 helper_borne_method_entry(test, entry, index)
-                    || (method_entry_uses_plain_receiver(
-                        test,
-                        entry.caller,
-                        &entry.self_type,
-                        &BTreeSet::new(),
-                        index,
-                    ) && entry.identity.binds_inherent_entry_type(
-                        test,
-                        index,
-                        &entry.caller.name,
-                    ) && (method_call_resolves_to_impl(
-                            test,
-                            &entry.caller.name,
-                            &entry.self_type,
-                            None,
-                        )
-                            // #16976: a receiver built by another associated fn
-                            // of the impl (`Req::parse("3")`, `..unwrap()`) is
-                            // typed by the shared owner-pin receiver reader the
-                            // #9638 method-entry route already uses.
-                            || method_entry_receivers_typed(test, entry.caller, index))
+                    || (method_entry_uses_plain_receiver(test, entry, &BTreeSet::new(), index)
+                        .is_some_and(|factory_typed| {
+                            if factory_typed {
+                                return entry.identity.leaves_factory_receiver_method(
+                                    test,
+                                    index,
+                                    &entry.caller.name,
+                                );
+                            }
+                            (method_call_resolves_to_impl(
+                                test,
+                                &entry.caller.name,
+                                &entry.self_type,
+                                None,
+                            )
+                                // #16976: a receiver built by another associated
+                                // fn of the impl (`Req::parse("3")`, `..unwrap()`)
+                                // is typed by the shared owner-pin receiver reader
+                                // the #9638 method-entry route already uses.
+                                || method_entry_receivers_typed(test, entry.caller, index))
+                                && entry.identity.binds_inherent_entry_type(
+                                    test,
+                                    index,
+                                    &entry.caller.name,
+                                )
+                        })
                         && !impl_identity_is_shadowed(
                             test,
                             entry.caller,
@@ -7647,29 +7669,25 @@ fn matching_open(bytes: &[u8], close: usize, open_byte: u8, close_byte: u8) -> O
 /// their final type segment; neither establishes this entry's type identity.
 fn method_entry_uses_plain_receiver(
     test: &TestSummary,
-    entry: &FunctionSummary,
-    self_type: &str,
+    hop: &MethodEntryHop<'_>,
     typed_parameters: &BTreeSet<String>,
     index: &RustIndex,
-) -> bool {
+) -> Option<bool> {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
+    let entry = hop.caller;
+    let self_type = hop.self_type.as_str();
     let method = entry.name.as_str();
     if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, &test.file, index) {
-        return false;
+        return None;
     }
-    let Some(parsed) = crate::analysis::syntax::parse_clean_source_file(&test.body) else {
-        return false;
-    };
-    let Some(statements) = parsed
+    let parsed = crate::analysis::syntax::parse_clean_source_file(&test.body)?;
+    let statements = parsed
         .tree()
         .syntax()
         .children()
         .find_map(ast::Fn::cast)
         .and_then(|function| function.body())
-        .and_then(|body| body.stmt_list())
-    else {
-        return false;
-    };
+        .and_then(|body| body.stmt_list())?;
     // The legacy receiver reader is not a lexical-scope resolver. A receiver
     // is a plain top-level `let` (or an established helper parameter) whose
     // name no other pattern in the body binds, so a nested `let`, a `for` or
@@ -7683,9 +7701,7 @@ fn method_entry_uses_plain_receiver(
         .descendants()
         .filter_map(ast::IdentPat::cast)
     {
-        let Some(name) = pattern.name() else {
-            return false;
-        };
+        let name = pattern.name()?;
         *binders
             .entry(name.text().trim_start_matches("r#").to_string())
             .or_default() += 1;
@@ -7696,12 +7712,14 @@ fn method_entry_uses_plain_receiver(
         .iter()
         .any(|parameter| binders.contains_key(parameter))
     {
-        return false;
+        return None;
     }
     // #16976: byte ranges of constructor initializers (`Req::parse("3")`,
     // `Req::parse("3").unwrap()`) whose `Type::` path mention is the
     // receiver's own construction, not a UFCS call of the entry.
     let mut constructor_spans: Vec<std::ops::Range<usize>> = Vec::new();
+    // #5330: receivers typed by a test factory's declared return type.
+    let mut factory_receivers: BTreeSet<String> = BTreeSet::new();
     let mut lets = 0;
     let mut fors = 0;
     let mut matches = 0;
@@ -7726,9 +7744,7 @@ fn method_entry_uses_plain_receiver(
         let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
             continue;
         };
-        let Some(name) = pattern.name() else {
-            return false;
-        };
+        let name = pattern.name()?;
         if pattern.pat().is_some()
             || pattern.ref_token().is_some()
             || binders.get(name.text().trim_start_matches("r#")) != Some(&1)
@@ -7762,6 +7778,15 @@ fn method_entry_uses_plain_receiver(
                         constructor_spans.push(range.start().into()..range.end().into());
                     }
                     constructed
+                        || (hop.namesake
+                            && !binders.contains_key(&callee_name(&initializer))
+                            && factory_receiver::initializer_builds_type(
+                                &initializer,
+                                test,
+                                hop,
+                                index,
+                            )
+                            && factory_receivers.insert(receiver))
                 }
                 None => false,
             },
@@ -7780,9 +7805,10 @@ fn method_entry_uses_plain_receiver(
         .filter(|token| !matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
         .collect();
     let mut has_method_site = false;
+    let mut factory_typed = true;
     for (at, token) in tokens.iter().enumerate() {
         if token.kind() == SyntaxKind::IDENT && !token.text().is_ascii() {
-            return false;
+            return None;
         }
         if token.kind() == SyntaxKind::IDENT
             && token.text().trim_start_matches("r#") == method
@@ -7790,9 +7816,7 @@ fn method_entry_uses_plain_receiver(
                 .get(at + 1)
                 .is_some_and(|next| next.kind() == SyntaxKind::L_PAREN)
         {
-            let Some(receiver_at) = at.checked_sub(2) else {
-                return false;
-            };
+            let receiver_at = at.checked_sub(2)?;
             let receiver = &tokens[receiver_at];
             if tokens[at - 1].kind() != SyntaxKind::DOT
                 || receiver.kind() != SyntaxKind::IDENT
@@ -7804,9 +7828,10 @@ fn method_entry_uses_plain_receiver(
                     )
                 })
             {
-                return false;
+                return None;
             }
             has_method_site = true;
+            factory_typed &= factory_receivers.contains(receiver.text().trim_start_matches("r#"));
         }
         match token.kind() {
             SyntaxKind::LET_KW => let_tokens += 1,
@@ -7831,18 +7856,44 @@ fn method_entry_uses_plain_receiver(
                 | SyntaxKind::IMPL_KW
         ) || matches!(token.text(), "|" | "||")
         {
-            return false;
+            return None;
         }
     }
     if lets != let_tokens || fors != for_tokens || matches != match_tokens || !has_method_site {
-        return false;
+        return None;
     }
     let body = mask_comments_and_strings(&test.body);
-    body.match_indices(self_type).all(|(at, _)| {
+    let unmixed = body.match_indices(self_type).all(|(at, _)| {
         let before = body[..at].trim_end();
         let after = body[at + self_type.len()..].trim_start();
         (!before.ends_with("::") && !after.starts_with("::"))
             || constructor_spans.iter().any(|span| span.contains(&at))
+    });
+    unmixed.then_some(factory_typed)
+}
+
+/// The bare name an initializer calls (`req` of `req("3")`), or empty.
+fn callee_name(initializer: &ra_ap_syntax::ast::Expr) -> String {
+    use ra_ap_syntax::{AstNode, ast};
+    match initializer {
+        ast::Expr::CallExpr(call) => call
+            .expr()
+            .map(|callee| callee.syntax().text().to_string())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// #5330: whether hop `at` of `chain` is a method that delegates to the free
+/// function of its own name (`qualified_hop::namesake_method_delegation`):
+/// no other route binds a method-named hop to a same-named callee.
+fn delegates_to_namesake(chain: &super::HelperChain, at: usize, owner_name: &str) -> bool {
+    let callee = match at.checked_sub(1) {
+        None => Some(owner_name),
+        Some(below) => chain.hops.get(below).map(|hop| hop.caller.name.as_str()),
+    };
+    chain.hops.get(at).is_some_and(|hop| {
+        hop.module_qualified && hop.caller.item.has_self_param && Some(&*hop.caller.name) == callee
     })
 }
 
@@ -7878,35 +7929,35 @@ fn helper_borne_method_entry(
         .get(&test.file)
         .map(|facts| facts.data().source.as_ref());
     lent.iter().all(|call| {
-        super::helper_transfer::receivers_are_entry_type_for_call(index, test, entry.caller, call)
-            && super::helper_transfer::hosting_helper_for_call(index, test, call).is_some_and(
-                |helper| {
-                    let typed = super::helper_transfer::helper_typed_parameters(
-                        &helper,
-                        entry.caller,
-                        &entry.self_type,
+        super::helper_transfer::hosting_helper_for_call(index, test, call).is_some_and(|helper| {
+            let typed = super::helper_transfer::helper_typed_parameters(
+                &helper,
+                entry.caller,
+                &entry.self_type,
+                index,
+            );
+            method_entry_uses_plain_receiver(&helper, entry, &typed, index).is_some_and(
+                |factory_typed| {
+                    if factory_typed {
+                        return entry.identity.leaves_factory_receiver_method(
+                            &helper,
+                            index,
+                            &entry.caller.name,
+                        );
+                    }
+                    super::helper_transfer::receivers_are_entry_type_for_call(
                         index,
-                    );
-                    method_entry_uses_plain_receiver(
-                        &helper,
+                        test,
                         entry.caller,
-                        &entry.self_type,
-                        &typed,
-                        index,
+                        call,
                     ) && entry.identity.binds_inherent_entry_type(
                         &helper,
                         index,
                         &entry.caller.name,
-                    ) && !impl_identity_is_shadowed(
-                        &helper,
-                        entry.caller,
-                        &entry.self_type,
-                        source,
-                        index,
                     )
                 },
-            )
-            && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
+            ) && !impl_identity_is_shadowed(&helper, entry.caller, &entry.self_type, source, index)
+        }) && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
     })
 }
 

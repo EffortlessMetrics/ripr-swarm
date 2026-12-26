@@ -1398,6 +1398,23 @@ impl ClassifiedProbeEvidence {
             }
             _ => propagate,
         };
+        // #5330: nor through a method named like the owner (fail closed).
+        let propagate = match context.owner_fn {
+            Some(owner)
+                if context.namesake_delegation_only_reach
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the related tests reach `{}` only through the method of its own name, which is not shown to forward its result ({HELPER_RESULT_NOT_FORWARDED})",
+                        owner.name
+                    ),
+                )
+            }
+            _ => propagate,
+        };
         // #15104: nor may the sinks alone credit it (fail closed).
         let propagate = match context.owner_fn {
             Some(owner)

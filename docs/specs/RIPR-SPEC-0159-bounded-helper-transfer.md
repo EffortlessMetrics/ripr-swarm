@@ -1080,6 +1080,61 @@ the chain records one call site and no control-flow condition. That is
 acceptable because only a hop whose tail is exactly the call forwards a
 result, and such a tail has no loop, branch or arm around the call.
 
+## A method that delegates to the free function of its own name (#5330)
+
+`pub fn min_version(&self) -> Option<Version> { eval::min_version(self) }`
+gives the changed `pub(crate)` function and its public entry one name. The
+name-keyed chain stopped as ambiguous, so integration tests calling
+`req.min_version()` related to nothing. The two cannot be confused at either
+end: the method spells the free function's module path, and a method call can
+never run a free function. The hop is read by identity
+(`qualified_hop::namesake_method_delegation`), both for the changed function
+itself and for a private function the walk reaches below it. All of:
+
+- the free function is a module-level `fn` of its package's library, private
+  to its crate;
+- every other function of its name is an inherent method taking `self`, or
+  lives in a plain integration-test file;
+- exactly one production function calls the name other than by method syntax,
+  and it is one of those methods. A declaration of the name (another type's
+  `fn min_version`) is not a call;
+- that method hands out the call's value on every run: the call, or a method
+  chain or `?` on it, is the body's tail expression or a `return` statement of
+  the body itself. A call under a branch, loop, closure, nested block or macro,
+  one bound to a `let` or passed as an argument, one after a `return`, `?` or
+  macro, and a body holding an attribute all decline. The method's layout does
+  not matter;
+- the call resolves to the function by the module-qualified hop rules above.
+
+**Read only when nothing else reaches.** The edge is added only when no test
+reaches the changed function without it. Where a test does, the finding is
+exactly the one without the edge and the test behind the method is not listed,
+as a test behind a free wrapper is not listed beside a direct caller. So a test
+entering through the method never adds its assertions to another test's.
+
+The test relates only by the #8999 inherent method entry, on a typed receiver,
+with the method additionally required to be the one inherent function of its
+name on its impl type and no trait or unplaced function of the name anywhere.
+The hop is **reach only**: it forwards no result, even when the method's tail
+is exactly the call, so a finding cannot become `exposed` through it. Several
+readers of a test's calls still identify a callee by name and cannot separate
+the method from the function. For the same reason propagation through this edge
+alone is at most unknown, and the constant-return and tier evaluations do not
+run over its tests.
+
+**Factory-typed receivers.** For an entry that delegates to the function of its
+own name, and no other entry, the route also types a receiver bound
+by a bare call of a test factory (`let r = req("^1");`) whose declared return
+type is spelled exactly as the entry's impl type, when that name binds the type
+in the factory's own file. The factory is either the one top-level `fn` of that
+name in the test's file, or the helper of a mounted module
+(`tests/util/mod.rs`) admitted by the sibling-module rule of #5334. A generic
+or `async` factory, a `cfg` gate, a parameter or local of the same name, a
+`use` of the name and any other return spelling (an alias, `Option<T>`, `&T`)
+leave the receiver untyped. The test file need not import the type, because the
+factory's file names it; the test file's traits and imports must still leave
+the method alone. This types the receiver for relation only.
+
 ## An associated-function entry, the standard `FromStr` hop and a sibling-module test helper (#5334)
 
 semver's `dot` edit read `no_static_path` although `tests/test_version.rs`
@@ -1382,6 +1437,13 @@ method entry through a module-qualified hop: typed-receiver positives, and the
 untyped/constructor-factory, `str::matches`, second-method, foreign/renamed
 imports, foreign UFCS, sibling namesakes, crate/type aliases and Unicode
 qualifier refusals; the class stays below `exposed`);
+`crates/ripr/tests/namesake_method_delegation.rs` (#5330 method delegating to
+the function of its own name: constructed, factory, assertion-helper,
+mounted-module-factory, unimported-type, one-line, `return`, reshaped,
+other-type-declaration and helper-below positives, all below `exposed`; the
+beside-a-unit-test controls that keep the unit test's class; and the
+other-type, trait, factory-type, shadowed-factory, two-caller, free-rival and
+conditional-call refusals);
 `crates/ripr/tests/assoc_fn_entry_chain_reach.rs` (#5334 associated-function
 entry, standard `FromStr` hop and sibling-module helper: the semver-shaped and
 direct positives, and the method-call, alias, missing-import, trait-function,

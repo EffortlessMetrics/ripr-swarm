@@ -366,6 +366,8 @@ pub(in crate::analysis) use transitive_reach::{
     transitive_reach_witness_pointer,
 };
 
+pub(in crate::analysis) use helper_transfer::namesake_delegation_chain;
+
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
 
 pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
