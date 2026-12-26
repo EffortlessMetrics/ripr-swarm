@@ -323,7 +323,7 @@ fn is_plain_value(value: &Expr) -> bool {
 
 /// The innermost class whose body holds, as a direct statement, the
 /// assignment that starts on `line`.
-fn enclosing_class<'a>(
+pub(super) fn enclosing_class<'a>(
     body: &'a [Stmt],
     source: &str,
     line: usize,
@@ -531,7 +531,7 @@ fn is_dunder(name: &str) -> bool {
 }
 
 /// The 1-based line of byte `offset` in `source`.
-fn line_of(source: &str, offset: usize) -> usize {
+pub(super) fn line_of(source: &str, offset: usize) -> usize {
     source
         .get(..offset)
         .map_or(0, |head| head.matches('\n').count())
