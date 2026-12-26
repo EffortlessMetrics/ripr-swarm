@@ -277,7 +277,9 @@ pub use diagnostic_witness::{
     DiagnosticWitnessLimitation,
 };
 pub(crate) use diagnostic_witness::{
-    contract_confidence, perl_suggested_related_test, python_suggested_related_test,
+    WITNESS_LIMIT_NO_ASSERTION, WITNESS_LIMIT_NO_DISCRIMINATOR, WITNESS_LIMIT_NO_FIX_SITE,
+    WITNESS_LIMIT_NO_ORACLE_LINE, WITNESS_LIMIT_NO_ORACLE_TEXT, contract_confidence,
+    perl_suggested_related_test, python_suggested_related_test,
 };
 pub use fix_instruction::{
     FixInstructionIdentityContext, FixInstructionState, FixInstructionSummary,

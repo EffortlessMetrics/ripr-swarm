@@ -234,7 +234,29 @@ mod markdown {
         if manifest.missing_inputs.is_empty() {
             lines.push("All workflow command artifacts are present.".to_string());
         } else {
+            // The before phase and the reader's own steps add these files
+            // after this document is written, so the list is dated.
+            lines.push(
+                "Not present when this file was written; check before you run a step again."
+                    .to_string(),
+            );
+            lines.push(String::new());
             for command in &manifest.missing_inputs {
+                // The step's section above already carries both shell forms of
+                // this command, so name the step instead of repeating them
+                // (#20589).
+                if manifest
+                    .commands
+                    .iter()
+                    .any(|step| step.step == command.step && step.command == command.command)
+                {
+                    lines.push(format!(
+                        "- `{}`: run the \"{}\" step above",
+                        command.artifact,
+                        command_label(&command.step)
+                    ));
+                    continue;
+                }
                 lines.push(format!(
                     "- `{}` is missing; run `{}`",
                     command.artifact, command.command
