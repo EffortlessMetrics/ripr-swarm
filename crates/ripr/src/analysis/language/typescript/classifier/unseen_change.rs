@@ -145,10 +145,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         named.names.extend(other_names.iter().map(String::as_str));
         let observed: Vec<&str> = file.observed.iter().map(|o| o.text.as_str()).collect();
         if owner_call_left_unread(&file.source, &named.names, &observed, &named.lines)
-            || named
-                .expected
-                .iter()
-                .any(|text| expected_moves_with_owner(&file.source, &named.names, text))
+            || expected_moves_with_owner(&file.source, &named.names, &named.expected)
         {
             return None;
         }

@@ -5,7 +5,8 @@
 //! verify(owner("x"))`, a registration under another name, a runner script)
 //! may be the check that notices the edit, so its presence keeps the credit.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 
 use super::{
     Path, PathBuf, TypeScriptOwner, is_ident_byte, normalized_path, ts_mask_literals_and_comments,
@@ -30,38 +31,48 @@ pub(super) fn owner_call_left_unread(
         return true;
     }
     let imports = import_spans(&code);
-    names.iter().any(|name| {
+    let held = text_spans(source, observed);
+    // One file repeats the owner's name once for each of its assertions.
+    distinct(names).into_iter().any(|name| {
         identifier_offsets(&code, name).into_iter().any(|at| {
             !imports
                 .iter()
                 .any(|(start, end)| (*start..*end).contains(&at))
-                && !within_a_text(source, observed, at)
+                && !within_a_span(&held, at)
                 && !on_a_line(source, lines, at)
                 && !only_holds_the_value(&code, at, at + name.len())
         })
     })
 }
 
-/// `true` when the expected side reads a value that the file binds from an
-/// owner call (`const want = f(7); expect(f(5)).toBe(want)`): it moves with
-/// the edit.
-pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: &str) -> bool {
+/// `true` when one of the `expected` sides reads a value that the file binds
+/// from an owner call (`const want = f(7); expect(f(5)).toBe(want)`): it
+/// moves with the edit.
+pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: &[&str]) -> bool {
     let code = ts_mask_literals_and_comments(source);
-    let expected = ts_mask_literals_and_comments(expected);
-    names.iter().any(|name| {
-        identifier_offsets(&code, name).into_iter().any(|at| {
+    let mut bound: BTreeSet<&str> = BTreeSet::new();
+    for name in distinct(names) {
+        for at in identifier_offsets(&code, name) {
             let before = code.get(..at).unwrap_or_default();
             let statement = before
                 .rfind([';', '\n'])
                 .map_or(before, |end| before.get(end + 1..).unwrap_or_default());
-            statement.split_once('=').is_some_and(|(binding, _)| {
-                binding
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-                    .filter(|word| !matches!(*word, "" | "const" | "let" | "var" | "export"))
-                    .any(|word| !identifier_offsets(&expected, word).is_empty())
-            })
+            if let Some((binding, _)) = statement.split_once('=') {
+                bound.extend(
+                    binding
+                        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                        .filter(|word| !matches!(*word, "" | "const" | "let" | "var" | "export")),
+                );
+            }
+        }
+    }
+    !bound.is_empty()
+        && distinct(expected).into_iter().any(|text| {
+            let text = ts_mask_literals_and_comments(text);
+            bound
+                .iter()
+                .any(|word| !identifier_offsets(&text, word).is_empty())
         })
-    })
 }
 
 /// `true` when a test file outside `judged` may run the owner in a way ripr
@@ -120,13 +131,40 @@ fn import_spans(code: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-fn within_a_text(source: &str, texts: &[&str], at: usize) -> bool {
-    texts.iter().any(|text| {
-        !text.is_empty()
-            && source
+fn distinct<'a>(texts: &[&'a str]) -> BTreeSet<&'a str> {
+    texts.iter().copied().collect()
+}
+
+/// The byte ranges of `source` that hold one of `texts`, in order and with
+/// overlaps joined, so each text is looked for once however many mentions
+/// are asked about.
+fn text_spans(source: &str, texts: &[&str]) -> Vec<Range<usize>> {
+    let mut found: Vec<(usize, usize)> = distinct(texts)
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .flat_map(|text| {
+            source
                 .match_indices(text)
-                .any(|(start, _)| (start..start + text.len()).contains(&at))
-    })
+                .map(move |(start, _)| (start, start + text.len()))
+        })
+        .collect();
+    found.sort_unstable();
+    let mut spans: Vec<Range<usize>> = Vec::new();
+    for (start, end) in found {
+        match spans.last_mut() {
+            Some(last) if start <= last.end => last.end = last.end.max(end),
+            _ => spans.push(start..end),
+        }
+    }
+    spans
+}
+
+fn within_a_span(spans: &[Range<usize>], at: usize) -> bool {
+    let after = spans.partition_point(|span| span.start <= at);
+    after
+        .checked_sub(1)
+        .and_then(|last| spans.get(last))
+        .is_some_and(|span| span.contains(&at))
 }
 
 fn on_a_line(source: &str, lines: &[usize], at: usize) -> bool {

@@ -49,7 +49,8 @@ fn held_values_imports_and_titles_are_not_checks() {
 
 #[test]
 fn an_expected_side_bound_from_the_owner_moves_with_it() {
-    let moves = |source: &str, expected: &str| expected_moves_with_owner(source, &["f"], expected);
+    let moves =
+        |source: &str, expected: &str| expected_moves_with_owner(source, &["f"], &[expected]);
     assert!(moves(
         "const want = f(7);\nexpect(f(5)).toBe(want);",
         "want"
@@ -63,6 +64,26 @@ fn an_expected_side_bound_from_the_owner_moves_with_it() {
         "const got = f(7);\nexpect(got).toBe('got');",
         "'got'"
     ));
+}
+
+/// A file with many assertions on one owner repeats its name for each of
+/// them. Reading every text again for every mention takes minutes here.
+#[test]
+fn a_file_with_hundreds_of_owner_assertions_is_read_once_per_text() {
+    const TESTS: usize = 800;
+    let observed: Vec<String> = (0..TESTS).map(|n| format!("f({n})")).collect();
+    let body: String = observed
+        .iter()
+        .map(|call| format!("it('{call}', () => {{\n  expect({call}).toBe('big');\n}});\n"))
+        .collect();
+    let source = format!("import {{ f }} from './m';\n{body}");
+    let names = vec!["f"; TESTS];
+    let texts: Vec<&str> = observed.iter().map(String::as_str).collect();
+    let expected = vec!["'big'"; TESTS];
+    assert!(!owner_call_left_unread(&source, &names, &texts, &[]));
+    assert!(!expected_moves_with_owner(&source, &names, &expected));
+    let with_unread = format!("{source}check(f(-1));\n");
+    assert!(owner_call_left_unread(&with_unread, &names, &texts, &[]));
 }
 
 #[test]
