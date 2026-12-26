@@ -46,7 +46,7 @@ Bind background commands to retained task/session handles, candidate identities 
    - observe its intended failure against the pre-repair state;
    - for an existing fix, bind the observation to its parent or a reversible wrong-implementation/removal experiment;
    - report an unexecuted red dimension as `NOT_ESTABLISHED`, not an invented red/green pair. A compile error before the behavior runs is not the intended behavioral discriminator.
-5. Implement the smallest coherent repair in the owning layer. Do not create a parallel validator, route or authority for convenience.
+5. Implement the smallest coherent repair in the owning layer. Do not create a parallel validator, route or authority for convenience. Place new tests, helpers, rows and bookkeeping entries by [conflict-free placement](../../../docs/agent-context/conflict-free-placement.md): beside the related item or in the entry's own file, never at the end of a shared file.
 6. Rerun the focused control after coherent edits. Classify source, test/oracle, instrument and infrastructure failures before choosing a repair. Do not retry a deterministic failure without changing or investigating its cause.
 7. Harden the proof: positive and negative cases, nonempty intended subjects, setup assertions, currentness/identity, explicit limitations, and rendered/public behavior where source-text coincidence could otherwise pass.
 8. Simplify the candidate: remove scaffolding and dead branches, collapse duplicate decisions, and preserve one acceptance/rollback boundary. Do not mix unrelated dependency, documentation and product changes because they share a working tree.

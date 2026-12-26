@@ -657,6 +657,10 @@ Each PR should include:
   [Changelog policy](docs/CHANGELOG_POLICY.md)
 - traceability from spec to tests to code for behavior changes
 
+Place new tests, helpers, table rows and bookkeeping entries so that two
+independent PRs do not edit the same lines:
+[Placing a change so independent PRs do not conflict](docs/agent-context/conflict-free-placement.md).
+
 ## Scoped Evidence-Heavy PRs
 
 PR size is measured by production risk, not line count.
