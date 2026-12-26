@@ -8,7 +8,7 @@ use super::model::{
 };
 use super::summaries::{
     apply_analysis_outcome_disclosure, badge_status_color, headline_calibrated_unknown_count,
-    ripr_badge_summary_with_suppressions, unknown_headline_contribution,
+    preview_skip_is_only_gap, ripr_badge_summary_with_suppressions, unknown_headline_contribution,
 };
 
 /// One test-efficiency entry seen by the badge, retained so suppressions
@@ -313,6 +313,7 @@ pub fn ripr_plus_badge_summary_with_suppressions(
         policy,
         scope,
         headline_calibrated_unknown_count(output),
+        preview_skip_is_only_gap(output),
     )
 }
 
@@ -368,6 +369,7 @@ fn ripr_plus_badge_summary_from_exposure(
     policy: BadgePolicy,
     scope: TestEfficiencyAggregationScope<'_>,
     calibrated_unknowns: usize,
+    preview_skip_is_only_gap: bool,
 ) -> BadgeSummary {
     // Decide which entries contribute to this scope's headline. For
     // repo scope, take the parser's pre-computed repo-wide totals and
@@ -470,6 +472,7 @@ fn ripr_plus_badge_summary_from_exposure(
             status,
             color,
             message,
+            preview_skip_is_only_gap,
         );
 
     BadgeSummary {

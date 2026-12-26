@@ -418,6 +418,10 @@ otherwise be zero, the badge is downgraded to a warning state such as:
 preview-skipped: typescript
 ```
 
+The diff badge keeps that message only when the skipped adapter is the sole
+reason the analysis is incomplete. With any other gap it reads
+`analysis-incomplete: <kind>`.
+
 A missing preview adapter, absent packet, or limited downstream route must not
 be interpreted as evidence that the change is safe.
 
