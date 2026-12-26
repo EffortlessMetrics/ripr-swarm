@@ -79,6 +79,11 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   && ./ripr-bin/ripr check
 ```
 
+The Linux 0.10.0 archives require glibc 2.39 or newer; `ldd --version` prints
+the host's glibc version. Ubuntu 22.04 ships glibc 2.35, so its loader rejects
+the archive with `GLIBC_2.39 not found`; on Linux hosts with older glibc,
+use `cargo install ripr` instead.
+
 On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 `t=x86_64-apple-darwin` (Intel). Other platforms, a permanent PATH, the macOS
 Gatekeeper note for browser downloads, and `cargo install ripr` (Rust 1.95 or
