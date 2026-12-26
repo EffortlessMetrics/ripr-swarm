@@ -556,7 +556,10 @@ pub(super) fn declared(
             let text = ty.syntax().text().to_string();
             match text.as_str() {
                 "impl Into<String>" | "impl AsRef<str>" => Type::Text,
-                _ => implementer(ty, context),
+                _ => match iterated(ty) {
+                    Some(item) => Type::List(Box::new(within(&item))),
+                    None => implementer(ty, context),
+                },
             }
         }
         ast::Type::DynTraitType(_) => implementer(ty, context),
@@ -595,6 +598,21 @@ fn ordering_variant(holder: &str, name: &str) -> Option<&'static str> {
     ];
     (["Less", "Equal", "Greater"].into_iter())
         .find(|variant| *variant == name && holds.contains(&holder))
+}
+
+/// `T` of `impl Iterator<Item = T>` or `impl IntoIterator<Item = T>`, whose
+/// values a run holds as a list.
+fn iterated(ty: &ast::Type) -> Option<ast::Type> {
+    let text: String = ty.syntax().text().to_string().split_whitespace().collect();
+    let one_bound =
+        text.starts_with("implIterator<Item=") || text.starts_with("implIntoIterator<Item=");
+    let mut items = ty
+        .syntax()
+        .descendants()
+        .filter_map(ast::AssocTypeArg::cast);
+    let item = items.next()?.ty()?;
+    let whole = text.ends_with(&format!("<Item={}>", item.syntax().text()).replace(' ', ""));
+    (one_bound && whole).then_some(item)
 }
 
 /// `impl Shape` or `dyn Shape`, for a trait of the file.

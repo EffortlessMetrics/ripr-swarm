@@ -3,6 +3,7 @@
 
 use super::context::Context;
 use super::decimals::{self, FloatType};
+use super::instances;
 use super::machine::Machine;
 use super::reader::Program;
 use super::values::{Data, IntType, optional};
@@ -1491,5 +1492,42 @@ fn a_value_is_taken_out_of_its_place() {
         let found = made(&format!("let mut a: {ty} = {given}; {body}"));
         assert!(!matches!(found, Data::Unit), "{body} is evaluated");
         assert!(found.same(&made(expected)), "{body}: {found:?}");
+    }
+}
+
+/// Each spelling that stands for the parameters of a function.
+#[test]
+fn a_generic_function_is_spelled_with_types() {
+    let spelled = |text: &str| {
+        let found = instances::of_versions([text, text]).into_iter();
+        found.map(|[current, _]| current).collect::<Vec<_>>()
+    };
+    let one = |text: &str| spelled(text).into_iter().next().unwrap_or_default();
+    for (text, expected) in [
+        ("fn f(a: u8) -> u8 { a }", "fn f(a: u8) -> u8 { a }"),
+        (
+            "fn f<T: Copy>(a: T, b: &[T]) -> Option<T> { b.first().map(|b| T::max(a, *b)) }",
+            "fn f(a: i32, b: &[i32]) -> Option<i32> { b.first().map(|b| i32::max(a, *b)) }",
+        ),
+        (
+            "fn f<S>(s: S) -> usize where S: AsRef<str> { s.as_ref().len() }",
+            "fn f(s: String) -> usize  { s.as_ref().len() }",
+        ),
+        (
+            "fn f<T, const N: usize>(v: &[T; N]) -> [T; N] { g(N) }",
+            "fn f(v: &Vec<i32>) -> Vec<i32> { g((v.len())) }",
+        ),
+    ] {
+        assert_eq!(one(text), expected);
+    }
+    assert_eq!(spelled("fn f<T>(a: T) {}").len(), 8);
+    assert_eq!(spelled("fn f<const N: usize>(v: [u8; N]) {}").len(), 1);
+    for text in [
+        "fn f<F: Fn(u8) -> u8>(g: F) -> u8 { g(1) }",
+        "fn f<const N: usize>() -> usize { N }",
+        "fn f<const N: usize>(v: [u8; N]) -> usize { let v = [1]; N }",
+    ] {
+        // Read as they stand, which gives no answer.
+        assert_eq!(spelled(text), [text.to_string()], "{text}");
     }
 }

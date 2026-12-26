@@ -1600,3 +1600,57 @@ fn a_formatted_text_that_agrees_is_not_credited() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21790: a function with a type or const parameter.
+#[test]
+fn a_generic_function_that_agrees_is_not_credited() -> Result<(), String> {
+    for (signature, change, agrees, differs) in [
+        (
+            "<const N: usize>(v: [u32; N]) -> u32",
+            ("v.iter().sum::<u32>() + 2", "v.iter().sum::<u32>() * 2"),
+            "f([2]), 4",
+            "f([1, 2]), 6",
+        ),
+        (
+            "<const N: usize>(v: &[u32; N]) -> usize",
+            ("N + 2", "N * 2"),
+            "f(&[7, 7]), 4",
+            "f(&[7, 7, 7]), 6",
+        ),
+        (
+            "<T: Clone>(v: &[T]) -> usize",
+            ("v.len() + 2", "v.len() * 2"),
+            "f(&[\"a\", \"b\"]), 4",
+            "f(&[1.5]), 2",
+        ),
+        (
+            "<T>(v: Vec<T>) -> usize where T: Copy",
+            ("v.len() + 2", "v.len() * 2"),
+            "f(vec![1, 2]), 4",
+            "f(vec![1, 2, 3]), 6",
+        ),
+        (
+            "<S: AsRef<str>>(s: S) -> usize",
+            ("s.as_ref().len() + 2", "s.as_ref().len() * 2"),
+            "f(\"ab\"), 4",
+            "f(\"abc\"), 6",
+        ),
+        (
+            "(v: impl Iterator<Item = u32>) -> u32",
+            ("v.sum::<u32>() + 2", "v.sum::<u32>() * 2"),
+            "f(vec![2].into_iter()), 4",
+            "f(vec![1, 2].into_iter()), 6",
+        ),
+    ] {
+        let lib = format!("pub fn f{signature} {{\n    {}\n}}\n", change.1);
+        assert!(
+            !exposed(&lib, change, &format!("assert_eq!({agrees});"))?,
+            "{lib}"
+        );
+        assert!(
+            exposed(&lib, change, &format!("assert_eq!({differs});"))?,
+            "{lib}"
+        );
+    }
+    Ok(())
+}

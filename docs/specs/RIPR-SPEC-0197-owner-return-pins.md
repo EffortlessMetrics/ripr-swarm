@@ -6170,7 +6170,11 @@ values they take, `panic!` gives no answer where it is reached, and a cut
 numbers, characters, `bool` and text (#21786), with every operand spelling
 and, except for `{:#?}`, `{:e}` and a `{:?}` with a width, every style of the
 standard library (#21789); `{:?}` also shows an `Option`, a `Result`, a tuple
-and a list. So are the `from` of a `From`, unless
+and a list. A function with a type
+parameter is run with each of a few types in its place, one whose parameter
+takes any text with `String`, a `const` length with that of the array it
+measures, and an `impl Iterator` as a list (#21790); a parameter that is a
+closure is not read. So are the `from` of a `From`, unless
 a test uses `into` on the type, a type with lifetimes, a constant of the body,
 `let .. else` and a `Cow` text (#21671), and `mut self`, a constant of the
 type's own `impl`, an `into()` inside `Ok`, `Err` or `Some`, and an
