@@ -1218,6 +1218,8 @@ fn prepare_names_the_runnable_typescript_gap_route() -> Result<(), String> {
         prepare["next"]["mcp"]["arguments"]["canonical_id"], id,
         "the MCP follow-up keeps the item id MCP can resolve: {prepare}"
     );
+    let reread = mcp.tool("ripr_get_gap", prepare["next"]["mcp"]["arguments"].clone())?;
+    assert_eq!(reread["item"]["canonical_id"], id, "{reread}");
     let quote = if cfg!(windows) { '"' } else { '\'' };
     assert_eq!(
         route["command"],

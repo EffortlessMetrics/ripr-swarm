@@ -1254,8 +1254,9 @@ fn cli_gap_repair_route(
         .flatten()?;
     // Python items already use the CLI gap as their canonical id. A
     // TypeScript-family item currently keeps its probe id as the MCP canonical
-    // id while the CLI start names the projected gap id; accept the gap spelling
-    // itself as well so a future canonical migration does not strand the route.
+    // id while the CLI start names the projected gap id. Project from the
+    // finding id: the route was computed for that finding, while a canonical id
+    // can later be shared or migrated.
     let gap_id_matches_item = route.gap_id == item.canonical_id
         || route.gap_id
             == crate::output::typescript_packet_projection::typescript_canonical_gap_id(
@@ -1687,7 +1688,7 @@ impl WorkspaceSession {
                 .filter(|(captured, _)| Arc::ptr_eq(captured, snapshot))
                 .map(|(_, route)| route);
             let mut next = if let Some(route) = cli_gap_route {
-                cli_gap_repair_next(route, canonical_id)
+                cli_gap_repair_next(route, &item.canonical_id)
             } else {
                 refusal_next(
                     reason,
