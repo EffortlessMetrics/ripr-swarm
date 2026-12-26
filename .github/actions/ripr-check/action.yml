@@ -303,6 +303,8 @@ runs:
         # the key, then the repair); progress lines carry no reason.
         reason="$(awk 'NF && !/^ripr progress:/ && n < 8 { print; n++ }' "$errors")"
         [ -n "$reason" ] || reason="$(awk 'NF && n < 8 { print; n++ }' "$report")"
+        # Indented by four, a quoted line of backticks cannot close the block.
+        inert='{ sub(/^ ? ? ?````/, "    &") }'
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           {
             echo "### ripr check"
@@ -310,10 +312,10 @@ runs:
               echo "Completed: \`ripr check $*\`. Findings are advisory and never fail this step."
             else
               echo "**Exit $status: $meaning.** Exit codes: https://github.com/EffortlessMetrics/ripr/blob/main/docs/EXIT_CODES.md"
-              printf '\n````text\n%s\n````\n' "$reason"
+              printf '\n````text\n%s\n````\n' "$(awk "$inert 1" <<< "$reason")"
             fi
             if [ "$ext" = txt ] && [ -s "$report" ]; then
-              printf '\n````text\n%s\n````\n' "$(awk '{ n += length($0) + 1; if (n > 60000) exit; print }' "$report")"
+              printf '\n````text\n%s\n````\n' "$(awk "$inert"'{ n += length($0) + 1; if (n > 60000) exit; print }' "$report")"
               [ "$(wc -c < "$report")" -le 60000 ] || echo "(cut at 60 KB; the full report is in the job log)"
             elif [ -s "$report" ]; then
               echo "The $RIPR_INPUT_FORMAT report is the step output \`report\`."

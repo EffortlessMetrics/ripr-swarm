@@ -340,7 +340,9 @@ fn suggested_assertion_shape(
     if let Some(step) = finding.recommended_next_step.as_deref().filter(|step| {
         matches!(
             *step,
-            crate::domain::TERNARY_COMPARISON_NEXT_STEP | crate::domain::RETURNED_LITERAL_NEXT_STEP
+            crate::domain::TERNARY_COMPARISON_NEXT_STEP
+                | crate::domain::RETURNED_LITERAL_NEXT_STEP
+                | crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP
         )
     }) {
         return step.to_string();

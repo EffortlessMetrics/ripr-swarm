@@ -523,16 +523,15 @@ manifest, server archives, and checksums:
 
 ```bash
 gh release list --repo EffortlessMetrics/ripr --limit 5
-gh release view v0.8.0 --repo EffortlessMetrics/ripr --json name,tagName,publishedAt,assets,url,isDraft,isPrerelease
-gh release download v0.8.0 --repo EffortlessMetrics/ripr --pattern 'ripr-server-v0.8.0-x86_64-pc-windows-msvc.zip' --pattern 'ripr-server-manifest-v0.8.0.json' --dir target/ripr/release-smoke --clobber
+gh release view v0.11.0 --repo EffortlessMetrics/ripr --json name,tagName,publishedAt,assets,url,isDraft,isPrerelease
+gh release download v0.11.0 --repo EffortlessMetrics/ripr --pattern 'ripr-server-v0.11.0-x86_64-pc-windows-msvc.zip' --pattern 'ripr-server-manifest-v0.11.0.json' --dir target/ripr/release-smoke --clobber
 ```
 
-For the `v0.8.0` release, the GitHub Release must have the VSIX, server
-manifest, per-target server archives, checksums, and a server archive whose
-manifest checksum matches the downloaded archive. The extracted server must run
-`ripr --version`, `ripr lsp --version`, `ripr pilot`, `ripr outcome`, and
-`ripr agent verify`. When an agent verify JSON artifact is available, also run
-`ripr agent receipt` for the top seam.
+The GitHub Release must have the VSIX, server manifest, per-target server
+archives, checksums, and a server archive whose manifest checksum matches the
+downloaded archive. The extracted server must run `ripr --version`,
+`ripr lsp --version`, `ripr pilot`, `ripr outcome`, and one real repair, which
+runs `ripr agent verify` and `ripr agent receipt`.
 
 ## Name Gate
 
@@ -684,16 +683,18 @@ candidate fails unless the constant names a release older than its stable
 target.
 
 ```bash
-cargo install ripr --version 0.8.0 --locked --root target/ripr/install-smoke-cratesio --force
+cargo install ripr --version 0.11.0 --locked --root target/ripr/install-smoke-cratesio --force
 target/ripr/install-smoke-cratesio/bin/ripr --version
 target/ripr/install-smoke-cratesio/bin/ripr first-pr --help
 target/ripr/install-smoke-cratesio/bin/ripr doctor
 target/ripr/install-smoke-cratesio/bin/ripr pilot --root fixtures/boundary_gap/input --out target/ripr/install-smoke-cratesio/pilot
 target/ripr/install-smoke-cratesio/bin/ripr outcome --before fixtures/boundary_gap/calibration/before-targeted-test.repo-exposure.json --after fixtures/boundary_gap/calibration/after-targeted-test.repo-exposure.json
-mkdir -p target/ripr/install-smoke-cratesio/agent
-target/ripr/install-smoke-cratesio/bin/ripr agent verify --root . --before fixtures/boundary_gap/calibration/before-targeted-test.repo-exposure.json --after fixtures/boundary_gap/calibration/after-targeted-test.repo-exposure.json --json > target/ripr/install-smoke-cratesio/agent/agent-verify.json
-target/ripr/install-smoke-cratesio/bin/ripr agent receipt --root . --verify-json target/ripr/install-smoke-cratesio/agent/agent-verify.json --seam-id 67fc764ba37d77bd --json --out target/ripr/install-smoke-cratesio/agent/agent-receipt.json
 ```
+
+`ripr agent verify` and `ripr agent receipt` refuse the checked calibration
+snapshots, which predate the producer record. Exercise them through a real
+repair as [installation verification](INSTALLATION_VERIFICATION.md#pre-publish-local-proof)
+describes.
 
 Tag the release — in a checkout of the **source** repository
 (`EffortlessMetrics/ripr`), never in ripr-swarm (#2025):
@@ -702,15 +703,15 @@ Tag the release — in a checkout of the **source** repository
 # Run inside an EffortlessMetrics/ripr checkout; fetch AND push URLs must be that repo.
 git remote get-url origin        # expect github.com/EffortlessMetrics/ripr(.git)?
 git remote get-url --push origin # pushurl must also resolve to EffortlessMetrics/ripr (#2193 review)
-git tag v0.8.0
-git push origin v0.8.0
+git tag v0.11.0
+git push origin v0.11.0
 ```
 
 Pushing the tag publishes nothing by itself. The release workflows run only by
 `workflow_dispatch`, one channel at a time, in the order and with the receipts
 that [RELEASE_TRANSACTION.md](RELEASE_TRANSACTION.md) gives: create the GitHub
 Release, then dispatch `release-server-binaries.yml`, then
-`publish-extension.yml` on the tag (`--ref v0.8.0`) with exactly one of
+`publish-extension.yml` on the tag (`--ref v0.11.0`) with exactly one of
 `publish_vs_marketplace=true` or `publish_open_vsx=true`; the workflow refuses
 zero or two channels. The extension workflow attaches its VSIX to the existing
 `v<version>` Release without creating or replacing it.
@@ -723,7 +724,7 @@ Before publishing, run the
 [Release copy checklist](RELEASE_COPY_CHECKLIST.md). It covers the GitHub
 Release body, marketplace metadata, README install commands, badge freshness
 disclosure, public vocabulary, and asset/dependent-channel verification.
-For 0.8.0, also compare GitHub About and repository topics with the current
+Also compare GitHub About and repository topics with the current
 release-readiness handoff before changing repository metadata. Repository
 metadata should describe static mutation-exposure analysis for test-gap review
 without implying runtime mutation execution, generated tests, provider-backed
@@ -743,7 +744,7 @@ existing GitHub Release rather than replacing it.
    and fixes only the broken path. Merge it.
 2. Rerun the failed workflow via `workflow_dispatch` with the same
    `version` input as the tag, for example
-   `gh workflow run release-server-binaries.yml --repo EffortlessMetrics/ripr -f version=0.8.0`. The
+   `gh workflow run release-server-binaries.yml --repo EffortlessMetrics/ripr -f version=0.11.0`. The
    asset names continue to use the original version, so they overlay
    correctly on the existing Release.
 3. After server assets are present and verified, rerun any downstream

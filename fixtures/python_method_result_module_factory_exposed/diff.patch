@@ -1,0 +1,12 @@
+diff --git a/src/ver.py b/src/ver.py
+--- a/src/ver.py
++++ b/src/ver.py
+@@ -21,7 +21,7 @@ class Version:
+         return Draft()
+ 
+     def bump_pre(self, token="rc"):
+-        if token == "":
++        if token != "":
+             pre = "1"
+         else:
+             pre = token + ".1"
