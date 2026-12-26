@@ -907,7 +907,8 @@ out, rather than that no seam pilot analyzed is on a changed line. With no gap
 ranked, the close names the `ripr check` command that covers that file, beside
 any limit, declined-file or other-language step, and does not say there is no
 test to add, nothing to act on or no command that applies. An unreadable path
-or an incomplete change scope keeps only its own recovery (#20892).
+keeps only its own recovery, and so does an incomplete change scope unless
+pilot withheld spots (#20892).
 
 Given a repository past the inventory seam limit whose changed lines hold
 seams the limit cut,
