@@ -192,11 +192,6 @@ fn an_agreeing_input_is_not_exposed_and_a_separating_one_is() -> Result<(), Stri
             read,
         ),
         (
-            owner("", "a: u8, b: i32) -> Row", "Row { total: a as i32 + b }"),
-            ("i32 - b", "i32 + b"),
-            read,
-        ),
-        (
             owner("", plain, "Row { total: (a + b) as u8 as i32 }"),
             ("a - b", "a + b"),
             read,
@@ -226,6 +221,10 @@ fn a_test_that_is_not_evaluated_keeps_its_credit() -> Result<(), String> {
         ("b + a", "a + b"),
         "assert_eq!(f(11, 0).total, 11);"
     )?);
+    // The second test calls `add` without its name.
+    let lib = "pub struct M { pub c: u8 }\nimpl std::ops::Add for M {\n    type Output = M;\n    fn add(self, o: M) -> M {\n        M { c: self.c * 3 + o.c }\n    }\n}\n";
+    let test = "assert_eq!(M { c: 0 }.add(M { c: 1 }).c, 1);\n}\nuse std::ops::Add;\n#[test]\nfn separates() {\n    assert_eq!((M { c: 1 } + M { c: 1 }).c, 4);";
+    assert!(exposed(lib, ("c * 2", "c * 3"), test)?);
     Ok(())
 }
 

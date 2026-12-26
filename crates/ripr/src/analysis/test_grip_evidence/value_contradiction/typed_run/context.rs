@@ -91,7 +91,12 @@ impl<'s> Context<'s> {
             .skip(1)
             .find(|node| !ast::AssocItemList::can_cast(node.kind()))?;
         let holds_function = match &self_type {
-            Some(_) => ast::Impl::can_cast(holder.kind()),
+            // `a + b` calls a method of a foreign trait without its name, and
+            // the run reads only the tests that have the name.
+            Some(_) => ast::Impl::cast(holder)?.trait_().is_none_or(|held| {
+                let mut traits = file.syntax().descendants().filter_map(ast::Trait::cast);
+                traits.any(|item| named(&item, &held.syntax().text().to_string()))
+            }),
             None => SourceFile::can_cast(holder.kind()) || ast::ItemList::can_cast(holder.kind()),
         };
         holds_function.then(|| Self {
