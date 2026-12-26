@@ -836,7 +836,13 @@ wrong credits.
      glob must deliver the owner's binding from such a module holding no
      twin (an item, a `use` to elsewhere, or a macro that may emit one);
      and with neither `use` nor glob the test must sit in the owner's own
-     module. Type-only items (`mod`,
+     module. Of several globs one is enough (#21773): two that bring in
+     different items of the name make the call ambiguous (E0659), and an item
+     of the module itself hides them all. No `cfg` may then stand on the
+     owner, on a glob of the scope or on a `use` that carries the owner, the
+     file may not name the `ambiguous_glob_imports` lint, and the owner must
+     be visible to the test: declared or imported in a module around it, or a
+     plain `pub` item of another (`tests/second_glob_21773.rs`). Type-only items (`mod`,
      `trait`, `type`, `enum`, `union`, braced `struct`) share no
      namespace with the call and keep the pin. A `super` at the top of an
      out-of-line file climbs into the inline scope holding its `mod`

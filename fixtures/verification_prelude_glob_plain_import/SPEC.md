@@ -23,10 +23,11 @@ on the diff.
 ## Then
 
 The glob stays a foreign glob: the test's `assert_eq!` reads as the standard
-one, and the finding reads as it does without the `vec!` call. It must not read
-`exposed`.
+one, and the finding reads as it does without the `vec!` call. The test stands
+in the changed function's own module, whose items hide every name a glob brings
+in, so the finding reads `exposed` whatever the glob holds (#21773).
 
 ## Must Not
 
-- Promote the finding to `exposed` because the glob was read as the audited
-  `prusti_contracts` prelude.
+- Read the glob as the audited `prusti_contracts` prelude. The credit comes from
+  the module's own `weight`, not from what the glob is.

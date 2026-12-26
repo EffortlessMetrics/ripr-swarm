@@ -61,6 +61,7 @@ mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
+mod glob_beside_others;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -10538,7 +10539,8 @@ impl FreeOwnerBinding<'_> {
         // A verified test-local function beside the test wins module globs.
         // Body bindings above and explicit module imports/twins still refuse.
         // This helper-only route is uncached: production identity is unchanged.
-        if local_helper && test.file == *self.owner_file && scope.stack == owner_inline {
+        let beside_owner = test.file == *self.owner_file && scope.stack == owner_inline;
+        if local_helper && beside_owner {
             return bindings.is_empty();
         }
         if !bindings.is_empty() {
@@ -10551,6 +10553,10 @@ impl FreeOwnerBinding<'_> {
                 && self.use_names_owner(bindings[0], context, &owner_inline, index, syntax);
         }
         if !globs.is_empty() {
+            // An item of the module itself hides what every glob brings in.
+            if beside_owner && self.is_always_compiled(index, syntax) {
+                return true;
+            }
             let context = ScopeContext {
                 file: &test.file,
                 source: test_source,
@@ -10558,12 +10564,20 @@ impl FreeOwnerBinding<'_> {
             };
             return globs
                 .iter()
-                .all(|glob| self.glob_delivers_owner(glob, context, &owner_inline, index, syntax));
+                .all(|glob| self.glob_delivers_owner(glob, context, &owner_inline, index, syntax))
+                || self.one_glob_brings_the_owner_in(
+                    &globs,
+                    scope,
+                    context,
+                    &owner_inline,
+                    index,
+                    syntax,
+                );
         }
         // Neither: the owner is lexically visible only beside the test.
         // Anywhere else the bare name is unresolved, the prelude, or a
         // macro-emitted import ripr cannot see — never the owner.
-        test.file == *self.owner_file && scope.stack == owner_inline
+        beside_owner
     }
 
     /// The closed empty-string property has an explicit file-root import and

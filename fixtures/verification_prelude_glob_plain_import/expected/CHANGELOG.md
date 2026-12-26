@@ -68,3 +68,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — verification_prelude_glob_plain_import (7)
+
+Reason:
+RIPR-SPEC-0197: a second glob import beside the one that brings the function in no longer takes the exact check's credit away (#21773)
+
+Command:
+`cargo xtask goldens bless verification_prelude_glob_plain_import --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

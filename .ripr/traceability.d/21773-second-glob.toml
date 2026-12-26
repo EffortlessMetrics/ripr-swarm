@@ -1,0 +1,10 @@
+# A bare call of the owner in a module with several glob imports (#21773).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/second_glob_21773.rs::a_glob_beside_the_one_that_brings_the_function_in_changes_nothing",
+  "crates/ripr/tests/second_glob_21773.rs::a_glob_that_may_not_bring_the_function_in_leaves_the_call_open",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/glob_beside_others.rs",
+]
