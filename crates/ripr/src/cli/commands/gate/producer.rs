@@ -118,8 +118,10 @@ fn writes_ripr_header(text: &str) -> bool {
     head.starts_with("{\"schema_version\":") && head.contains("\"tool\":\"ripr\"")
 }
 
+/// The last value wins, as in the review-comments parser.
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2)
+        .rev()
         .find(|pair| pair[0] == flag)
         .map(|pair| pair[1].as_str())
 }

@@ -111,8 +111,8 @@ acknowledgeable, so an eligible new gap blocks unless the PR carries the waiver
 label. A changed source file that was not judged is a warning, never a pass;
 if its language is enabled and ripr could not analyze it, every mode but
 visible-only also blocks (the waiver label lifts that in acknowledgeable).
-An unusable analysis is config_error. If review-comments cannot complete, the previous guidance
-document is not reused: the decision is config_error (exit 2).
+An unusable analysis is config_error. If review-comments cannot complete, the
+previous guidance document is not reused: the decision is config_error (exit 2).
 
 Check options:
   --base REV                          Required. Base revision of the change, for

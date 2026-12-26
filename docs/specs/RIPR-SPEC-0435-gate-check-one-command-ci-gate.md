@@ -55,9 +55,10 @@ config_error. When review-comments fails, ripr prints the producer error to
 stderr. The gate then evaluates a missing document, so the decision is
 config_error (exit `2`), never pass. This holds even when review-comments
 wrote a document before it failed: gate check removes that document again
-before evaluating, because an errored run never feeds the gate. A guidance document that discloses a bounded or refused producer run, or an
-unusable analysis, is a config_error through the gate's existing checks. A
-partial analysis whose limitations name what was not judged keeps the other
+before evaluating, because an errored run never feeds the gate. A guidance
+document that discloses a bounded or refused producer run, or an unusable
+analysis, is a config_error through the gate's existing checks. A partial
+analysis whose limitations name what was not judged keeps the other
 decisions (RIPR-SPEC-0014, "Partial analysis"). Gate check and the CI packet
 run the same steps, so for the same committed change and the same inputs they
 are expected to give the same answer (#21568). As `ripr check`

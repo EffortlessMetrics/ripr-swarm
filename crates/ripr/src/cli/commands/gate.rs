@@ -2,9 +2,10 @@
 //!
 //! `gate check` is a composition, not a second policy: it runs the CI packet's
 //! producer steps (`producer`) and hands its guidance document to the same
-//! `gate evaluate` path (RIPR-SPEC-0435). This is the CLI adapter layer only. Gate evaluation and report rendering
-//! live in `crate::output::gate`. This module owns argv parsing, output
-//! destination selection, and exit mapping for the gate command family.
+//! `gate evaluate` path (RIPR-SPEC-0435). This is the CLI adapter layer only.
+//! Gate evaluation and report rendering live in `crate::output::gate`. This
+//! module owns argv parsing, output destination selection, and exit mapping for
+//! the gate command family.
 
 use crate::cli::CommandError;
 use crate::cli::commands_options::GateOptions;

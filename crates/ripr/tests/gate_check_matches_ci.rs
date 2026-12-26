@@ -727,6 +727,27 @@ fn a_side_file_that_would_overwrite_a_file_is_refused() -> Result<(), String> {
         assert_eq!(kept, "{\"mine\": true}\n", "{flag}");
         std::fs::remove_file(repo.0.join(side)).map_err(|err| format!("remove: {err}"))?;
     }
+    // A repeated flag: review-comments reads the last value, so that one is
+    // the input to protect, an empty file included.
+    write(&repo.0, "out/g.check.json", "")?;
+    let output = ripr(
+        &repo.0,
+        &[
+            "gate",
+            "check",
+            "--base",
+            "origin/main",
+            "--guidance-out",
+            "out/g.json",
+            "--suppression-policy",
+            "other.toml",
+            "--suppression-policy",
+            "out/g.check.json",
+        ],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--suppression-policy names it"), "{stderr}");
     // Control: ripr's own side files are replaced on the next run, one a
     // stopped run left half written included.
     for _ in 0..2 {
