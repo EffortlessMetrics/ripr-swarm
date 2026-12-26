@@ -46,13 +46,13 @@ Preview actionability
 
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related test(s) found for owner `parse`
   - infection unknown: JavaScript preview adapter does not yet model infection
   - propagation unknown: JavaScript preview adapter does not yet model propagation
-  - observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)
+  - observation weak: The extracted `exact_error_variant` assertion checks a callback that does not call `parse`. Effective oracle kind: `broad_error` (rank 3)
   - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`
   - local flow reaches error variant: throw new TypeError('invalid media-type') (line 5)
   - related test test/index.test.js:6 parse lowercases and a finally callback replaces its rejection uses strong exact error variant oracle: assert.rejects(..., { message: 'invalid media type' })

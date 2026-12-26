@@ -69,7 +69,9 @@ pub(super) const CONFIG_HELP: &str = r#"Validate the repository's ripr.toml with
 Usage: ripr config validate [--root PATH]
 
 Options:
-  --root PATH  Starting root for ancestor config discovery. Defaults to `.`.
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level,
+               as `ripr check` does; `--root .` pins this directory.
 
 The command uses the same ancestor-aware loader as analysis and fails with the
 path-qualified parser or policy error. Unknown keys and wrong-typed values
@@ -241,7 +243,7 @@ Common options:
   --committed       Compare committed history only (base...HEAD).
   --format FORMAT   human (default); human-full lists every finding with
                     drill-in commands; json (or --json) for scripts and CI;
-                    json-compact keeps the same JSON with less whitespace;
+                    json-terse has the same findings, much shorter, for agents;
                     agent gives compact triage; github/sarif for annotations.
   --mode MODE       instant, draft (default), fast (same as draft), deep, or
                     ready: how much is indexed (never changes a class).
@@ -291,6 +293,9 @@ Options:
                            Use --diff - to read from stdin (e.g.
                            `git diff origin/main | ripr check --diff -`).
   --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           TREE is a full object ID, or HEAD for the tree of
+                           the current commit, resolved when the check starts;
+                           outputs record the tree object ID.
                            Derives the diff from Git objects alone; the
                            worktree and index are never consulted. Mutually
                            exclusive with --diff and --base.
@@ -352,10 +357,10 @@ Options:
                            every finding with drill-in commands -> human-full;
                            machine consumer (jq, CI scripts) -> json (--json);
                            same document with less whitespace for a machine
-                           or coding agent -> json-compact;
-                           same findings with repeated evidence prose coded
-                           against a document-head legend -> json-terse;
-                           compact report for a coding agent -> agent;
+                           -> json-compact;
+                           same findings, shorter and without the ripr
+                           repair command, for a coding agent -> json-terse;
+                           shortest report for a coding agent -> agent;
                            one sorted path:line:col gap line per actionable
                            finding, nothing for exposed -> missed-txt;
                            file annotations in Actions logs -> github; code
