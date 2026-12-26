@@ -29,6 +29,7 @@ use super::discriminators::{
 };
 use super::dunder_truthiness;
 use super::effect_alignment;
+use super::except_clause;
 use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::handler_entry;
@@ -3302,6 +3303,13 @@ fn classify_change_for_owner_inner<'a>(
     };
     if let Some(branch) = &missing_branch {
         missing = vec![branch.reason.clone()];
+    } else if class == ExposureClass::WeaklyExposed
+        && static_limit.is_none()
+        && family == ProbeFamily::ErrorPath
+        && let Some(reason) = old_line_text
+            .and_then(|old| except_clause::changed_types_missing(&owner.name, old, line_text))
+    {
+        missing = vec![reason];
     }
     if let Some(limit) = &static_limit {
         missing.push(limit.missing.clone());
