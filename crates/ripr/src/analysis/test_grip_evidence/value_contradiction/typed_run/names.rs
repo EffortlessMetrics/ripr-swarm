@@ -204,9 +204,7 @@ fn means_the_type(
     if homonym {
         let file = index.files().get(&test.file).map(|file| file.data());
         return before.next().is_none()
-            && file.is_some_and(|file| {
-                imports.leads_to_a_type(ty, &file.source, (&test.name, &test.body))
-            });
+            && file.is_some_and(|file| imports.leads_to_a_type(ty, &file.source, test));
     }
     before.all(known)
         && items.leaves.iter().chain(&spelled.leaves).all(|leaf| {

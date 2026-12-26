@@ -5,7 +5,7 @@ use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, AstToken, ast};
 
 /// The longest text a run builds.
-const MAX_TEXT: usize = 1_024;
+pub(super) const MAX_TEXT: usize = 1_024;
 
 /// `text.name(..)`. The methods are those of the standard library, whose own
 /// version gives the answer.

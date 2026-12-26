@@ -1,0 +1,10 @@
+# A pattern that names the payload of a call (#21781).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/pattern_payload_21781.rs::a_pattern_that_fails_on_any_other_value_reads_as_unwrap",
+  "crates/ripr/tests/pattern_payload_21781.rs::a_pattern_the_test_can_pass_without_earns_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin/pattern_payload.rs",
+]

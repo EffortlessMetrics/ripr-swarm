@@ -1,4 +1,4 @@
-//! What a constant's name in a test means, read from the imports in front of
+//! What a name in a test means, read from the imports in front of
 //! it.
 
 use super::context::{Context, function_in};
@@ -61,21 +61,35 @@ impl<'a> Imports<'a> {
             .constant_at(place.strip_prefix(self.file.as_slice())?)
     }
 
+    /// The function of the owner's module that `path` means at `node`.
+    pub(super) fn function(&self, path: &ast::Path, node: &SyntaxNode) -> Option<ast::Fn> {
+        let place = self.resolve(node, &segments(path)?, MAX_IMPORTS)?;
+        self.context
+            .function_at(place.strip_prefix(self.file.as_slice())?)
+    }
+
+    /// Whether `path` at `node` means an item of the owner's own module.
+    pub(super) fn of_the_owners_module(&self, path: &ast::Path, node: &SyntaxNode) -> bool {
+        let place = segments(path).and_then(|path| self.resolve(node, &path, MAX_IMPORTS));
+        place.is_some_and(|place| {
+            place
+                .strip_prefix(self.file.as_slice())
+                .and_then(|place| place.split_last())
+                .is_some_and(|(_, module)| module == self.context.modules())
+        })
+    }
+
     /// Whether the test's crate has `name` for the library of the owner.
     pub(super) fn names_the_library(&self, name: &str) -> bool {
         self.crates.contains(name)
     }
 
-    /// Whether `ty`, written in the function `name` of `source`, is the type
+    /// Whether `ty`, written in the function `test` of `source`, is the type
     /// that the owner's file declares.
-    pub(super) fn leads_to_a_type(
-        &self,
-        ty: &str,
-        source: &str,
-        (name, body): (&str, &str),
-    ) -> bool {
+    pub(super) fn leads_to_a_type(&self, ty: &str, source: &str, test: &TestSummary) -> bool {
         let place = parse_clean_source_file_memoized(source).and_then(|parse| {
-            let test = function_in(&parse.tree(), name, body)?;
+            let at = (source, test.start_line);
+            let test = function_in(&parse.tree(), &test.name, &test.body, at)?;
             let block = test.body()?.stmt_list()?;
             self.resolve(
                 &block.statements().next()?.syntax().clone(),
@@ -129,6 +143,10 @@ impl<'a> Imports<'a> {
             let in_a_block = ast::StmtList::can_cast(scope.kind());
             let mut globs = Vec::new();
             for item in &items {
+                // A macro may declare the name, in front of any glob.
+                if !in_a_block && is_named_by_a_macro(item, first) {
+                    return None;
+                }
                 let ast::Item::Use(import) = item else {
                     if declared_name(item).is_some_and(|name| name == *first) {
                         let module = self.module_of(item.syntax()).filter(|_| !in_a_block)?;
@@ -182,6 +200,12 @@ impl<'a> Imports<'a> {
         let inner = modules_around(node)?;
         self.inside.then(|| [self.file.clone(), inner].concat())
     }
+}
+
+/// Whether `item` is a macro or its call, with `name` in it.
+fn is_named_by_a_macro(item: &ast::Item, name: &str) -> bool {
+    matches!(item, ast::Item::MacroCall(_) | ast::Item::MacroRules(_))
+        && super::locals::names(item.syntax(), name)
 }
 
 /// The names of the inline modules around `node`, the outermost first.
@@ -341,13 +365,13 @@ fn brings_unread_names(file: &SyntaxNode, name: &str) -> bool {
         .map(|module| plain(module.text()))
         .collect();
     items().any(|item| match &item {
-        ast::Item::MacroRules(_) => holds_word(item.syntax(), name),
+        ast::Item::MacroRules(_) => super::locals::names(item.syntax(), name),
         ast::Item::MacroCall(_) => {
             let parent = item.syntax().parent();
             let of_a_module = parent.is_some_and(|parent| {
                 SourceFile::can_cast(parent.kind()) || ast::ItemList::can_cast(parent.kind())
             });
-            of_a_module && holds_word(item.syntax(), name)
+            of_a_module && super::locals::names(item.syntax(), name)
         }
         ast::Item::Use(import) => leaves(import).is_none_or(|leaves| {
             leaves.iter().any(|leaf| {
@@ -361,12 +385,6 @@ fn brings_unread_names(file: &SyntaxNode, name: &str) -> bool {
         }),
         _ => false,
     })
-}
-
-fn holds_word(node: &SyntaxNode, name: &str) -> bool {
-    let tokens = node.descendants_with_tokens();
-    let mut tokens = tokens.filter_map(|element| element.into_token());
-    tokens.any(|token| token.text() == name)
 }
 
 /// The name an item puts beside the constants and modules of its scope.

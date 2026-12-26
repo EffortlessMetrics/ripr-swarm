@@ -884,7 +884,7 @@ fn constant_owner_tail_line(
 }
 
 /// #6578: a `return_value` probe whose changed expression is the owner's
-/// whole body, one `format!("literal", args..)` tail. `format!` evaluates
+/// tail, one `format!("literal", args..)`. `format!` evaluates
 /// every argument once and writes each into the `String` it returns (an
 /// unused argument does not compile), so the changed argument reaches the
 /// owner's return with nothing in between, as a constant tail does
@@ -962,9 +962,9 @@ pub(in crate::analysis) fn format_tail_witness(
     Some(witness)
 }
 
-/// The line of the owner's body when that body is exactly one bare
-/// `format!` call with a string-literal format and plain arguments, whose
-/// normalized text is `identity`.
+/// The line of the owner's tail when that tail is exactly one bare
+/// `format!` call, or the whole body one `write!` call, with a string-literal
+/// format and plain arguments, whose normalized text is `identity`.
 fn format_owner_tail_line(
     owner: &crate::analysis::facts::FunctionSummary,
     identity: &str,
@@ -973,15 +973,15 @@ fn format_owner_tail_line(
     let parse = crate::analysis::syntax::parse_clean_source_file(&owner.body)?;
     let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
     let list = function.body()?.stmt_list()?;
-    if list.statements().next().is_some() {
-        return None;
-    }
     let ast::Expr::MacroExpr(tail) = list.tail_expr()? else {
         return None;
     };
     let call = tail.macro_call()?;
     let macro_name = call.path()?.syntax().text().to_string();
-    if !matches!(macro_name.as_str(), "format" | "write") {
+    // The text of a `format!` tail is the returned one whatever stands before
+    // it (#21786); a `write!` before the tail adds to the same formatter.
+    let alone = list.statements().next().is_none();
+    if !(macro_name == "format" || macro_name == "write" && alone) {
         return None;
     }
     let tree = call.token_tree()?;

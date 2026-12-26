@@ -11129,6 +11129,8 @@ fn a_whole_value_literal_naming_the_field_pins_it() {
         format!("let c = build(3);\nassert_eq!(c, {literal});"),
         format!("let c: Config = build(3);\nassert_eq!({literal}, c);"),
         format!("let c = build(3);\nlet e = {literal};\nassert_eq!(c, e);"),
+        // #21783: each `let` is a variable of its own.
+        format!("let c = build(3);\nlet c = build(4);\nassert_eq!(c, {literal});"),
         r#"assert_eq!(build(3), Config { retries: (4), name: String::from("x"), count: Count(3) });"#
             .to_string(),
     ] {
@@ -11163,7 +11165,6 @@ assert_eq!(c, Config { retries: c.retries, name: "x".into(), count: Count(3) });
         format!("let mut c = build(3);\nc.retries = 4;\nassert_eq!(c, {literal});"),
         format!("let mut c = build(3);\nassert_eq!(c, {literal});"),
         format!("let c = build(3);\nlet r = c.retries;\nassert_eq!(c, {literal});\nlet _ = r;"),
-        format!("let c = build(3);\nlet c = build(4);\nassert_eq!(c, {literal});"),
         format!("assert_eq!(build(3), Some({literal}));"),
         "assert_eq!(build(3), Other { retries: 4 });".to_string(),
         r#"assert_eq!(build(3), Config { retries, name: "x".into(), count: Count(3) });"#

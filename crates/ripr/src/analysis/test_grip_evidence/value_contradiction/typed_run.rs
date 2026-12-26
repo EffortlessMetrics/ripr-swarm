@@ -21,6 +21,7 @@ mod durations;
 mod grid;
 mod imports;
 mod inputs;
+mod instances;
 mod integers;
 mod lists;
 mod locals;
@@ -30,6 +31,7 @@ mod parsing;
 mod reader;
 mod texts;
 mod values;
+mod written;
 
 use super::{InvisibilityReason, Value, code_name_tokens, owner_name_rebinds_in_test};
 use crate::analysis::RustIndex;
@@ -106,11 +108,44 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     }
     let names = Names::of(owner, &context, &tests, index)?;
     let context = context.beside(names);
+    let instances = instances::of_versions([current, &baseline]).into_iter();
+    let mut runs = instances.map(|versions| instance_run(owner, versions, &tests, &context, index));
+    let mut passes = None;
+    // A literal may have any number type that something else in the test asks
+    // for, so a type that tells the versions apart keeps the credit.
+    let apart = runs.any(|run| match run {
+        Some(Run::Passes(reason)) => {
+            passes.get_or_insert(reason);
+            false
+        }
+        Some(Run::Fails) => true,
+        None => false,
+    });
+    passes.filter(|_| !apart)
+}
+
+/// What the tests do on both versions.
+enum Run {
+    /// All pass on both, although the versions differ at some other input.
+    Passes(InvisibilityReason),
+    /// All pass on the current version, and one does not on the other.
+    Fails,
+}
+
+/// [`tests_pass_on_both_versions`] for one choice of the owner's type
+/// parameters.
+fn instance_run(
+    owner: &FunctionSummary,
+    [current, baseline]: [String; 2],
+    tests: &[&&TestSummary],
+    context: &Context<'_>,
+    index: &RustIndex,
+) -> Option<Run> {
     let bodies: Vec<&str> = tests.iter().map(|test| test.body.as_str()).collect();
-    let current = (current, Program::read(current, &context, &bodies)?);
+    let current = (current.as_str(), Program::read(&current, context, &bodies)?);
     let baseline = (
         baseline.as_str(),
-        Program::read(&baseline, &context, &bodies)?,
+        Program::read(&baseline, context, &bodies)?,
     );
     // Another file may hold a second `From`, for an argument of another type.
     let of_a_known_type = |function: &reader::Function| {
@@ -123,34 +158,44 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     let mut called = false;
     let mut asserted = false;
     let mut same_values = true;
+    let mut fails = false;
     for (test, body) in tests.iter().zip(bodies) {
-        let imports = Imports::of(test, owner, &context, index);
+        let imports = Imports::of(test, owner, context, index);
         let file = index.files().get(&test.file).map(|file| file.data());
         let file = file
             .as_ref()
             .zip(imports.as_ref())
             .map(|(file, imports)| (&*file.source, imports));
         let returned = |program: &Program| {
-            let test = program.read_test((&test.name, body), file, &context)?;
+            let test = program.read_test((&test.name, body, test.start_line), file, context)?;
             Machine::passing_test(program, &test)
         };
-        let ((new, asserts), (old, _)) = (returned(&current.1)?, returned(&baseline.1)?);
+        let (new, asserts) = returned(&current.1)?;
         called |= !new.is_empty();
+        let Some((old, _)) = returned(&baseline.1) else {
+            fails = true;
+            continue;
+        };
         asserted |= asserts && !new.is_empty();
         same_values &=
             new.len() == old.len() && new.iter().zip(&old).all(|(new, old)| new.same(old));
     }
+    if fails {
+        return called.then_some(Run::Fails);
+    }
     // An equivalent rewrite passes every test too, and no test could tell it
     // apart: that is not a gap in these.
-    if !called || !versions_differ(&current, &baseline, &context) {
+    if !called || !versions_differ(&current, &baseline, context) {
         return None;
     }
     if same_values {
-        return Some(InvisibilityReason::SameValueAtEveryAssertedInput);
+        return Some(Run::Passes(
+            InvisibilityReason::SameValueAtEveryAssertedInput,
+        ));
     }
     // Tests that assert nothing reach a difference; what they lack is an
     // assertion, not another input.
-    asserted.then_some(InvisibilityReason::RelationalTruthUnchanged)
+    asserted.then_some(Run::Passes(InvisibilityReason::RelationalTruthUnchanged))
 }
 
 /// Whether the harness runs the test once, as its body is written, and the
