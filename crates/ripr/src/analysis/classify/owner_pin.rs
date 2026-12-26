@@ -43,6 +43,7 @@
 
 mod beside_owner_type;
 mod block_tail;
+mod built_text;
 mod call_term_fold;
 mod display_field;
 mod loop_range_bound;
@@ -8523,6 +8524,7 @@ impl OwnerReturnPin {
         probe.selected.set(substituted.is_some());
         let substituted_expected;
         let helper_expected: String;
+        let built_expected: String;
         let tuple_expected: String;
         let tuple_call: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
@@ -8880,6 +8882,21 @@ impl OwnerReturnPin {
                 rendered,
             ) {
                 (_, _, Some(pin)) if renders || indexes => pin,
+                // #21724: the text the test builds beside the owner call.
+                (Some(call), None, _) if renders => {
+                    let Some(text) = built_text::written(operands[1]) else {
+                        return false;
+                    };
+                    built_expected = text;
+                    (call, built_expected.as_str(), Some(operands[0]))
+                }
+                (None, Some(call), _) if renders => {
+                    let Some(text) = built_text::written(operands[0]) else {
+                        return false;
+                    };
+                    built_expected = text;
+                    (call, built_expected.as_str(), Some(operands[1]))
+                }
                 // A `vec!` in the expected value leaves
                 // the direct readings below.
                 _ if renders => return false,

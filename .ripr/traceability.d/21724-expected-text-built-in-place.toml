@@ -1,0 +1,11 @@
+# An expected text built with `format!` in the assertion (#21724).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/built_expected_text_21724.rs::a_text_built_in_the_assertion_is_an_exact_check",
+  "crates/ripr/tests/built_expected_text_21724.rs::a_text_that_may_repeat_the_result_earns_nothing",
+  "crates/ripr/src/analysis/classify/owner_pin/built_text/tests.rs::a_built_text_is_written_out_or_refused",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/built_text.rs",
+]

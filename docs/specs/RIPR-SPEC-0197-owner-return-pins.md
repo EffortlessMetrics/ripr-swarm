@@ -2542,6 +2542,18 @@ value when:
    shape, execution and macro admission, `#[should_panic]`, and the
    return-path gate on the normalized pattern.
 
+### Expected text built in the assertion (#21724)
+
+`assert_eq!(label(1), format!("item-{}", 1))` reads as the same comparison with
+that text in a `let` or as a literal. The `format!` is the whole expected
+operand, with a plain template and arguments that are literals or names, plain
+or borrowed. A template that holds only literals printed as written is read as
+the text it makes, so the rule for an expected value that both versions return
+applies to it. Otherwise each captured name (`{k}`) is read as an argument, so a
+name that holds the owner's own result earns nothing. A numbered or named
+argument, a width taken from an argument, a call as an argument and text chained
+after the macro keep the reading they had.
+
 ### Rendered scalar pins
 
 `assert_eq!(format!("{:?}", owner(..)), "94")` fails exactly when
