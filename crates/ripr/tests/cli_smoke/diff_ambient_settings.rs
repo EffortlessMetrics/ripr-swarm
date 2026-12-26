@@ -649,3 +649,78 @@ fn ci_packet_diff_capture_ignores_a_personal_binary_attribute() -> TestResult {
     }
     Ok(())
 }
+
+/// The packet describes the repository range, even from a member directory.
+/// Only `ripr diff` asks Git to narrow that range to the analyzed root (#21742).
+#[test]
+fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
+    let root = super::no_origin_master_repo("packet-relative", "main")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    // The first commit after main changes only src/lib.rs outside the member.
+    let member = root.join("member[1]");
+    fs::create_dir_all(member.join("src"))?;
+    fs::copy(root.join("Cargo.toml"), member.join("Cargo.toml"))?;
+    fs::write(
+        member.join("src/lib.rs"),
+        "pub fn inside(n: i32) -> bool { n > 9 }\n",
+    )?;
+    fixture_git_ok(&member, &["add", "src/lib.rs"])?;
+    fixture_git_ok(&root, &["commit", "-qm", "inside"])?;
+
+    for (head, count) in [("HEAD", 2), ("HEAD~1", 1)] {
+        let packet = |dir: &Path| -> TestResult<(String, String)> {
+            let output = super::run_pr_evidence_in_fixture(
+                dir,
+                &["pr-evidence", "--base", "main", "--head", head],
+            )?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stderr}");
+            assert!(!stderr.contains("range has no changes"), "{stderr}");
+            let out = dir.join("target/ripr/pr");
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(out.join("repo-exposure.json"))?)?;
+            assert_eq!(json["status"], "advisory", "{json}");
+            assert_eq!(json["summary"]["changed_files"], count, "{json}");
+            Ok((
+                fs::read_to_string(out.join("pr.diff"))?,
+                json["summary"]["changed_files_sha256"]
+                    .as_str()
+                    .ok_or("missing changed-file digest")?
+                    .to_owned(),
+            ))
+        };
+
+        fixture_git_ok(&root, &["config", "diff.relative", "false"])?;
+        let expected = packet(&root)?;
+        assert!(expected.0.contains("+++ b/src/lib.rs"));
+        assert_eq!(
+            expected.0.contains("+++ b/member[1]/src/lib.rs"),
+            head == "HEAD"
+        );
+        assert_eq!(packet(&member)?, expected);
+        fixture_git_ok(&root, &["config", "diff.relative", "true"])?;
+        assert_eq!(packet(&member)?, expected);
+        // Force a second read of the literal bracketed path as text.
+        use_private_attributes(&root, "*.rs -diff\n", None)?;
+        assert_eq!(packet(&member)?, expected);
+        use_private_attributes(&root, "", None)?;
+
+        let diff = super::run_pr_evidence_in_fixture(
+            &member,
+            &[
+                "diff", "--root", ".", "--base", "main", "--head", head, "--format", "json",
+            ],
+        )?;
+        assert!(
+            diff.status.success(),
+            "{}",
+            String::from_utf8_lossy(&diff.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&diff.stdout)?;
+        assert_eq!(json["summary"]["changed_files"], count - 1, "{json}");
+        if head == "HEAD" {
+            assert_eq!(json["changed_files"][0]["path"], "src/lib.rs");
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,6 @@
+# The same range gives the same packet inputs under either diff.relative setting.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/cli_smoke/diff_ambient_settings.rs::ambient_relative_keeps_the_packet_whole_and_diff_scoped",
+]
