@@ -383,9 +383,9 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
             "  expect(f(undefined)).toBe(2);",
         ),
         (
-            "a text argument is not read as an array",
+            "a text with letters runs the body",
             untyped.as_str(),
-            "  expect(f(\"\")).toBe(0);",
+            "  expect(f(\"12\")).toBe(6);",
         ),
         (
             "a rest parameter holds the argument list, not the argument",
@@ -406,6 +406,10 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
         let (before, after) = loop_edit(source);
         assert_eq!(class(before, &after, body)?, "exposed", "{name}");
     }
+    // An empty text has no letters to loop over.
+    let (before, after) = loop_edit(&untyped);
+    let class = class(before, &after, "  expect(f(\"\")).toBe(0);")?;
+    assert_eq!(class, "reachable_unrevealed");
     Ok(())
 }
 
