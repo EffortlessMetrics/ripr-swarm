@@ -2924,6 +2924,16 @@ fn super_glob_reaches_own_declaration(scopes: &NameScopes, name: &str) -> bool {
     declared
 }
 
+/// Whether some `macro_rules!` in `source` has `from_str` among its tokens.
+fn a_macro_writes_from_str(source: &str) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    crate::analysis::syntax::parse_clean_source_file(source).is_none_or(|parse| {
+        parse.tree().syntax().descendants().any(|node| {
+            ast::MacroRules::can_cast(node.kind()) && node.text().to_string().contains("from_str")
+        })
+    })
+}
+
 /// Whether `function` is written outside every inline module of its file.
 fn declared_at_file_top_level(index: &RustIndex, function: &FunctionSummary) -> bool {
     use ra_ap_syntax::{AstNode, ast};
@@ -3014,24 +3024,30 @@ pub(super) fn from_str_entry_type_identity(
     {
         return None;
     }
-    // Both the impl and the type sit in the library, under item-preserving
-    // attributes: a `cfg` or an attribute macro on either leaves it unread.
-    for path in [&entry.file, &file] {
+    // Both the impl and the type sit in the library. A `cfg` around the
+    // `from_str` or an attribute macro in either file leaves it unread; the
+    // type's own gate is read by `sole_data_declaration`.
+    let entry_snapshot = index.source_syntax.get(index, &entry.file)?;
+    let declaration = entry_snapshot.declaration(entry)?;
+    for (path, around) in [(&entry.file, Some(declaration.syntax())), (&file, None)] {
         let snapshot = index.source_syntax.get(index, path)?;
         if super::owner_pin::target_root(path, index, &BTreeSet::new())?
             != library_root_path(owner_package.as_deref())
             || !library_declaration_chain_reaches_file(index, path, false)
-            || !entry_attributes_preserve_items(index, snapshot.tree()?.syntax())
+            || !attributes_leave_declaration_in_place(index, snapshot.tree()?.syntax(), around)
         {
             return None;
         }
     }
-    // An item-position macro beside the impl could add an inherent `from_str`.
-    if source_may_splice_items(&index.files().get(&entry.file)?.source, true) {
-        return None;
-    }
-    let impl_module = root_library_member_module_path(index, entry)?;
-    if !library_module_path_is_bound(index, entry, &impl_module) {
+    // An item-position macro beside the impl, or a `macro_rules!` anywhere
+    // that writes a `from_str`, could add an inherent one the index misses.
+    // The impl's module name needs no check of its own: the call spells the
+    // type, not that module.
+    if source_may_splice_items(&index.files().get(&entry.file)?.source, true)
+        || index.files().values().any(|facts| {
+            facts.source.contains("macro_rules!") && a_macro_writes_from_str(&facts.source)
+        })
+    {
         return None;
     }
     Some(OwnerCallIdentity {
@@ -3073,6 +3089,32 @@ pub(super) fn file_attributes_preserve_items(index: &RustIndex, file: &Path) -> 
 }
 
 fn entry_attributes_preserve_items(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
+    entry_attributes_preserve_items_tolerating(index, source, |_| false)
+}
+
+/// [`entry_attributes_preserve_items`], also admitting a plain `#[cfg(..)]`
+/// that gates neither `declaration` nor anything around it (#20723): an
+/// `#[cfg(feature = "std")] impl Error for ..` beside `impl FromStr` leaves
+/// the `from_str` a test calls in place.
+fn attributes_leave_declaration_in_place(
+    index: &RustIndex,
+    source: &ra_ap_syntax::SyntaxNode,
+    declaration: Option<&ra_ap_syntax::SyntaxNode>,
+) -> bool {
+    use ra_ap_syntax::AstNode;
+    entry_attributes_preserve_items_tolerating(index, source, |attr| {
+        attr.simple_name().as_deref() == Some("cfg")
+            && attr.syntax().parent().is_some_and(|gated| {
+                declaration.is_none_or(|node| !node.ancestors().any(|outer| outer == gated))
+            })
+    })
+}
+
+fn entry_attributes_preserve_items_tolerating(
+    index: &RustIndex,
+    source: &ra_ap_syntax::SyntaxNode,
+    tolerated: impl Fn(&ra_ap_syntax::ast::Attr) -> bool,
+) -> bool {
     use ra_ap_syntax::{AstNode, ast};
     let mut derives = false;
     source
@@ -3092,6 +3134,7 @@ fn entry_attributes_preserve_items(index: &RustIndex, source: &ra_ap_syntax::Syn
             derives |= text.contains("derive");
             crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items(&text)
                 || gates_only_an_out_of_line_module(&attr)
+                || tolerated(&attr)
         })
         && (!derives || entry_prelude_macros_are_std(index, source))
 }

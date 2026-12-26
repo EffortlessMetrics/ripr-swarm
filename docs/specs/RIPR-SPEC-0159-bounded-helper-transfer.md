@@ -1226,8 +1226,11 @@ The entry is admitted only when all of these hold:
 - `T` is the one unconditional, non-generic `struct`, `enum` or `union` of its
   name, in the library of the test's package; it may be declared in another
   module than the impl;
-- the impl and the type sit in files with item-preserving attributes only, and
-  the impl's file has no item-position macro;
+- the impl and the type sit in library files whose attributes are
+  item-preserving, apart from a plain `#[cfg(..)]` on an unrelated item, and
+  neither the `from_str` nor the type is gated;
+- the impl's file has no item-position macro, and no `macro_rules!` in the
+  workspace writes a `from_str`;
 - the test binds `T` by the lexical authority of the associated-function entry.
   `use super::*;` in an inline test module of the impl's own file also binds it
   when the impl and `T`'s declaration are both outside every inline module of

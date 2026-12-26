@@ -243,7 +243,8 @@ fn a_test_module_beside_the_impl_reaches_the_helper() -> Result<(), String> {
 /// helper in `parse.rs`, and `from_str` calls the helper at two sites.
 #[test]
 fn a_type_declared_beside_the_impls_module_is_reached() -> Result<(), String> {
-    let lib = "mod parse;\n\n#[derive(Debug, PartialEq)]\npub struct Size(pub u64);\n";
+    // bytesize also invokes its own macros in `lib.rs`.
+    let lib = "mod parse;\n\n#[derive(Debug, PartialEq)]\npub struct Size(pub u64);\n\nmacro_rules! nothing {\n    () => {};\n}\nnothing!();\n";
     let parse = "use std::str::FromStr;
 
 use super::Size;
@@ -263,6 +264,9 @@ impl FromStr for Size {
 }
 ";
     let test = api(IMPORTS, CALL);
+    // bytesize also gates an unrelated item beside the impl.
+    let parse =
+        &format!("{parse}\n#[cfg(feature = \"std\")]\nimpl std::error::Error for Size {{}}\n");
     assert_reached(
         &check(
             "src/parse.rs",
@@ -380,6 +384,13 @@ fn a_gated_or_generated_impl_refuses() -> Result<(), String> {
     assert_not_reached(
         &lib_and_test(&generated, &api(IMPORTS, CALL))?,
         "generated impl",
+    );
+    let inherent = size_lib(
+        "macro_rules! own {\n    ($ty:ident) => {\n        impl $ty {\n            pub fn from_str(_s: &str) -> Result<$ty, String> {\n                Ok($ty(225))\n            }\n        }\n    };\n}\nown!(Size);\n",
+    );
+    assert_not_reached(
+        &lib_and_test(&inherent, &api(IMPORTS, CALL))?,
+        "generated inherent",
     );
     Ok(())
 }
