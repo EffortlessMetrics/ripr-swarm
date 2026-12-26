@@ -13308,6 +13308,19 @@ fn classify_resolved_owner_once(
         verdict.discriminate_state = StageState::Yes;
         verdict.missing = vec![witness];
     }
+    // A statement inside a hook callback can look like an immediate
+    // effect of the owner. Rendering alone does not tie the assertion to
+    // that effect (#21733). Do not suggest a repair target.
+    let unverified_callback =
+        static_limit.is_none() && hook_edit.as_ref().is_some_and(|edit| edit.block_callback);
+    if unverified_callback && verdict.class == ExposureClass::Exposed {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![
+            "A related test reaches the owner, but ripr could not tie its assertion to the changed statement inside the React hook callback.".to_string()
+        ];
+    }
     // #19164: the input can reach the changed fallback, but direct equality
     // on the call alone does not establish discrimination of that value.
     if static_limit.is_none()
@@ -13324,19 +13337,6 @@ fn classify_resolved_owner_once(
             "The related tests omit the option in `{}`, but {}. Check the value produced by the changed fallback.",
             owner.name, change.reason
         )];
-    }
-    // A statement inside a hook callback can look like an immediate
-    // effect of the owner. Rendering alone does not tie the assertion to
-    // that effect (#21733). Do not suggest a repair target.
-    let unverified_callback =
-        static_limit.is_none() && hook_edit.as_ref().is_some_and(|edit| edit.block_callback);
-    if unverified_callback && verdict.class == ExposureClass::Exposed {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.observe_state = StageState::Weak;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![
-            "A related test reaches the owner, but ripr could not tie its assertion to the changed statement inside the React hook callback.".to_string()
-        ];
     }
     let TsLadderVerdict {
         class,
