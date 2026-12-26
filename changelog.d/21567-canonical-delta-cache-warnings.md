@@ -3,4 +3,5 @@
   entry ignored` warnings about its own temporary snapshot directories, and no
   longer writes a cache into them that is deleted when the run ends. A cache
   that a revision commits under `target/ripr/cache` is still refused and
-  reported (#21567).
+  reported. `ripr agent status` holds the same guard, so it no longer leaves
+  empty cache directories behind either (#21567).
