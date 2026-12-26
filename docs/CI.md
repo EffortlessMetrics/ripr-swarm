@@ -2555,6 +2555,8 @@ limits and available report paths in the `ripr-reports` artifact. Open
 and non-PR runs retain the detailed diagnostic sections. To preview those
 sections locally against the same checkout and run settings, run
 `ripr reports ci-summary --root . --full`. This command reads existing artifacts.
+When RIPR reached its item limit, the count of changed-behavior spots reads
+"At least N" and one line says how many more findings are in no report.
 On pull
 requests, the generated workflow writes that report before emitting
 changed-line check annotations by default without posting inline review
@@ -2748,8 +2750,9 @@ Selection and placement must stay conservative:
   limitation) annotates as a `::notice` reading "RIPR has no test to suggest
   here: ...", not a `::warning`; a card with no `gap_state` keeps the
   `::warning`;
-- include the missing discriminator, suggested assertion shape, recommended
-  test file, related test to imitate, and the repair start
+- in an inline review comment, include the missing discriminator, the function,
+  the recommended test file, the related test to imitate, the suggested
+  assertion shape, and the repair start
   (`ripr agent repair --root . --seam-id <seam-id> --phase before`) when the
   seam is repair-ready. Check annotations carry only the reason and that
   repair start, so they never name a path inside the CI runner's checkout.

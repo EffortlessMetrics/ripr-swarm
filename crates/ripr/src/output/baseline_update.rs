@@ -327,6 +327,7 @@ pub(crate) fn build_baseline_update_remove_resolved(
                             string_field(entry.get("path"))
                                 .or_else(|| string_field(entry.pointer("/placement/path")))
                                 .as_deref(),
+                            string_field(entry.get("changed_owner")).as_deref(),
                         )
                 {
                     // ISSUE #9301 F2: delta buckets this absence as

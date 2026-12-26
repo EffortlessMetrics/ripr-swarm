@@ -1525,6 +1525,48 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     Ok(())
 }
 
+/// #20325: the job summary's headline states the same minimum and the same
+/// left-out count as the pull request comment.
+#[test]
+fn the_headline_counts_findings_past_the_item_limit() -> TestResult {
+    let fixture = Fixture::new("headline-capped")?;
+    let report = |scope: Value| {
+        json!({
+            "analysis_scope": scope,
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [{
+                "owner": "pricing::total",
+                "seam": {"file": "src/pricing.rs", "line": 4},
+                "placement": {"path": "src/pricing.rs", "line": 4, "mode": "exact_seam_line"},
+                "missing_discriminator": "100 (equality boundary)",
+            }],
+        })
+    };
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &report(json!({"cap_omitted_seams": 1})),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**At least 1 changed-behavior spot where the tests may not"),
+        "{head}"
+    );
+    assert!(
+        head.contains("item limit: 1 more finding for this change is neither here nor in"),
+        "{head}"
+    );
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &report(json!({"cap_omitted_seams": 0})),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(head.contains("**1 changed-behavior spot where"), "{head}");
+    assert!(!head.contains("item limit"), "{head}");
+    Ok(())
+}
+
 /// #17926: a gap-ledger report's card has no seam or owner; the headline
 /// names its placement and the missing check instead of `unknown:0`.
 #[test]

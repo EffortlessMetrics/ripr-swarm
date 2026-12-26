@@ -2169,6 +2169,83 @@ fn baseline_delta_unrelated_diff_resolves_nothing_and_missing_scope_fails_closed
     Ok(())
 }
 
+/// #21190: policy omissions block an absent entry only in the functions the
+/// scope says they are in, and a disclosure that does not add up blocks all.
+#[test]
+fn policy_omissions_block_only_their_own_functions() {
+    let with_new = |owners: Value, new: Value, path: &str, owner: Option<&str>| {
+        let mut scope = json!({
+            "scope": "diff_scoped_changed_files",
+            "changed_production_files": ["src/a.rs", "src/b.rs"],
+            "cap_omitted_seams": 0,
+            "omitted_by_policy": 5,
+            "strongly_gripped_omitted_seams": 2,
+        });
+        if !owners.is_null() {
+            scope["unresolved_omitted_seams_by_owner"] = owners;
+        }
+        if !new.is_null() {
+            scope["unresolved_omitted_new_owners"] = new;
+        }
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(&scope)), Some(path), owner)
+    };
+    let reason =
+        |owners: Value, path: &str, owner: Option<&str>| with_new(owners, json!([]), path, owner);
+    let owners = json!({"src/a.rs::opaque": 2, "src/a.rs::twin#2": 1});
+    let blocked = |path: &str, owner: Option<&str>| reason(owners.clone(), path, owner).is_some();
+    assert!(!blocked("src/a.rs", Some("src/a.rs::fixed")));
+    // The function may have moved to the other file or to another type.
+    assert!(blocked("src/b.rs", Some("src/b.rs::opaque")));
+    assert!(blocked("src/b.rs", Some("src/b.rs::Old::opaque")));
+    assert!(!blocked("src/b.rs", Some("src/b.rs::fixed")));
+    // The base may not have `opaque`, so any entry's code may be in it now.
+    // Without a sound list that is not known.
+    for new in [
+        json!(["src/a.rs::opaque"]),
+        json!(["src/a.rs::unknown"]),
+        json!([1]),
+        json!({}),
+        Value::Null,
+    ] {
+        assert!(
+            with_new(
+                owners.clone(),
+                new.clone(),
+                "src/b.rs",
+                Some("src/b.rs::fixed")
+            )
+            .is_some(),
+            "{new}"
+        );
+    }
+    assert!(blocked("src/a.rs", Some("src/a.rs::opaque")));
+    assert!(blocked("src/a.rs", Some(".\\src\\a.rs::opaque")));
+    // Same-named functions are renumbered when one is added.
+    assert!(blocked("src/a.rs", Some("src/a.rs::twin")));
+    assert!(blocked("src/a.rs", Some("src/a.rs::twin#3")));
+    // An entry that names no function is compared by file.
+    assert!(blocked("./src/a.rs", None));
+    assert!(blocked("src/a.rs", Some("opaque")));
+    assert!(!blocked("src/b.rs", None));
+    // Coverage of the file is still required.
+    assert!(blocked("src/c.rs", Some("src/c.rs::fixed")));
+    for broken in [
+        Value::Null,
+        json!({}),
+        json!([]),
+        json!({"src/a.rs::opaque": 2}),
+        json!({"src/a.rs::opaque": 4}),
+        json!({"src/a.rs::opaque": "3"}),
+        json!({"src/a.rs::opaque": 3, "src/a.rs::none": 0}),
+        json!({"opaque": 3}),
+    ] {
+        assert!(
+            reason(broken.clone(), "src/a.rs", Some("src/a.rs::fixed")).is_some(),
+            "{broken}"
+        );
+    }
+}
+
 #[test]
 fn absence_predicate_covers_scope_edge_cases() {
     let scope = |extra: Value| {
@@ -2187,7 +2264,7 @@ fn absence_predicate_covers_scope_edge_cases() {
         base
     };
     let reason = |s: &Value, path: Option<&str>| {
-        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(s)), path)
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(s)), path, None)
     };
     // Covered: plain, `./`, and backslash spellings normalize.
     assert!(reason(&scope(json!({})), Some("src/a.rs")).is_none());
@@ -2476,8 +2553,74 @@ fn absence_predicate_covers_scope_edge_cases() {
     assert!(reason(&json!("scoped"), Some("src/a.rs")).is_some());
     assert!(reason(&json!([1]), Some("src/a.rs")).is_some());
     assert!(
-        absence_not_evaluated_reason(&PreparedAnalysisScope::new(None), Some("src/a.rs")).is_some()
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(None), Some("src/a.rs"), None)
+            .is_some()
     );
+}
+
+/// #20321: an unjudged seam holds a comment unless the scope lists the
+/// comment's line in a fully judged changed function. A baseline entry keeps
+/// refusing on the count whatever the list says.
+#[test]
+fn an_unjudged_seam_elsewhere_releases_only_a_line_in_a_fully_judged_function() {
+    let scope = |functions: Value| {
+        json!({
+            "scope": "diff_scoped_changed_files",
+            "cap_omitted_seams": 0,
+            "omitted_by_policy": 2,
+            "static_limited_omitted_seams": 1,
+            "changed_files": ["src/a.rs"],
+            "changed_production_files": ["src/a.rs"],
+            "fully_judged_changed_functions": functions
+        })
+    };
+    let reason = |scope: &Value, line: u64| {
+        reported_gap_absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(scope)),
+            "src/a.rs",
+            line,
+        )
+    };
+    let listed = scope(json!([
+        {"file": "src/a.rs", "owner": "f", "start_line": 10, "end_line": 20}
+    ]));
+    for line in [10, 15, 20] {
+        assert_eq!(reason(&listed, line), None, "{line}");
+    }
+    for line in [0, 9, 21] {
+        assert!(reason(&listed, line).is_some(), "{line}");
+    }
+    assert!(
+        absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(&listed)),
+            Some("src/a.rs"),
+            None
+        )
+        .is_some()
+    );
+    for functions in [
+        json!([]),
+        json!("src/a.rs"),
+        json!([{"file": "src/b.rs", "owner": "f", "start_line": 10, "end_line": 20}]),
+        json!([{"file": "src/a.rs", "owner": "f", "start_line": 10}]),
+        json!([{"file": "src/a.rs", "owner": "f", "start_line": 0, "end_line": 20}]),
+        json!([{"file": "src/a.rs", "owner": "f", "start_line": "10", "end_line": 20}]),
+    ] {
+        let scope = scope(functions);
+        assert!(reason(&scope, 15).is_some(), "{scope}");
+    }
+    // The list answers only the static-limited count.
+    for (key, value) in [
+        ("static_limited_omitted_seams", json!("1")),
+        ("cap_omitted_seams", json!(1)),
+        ("unevaluated_seams", json!(1)),
+        ("budget_stopped_seams", json!(1)),
+        ("parser_declined_files", json!(["src/a.rs"])),
+    ] {
+        let mut scope = listed.clone();
+        scope[key] = value;
+        assert!(reason(&scope, 15).is_some(), "{key}");
+    }
 }
 
 #[test]
@@ -2540,12 +2683,17 @@ fn a_reported_gap_reads_judged_policy_omissions_as_evaluated_and_nothing_else() 
         scope
     };
     let baseline = |scope: &Value| {
-        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(scope)), Some("src/a.rs"))
+        absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(scope)),
+            Some("src/a.rs"),
+            None,
+        )
     };
     let reported = |scope: &Value| {
         reported_gap_absence_not_evaluated_reason(
             &PreparedAnalysisScope::new(Some(scope)),
             "src/a.rs",
+            12,
         )
     };
     let judged = scope(|_| {});
@@ -2571,8 +2719,12 @@ fn a_reported_gap_reads_judged_policy_omissions_as_evaluated_and_nothing_else() 
     }
     assert!(reported(&undisclosed).is_some());
     assert!(
-        reported_gap_absence_not_evaluated_reason(&PreparedAnalysisScope::new(None), "src/a.rs")
-            .is_some()
+        reported_gap_absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(None),
+            "src/a.rs",
+            12
+        )
+        .is_some()
     );
 }
 

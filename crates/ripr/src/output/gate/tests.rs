@@ -6214,8 +6214,11 @@ fn e2e_review_comments_doc_with_outcome(
         omitted_by_cap,
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     let config = crate::config::RiprConfig::default();
     let context = ReviewCommentsRenderContext {

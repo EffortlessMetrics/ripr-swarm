@@ -1,0 +1,14 @@
+# The inline comment names the function, test file, related test and assertion shape (#20324).
+[[extend]]
+id = "RIPR-SPEC-0025"
+tests = [
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_seam_card_names_the_function_test_file_related_test_and_assertion",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_seam_card_prints_only_the_test_facts_it_has",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::repository_text_in_the_test_facts_stays_one_literal_line_each",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::a_gap_ledger_card_takes_its_test_file_from_the_repair_route",
+  "crates/ripr/src/output/pr_inline_comment_github/tests.rs::the_visible_lead_carries_the_cards_test_facts",
+]
+code = [
+  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs",
+  "crates/ripr/src/output/pr_inline_comment_github.rs",
+]
