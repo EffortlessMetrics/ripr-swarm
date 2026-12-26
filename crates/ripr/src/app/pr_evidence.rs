@@ -269,6 +269,11 @@ fn write_pr_evidence_with_runner(
     options: &PrEvidenceOptions,
     run_check: impl FnOnce(&Path, &PrEvidenceOptions) -> Result<String, String>,
 ) -> Result<(), String> {
+    // The directory, not the file: the write replaces a link at the file's
+    // own name instead of following it.
+    if let Some(directory) = Path::new(PR_DIFF).parent() {
+        crate::atomic_file::ensure_output_tree_contained(repo, directory)?;
+    }
     verify_revision(repo, "--base", &options.base)?;
     verify_revision(repo, "--head", &options.head)?;
     let changed_files = changed_files(repo, options)?;
