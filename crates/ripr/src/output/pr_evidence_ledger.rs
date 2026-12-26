@@ -878,6 +878,12 @@ fn parse_history(
         }
     }
 
+    // Content with no parsable record is an unavailable input, not a history
+    // of zeros. An empty file is a history with no records yet.
+    if records == 0 && text.lines().any(|line| !line.trim().is_empty()) {
+        return None;
+    }
+
     let trend = if baseline_resolved_total > new_policy_eligible_total {
         "improving"
     } else if new_policy_eligible_total > baseline_resolved_total {
@@ -1155,17 +1161,19 @@ fn coverage_frontier(
     movement: &Movement,
 ) -> CoverageGripFrontier {
     let Some(coverage) = coverage else {
-        let supplied = if path.is_some() {
-            "unavailable"
+        // A named file nothing was read from is `unsupported`, not
+        // `not_available`: that status means no coverage input was named.
+        let (status, state) = if path.is_some() {
+            ("unsupported", "is unavailable and was not used")
         } else {
-            "not supplied"
+            ("not_available", "not supplied")
         };
         return CoverageGripFrontier {
-            status: "not_available".to_string(),
+            status: status.to_string(),
             coverage_delta_percent: None,
             ripr_visible_unresolved_delta: None,
             interpretation: format!(
-                "coverage input {supplied}; coverage and behavioral grip remain separate axes"
+                "coverage input {state}; coverage and behavioral grip remain separate axes"
             ),
             quadrants: CoverageQuadrants::default(),
         };

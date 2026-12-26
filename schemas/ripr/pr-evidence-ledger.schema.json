@@ -451,10 +451,7 @@
                 "type": "null"
               },
               "interpretation": {
-                "enum": [
-                  "coverage input not supplied; coverage and behavioral grip remain separate axes",
-                  "coverage input unavailable; coverage and behavioral grip remain separate axes"
-                ]
+                "const": "coverage input not supplied; coverage and behavioral grip remain separate axes"
               },
               "quadrants": {
                 "properties": {

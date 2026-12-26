@@ -3,6 +3,7 @@ id = "RIPR-SPEC-0018"
 tests = [
   "crates/ripr/tests/pr_ledger_receipt_state.rs::unreadable_named_inputs_are_marked_unavailable",
   "crates/ripr/tests/pr_ledger_receipt_state.rs::read_and_unnamed_inputs_are_not_marked_unavailable",
+  "crates/ripr/tests/pr_ledger_receipt_state.rs::history_with_no_parsable_record_is_unavailable_and_an_empty_one_is_not",
 ]
 code = [
   "crates/ripr/src/output/pr_evidence_ledger.rs",

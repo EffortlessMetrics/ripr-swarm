@@ -166,6 +166,13 @@ fn unreadable_named_inputs_are_marked_unavailable() -> Result<(), String> {
     if value["unavailable_inputs"] != expected {
         return Err(format!("unexpected unavailable_inputs:\n{json}"));
     }
+    let frontier = &value["coverage_grip_frontier"];
+    if frontier["status"] != "unsupported"
+        || frontier["interpretation"]
+            != "coverage input is unavailable and was not used; coverage and behavioral grip remain separate axes"
+    {
+        return Err(format!("unexpected coverage frontier:\n{json}"));
+    }
     if value["inputs"]["agent_receipt"] != "nope.json" {
         return Err(format!("inputs must keep the named path:\n{json}"));
     }
@@ -200,6 +207,32 @@ fn read_and_unnamed_inputs_are_not_marked_unavailable() -> Result<(), String> {
     }
     if markdown.contains("(unavailable") || json.contains("unavailable_inputs") {
         return Err(format!("nothing was unavailable:\n{markdown}\n{json}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn history_with_no_parsable_record_is_unavailable_and_an_empty_one_is_not() -> Result<(), String> {
+    for (label, history, unavailable) in [
+        ("garbage-history", "garbage\nmore\n", true),
+        ("empty-history", "\n", false),
+        ("partial-history", "garbage\n{}\n", false),
+    ] {
+        let (json, markdown) = record_ledger(
+            label,
+            &[("gaps.json", "[]\n"), ("history.jsonl", history)],
+            &["--gap-ledger", "gaps.json", "--history", "history.jsonl"],
+        )?;
+        let value: serde_json::Value =
+            serde_json::from_str(&json).map_err(|e| format!("parse ledger: {e}"))?;
+        let listed = value["unavailable_inputs"] == serde_json::json!(["history"]);
+        if listed != unavailable
+            || value["history"].is_null() != unavailable
+            || markdown.contains("\nHistory:\n") == unavailable
+            || markdown.contains("history input unavailable") != unavailable
+        {
+            return Err(format!("{label}:\n{markdown}\n{json}"));
+        }
     }
     Ok(())
 }
