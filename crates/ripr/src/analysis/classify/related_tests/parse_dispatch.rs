@@ -46,8 +46,7 @@
 //!
 //! The admission withholds only from the links #5334 added here. A literal
 //! receiver in a same-file test body was related before them
-//! ([`main_reads_parse`]) and reads as it did, as does an assertion that
-//! itself calls a function reaching the owner.
+//! ([`main_reads_parse`]) and reads as it did.
 //!
 //! This only relates the test to the owner. Whether its assertion reveals a
 //! wrong result stays with the ordinary oracle pipeline; nothing here raises

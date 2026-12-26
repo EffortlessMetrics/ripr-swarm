@@ -1228,8 +1228,7 @@ closed. All of these hold, or the test is not related:
 
 A whole-literal receiver in the body of a test in the owner's file was related
 before the other receivers and places above, and its assertions are read as
-before: the rules below never withhold from it, nor from an assertion that
-reads no parse and itself calls a function reaching the owner.
+before: the rules below never withhold from it.
 
 Any other test related this way never spells `from_str`, so the name-based
 readings cannot tell which assertion holds the result. Such a test's assertion confirms

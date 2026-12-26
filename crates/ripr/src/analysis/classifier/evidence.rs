@@ -2323,22 +2323,7 @@ impl ClassifiedProbeEvidence {
                             assertion.line,
                             &assertion.text,
                             &context.probe.expression,
-                        ) && !{
-                            // An assertion that reads no parse and itself
-                            // calls a function reaching the owner was
-                            // credited by that path before the parse related
-                            // the test.
-                            let text = assertion_text_with_local_initializers(
-                                context.index,
-                                test,
-                                &assertion.text,
-                                owner,
-                            );
-                            owner_reach
-                                .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                                .text_calls_reaching_function(test, &text)
-                                && !text.contains("parse")
-                        }
+                        )
                     })
                 },
                 assertion_reads_other_receiver_method: &|test, assertion| {

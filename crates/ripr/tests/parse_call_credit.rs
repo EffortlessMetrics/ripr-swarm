@@ -1022,10 +1022,6 @@ impl Size {{
         Size(n)
     }}
 }}
-
-pub fn load(text: &str) -> Result<Size, String> {{
-    Size::from_str(text)
-}}
 "
     )
 }
@@ -1107,10 +1103,6 @@ fn an_expected_value_not_computed_from_the_parsed_input_stays_credited() -> Resu
             (
                 "text_method_on_the_input",
                 "assert_eq!(\"75\".parse::<Size>().unwrap().0, \"75\".len() as u64 * 75);",
-            ),
-            (
-                "another_path_to_the_owner",
-                "assert_eq!(app::load(\"75\"), Ok(Size(150)));\n    let _ = \"1\".parse::<Size>();",
             ),
         ],
     )
