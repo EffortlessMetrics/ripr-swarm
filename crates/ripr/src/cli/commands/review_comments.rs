@@ -1354,7 +1354,7 @@ fn changed_rust_paths(root: &Path, diff_text: &str) -> Vec<PathBuf> {
 /// Manifests that make a directory a project root of its own. A root that
 /// holds one is the scope its caller chose (a Python or TypeScript project
 /// inside a Rust repository), not a stray directory of the Cargo project.
-const OWN_PROJECT_MANIFESTS: [&str; 9] = [
+const OWN_PROJECT_MANIFESTS: [&str; 11] = [
     "ripr.toml",
     "pyproject.toml",
     "setup.py",
@@ -1362,6 +1362,8 @@ const OWN_PROJECT_MANIFESTS: [&str; 9] = [
     "pytest.ini",
     "package.json",
     "tsconfig.json",
+    "pnpm-workspace.yaml",
+    "nx.json",
     "deno.json",
     "deno.jsonc",
 ];
