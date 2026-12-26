@@ -415,7 +415,7 @@ pub(super) fn apply(sources: &HashMap<PathBuf, String>, tests: &mut [TypeScriptT
                 assertion.observed_expression = Some(observed);
             }
         }
-        test.body_text = body;
+        test.file_body_text = Some(std::mem::replace(&mut test.body_text, body));
         test.reach_body_text = reach;
     }
 }

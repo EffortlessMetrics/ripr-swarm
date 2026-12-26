@@ -379,7 +379,7 @@ pub(crate) fn observed_call_arguments(
         // owner an input this reader never sees.
         let loop_rows = super::read_source_text(&root.join(&test.file))
             .map(super::bounded_read::normalize_crlf)
-            .and_then(|file| ts_enclosing_loop_rows(&file, &test.body_text));
+            .and_then(|file| ts_enclosing_loop_rows(&file, test.file_body()));
         let inert_text = loop_rows.as_ref().map_or(&[][..], LoopRows::inert_text);
         if !test_file_names_owner_only_outside_inert_text(
             test,

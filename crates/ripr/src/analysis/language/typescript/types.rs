@@ -458,6 +458,12 @@ pub(crate) struct TypeScriptTest {
     /// `typescript_conditional_registration` limitation. `None` for a test
     /// registered unconditionally.
     pub(crate) conditional_registration: Option<String>,
+    /// The body as the test file spells it, when a pass over the extracted
+    /// tests rewrote `body_text` (RIPR-SPEC-0243 rule 30). Rules that find a
+    /// test's text in its file read [`TypeScriptTest::file_body`]. Never
+    /// stored: the pass runs after the fact cache is read.
+    #[serde(skip)]
+    pub(crate) file_body_text: Option<String>,
 }
 
 impl TypeScriptTest {
@@ -486,6 +492,11 @@ impl TypeScriptTest {
 impl TypeScriptTest {
     /// Use the same call spelling for relation discovery and for confirming
     /// an imported alias or reading call arguments after that discovery.
+    /// The body text as it occurs in the test file.
+    pub(crate) fn file_body(&self) -> &str {
+        self.file_body_text.as_deref().unwrap_or(&self.body_text)
+    }
+
     pub(crate) fn execution_body(&self) -> &str {
         self.reach_body_text.as_deref().unwrap_or(&self.body_text)
     }

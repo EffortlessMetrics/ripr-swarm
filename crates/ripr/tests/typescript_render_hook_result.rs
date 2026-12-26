@@ -64,6 +64,28 @@ const UNTAKEN_ARM: Hook = Hook {
     family: "field_construction",
 };
 
+/// A hook whose changed boundary a far argument does not sit on.
+const BOUNDARY: Hook = Hook {
+    parameters: "n: number",
+    old: "return { label: n > 5 ? 'big' : 'small', count: 1 };",
+    new: "return { label: n >= 5 ? 'big' : 'small', count: 1 };",
+    call: "useLabel(1)",
+    access: ".label",
+    expected: "'small'",
+    family: "field_construction",
+};
+
+/// A hook whose changed rounding mode a whole argument does not tell apart.
+const ROUNDING: Hook = Hook {
+    parameters: "x: number",
+    old: "return { label: Math.round(x), count: 1 };",
+    new: "return { label: Math.floor(x), count: 1 };",
+    call: "useLabel(2)",
+    access: ".label",
+    expected: "2",
+    family: "field_construction",
+};
+
 const HOOKS: [Hook; 3] = [MEMBER, PRIMITIVE, COMPUTED];
 
 const TESTING_LIBRARY: &str = "import { act, renderHook } from '@testing-library/react';";
@@ -286,6 +308,32 @@ fn result_current_reads_exactly_as_the_direct_call_does() -> Result<(), String> 
         "  const { result } = renderHook(() => useLabel(true));\n  expect(result.current.label).toBe('open');",
     )?;
     assert_eq!(rendered, direct, "the untaken arm");
+    // So do the rules that find the test's text in its file: an argument
+    // off the changed boundary, and a whole number under a changed rounding
+    // mode, are not credited in either spelling.
+    for hook in [BOUNDARY, ROUNDING] {
+        let template = "  expect(CALLACCESS).toBe(EXPECTED);";
+        let direct = class_for(hook, &fill(hook, template))?;
+        assert_ne!(direct, "exposed", "the direct control for {}", hook.old);
+        let rendered = "  const { result } = renderHook(() => CALL);\n  expect(result.currentACCESS).toBe(EXPECTED);";
+        assert_eq!(
+            class_for(hook, &fill(hook, rendered))?,
+            direct,
+            "{}",
+            hook.old
+        );
+        let view = "  const view = renderHook(() => CALL);\n  expect(view.result.currentACCESS).toBe(EXPECTED);";
+        assert_eq!(class_for(hook, &fill(hook, view))?, direct, "{}", hook.old);
+        // A rendered test of another hook in the same file changes nothing
+        // for a test that calls the hook directly.
+        let beside = "  expect(CALLACCESS).toBe(EXPECTED);\n});\n\ntest('unrelated', () => {\n  const { result } = renderHook(() => useOther());\n  expect(result.current).toBeDefined();";
+        assert_eq!(
+            class_for(hook, &fill(hook, beside))?,
+            direct,
+            "{}",
+            hook.old
+        );
+    }
     // The first two are reads no rule credits in either spelling.
     for body in [
         "  const { result } = renderHook(() => useLabel());\n  expect(result.current.count).toBe(1);",

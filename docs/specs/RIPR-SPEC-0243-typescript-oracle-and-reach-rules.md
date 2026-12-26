@@ -2892,7 +2892,10 @@ a wrapper before asserting is not modelled: the reading is the same one a
 direct call made at the assertion would get.
 
 The rewrite is made once per run on the extracted tests and is not stored in
-the fact cache. It does not apply to effect edits (#20694), to a helper that
+the fact cache. The test keeps the body as its file spells it beside the
+rewritten one, and the rules that find a test's text in its file (to read
+what else the file does, or the loop a test sits in) use that spelling, so a
+rewritten test changes nothing for them or for the other tests of its file. It does not apply to effect edits (#20694), to a helper that
 wraps `renderHook` (#18016) or to a `renderHook` a project module
 re-exports.
 

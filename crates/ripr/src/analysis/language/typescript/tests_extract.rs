@@ -4362,6 +4362,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
+        file_body_text: None,
     };
     if referenced.is_none() {
         test.testing_module_receivers =
