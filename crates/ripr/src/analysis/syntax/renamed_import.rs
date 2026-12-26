@@ -5,6 +5,7 @@
 
 use super::name_scope::{NameScope, NameScopes, UseBinding};
 use crate::analysis::extract::mask_comments_and_strings;
+use std::collections::BTreeSet;
 
 /// One renaming import credited as the path it names.
 pub(crate) struct Alias {
@@ -39,6 +40,51 @@ pub(crate) fn spells_a_renaming_import(source: &str) -> bool {
         in_use = !rest.contains(';');
     }
     false
+}
+
+/// Every name the text can rename an import to: the identifier after each
+/// `as` word, without its raw prefix. Casts and prose only add names, so the
+/// set always holds each name a `use .. as name` of the file binds. `None`
+/// when a comment or a non-ASCII byte beside the `as` or its name could hide
+/// one from this text scan.
+pub(crate) fn names_after_as(source: &str) -> Option<BTreeSet<&str>> {
+    let bytes = source.as_bytes();
+    let mut names = BTreeSet::new();
+    for (at, word) in source.match_indices("as") {
+        let after = at + word.len();
+        if (at > 0 && is_ident_char(bytes[at - 1]) && bytes[at - 1] < 0x80)
+            || bytes
+                .get(after)
+                .is_some_and(|byte| is_ident_char(*byte) && *byte < 0x80)
+        {
+            continue;
+        }
+        let rest = source[after..].trim_start_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']);
+        let name = rest.strip_prefix("r#").unwrap_or(rest);
+        let end = name
+            .bytes()
+            .position(|byte| byte != b'_' && !byte.is_ascii_alphanumeric())
+            .unwrap_or(name.len());
+        if rest.starts_with('/') || name.as_bytes().get(end).is_some_and(|byte| *byte >= 0x80) {
+            return None;
+        }
+        if !matches!(&name[..end], "" | "_") {
+            names.insert(&name[..end]);
+        }
+    }
+    Some(names)
+}
+
+/// Whether [`rewrite_alias_calls`] could change `text` for an alias bound to
+/// `name`: a superset, so `false` proves the text stays as it is. Masking
+/// blanks only comments and literals, which open with `/`, `"` or `'`, so in
+/// the raw text the name of a bare call is followed by `(` or one of those.
+pub(crate) fn may_call_by_name(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        text[at + name.len()..]
+            .trim_start()
+            .starts_with(['(', '/', '"', '\''])
+    })
 }
 
 /// The text after a `use` keyword that opens a statement on this line:

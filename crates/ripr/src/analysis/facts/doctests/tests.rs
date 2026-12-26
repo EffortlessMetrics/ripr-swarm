@@ -1272,3 +1272,25 @@ fn a_gate_on_a_declaring_file_or_a_chained_declaration_gates_the_example()
     }
     Ok(())
 }
+
+#[test]
+fn doc_examples_of_many_files_keep_file_and_line_order() -> Result<(), Box<dyn Error>> {
+    let dir = temp_dir("doctest-order")?;
+    let modules: Vec<String> = (0..24).map(|at| format!("m{at:02}")).collect();
+    let lib: String = modules.iter().map(|m| format!("pub mod {m};\n")).collect();
+    package(&dir.0, "", &lib)?;
+    let mut files = vec!["src/lib.rs".to_string()];
+    let mut expected = Vec::new();
+    for module in &modules {
+        let file = format!("src/{module}.rs");
+        fs::write(dir.0.join(&file), format!("{WIRE}\n{WIRE}"))?;
+        let gap = WIRE.lines().count() + 1;
+        for line in [3, 3 + gap] {
+            expected.push((format!("{file} - read_u16 (line {line})"), line, true));
+        }
+        files.push(file);
+    }
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    assert_eq!(doctests(&dir.0, &files)?, expected);
+    Ok(())
+}
