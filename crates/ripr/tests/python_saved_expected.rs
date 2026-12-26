@@ -159,6 +159,15 @@ fn an_independent_expected_value_keeps_credit() -> Result<(), String> {
         "def test_size():\n    expected = K().log.count(1) + 2\n    assert K().size() == expected\n",
         // A receiver that a parameter, not the module constant, supplies.
         "class Fake:\n    def size(self):\n        return 2\n\n\nk = K()\n\n\n@pytest.mark.parametrize('k', [Fake()])\ndef test_size(k):\n    expected = k.size()\n    assert K().size() == expected\n",
+        // An independent reference of the same method name.
+        "import statistics as size_ref\n\n\ndef test_size():\n    assert K().size() == size_ref.size(2)\n",
+        "class Ref:\n    def size(self):\n        return 2\n\n\nREF = Ref()\n\n\ndef test_size():\n    k = K()\n    assert k.size() == REF.size()\n",
+        // A before-and-after comparison around a mutation of the receiver.
+        "def test_size():\n    k = K()\n    before = k.size()\n    k.cap = 5\n    assert k.size() == before + 5\n",
+        // The receiver name bound again by a loop, an import or a walrus.
+        "def test_size():\n    k = K()\n    for k in [Other()]:\n        pass\n    expected = k.count()\n    assert K().size() == expected\n",
+        // A receiver with a second binding that is no construction.
+        "def test_size():\n    k = K()\n    k = Other()\n    expected = k.count()\n    assert K().size() == expected\n",
         // A receiver the test does not build from the class itself.
         "def test_size():\n    k = K()\n    box = {\"size\": lambda: 2}\n    expected = box[\"size\"]()\n    assert k.size() == expected\n",
         "def test_size():\n    k = K()\n    words = [\"a\", \"b\"]\n    expected = len(words)\n    assert k.size() == expected\n",

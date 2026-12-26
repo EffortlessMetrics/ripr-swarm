@@ -85,7 +85,12 @@ pub(super) fn demote_derived_expectations<'a, 'b, 'o>(
                     Bindable::Read(FileBindings::read(&module.body))
                 };
                 let has_indexed_writes = bindings.get().has_indexed_writes();
-                Some((source, bindings, has_indexed_writes))
+                Some((
+                    source,
+                    bindings,
+                    has_indexed_writes,
+                    FileNames::read(source),
+                ))
             });
             (file, bindings)
         })
@@ -97,8 +102,9 @@ pub(super) fn demote_derived_expectations<'a, 'b, 'o>(
         let file = files.get(&test.file).and_then(Option::as_ref);
         let scope = TestScope::new(
             test,
-            file.map(|(source, b, _)| (*source, b.get())),
-            file.is_some_and(|(_, _, indexed)| *indexed),
+            file.map(|(source, b, _, _)| (*source, b.get())),
+            file.is_some_and(|(_, _, indexed, _)| *indexed),
+            file.map(|(_, _, _, names)| names),
         );
         let imports: BTreeMap<String, String> = test
             .imports
@@ -518,6 +524,15 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
                 .or_insert_with(|| Arc::new(reached)),
         )
     }
+}
+
+/// The root of a method call proven to run on an instance of the owner's
+/// class. It is no owner name, so it relates only to another proven call of
+/// the same method: a call resolved by bare name on the other side (an
+/// imported `statistics.mean`, a `self.ref.mean()`) may be an independent
+/// reference and keeps its credit (#21738).
+fn instance_root(method: &str) -> String {
+    format!("{method}@instance")
 }
 
 /// The identifier words of `line`.
@@ -1165,6 +1180,39 @@ struct TestScope<'a> {
     /// once per test rather than on every name lookup.
     classes: Vec<&'a Bindings>,
     has_indexed_writes: bool,
+    /// Names the file may bind in ways the bindings do not record.
+    names: Option<&'a FileNames>,
+}
+
+/// Names of one test file that a receiver or class reading must not trust
+/// (#21738), read once per file.
+struct FileNames {
+    /// Every word of a line that holds a walrus, `global`, `nonlocal`,
+    /// `case`, `as`, `for`, `import` or `del`: such a line may bind the name
+    /// to something no assignment shows.
+    rebound: BTreeSet<String>,
+    /// Names of the file's `class` and `def` statements, at any depth.
+    defined: BTreeSet<String>,
+}
+
+impl FileNames {
+    fn read(source: &str) -> Self {
+        const BINDERS: [&str; 7] = ["global", "nonlocal", "case", "as", "for", "import", "del"];
+        let mut rebound = BTreeSet::new();
+        let mut defined = BTreeSet::new();
+        for line in source.lines() {
+            let mut found = words(line);
+            if matches!(found.next(), Some("class" | "def"))
+                && let Some(name) = found.next()
+            {
+                defined.insert(name.to_owned());
+            }
+            if line.contains(":=") || words(line).any(|word| BINDERS.contains(&word)) {
+                rebound.extend(words(line).map(str::to_owned));
+            }
+        }
+        Self { rebound, defined }
+    }
 }
 
 impl<'a> TestScope<'a> {
@@ -1172,6 +1220,7 @@ impl<'a> TestScope<'a> {
         test: &'a PythonTest,
         file: Option<(&'a str, &'a FileBindings)>,
         has_indexed_writes: bool,
+        names: Option<&'a FileNames>,
     ) -> Self {
         let mut classes = Vec::new();
         if let Some((_, file)) = file {
@@ -1211,6 +1260,7 @@ impl<'a> TestScope<'a> {
             test,
             locals,
             classes,
+            names,
         }
     }
 
@@ -1297,7 +1347,7 @@ impl<'a> TestScope<'a> {
                         && self.constructs_class_of(&class, name, index)
                     {
                         // `K().size()`: the method of the class built inline.
-                        roots.insert(name.clone());
+                        roots.insert(instance_root(name));
                         owner_args = true;
                     }
                     if !owner_args
@@ -1482,7 +1532,7 @@ impl<'a> TestScope<'a> {
                 .and_then(|tail| tail.strip_prefix('.'))
                 == Some(name)
                 && self.built_as_instance_with(first, name, index);
-            return on_instance.then(|| name.to_string());
+            return on_instance.then(|| instance_root(name));
         }
         if let Some(import) = self
             .test
@@ -1531,24 +1581,35 @@ impl<'a> TestScope<'a> {
         method: &str,
         index: &OwnerIndex<'_, '_>,
     ) -> bool {
-        if self.test.fixtures.iter().any(|fixture| fixture == receiver) {
+        if self.test.fixtures.iter().any(|fixture| fixture == receiver)
+            || self
+                .names
+                .is_none_or(|names| names.rebound.contains(receiver))
+        {
             return false;
         }
-        let rebinds = |text: &str| {
-            [
-                ":=", "global", "case", "as", "for", "import", "del", "nonlocal",
-            ]
-            .iter()
-            .any(|word| {
-                text.lines().any(|line| {
-                    let named = words(line).any(|found| found == receiver);
-                    named
-                        && (word.starts_with(':') && line.contains(word)
-                            || words(line).any(|found| found == *word))
-                })
+        // The test may use the receiver for nothing but its construction and
+        // calls of the method: a mutation between two calls (`s.push(1)`)
+        // makes a before-and-after comparison that does discriminate.
+        let call = format!(".{method}(");
+        let only_calls = self.test.body_text.lines().all(|line| {
+            let binds = line
+                .trim_start()
+                .strip_prefix(receiver)
+                .is_some_and(|rest| rest.trim_start().starts_with('=') && !rest.contains("=="));
+            line.match_indices(receiver).all(|(at, _)| {
+                let before = line[..at].chars().next_back();
+                let after = &line[at + receiver.len()..];
+                let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+                before.is_some_and(is_word)
+                    || after.chars().next().is_some_and(is_word)
+                    || (binds
+                        && line.trim_start().starts_with(receiver)
+                        && at == line.len() - line.trim_start().len())
+                    || (before != Some('.') && after.starts_with(&call))
             })
-        };
-        if self.file.is_some_and(|(source, _)| rebinds(source)) || rebinds(&self.test.body_text) {
+        });
+        if !only_calls {
             return false;
         }
         let bound = self.bound(receiver);
@@ -1581,12 +1642,7 @@ impl<'a> TestScope<'a> {
         };
         // Without the file's text no shadowing can be ruled out.
         let shadowed = !self.bound(first).is_empty()
-            || self.file.is_none_or(|(source, _)| {
-                source.lines().any(|line| {
-                    let mut found = words(line);
-                    matches!(found.next(), Some("class" | "def")) && found.next() == Some(first)
-                })
-            });
+            || self.names.is_none_or(|names| names.defined.contains(first));
         if shadowed {
             return false;
         }

@@ -18,7 +18,7 @@ The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-PROBE_ID -> exposed
+probe:src_ver.py:python_preview:62b08ab3 -> exposed
 ```
 
 ## Must Not
