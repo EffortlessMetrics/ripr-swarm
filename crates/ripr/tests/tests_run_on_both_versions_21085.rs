@@ -808,6 +808,12 @@ fn a_decimal_character_tuple_or_parse_that_agrees_is_not_exposed() -> Result<(),
             "assert_eq!(value(3.0), 5.0);",
         ),
         (
+            "(a: f64) -> f64",
+            ("(a * 100.0).floor() / 100.0", "(a * 100.0).round() / 100.0"),
+            "assert_eq!(value(1.5), 1.5);",
+            "assert_eq!(value(1.006), 1.01);",
+        ),
+        (
             "(v: &[f64]) -> f64",
             (
                 "v.iter().sum::<f64>() * 1.0",
