@@ -1666,6 +1666,44 @@
           }
         },
         {
+          "description": "Gap-ledger record suppression.",
+          "additionalProperties": false,
+          "required": [
+            "gap_id"
+          ],
+          "properties": {
+            "canonical_gap_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "gap_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "line": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
           "description": "Diff check finding with no review guidance (#20315): `ripr check --check-output` reports it as not exposed and no other row speaks for its changed line.",
           "additionalProperties": false,
           "required": [
@@ -1701,44 +1739,6 @@
             "class": {
               "type": "string",
               "minLength": 1
-            },
-            "reason": {
-              "type": "string",
-              "minLength": 1
-            },
-            "message": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        },
-        {
-          "description": "Gap-ledger record suppression.",
-          "additionalProperties": false,
-          "required": [
-            "gap_id"
-          ],
-          "properties": {
-            "canonical_gap_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "gap_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "file": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "line": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "minimum": 1
             },
             "reason": {
               "type": "string",
