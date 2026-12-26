@@ -140,9 +140,12 @@ fn lex_range(
         }
         if byte.is_ascii_whitespace() {
             at += 1;
-        } else if byte.is_ascii_alphabetic() || byte == b'_' {
+        } else if (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' {
             let start = at;
-            while at < end && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+            while at < end
+                && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii())
+                    || bytes[at] == b'_')
+            {
                 at += 1;
             }
             tokens.push(Token::Ident(text[start..at].to_string()));
@@ -162,9 +165,14 @@ fn lex_range(
                         at += 1;
                     }
                 }
-                let odd = at < end && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_');
+                let odd = at < end
+                    && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii())
+                        || bytes[at] == b'_');
                 if odd || text[start..at].contains('_') {
-                    while at < end && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    while at < end
+                        && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii())
+                            || bytes[at] == b'_')
+                    {
                         at += 1;
                     }
                     tokens.push(Token::Other);
@@ -2679,7 +2687,7 @@ fn prefix_let_runs(
             .parse::<i128>()
             .is_ok_and(|value| (0..=i128::from(i32::MAX)).contains(&value));
         let expr = substitute(expr, &bindings);
-        let literal_only = !expr.chars().any(|c| c.is_ascii_alphabetic() || c == '_');
+        let literal_only = !expr.chars().any(|c| c.is_alphabetic() || c == '_');
         let run = prefix_let_contextual_run(
             name,
             signature_prefix,
@@ -2791,8 +2799,8 @@ fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 /// `text` with each identifier a binding names replaced, once and in one pass,
@@ -2802,9 +2810,12 @@ fn expr_names_parameter(expr: &str, parameters: &[String]) -> bool {
         let bytes = expr.as_bytes();
         let mut at = 0;
         while at < bytes.len() {
-            if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
+            if (bytes[at].is_ascii_alphabetic() || !bytes[at].is_ascii()) || bytes[at] == b'_' {
                 let start = at;
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                while at < bytes.len()
+                    && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii())
+                        || bytes[at] == b'_')
+                {
                     at += 1;
                 }
                 if &expr[start..at] == parameter.as_str() {
@@ -2852,9 +2863,12 @@ fn substitute(text: &str, bindings: &[(String, String)]) -> String {
     let bytes = text.as_bytes();
     let mut at = 0;
     while at < bytes.len() {
-        if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
+        if (bytes[at].is_ascii_alphabetic() || !bytes[at].is_ascii()) || bytes[at] == b'_' {
             let start = at;
-            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+            while at < bytes.len()
+                && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii())
+                    || bytes[at] == b'_')
+            {
                 at += 1;
             }
             let word = &text[start..at];
@@ -2900,8 +2914,9 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
         let start = from + offset;
         let end = start + field.len();
         from = end;
-        let before_ok =
-            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        let before_ok = start == 0
+            || !((bytes[start - 1].is_ascii_alphanumeric() || !bytes[start - 1].is_ascii())
+                || bytes[start - 1] == b'_');
         let rest = line[end..].trim_start();
         if before_ok && rest.starts_with(':') && !rest.starts_with("::") {
             if found.is_some() {
@@ -3126,7 +3141,7 @@ pub(super) struct TupleOwner<'a> {
 }
 
 fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// `text` with each `word` followed by `suffix` (and not part of a longer

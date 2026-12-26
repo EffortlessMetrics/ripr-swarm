@@ -812,8 +812,8 @@ fn contains_value_call(masked: &str) -> bool {
             return true;
         }
         let name_start = before
-            .rfind(|c: char| !(c == '_' || c.is_alphanumeric()))
-            .map_or(0, |at| at + 1);
+            .trim_end_matches(|c: char| c == '_' || c.is_alphanumeric())
+            .len();
         let name = &before[name_start..];
         let method = before[..name_start].ends_with('.');
         !name.is_empty()

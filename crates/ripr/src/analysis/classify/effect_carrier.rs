@@ -260,7 +260,7 @@ fn tokenize_with_lines(text: &str) -> (Vec<Tok>, Vec<usize>) {
     let mut line = 0;
     let mut current = String::new();
     for ch in masked.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
             continue;
         }
@@ -314,8 +314,10 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
 pub(in crate::analysis::classify) fn base_type_name(self_ty: &str) -> Option<&str> {
     let without_generics = self_ty.trim().split('<').next()?.trim();
     let base = without_generics.rsplit("::").next()?.trim();
-    let plain = base.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let plain = base.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && base
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_');
     plain.then_some(base)
 }
 
@@ -713,9 +715,11 @@ pub(in crate::analysis::classify) fn self_type_field_types(
             let before_ok = !source[..start]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
             let rest = source[start + matched.len()..].trim_start();
-            if !before_ok || rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') {
+            if !before_ok
+                || rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+            {
                 continue;
             }
             if found.is_some() {
@@ -759,7 +763,9 @@ fn parse_struct_fields(body: &str) -> Option<BTreeMap<String, String>> {
                 let name = name
                     .split_whitespace()
                     .last()?
-                    .trim_start_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+                    .trim_start_matches(|ch: char| {
+                        !crate::analysis::is_name_letter(ch) && ch != '_'
+                    });
                 fields.insert(name.to_string(), ty.trim().to_string());
             }
             _ => {}
@@ -773,7 +779,7 @@ fn parse_struct_fields(body: &str) -> Option<BTreeMap<String, String>> {
 /// workspace also defines or imports from a non-std path (`type Vec<T> = ..`,
 /// `use my::HashMap`, `struct Vec`) is not the std item (#18001).
 fn std_only_type(ty: &str, shadowed: &BTreeSet<String>) -> bool {
-    ty.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    ty.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|segment| !segment.is_empty())
         .all(|segment| {
             (STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
@@ -1610,7 +1616,7 @@ impl<'a> EffectStateCarrier<'a> {
         read_line: usize,
     ) -> BTreeSet<String> {
         let masked = mask_comments_and_strings(&test.body);
-        let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+        let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         let needle = format!(".{}(", self.owner_name);
         let mut bindings = BTreeSet::new();
         for (at, _) in masked.match_indices(&needle) {
@@ -1623,7 +1629,7 @@ impl<'a> EffectStateCarrier<'a> {
             }
             let prefix = masked[..at].trim_end();
             let binding = prefix
-                .rsplit_once(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .rsplit_once(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .map_or(prefix, |(_, name)| name)
                 .trim();
             if binding.is_empty() || binding == "Self" {
@@ -2386,7 +2392,9 @@ fn inline_format_captures(text: &str) -> Vec<String> {
             }
             let start = index + 1;
             let mut end = start;
-            while end < raw.len() && (raw[end].is_ascii_alphanumeric() || raw[end] == b'_') {
+            while end < raw.len()
+                && ((raw[end].is_ascii_alphanumeric() || !raw[end].is_ascii()) || raw[end] == b'_')
+            {
                 end += 1;
             }
             if end > start && !raw[start].is_ascii_digit() {
