@@ -1226,6 +1226,11 @@ pub(super) struct AnalysisSnapshot {
     /// Distinct from [`Self::partial_scope`] / #5998: disabled-language
     /// files are skipped before the selector can record a budget stop.
     pub(super) unavailable_adapter: UnavailableAdapterCoverage,
+    /// Untracked routed files the saved-worktree diff cannot contain,
+    /// root-relative (#20388). The refresh reads them only for an empty
+    /// analysis scope, so the list is empty on every snapshot that analyzed
+    /// something; empty never means "no untracked file exists".
+    pub(super) untracked_routed_paths: Vec<String>,
     /// Mixed-language completeness view of the run's sealed aggregate
     /// (#6475). The per-language disposition (a language the run did not
     /// select) is read from here, not re-derived from limitation text.

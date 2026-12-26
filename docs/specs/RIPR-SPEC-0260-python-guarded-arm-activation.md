@@ -178,6 +178,15 @@ an `and` chain (split outside quotes and brackets) may be:
 - `not` over any one of the forms here (`not flag`, `not x is None`);
 - `NAME in <literal display>` / `NAME not in <literal display>`, where the
   display is a list, set or multi-element tuple of scalar literals;
+- an `and` guard that holds a call or a walrus (#17965): Python evaluates
+  the operands in order and stops at the first false one, so an operand ahead
+  of the first call or walrus is read with the call's own values. One that is
+  false for a row excludes the row: `display_name(None, "guest")` never
+  enters `if name is not None and name.strip():`. An operand at or after the
+  first call or walrus never excludes a row, because the call may change what
+  it reads (#14273); a true or unread leading operand leaves the row its
+  credit; and a condition with a top-level `or` beside the call is refused
+  whole;
 - `NAME in CONSTANT` / `NAME not in CONSTANT`, where `CONSTANT` is a
   module-level tuple of scalar literals that the module binds once, at top
   level, and never rebinds (`membership_constant.rs`, #17965). It is read as
@@ -247,8 +256,17 @@ an `and` chain (split outside quotes and brackets) may be:
   operand when every operand before it was read. An operand the reader
   cannot read ends the read with no answer: it may hold, and it may raise
   before a later operand runs. A condition holding a call other than the
-  two call-shaped forms, a walrus, a conditional expression or an `or`
-  inside brackets is not read.
+  two call-shaped forms, a walrus or a conditional expression is not read,
+  and neither is one with an `or` inside brackets other than the grouped
+  operand of the next entry;
+- a parenthesized operand, and `not` over a comparison, a parenthesized
+  operand or another `not` (#17965). `(a > 5 or b > 5)` standing as one
+  operand is read as its own condition by the rules here, and `not` reverses
+  an operand that was read: `shipping_label(None, False)` never enters
+  `if not (weight is None or express):`, and `grade(9)` never enters
+  `if not a > 5:`. An operand that was not read stays unread under `not`.
+  The parentheses must enclose the whole operand and hold one expression: a
+  tuple, an empty pair, a generator expression and a lambda are not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a
