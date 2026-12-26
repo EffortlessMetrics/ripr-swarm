@@ -301,7 +301,17 @@ fn a_masked_path_call_reads_like_the_imported_call() -> Result<(), String> {
             }
         }
     }
-    assert_eq!(under_credited, ["TODO"]);
+    assert_eq!(
+        under_credited,
+        [
+            "assert_eq!(checkout(100).min(95), 90);",
+            "assert_eq!(shop::checkout(100).min(95), 90);",
+            "assert_eq!(discount(100) / 2, 45);",
+            "assert_eq!(shop::discount(100) / 2, 45);",
+            "assert_eq!(checkout(100) / 2, 45);",
+            "assert_eq!(shop::checkout(100) / 2, 45);"
+        ]
+    );
     Ok(())
 }
 

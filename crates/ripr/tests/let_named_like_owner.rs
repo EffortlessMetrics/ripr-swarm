@@ -103,7 +103,14 @@ fn a_local_named_like_the_owner_reads_like_any_other_name() -> Result<(), String
     }
     // History-sync join (#17712): the imported identity gate reads the local
     // as a shadow of the owner over its own statement. Main credits these.
-    assert_eq!(under_credited, ["TODO"]);
+    assert_eq!(
+        under_credited,
+        [
+            "let NAME = owner(100, 100);\n    assert_eq!(NAME, 90);",
+            "let NAME: i32 = owner(100, 100);\n    assert_eq!(NAME, 90);",
+            "let a = 100;\n    let NAME = owner(a, 100);\n    assert_eq!(NAME, 90);"
+        ]
+    );
     Ok(())
 }
 
