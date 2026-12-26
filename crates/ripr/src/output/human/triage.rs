@@ -2173,11 +2173,7 @@ fn no_selection_mix(omitted: &[&Finding]) -> NoSelectionMix {
 /// span. Name its continuation lines even when it moves into Hidden.
 fn finding_lines(finding: &Finding) -> std::ops::RangeInclusive<usize> {
     let start = finding.probe.location.line;
-    let extra = if finding.language == Some(LanguageId::Python)
-        && finding.source_currentness.permits_candidate_action()
-        && finding.analysis_scope == crate::domain::AnalysisScope::Diff
-        && finding.probe.after.is_some()
-    {
+    let extra = if crate::output::flow_sink_line::wrapped_python_preview(finding).is_some() {
         finding.probe.expression.lines().count().saturating_sub(1)
     } else {
         0

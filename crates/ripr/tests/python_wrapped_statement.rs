@@ -160,6 +160,18 @@ fn lexical_joins_keep_comments_and_string_contents_distinct() -> Check {
     assert_eq!(report.findings[1].probe.location.line, 8);
     assert!(report.findings[0].probe.expression.contains("'#)'"));
     assert!(report.findings[1].probe.expression.contains("beta"));
+    let preview = "if ( alpha == '#)' and beta ):";
+    let sarif: serde_json::Value =
+        serde_json::from_str(&render_check(&report, &OutputFormat::Sarif)?)?;
+    let result = &sarif["runs"][0]["results"][0];
+    let message = result["message"]["text"].as_str().ok_or("missing alert")?;
+    assert!(message.contains(preview), "{message}");
+    assert_eq!(
+        result["properties"]["changed_expression"],
+        report.findings[0].probe.expression
+    );
+    let missed = render_check(&report, &OutputFormat::MissedTxt)?;
+    assert!(missed.contains(preview), "{missed}");
     Ok(())
 }
 
