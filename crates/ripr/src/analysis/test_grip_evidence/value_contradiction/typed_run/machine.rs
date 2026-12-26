@@ -66,10 +66,13 @@ impl<'p> Machine<'p> {
         let mut machine = Self::new(program);
         machine.functions = &test.functions;
         match machine.block(&test.body)? {
-            Outcome::Value(value) | Outcome::Return(value)
-                if !matches!(value, Data::Variant("Err", _)) =>
-            {
-                Some((machine.returned, machine.asserted))
+            Outcome::Value(value) | Outcome::Return(value) => {
+                // `Ok(Err(..))` fails too, and another type may.
+                let passes = match &value {
+                    Data::Variant("Ok", Some(held)) => matches!(**held, Data::Unit),
+                    other => matches!(other, Data::Unit),
+                };
+                passes.then_some((machine.returned, machine.asserted))
             }
             _ => None,
         }

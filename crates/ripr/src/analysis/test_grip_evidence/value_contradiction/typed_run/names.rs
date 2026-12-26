@@ -25,7 +25,7 @@ const IMPORTED: [&str; 6] = ["Arc", "Cow", "Duration", "Ordering", "Rc", "cmp"];
 #[derive(Default)]
 pub(super) struct Names {
     /// The types of the owner's file whose name may mean another type, or
-    /// that run code of their own when they are dropped.
+    /// that run code of their own when they are dropped or dereferenced.
     foreign: BTreeSet<String>,
     /// The functions that another file gives a type of the owner's file.
     elsewhere: BTreeSet<(String, String)>,
@@ -102,7 +102,9 @@ impl Names {
             }
             let dropped = files.iter().any(|(_, items)| {
                 let mut blocks = items.blocks.iter();
-                blocks.any(|block| block.is_of(ty) && block.held.as_deref() == Some("Drop"))
+                blocks.any(|block| {
+                    block.is_of(ty) && matches!(block.held.as_deref(), Some("Deref" | "Drop"))
+                })
             });
             let is_a_module = |name: &String| modules().any(|module| module == name);
             let (own, spelled) = read.first()?;

@@ -327,7 +327,8 @@ impl<'s> Context<'s> {
 
     pub(super) fn record(&self, name: &str) -> Option<Record> {
         let item = self.only::<ast::Struct>(name)?;
-        if self.touched(item.syntax()) || self.names.is_foreign(name) {
+        self.settled(item.syntax(), true)?;
+        if self.names.is_foreign(name) {
             return None;
         }
         let derived = derives(&item)?;
@@ -342,7 +343,8 @@ impl<'s> Context<'s> {
     /// `Kind::Variant`. The one that `Default` gives derives it.
     pub(super) fn variants(&self, name: &str) -> Option<Vec<Record>> {
         let item = self.only::<ast::Enum>(name)?;
-        if self.touched(item.syntax()) || self.names.is_foreign(name) {
+        self.settled(item.syntax(), true)?;
+        if self.names.is_foreign(name) {
             return None;
         }
         let derived = derives(&item)?;
