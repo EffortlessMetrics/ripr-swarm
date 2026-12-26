@@ -1,0 +1,17 @@
+# RIPR-SPEC-0238: a helper module beside the test, by its plain name (#20477).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/helper_assertions_tests.rs::a_helper_module_beside_the_test_resolves_by_its_plain_name",
+]
+fixtures = [
+  "fixtures/python_helper_module_beside_test_control",
+  "fixtures/python_helper_module_same_name_elsewhere",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_helper_module_beside_test_control",
+  "fixtures/python_helper_module_same_name_elsewhere",
+]

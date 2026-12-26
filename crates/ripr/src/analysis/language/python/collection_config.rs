@@ -16,8 +16,8 @@
 //!   `tox.ini` `[pytest]`, `setup.cfg` `[tool:pytest]`, `pyproject.toml`
 //!   `[tool.pytest.ini_options]` / `[tool.pytest]`, `pytest.toml`): the
 //!   options `python_files`, `python_classes`, `python_functions`,
-//!   `testpaths`, `norecursedirs` and `--ignore` / `--ignore-glob` in
-//!   `addopts`.
+//!   `testpaths`, `norecursedirs`, and `--ignore` / `--ignore-glob` and
+//!   the paths in `addopts`.
 //!
 //! The reading is parse-everything-or-refuse. A form this module cannot
 //! evaluate (an unterminated quote, a character class, a computed
@@ -48,6 +48,10 @@
 //! arguments given on the command line, and plugins. Those are named limits of
 //! this pass, not claims that the tests run.
 
+mod addopts;
+mod ignore_hook;
+
+use self::ignore_hook::IgnoreHook;
 use super::collection_item_filter::{self, ItemFilter};
 use super::collection_item_keywords::{Carriers, may_add_keyword, project_module};
 use super::source_facts::parse_module_result;
@@ -65,6 +69,8 @@ const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
 pub(super) const COLLECT_IGNORE: &str = "pytest.collection(collect_ignore)";
 pub(super) const UNEVALUATED_CONFTEST: &str = "pytest.collection(unevaluated conftest)";
+/// A `pytest_ignore_collect` hook that skips the test, or may (#20476).
+pub(super) const IGNORE_HOOK: &str = "pytest.collection(pytest_ignore_collect hook)";
 const UNEVALUATED_CONFIG: &str = "pytest.collection(unevaluated config)";
 const PYTHON_FILES: &str = "pytest.collection(python_files)";
 const PYTHON_CLASSES: &str = "pytest.collection(python_classes)";
@@ -328,6 +334,13 @@ fn has_inifile(root: &Path, dir: &Path) -> bool {
             Source::Text(text) if matches!(format.consider(name, &text), ConfigCandidate::Selected(_))
         )
     })
+}
+
+/// Whether no runner selects the module of `test` by its name, so the test
+/// says nothing about a change that a collected test also reaches (#20646).
+pub(super) fn named_for_no_runner(test: &PythonTest) -> bool {
+    test.activation_controls
+        .contains(&collection_control(MODULE_NAME, DeclarationSite::Module))
 }
 
 /// Whether a runner selects `file` by its name: pytest's `test_*.py` and
@@ -606,6 +619,7 @@ impl DirRules {
 #[derive(Default)]
 struct ConftestRules {
     item_filter: Option<ItemFilter>,
+    hooks: Vec<IgnoreHook>,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     unevaluated: bool,
@@ -633,7 +647,10 @@ impl ConftestRules {
     }
 
     fn is_inert(&self) -> bool {
-        !self.unevaluated && self.ignore.is_empty() && self.ignore_glob.is_empty()
+        !self.unevaluated
+            && self.hooks.is_empty()
+            && self.ignore.is_empty()
+            && self.ignore_glob.is_empty()
     }
 
     fn parse(source: &str) -> Self {
@@ -652,7 +669,7 @@ impl ConftestRules {
         };
         rules.item_filter = ItemFilter::from_module(source, &module.body);
         for stmt in &module.body {
-            rules.visit(stmt, source, false);
+            rules.visit(stmt, &module.body, source, false);
         }
         rules
     }
@@ -663,13 +680,21 @@ impl ConftestRules {
     /// could ignore are withheld and nothing else is. A statement that names
     /// a collection switch in a form not understood marks the conftest
     /// unevaluated.
-    fn visit(&mut self, stmt: &Stmt, source: &str, branch: bool) {
+    fn visit(&mut self, stmt: &Stmt, module: &[Stmt], source: &str, branch: bool) {
+        // A plugin that the conftest names may hold a hook of its own.
+        if !source.contains("pytest_plugins")
+            && let Some(hook) = IgnoreHook::read(stmt, module, source)
+            && collection_name_count(source, stmt.range()) == 1
+        {
+            self.hooks.push(hook);
+            return;
+        }
         if let Stmt::If(node) = stmt {
             if mentions_collection_name(source, node.test.range()) {
                 self.unevaluated = true;
             }
             for inner in node.body.iter().chain(&node.orelse) {
-                self.visit(inner, source, true);
+                self.visit(inner, module, source, true);
             }
             return;
         }
@@ -747,6 +772,14 @@ impl ConftestRules {
         if self.unevaluated {
             return Some(UNEVALUATED_CONFTEST);
         }
+        // pytest asks about each directory above the file too.
+        if self
+            .hooks
+            .iter()
+            .any(|hook| !relative.split('/').all(|component| hook.keeps(component)))
+        {
+            return Some(IGNORE_HOOK);
+        }
         let mut excluded = false;
         for entry in &self.ignore {
             let Some(entry) = normalize_entry(entry) else {
@@ -787,6 +820,17 @@ fn range_with_decorators(stmt: &Stmt) -> rustpython_parser::text_size::TextRange
     rustpython_parser::text_size::TextRange::new(start, range.end())
 }
 
+/// How often a statement spells a collection switch.
+fn collection_name_count(source: &str, range: rustpython_parser::text_size::TextRange) -> usize {
+    let text = source
+        .get(usize::from(range.start())..usize::from(range.end()))
+        .unwrap_or(source);
+    COLLECTION_NAMES
+        .iter()
+        .map(|name| text.matches(name).count())
+        .sum()
+}
+
 /// A plain `def pytest_collect_file(...)` (#20293). The hook is not
 /// `firstresult`: pytest calls every implementation and collects every
 /// collector returned, pytest's own Python-module collector included, so an
@@ -801,14 +845,7 @@ fn additive_collect_file_hook(stmt: &Stmt, source: &str) -> bool {
     if node.name.as_str() != COLLECT_FILE_HOOK || !node.decorator_list.is_empty() {
         return false;
     }
-    let text = source
-        .get(usize::from(node.range.start())..usize::from(node.range.end()))
-        .unwrap_or(source);
-    COLLECTION_NAMES
-        .iter()
-        .map(|name| text.matches(name).count())
-        .sum::<usize>()
-        == 1
+    collection_name_count(source, node.range) == 1
 }
 
 fn mentions_collection_name(source: &str, range: rustpython_parser::text_size::TextRange) -> bool {
@@ -917,11 +954,15 @@ fn inifile_matches_by_presence(name: &str) -> bool {
 }
 
 fn read_directory_configs(root: &Path, dir: &Path) -> Vec<IniRules> {
-    match select_directory_inifile(root, dir) {
+    let mut configs = match select_directory_inifile(root, dir) {
         ConfigCandidate::Selected(configs) => configs,
         ConfigCandidate::Absent => Vec::new(),
         ConfigCandidate::Unsure => union_directory_configs(root, dir),
+    };
+    for config in &mut configs {
+        config.require_positional_paths(&root.join(dir));
     }
+    configs
 }
 
 /// The first matching pytest config supplies pythonpath entries relative to
@@ -1197,6 +1238,10 @@ struct IniRules {
     norecursedirs: Option<Vec<String>>,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
+    /// The paths `addopts` gives to every run. They replace `testpaths`.
+    positional: Vec<String>,
+    /// The path-like words that `-k "not X"` in `addopts` deselects.
+    deselected: Vec<String>,
     unevaluated: bool,
     /// `addopts` contains `-c` / `--rootdir` / `--config-file`, so pytest may
     /// not be using this file as the inifile.
@@ -1308,73 +1353,8 @@ impl IniRules {
         rules
     }
 
-    fn scan_addopts(&mut self, words: &[String]) {
-        self.configures_plugins |= words.iter().any(|word| word.starts_with("-p"));
-        let mut index = 0;
-        while index < words.len() {
-            let word = &words[index];
-            index += 1;
-            if word.starts_with("-o") || word.starts_with("--override-ini") {
-                self.unknown_import_path = true;
-            }
-            if let Some(long) = word.strip_prefix("--") {
-                let (name, inline) = match long.split_once('=') {
-                    Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
-                    None => (word.clone(), None),
-                };
-                if name == "--runxfail" {
-                    self.runxfail = true;
-                }
-                if let Some(kind) = ignore_kind(&name) {
-                    let separate = inline.is_none();
-                    let value = inline.or_else(|| {
-                        let value = words.get(index).cloned();
-                        index += usize::from(value.is_some());
-                        value
-                    });
-                    match value {
-                        // pytest rejects `--ignore -q` (an option where the
-                        // value belongs) before collecting anything.
-                        Some(value) if separate && value.starts_with('-') => {
-                            self.unevaluated = true;
-                        }
-                        Some(value) if kind == IgnoreKind::Path => self.ignore.push(value),
-                        Some(value) => self.ignore_glob.push(value),
-                        None => self.unevaluated = true,
-                    }
-                } else if inline.is_none() && VALUE_OPTIONS.contains(&name.as_str()) {
-                    // The next token is this option's value (a report or log
-                    // path), not a positional collection argument.
-                    index += usize::from(index < words.len());
-                } else if ["--ov", "--ro", "--confc", "--config"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-                {
-                    // `--override-ini`, `--rootdir`, `--confcutdir`,
-                    // `--config-file` change which rules apply.
-                    self.unevaluated = true;
-                    // `-c` / `--rootdir` / `--config-file` pick a different
-                    // inifile; `--override-ini` and `--confcutdir` do not.
-                    self.config_file_override |= ["--ro", "--config"]
-                        .iter()
-                        .any(|prefix| name.starts_with(prefix));
-                }
-            } else if word.starts_with('-') {
-                // `-o name=value` and `-c file` rewrite configuration.
-                if word.starts_with("-o") || word.starts_with("-c") {
-                    self.unevaluated = true;
-                    self.config_file_override |= word.starts_with("-c");
-                }
-            } else if word.contains('/') || word.ends_with(".py") || word.contains(".py::") {
-                // A positional path restricts collection like a command-line
-                // argument.
-                self.unevaluated = true;
-            }
-        }
-    }
-
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
-        if self.unevaluated {
+        if self.unevaluated || self.may_deselect(relative) {
             return Some(UNEVALUATED_CONFIG);
         }
         let all = prefixes(relative);
@@ -1423,6 +1403,9 @@ impl IniRules {
             {
                 return Some(PYTHON_FILES);
             }
+        }
+        if !self.positional.is_empty() {
+            return self.positional_exclusion(&all);
         }
         if let Some(entries) = &self.testpaths {
             let mut selected = false;
@@ -1518,38 +1501,4 @@ fn name_selected(name: &str, options: &[String]) -> bool {
         name.starts_with(option.as_str())
             || (option.contains(['*', '?']) && segment_glob_matches(option, name))
     })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum IgnoreKind {
-    Path,
-    Glob,
-}
-
-/// Common options that take a space-separated value which may look like a
-/// path; the value is never a positional collection argument.
-const VALUE_OPTIONS: &[&str] = &[
-    "--junitxml",
-    "--junit-xml",
-    "--html",
-    "--log-file",
-    "--basetemp",
-    "--report-log",
-    "--resultlog",
-    "--cov-report",
-    "--cov-config",
-    "--alluredir",
-    "--cache-dir",
-    "--json-report-file",
-];
-
-/// `--ignore` and `--ignore-glob`, including argparse's unambiguous prefixes.
-fn ignore_kind(name: &str) -> Option<IgnoreKind> {
-    if name == "--ignore" || (name.len() >= 4 && "--ignore".starts_with(name)) {
-        Some(IgnoreKind::Path)
-    } else if name == "--ignore-glob" || (name.len() > 8 && "--ignore-glob".starts_with(name)) {
-        Some(IgnoreKind::Glob)
-    } else {
-        None
-    }
 }
