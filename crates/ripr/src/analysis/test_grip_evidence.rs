@@ -1490,6 +1490,17 @@ fn credited_related_tests<'a>(
                     view.to_mut().assertions = assertions;
                 }
             }
+            // #21834: an assertion that never runs, or whose panic the test
+            // discards, is no oracle of this test.
+            let silent = context
+                .pin_syntax()
+                .unheard_part(test, context.index)
+                .assertions;
+            if !silent.is_empty() {
+                view.to_mut()
+                    .assertions
+                    .retain(|oracle| !silent.contains(&oracle));
+            }
             // #19208: a pin beside a statement that always fails.
             if let Some(assertions) =
                 always_failing_pin::demoted_view(&view, context.index, context.pin_syntax())
@@ -3781,6 +3792,24 @@ fn reach_evidence(
     )
 }
 
+/// #21834: whether `test` has assertions and none of them can fail it. Such a
+/// test runs the owner, if at all, without checking anything.
+fn only_unheard_assertions(test: &TestSummary, context: &CompactGripContext<'_>) -> bool {
+    !test.assertions.is_empty()
+        && context
+            .pin_syntax()
+            .unheard_part(test, context.index)
+            .assertions
+            .len()
+            == test.assertions.len()
+}
+
+/// #21834: the lines of `test` whose inputs reach the owner in no run, or in
+/// one whose failure nobody hears.
+fn unheard_lines(test: &TestSummary, context: &CompactGripContext<'_>) -> BTreeSet<usize> {
+    context.pin_syntax().unheard_part(test, context.index).lines
+}
+
 /// Activation evidence.
 ///
 /// Returns `(stage, observed_values, missing_discriminators)`. The
@@ -3809,6 +3838,10 @@ fn activate_evidence(
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
         .collect();
     let withheld_activation_tests = related.len() - activation_credited.len();
+    let activation_credited: Vec<&CompactTest<'_>> = activation_credited
+        .into_iter()
+        .filter(|indexed| !only_unheard_assertions(indexed.test, context))
+        .collect();
     let observed_argument_selection = owner_fn
         .filter(|owner| !owner.name.is_empty())
         .map(|owner| observed_argument_selection(seam, owner));
@@ -4425,7 +4458,11 @@ fn observed_value_facts_for_test(
     let value_facts = indexed.value_facts(index);
     let env = super::value_resolution::ValueEnv::new(seam, value_facts);
     let mut expanded_lines: Vec<usize> = Vec::new();
+    let unheard = unheard_lines(indexed.test, context);
     for call in indexed.test.body_calls() {
+        if unheard.contains(&call.line) {
+            continue;
+        }
         if expanded_lines.contains(&call.line) {
             continue;
         }
@@ -5080,7 +5117,11 @@ fn boundary_equality_overlap_score(
     };
 
     let mut score = 0;
+    let unheard = unheard_lines(indexed.test, context);
     for call in indexed.test.body_calls() {
+        if unheard.contains(&call.line) {
+            continue;
+        }
         let is_alias = call.name != owner_fn.name;
         // The alias names a free function; an associated owner's boundary
         // can only be closed by its own calls (#14508 review).
@@ -5218,6 +5259,7 @@ fn compact_activate_evidence(
         .iter()
         .copied()
         .filter(|indexed| !test_has_contradicted_assertion(indexed.test, owner_fn, context.index))
+        .filter(|indexed| !only_unheard_assertions(indexed.test, context))
         .collect();
     let target_affinity_tokens =
         (!requires_concrete_activation_values(seam)).then(|| assertion_target_tokens(seam));

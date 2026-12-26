@@ -1,0 +1,13 @@
+# A repair receipt credits no assertion that never runs or whose panic is thrown away (#21834).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unrun_assertion_receipt.rs::an_assertion_that_never_runs_closes_no_gap",
+  "crates/ripr/tests/unrun_assertion_receipt.rs::an_assertion_whose_panic_is_thrown_away_closes_no_gap",
+  "crates/ripr/tests/unrun_assertion_receipt.rs::an_assertion_the_test_runs_still_closes_the_gap",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin/never_runs.rs",
+  "crates/ripr/src/analysis/test_grip_evidence.rs",
+]
