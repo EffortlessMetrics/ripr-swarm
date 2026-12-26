@@ -32,8 +32,8 @@ use crate::analysis::extract::{equality_assertion_arguments, outer_assertion_con
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionSummary, SourceText};
 use crate::analysis::rust_index::RustIndex;
-use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo::{self, Product};
+use crate::analysis::syntax::{parse_clean_expression, parse_clean_source_file};
 use ra_ap_syntax::{
     AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasGenericParams,
     ast::HasName, ast::RangeItem,
@@ -576,13 +576,12 @@ impl PointerReturnChange {
         call: &str,
         expected: &str,
     ) -> bool {
-        if matches!(
-            expected_integer_literal_fits_its_spelling(
-                expected,
-                owner_comparison_integer_suffix(self.current.as_ref()),
-            ),
-            Some(false)
-        ) {
+        let comparison = owner_comparison_integer_suffix(self.current.as_ref());
+        // A compound operand has no single spelling to check; each literal in
+        // it may wrap on its own (`5_001u64.min(18_446_744_073_709_556_616u64)`).
+        if !expected_integer_literal_fits_its_spelling(expected, comparison)
+            .unwrap_or_else(|| every_integer_literal_fits(expected, comparison))
+        {
             return false;
         }
         let Some(expected_value) = fold_expression(expected, &BTreeMap::new()) else {
@@ -1430,7 +1429,7 @@ fn bound_multiplier_inputs_at(
 
 /// Read a single Rust integer literal with its radix, suffix and sign.
 fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
-    let parsed = crate::analysis::syntax::parse_clean_expression(text)?;
+    let parsed = parse_clean_expression(text)?;
     let (expr, negative) = match strip_parens(parsed)? {
         ast::Expr::PrefixExpr(prefix)
             if prefix.op_kind() == Some(ast::UnaryOp::Neg) && ty.starts_with('i') =>
@@ -5415,6 +5414,31 @@ fn expected_integer_literal_fits_its_spelling(
     Some(low <= value && value <= high)
 }
 
+/// Whether each integer literal inside the operand `expected` fits the width
+/// its suffix names, or the comparison's when unsuffixed. An operand that does
+/// not parse, or a literal whose value is not read, does not fit (#19861
+/// review).
+fn every_integer_literal_fits(expected: &str, unsuffixed_comparison_suffix: Option<&str>) -> bool {
+    let Some(expression) = parse_clean_expression(expected) else {
+        return false;
+    };
+    let mut literals = expression
+        .syntax()
+        .descendants()
+        .filter_map(ast::Literal::cast);
+    literals.all(|literal| match literal.kind() {
+        ast::LiteralKind::IntNumber(number) => {
+            let (_, high) = integer_type_range(number.suffix().or(unsuffixed_comparison_suffix));
+            number
+                .value()
+                .ok()
+                .and_then(|value| i128::try_from(value).ok())
+                .is_some_and(|value| value <= high)
+        }
+        _ => true,
+    })
+}
+
 /// Comments, whitespace and parentheses around an expected integer operand are
 /// stripped before suffix and magnitude checks (#19861 review).
 fn compact_integer_literal_spelling(expected: &str) -> String {
@@ -5485,7 +5509,12 @@ fn integer_literal_magnitude(literal: &str) -> Option<i128> {
     } else {
         lowered.parse::<i128>().ok()?
     };
-    Some(if negative { -magnitude } else { magnitude })
+    // `-(-170141183460469231731687303715884105728)` compacts to two signs.
+    if negative {
+        magnitude.checked_neg()
+    } else {
+        Some(magnitude)
+    }
 }
 
 /// Fold a standalone expression (an assertion operand) with no bound names.

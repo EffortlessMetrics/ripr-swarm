@@ -2195,6 +2195,22 @@ fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
     assert!(!plain.expected_matches_neither_version("owner(6)", "18_446_744_073_709_556_616u64",));
     assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000"));
     assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
+    // A compound operand is read when each literal in it fits, and not when
+    // one may wrap to a value a version returns.
+    assert!(plain.expected_matches_neither_version("owner(6)", "5_001u64.min(7_000u64)"));
+    assert!(!plain.expected_matches_neither_version(
+        "owner(6)",
+        "5_001u64.min(18_446_744_073_709_556_616u64)",
+    ));
+    // Two signs around the least `i128` are not read, and do not overflow.
+    assert!(!plain.expected_matches_neither_version(
+        "owner(6)",
+        "-(-170141183460469231731687303715884105728)",
+    ));
+    assert_eq!(
+        integer_literal_magnitude("--170141183460469231731687303715884105728"),
+        None
+    );
     Ok(())
 }
 

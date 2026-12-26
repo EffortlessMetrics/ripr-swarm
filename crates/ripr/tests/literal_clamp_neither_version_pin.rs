@@ -270,3 +270,19 @@ fn a_spaced_overflowing_literal_pin_stays_exposed() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn a_compound_expected_that_may_wrap_stays_exposed() -> Result<(), String> {
+    // `overflowing_literals` wraps the second operand to 5_000, so the pin
+    // passes on the new version only.
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        &format!(
+            "{OVERFLOWING_TEST_PREFIX}use literal_clamp::delay_ms;\n\n#[test]\nfn t() {{\n    let got = delay_ms(6);\n    assert_eq!(got, 5_001u64.min(18_446_744_073_709_556_616u64));\n}}\n",
+        ),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
