@@ -269,7 +269,7 @@ fn argument(
     } else {
         false
     };
-    let block_callback = hook == "useCallback"
+    let block_callback = callback.is_some()
         && !matches!(arg, Expression::ArrowFunctionExpression(f) if f.expression);
     Some((step, call_effect, block_callback))
 }

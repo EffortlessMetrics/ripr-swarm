@@ -13325,9 +13325,9 @@ fn classify_resolved_owner_once(
             owner.name, change.reason
         )];
     }
-    // A statement inside a useCallback block looks like an immediate
-    // effect. Rendering the owner alone says nothing about invocation or
-    // which write a test observes (#21733). Do not suggest a repair target.
+    // A statement inside a hook callback can look like an immediate
+    // effect of the owner. Rendering alone does not tie the assertion to
+    // that effect (#21733). Do not suggest a repair target.
     let unverified_callback =
         static_limit.is_none() && hook_edit.as_ref().is_some_and(|edit| edit.block_callback);
     if unverified_callback && verdict.class == ExposureClass::Exposed {
@@ -13335,7 +13335,7 @@ fn classify_resolved_owner_once(
         verdict.observe_state = StageState::Weak;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![
-            "A related test reaches the owner, but ripr could not tie its assertion to the changed statement inside the callback returned by `useCallback`.".to_string()
+            "A related test reaches the owner, but ripr could not tie its assertion to the changed statement inside the React hook callback.".to_string()
         ];
     }
     let TsLadderVerdict {

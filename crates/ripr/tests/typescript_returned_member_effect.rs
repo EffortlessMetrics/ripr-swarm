@@ -758,3 +758,58 @@ export function useX() {{
     }
     Ok(())
 }
+
+#[test]
+fn an_unrelated_state_check_does_not_observe_other_hook_blocks() -> Result<(), String> {
+    let test = "import { renderHook } from '@testing-library/react';
+import { expect, test } from 'vitest';
+import { useX } from '../src/m';
+test('initial state', () => {
+  const { result } = renderHook(() => useX());
+  expect(result.current.v).toBe(0);
+});";
+    for (hook, action) in [
+        (
+            "const [v, go] = useReducer((s: number) => { const xs = [s]; xs.push(8);\n    return Math.max(...xs); }, 0);",
+            "dispatch",
+        ),
+        (
+            "const [v] = useState(0);\n  const go = useMemo(() => { const xs = [v]; xs.push(8);\n    return Math.max(...xs); }, [v]);",
+            "render",
+        ),
+        (
+            "const [v] = useState(0);\n  const [go] = useState(() => { const xs = [v]; xs.push(8);\n    return Math.max(...xs); });",
+            "initial render",
+        ),
+    ] {
+        let row = finding(
+            &format!(
+                "import {{ useReducer, useMemo, useState }} from 'react';
+export function useX() {{
+  {hook}
+  return {{ v, go }};
+}}"
+            ),
+            "push(8)",
+            "push(7)",
+            test,
+        )?;
+        assert_eq!(row["classification"], "weakly_exposed", "{row}");
+        assert_eq!(
+            row["preview_actionability"]["gap_state"], "unknown",
+            "{row}"
+        );
+        assert_eq!(
+            row["preview_actionability"]["repair_packet_ready"], false,
+            "{row}"
+        );
+        assert!(row["static_limit_kind"].is_null(), "{row}");
+        assert!(
+            row["recommended_next_step"]
+                .as_str()
+                .is_some_and(|step| step.contains(action)),
+            "{row}"
+        );
+    }
+    Ok(())
+}

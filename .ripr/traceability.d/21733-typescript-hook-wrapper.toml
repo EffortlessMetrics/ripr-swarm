@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0027"
 tests = [
+  "crates/ripr/tests/typescript_returned_member_effect.rs::an_unrelated_state_check_does_not_observe_other_hook_blocks",
   "crates/ripr/tests/typescript_returned_member_effect.rs::a_render_alone_does_not_observe_an_uncalled_block_callback",
   "crates/ripr/tests/typescript_returned_member_effect.rs::a_respelled_memo_literal_keeps_the_no_assertion_step",
   "crates/ripr/tests/typescript_returned_member_effect.rs::callback_argument_is_an_effect_without_credit_for_the_state_assertion",
