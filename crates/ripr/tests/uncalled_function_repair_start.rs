@@ -293,6 +293,39 @@ fn modules_without_a_caller_keep_the_start() -> Result<(), String> {
     Ok(())
 }
 
+/// A repo-wide report stores what it read, and no cache key covers a file that
+/// discovery skips. A caller added there afterwards still withdraws the start,
+/// as one in an indexed file does.
+#[test]
+fn stored_result_does_not_outlive_a_caller_added_to_a_skipped_file() -> Result<(), String> {
+    const PLAIN: &str = "pub fn unrelated() -> u8 {\n    7\n}\n";
+    const CALLS: &str = "pub fn label(v: &crate::V) -> bool {\n    v.is_prerelease()\n}\n";
+    const REPORT: [&str; 5] = ["check", "--mode", "ready", "--format", "repo-exposure-json"];
+    // The claim about `is_prerelease`; `label` below has no caller either.
+    const CLAIM: &str =
+        "\"value\": \"!self.pre.is_empty()\", \"reason\": \"nothing in the workspace calls";
+    for name in ["generated", "other"] {
+        let file = format!("src/{name}.rs");
+        let module = format!("\npub mod {name};\n{TESTS}");
+        let repo = Repo::create_with(ADDED, &module, &[(&file, PLAIN)])?;
+        let check = repo.check()?;
+        for run in ["first", "stored"] {
+            let report = repo.ripr(&REPORT)?;
+            assert!(report.contains(CLAIM), "{file}, {run}: {report}");
+        }
+        let repair = repo.run_printed_repair(&check)?;
+        assert!(repair.contains("Repair prepared"), "{file}: {repair}");
+
+        repo.write(&file, CALLS)?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "--amend", "-am", "caller"])?;
+        let report = repo.ripr(&REPORT)?;
+        assert!(!report.contains(CLAIM), "{file}: {report}");
+        let repair = repo.run_printed_repair(&check)?;
+        assert!(!repair.contains("Repair prepared"), "{file}: {repair}");
+    }
+    Ok(())
+}
+
 /// A tail with no value to pin gets no start from any command.
 #[test]
 fn unpinnable_returns_get_no_start() -> Result<(), String> {

@@ -344,11 +344,37 @@ fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
             .map(std::sync::Arc::from)
     });
     match skipped {
-        Some(sources) => sources.iter().any(|source| {
-            source.contains(name) && source.lines().any(|line| contains_word(line, name))
+        Some(sources) => any_source_names(sources, name),
+        None => true,
+    }
+}
+
+/// Whether a Rust file that discovery skips below `root` now names one of
+/// `owners`, functions a stored result calls uncalled (#20863). Such files
+/// are in no cache key, so a stored claim is read against the disk again
+/// before it is served. No index is at hand here: a link to an indexed file
+/// is read as well, which can only recompute an answer that still holds.
+pub(in crate::analysis) fn skipped_source_names_any(
+    owners: &[&str],
+    root: &std::path::Path,
+) -> bool {
+    if owners.is_empty() {
+        return false;
+    }
+    let index = RustIndex::default();
+    match crate::analysis::facts::skipped_sources::skipped_rust_sources(&index, root) {
+        Some(sources) => owners.iter().any(|owner| {
+            let name = owner.rsplit("::").next().unwrap_or(owner);
+            any_source_names(&sources, name.strip_prefix("r#").unwrap_or(name))
         }),
         None => true,
     }
+}
+
+fn any_source_names(sources: &[String], name: &str) -> bool {
+    sources
+        .iter()
+        .any(|source| source.contains(name) && source.lines().any(|line| contains_word(line, name)))
 }
 
 fn contains_word(line: &str, word: &str) -> bool {

@@ -972,6 +972,12 @@ counted once. A tree past 500,000 entries, more than 16 MiB of skipped text,
 or an unreadable configuration, directory or file withholds the label. The few-file view of the route lookup defers to the finding's own
 reading, as in the #20755 amendment.
 
+No cache key covers the skipped files, so a stored repo-wide result that calls
+a function uncalled is read against them again before it is served. A skipped
+file that now names the function makes the stored result a miss. The other way
+round is a known limit: when the last such file stops naming the function, the
+stored refusal stays until an indexed file or the configuration changes.
+
 Known limits, where a caller is still not seen: a file outside the workspace
 root (an out-of-tree `#[path]` or a link that leaves the repository), a
 mounted file whose name does not end in `.rs`, a non-`.rs` `include!`
