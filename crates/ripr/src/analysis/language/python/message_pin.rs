@@ -991,6 +991,35 @@ impl Message {
     }
 }
 
+/// The literal text of the message `expr` builds, split where a value is
+/// formatted in or a character has a meaning of its own in a regular
+/// expression, so `pytest.raises(match=...)` finds each run as it is written.
+/// `.` stays: it matches itself.
+///
+/// The values are only gaps between runs, so an f-string whose values
+/// [`message_expr`] cannot name (`{type(value)}`) is read as well.
+pub(super) fn plain_message_runs(expr: &Expr) -> Option<Vec<String>> {
+    let text = match (message_expr(expr), expr) {
+        (Some(message), _) => message.text,
+        (None, Expr::JoinedStr(joined)) => {
+            let mut text = String::new();
+            for part in &joined.values {
+                match part {
+                    Expr::Constant(_) => text.push_str(&message_expr(part)?.text),
+                    _ => text.push(HOLE),
+                }
+            }
+            text
+        }
+        _ => return None,
+    };
+    Some(
+        text.split(|ch: char| ch == HOLE || ch.is_control() || r#"\^$*+?{}[]|()""#.contains(ch))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// The message an expression builds: a `str` literal, an f-string whose
 /// values are plain names, attributes, literals or tuples of them, or such a
 /// value formatted into a literal `%` / `str.format` template.

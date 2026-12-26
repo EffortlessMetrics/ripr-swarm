@@ -1698,6 +1698,57 @@ fn explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context(
     assert!(!text.contains("next="), "{text}");
 }
 
+/// `missing=-` alone gives an agent nothing to write. The record carries the
+/// step default `check` output prints for the same finding.
+#[test]
+fn explain_agent_rust_gap_without_a_value_says_which_test_to_write() {
+    let mut gap = undiscriminated_gap();
+    gap.probe.family = ProbeFamily::CallDeletion;
+    let text = explained(&gap);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines.contains(&"advice=Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output)"),
+        "{text}"
+    );
+    assert!(!text.contains("not_credited="), "{text}");
+    // A gap with a value to assert names it on the record instead.
+    assert!(!explained(&weak_gap("probe:a", 2)).contains("advice="));
+    // No test-writing step where default output offers none.
+    let mut deleted = undiscriminated_gap();
+    deleted.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+    assert!(!explained(&deleted).contains("advice="));
+}
+
+#[test]
+fn explain_agent_typescript_gap_carries_its_missing_check_beside_the_value() {
+    let mut gap = weak_gap("probe:a", 2);
+    gap.language = Some(crate::domain::LanguageId::TypeScript);
+    gap.probe.location.file = "src/round.ts".into();
+    gap.missing = vec!["Add a case whose input changes the prefix.".to_string()];
+    let text = explained(&gap);
+    assert!(text.contains("|missing=pct == 50|"), "{text}");
+    assert!(
+        text.contains("\nadvice=Add a case whose input changes the prefix\n"),
+        "{text}"
+    );
+}
+
+/// The reader wrote an assertion ripr could not use: the record says which one
+/// and why, as `Not credited` does in human output.
+#[test]
+fn explain_agent_names_the_assertion_it_did_not_credit() {
+    let mut gap = undiscriminated_gap();
+    gap.evidence.push(format!(
+        "{}`assert_eq!(f(1), 2)` sits after a `break`",
+        crate::domain::ASSERTION_NOT_CREDITED_PREFIX
+    ));
+    assert!(
+        explained(&gap).contains("\nnot_credited=`assert_eq!(f(1), 2)` sits after a `break`\n"),
+        "{}",
+        explained(&gap)
+    );
+}
+
 #[test]
 fn explain_agent_keeps_context_pointer_when_the_packet_holds_more() {
     // A concrete missing discriminator: its reason and observed inputs live

@@ -329,3 +329,101 @@ fn a_value_that_no_raise_reads_is_not_asked_for_an_exception() -> Result<(), Str
     }
     Ok(())
 }
+
+fn named_checks(finding: &Value) -> Vec<String> {
+    finding["missing_discriminators"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|fact| fact["value"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// A test that already checks the raised type, so only the message is open.
+const TYPE_ONLY: &str = "import pytest\nfrom limits import limit\n\n\n\
+    def test_limit():\n    with pytest.raises(ValueError):\n        limit(0)\n";
+
+/// #20586: the missing check names the message when it is not on the `raise`
+/// line. Naming only the type repeats what `TYPE_ONLY` already checks.
+#[test]
+fn a_message_off_the_raise_line_is_named_and_closes_the_row() -> Result<(), String> {
+    let owner = |tail: &str| format!("def limit(size):\n    if size:\n        return 1\n{tail}");
+    for (name, tail, text) in [
+        (
+            "a wrapped raise",
+            "    raise ValueError(\n        \"OLD size must be positive\"\n    )\n",
+            "NEW size must be positive",
+        ),
+        (
+            "a local",
+            "    msg = \"OLD size must be positive\"\n    raise ValueError(msg)\n",
+            "NEW size must be positive",
+        ),
+        (
+            "the text before a value",
+            "    raise ValueError(\n        f\"OLD size must be positive: {size}\"\n    )\n",
+            "NEW size must be positive:",
+        ),
+        (
+            "the text after a value the reader cannot name",
+            "    raise ValueError(\n        f\"{type(size)} OLD size must be positive\"\n    )\n",
+            "NEW size must be positive",
+        ),
+        (
+            "the text before a character a pattern reads differently",
+            "    raise ValueError(\n        \"OLD size must be positive (not zero)\"\n    )\n",
+            "NEW size must be positive",
+        ),
+        (
+            "the changed line of a longer message",
+            "    raise ValueError(\n        f\"unchanged leading text: {size} \"\n        \"OLD size must be positive\"\n    )\n",
+            "NEW size must be positive",
+        ),
+    ] {
+        let source = owner(tail);
+        let open = finding(&source, TYPE_ONLY)?;
+        assert_eq!(open["classification"], "weakly_exposed", "{name}");
+        assert_eq!(
+            named_checks(&open),
+            [format!("raises ValueError matching \"{text}\"")],
+            "{name}: {open}"
+        );
+        let followed = TYPE_ONLY.replace(
+            "raises(ValueError)",
+            &format!("raises(ValueError, match=\"{text}\")"),
+        );
+        assert_eq!(class_of(&source, &followed)?, "exposed", "{name}");
+    }
+    Ok(())
+}
+
+/// The named text must be the text that changed. When only a character that a
+/// pattern reads differently changed, no plain text separates the versions.
+#[test]
+fn text_the_edit_kept_is_not_named() -> Result<(), String> {
+    for (name, tail) in [
+        (
+            "the change is past the plain text",
+            "    raise ValueError(\n        \"size must be positive (OLD)\"\n    )\n",
+        ),
+        (
+            "too short to tell messages apart",
+            "    raise ValueError(\n        \"OLD\"\n    )\n",
+        ),
+        (
+            "a local set two statements earlier",
+            "    msg = \"OLD size must be positive\"\n    size = 0\n    raise ValueError(msg)\n",
+        ),
+    ] {
+        let source = format!("def limit(size):\n    if size:\n        return 1\n{tail}");
+        let open = finding(&source, TYPE_ONLY)?;
+        assert_eq!(open["classification"], "weakly_exposed", "{name}");
+        assert!(
+            named_checks(&open)
+                .iter()
+                .all(|check| !check.contains("matching")),
+            "{name}: {open}"
+        );
+    }
+    Ok(())
+}

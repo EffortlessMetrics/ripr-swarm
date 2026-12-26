@@ -3476,6 +3476,16 @@ bare `}`) carries the missing check `result["key"] == <literal>` (or
 `<expected value>`). Any other shape keeps the generic missing check. This
 names a check only; it never changes the class (#15357).
 
+A `weakly_exposed` finding on a raise whose message is not on the `raise`
+line names `raises E matching "<text>"` (#20586). The shapes are a wrapped
+`raise E(<message>)`, and `name = <message>` directly followed by
+`raise E(name)`. The text is one plain run of the message: it stops at an
+interpolated value and at any character a regular expression reads specially
+except `.`, has at least 8 bytes, and comes from the changed line when that
+line holds message text. Text the old line already held is not named. Any
+other shape keeps its wording. This names a check only; it never changes the
+class.
+
 ### Decisions
 
 The owner delegated these choices on 2026-10-04 ("make reasonable documented

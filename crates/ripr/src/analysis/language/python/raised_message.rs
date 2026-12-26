@@ -1,0 +1,133 @@
+//! The message check that closes a changed raise whose message is not on the
+//! `raise` line.
+//!
+//! A one-line `raise E("text")` names its message in the missing check. A
+//! wrapped `raise E(` and a message held in a local named only the type, or
+//! nothing. A test that already checks the type then reads the same request
+//! again after every rerun, although a message check is what closes the row.
+//!
+//! The named text is part of the message as the program builds it, holds no
+//! regular-expression metacharacter except `.`, and comes from the changed
+//! line when that line holds message text. So the suggested check passes on
+//! the changed code and does not rest on text the edit kept. Every other
+//! shape keeps the caller's own wording.
+
+use super::admission::nested_blocks;
+use super::discriminators::first_python_string_literal;
+use super::expr_full_name;
+use super::message_pin::plain_message_runs;
+use super::source_facts::parse_module_result;
+use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
+use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use std::path::Path;
+
+/// Shorter text could sit in many messages, so it is not worth naming.
+const SHORTEST_NAMED_TEXT: usize = 8;
+
+/// `raises E matching "text"` for the raise that carries the changed line's
+/// message.
+pub(super) fn raised_message_discriminator(
+    source: &str,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) -> Option<String> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<raised-message>"), source) else {
+        return None;
+    };
+    let text = SourceText::new(source);
+    let (exception, message) = raise_at(&module.body, &text, line)?;
+    let runs = plain_message_runs(message)?;
+    let named = named_text(&runs, line_text, old_line_text)?;
+    Some(format!("raises {exception} matching \"{named}\""))
+}
+
+/// The class and message expression of the raise the changed line belongs to:
+/// a wrapped raise around the line, a one-line `raise E(name)` right after
+/// `name = <message>`, or that assignment itself.
+fn raise_at<'a>(
+    body: &'a [Stmt],
+    source: &SourceText<'_>,
+    line: usize,
+) -> Option<(String, &'a Expr)> {
+    let holds = |stmt: &Stmt| {
+        (line_for_range_start(source, stmt.range())..=line_for_range_end(source, stmt.range()))
+            .contains(&line)
+    };
+    let index = body.iter().position(holds)?;
+    let stmt = &body[index];
+    if let Some(block) = nested_blocks(stmt)
+        .into_iter()
+        .find(|block| block.iter().any(holds))
+    {
+        return raise_at(block, source, line);
+    }
+    match stmt {
+        Stmt::Raise(_) => {
+            let (exception, argument) = raised_argument(stmt)?;
+            let Expr::Name(name) = argument else {
+                // A one-line raise names its own message already.
+                let wrapped = line_for_range_start(source, stmt.range())
+                    != line_for_range_end(source, stmt.range());
+                return wrapped.then_some((exception, argument));
+            };
+            let message = assigned(body.get(index.checked_sub(1)?)?, name.id.as_str())?;
+            Some((exception, message))
+        }
+        Stmt::Assign(_) => {
+            let (exception, argument) = raised_argument(body.get(index + 1)?)?;
+            let Expr::Name(name) = argument else {
+                return None;
+            };
+            Some((exception, assigned(stmt, name.id.as_str())?))
+        }
+        _ => None,
+    }
+}
+
+/// `E` and `argument` of `raise E(argument)`.
+fn raised_argument(stmt: &Stmt) -> Option<(String, &Expr)> {
+    let Stmt::Raise(raise) = stmt else {
+        return None;
+    };
+    let Expr::Call(call) = raise.exc.as_deref()? else {
+        return None;
+    };
+    match call.args.as_slice() {
+        [argument] if call.keywords.is_empty() => Some((expr_full_name(&call.func)?, argument)),
+        _ => None,
+    }
+}
+
+/// The value of `name = <value>`.
+fn assigned<'a>(stmt: &'a Stmt, name: &str) -> Option<&'a Expr> {
+    let Stmt::Assign(assign) = stmt else {
+        return None;
+    };
+    match assign.targets.as_slice() {
+        [Expr::Name(target)] if target.id.as_str() == name => Some(&assign.value),
+        _ => None,
+    }
+}
+
+/// The text to name: the first plain run the changed line contributes to and
+/// its old version does not already hold. A changed line without message text
+/// (`raise E(`) names the message's first run.
+fn named_text<'a>(
+    runs: &'a [String],
+    line_text: &str,
+    old_line_text: Option<&str>,
+) -> Option<&'a str> {
+    let on_line = first_python_string_literal(line_text);
+    let on_line = on_line
+        .as_deref()
+        .map(|literal| literal.trim_matches(['"', '\'']).trim())
+        .filter(|text| !text.is_empty());
+    runs.iter()
+        .map(|run| run.trim())
+        .filter(|run| run.len() >= SHORTEST_NAMED_TEXT)
+        .find(|run| {
+            on_line.is_none_or(|text| line_text.contains(run) || run.contains(text))
+                && !old_line_text.is_some_and(|old| old.contains(run))
+        })
+}
