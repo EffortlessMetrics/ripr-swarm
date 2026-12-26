@@ -1361,11 +1361,6 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
         ));
     }
 
-    // Guidance built from the ledger itself restates the record the ledger
-    // declines as a suppressed row carrying only its gap id. That row cannot
-    // block and has no seam or canonical identity, so it must not replace
-    // the record: the ledger's decision keeps the identities a baseline diff
-    // matches on, and nothing is reported as judged from the guidance.
     // A reviewed baseline taken from the plain guidance holds the gap.
     const REVIEWED: &str = "target/ripr/reviewed-baseline.json";
     review_comments(root)?;
@@ -1385,6 +1380,12 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
             &created,
         ));
     }
+    // Guidance built from the ledger itself restates the record the ledger
+    // declines as a suppressed row carrying only its gap id. That row cannot
+    // block and has no seam or canonical identity, so it must not replace
+    // the record: the ledger's decision keeps the identities a baseline diff
+    // matches on, and nothing is reported as judged from the guidance. The
+    // status is the ledger's own here (`pass`): the row alone cannot block.
     let rebuilt = run_ripr(
         root,
         &[

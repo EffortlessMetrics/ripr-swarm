@@ -220,8 +220,7 @@ A policy-eligible candidate must satisfy all of these conditions:
    decision and the guidance finding is not judged beside it. A supplied
    ledger therefore never leaves a guidance finding that can block less
    judged than the guidance alone does, except by a suppression it records
-   (#21652). A
-   record in policy state `waived`, `acknowledged`, `baseline_known` or
+   (#21652). A record in policy state `waived`, `acknowledged`, `baseline_known` or
    `resolved` is not such a decision unless it is also suppressed: the
    guidance finding it names is judged with the acknowledgement and
    baseline inputs given to the gate.

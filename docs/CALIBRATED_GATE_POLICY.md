@@ -57,7 +57,9 @@ the guidance, as it is without a ledger; the gate adds a warning that counts
 those findings, so the status is never `pass`. A finding whose only ledger
 records are ones the gate does not judge, such as the
 `repo_scoped_not_pr_local` records of a repo-exposure ledger, is handled the
-same way; a record the ledger suppresses still decides its finding (#21652).
+same way, except a suppressed guidance row that names its gap only by gap id,
+which leaves the record in place (RIPR-SPEC-0014); a record the ledger
+suppresses still decides its finding (#21652).
 `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
 `--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
