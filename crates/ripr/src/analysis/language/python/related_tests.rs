@@ -13,7 +13,7 @@ use crate::domain::{
     ExposureClass, OracleKind, OracleStrength, OwnerKind, ProbeFamily, RelatedTest,
 };
 use rayon::prelude::*;
-use rustpython_parser::ast::{Expr, Stmt};
+use rustpython_parser::ast::{Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -3898,20 +3898,25 @@ fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
         else {
             return false;
         };
-        target.id.as_str() == var && spelled_as(call.func.as_ref(), class_local)
+        // The statement begins with the name itself: `(v) = Cls()`, on one
+        // line or several, binds `v` but is left with the other statements,
+        // where the scope walk below counts it as a further binding.
+        target.id.as_str() == var
+            && target.range().start() == assign.range().start()
+            && spelled_as(call.func.as_ref(), class_local)
     };
     let (built, mut rest): (Vec<Stmt>, Vec<Stmt>) = statements.into_iter().partition(constructs);
-    // Each construction starts a line of its own as `var = ...`, and the body
-    // joins no statements with `;`. Readers that scan the test's lines for a
-    // binding of `var` then see every one of them, as they see a single
-    // binding: `x(); v = Cls()` and `(v) = Cls()` hide the binding from them.
-    // The line count is the same number only when no construction hides its
-    // target from it: a `\` continuation or a parenthesized target would let
-    // a look-alike line (in a string, or a keyword argument) stand in for it.
+    // Each construction starts a physical line of its own as `var = ...`.
+    // Readers that scan the test's lines for a binding of `var` then see
+    // every one of them, as they see a single binding. A construction is a
+    // top-level statement that begins with its bare target (`constructs`), so
+    // with no `;`, no `\` continuation and no line break or blank other than
+    // the ones `str::lines` and the line counter read, it is one counted
+    // line; equal counts then leave no look-alike line (in a string, or a
+    // keyword argument) for the readers to take as a further binding.
     if text_contains(body, ";")
-        || body
-            .lines()
-            .any(|line| line.trim_end().ends_with('\\') || parenthesized_target(line, var))
+        || has_unread_line_break_or_blank(body)
+        || body.lines().any(|line| line.trim_end().ends_with('\\'))
         || built.len() != plain_assignment_lines(body, var)
     {
         return false;
@@ -3925,21 +3930,23 @@ fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     !super::module_constants::body_rebinds_name(&rest, var)
 }
 
-/// Whether `line` starts with `(name) =`, however many parentheses.
-fn parenthesized_target(line: &str, name: &str) -> bool {
-    let blank = |ch: char| ch == ' ' || ch == '\t';
-    let opened = line.trim_start_matches(|ch: char| blank(ch) || ch == '(');
-    if opened.len() == line.trim_start().len() {
-        return false;
+/// Whether `body` has a line break `str::lines` does not split on, or a
+/// blank other than a space or a tab: a bare carriage return, a form feed,
+/// any other control character, or a non-ASCII space. Python (or the parser)
+/// may end a line or skip a blank there where the line scans do not.
+fn has_unread_line_break_or_blank(body: &str) -> bool {
+    let mut chars = body.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let read = match ch {
+            ' ' | '\t' | '\n' => true,
+            '\r' => chars.peek() == Some(&'\n'),
+            _ => !ch.is_control() && !ch.is_whitespace(),
+        };
+        if !read {
+            return true;
+        }
     }
-    let Some(rest) = opened.strip_prefix(name) else {
-        return false;
-    };
-    if rest.chars().next().is_some_and(is_python_identifier_char) {
-        return false;
-    }
-    let closed = rest.trim_start_matches(|ch: char| blank(ch) || ch == ')');
-    closed.starts_with('=') && !closed.starts_with("==")
+    false
 }
 
 fn is_unaliased_import(statement: &Stmt, dotted: bool) -> bool {
