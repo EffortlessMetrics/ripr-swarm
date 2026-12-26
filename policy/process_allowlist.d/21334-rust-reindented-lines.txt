@@ -1,0 +1,1 @@
+crates/ripr/tests/rust_reindented_lines.rs|Command::new|1|cli-tests|#21334: runs the built ripr binary against isolated temporary Rust repositories to check which re-indented lines are reported. No shell or network.
