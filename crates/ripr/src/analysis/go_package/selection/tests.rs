@@ -305,7 +305,11 @@ fn workspace_go_version_must_cover_every_member() -> Result<(), String> {
                 "go.work {work}, {path} {member}: {picked:?}"
             );
             // Standalone selection does not consult go.work.
-            assert!(select(tmp.path(), &files, Workspace::Off, LIMITS).is_ok());
+            assert_eq!(
+                select(tmp.path(), &files, Workspace::Off, LIMITS).err(),
+                None,
+                "standalone selection of {path} must not consult go.work {work}"
+            );
         }
     }
     Ok(())
