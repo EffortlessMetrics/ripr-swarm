@@ -3088,21 +3088,31 @@ arrow properties, an `if` whose condition calls and writes nothing, the arrow's
 parameters are plain names with no defaults, and the owner's module names the
 owner once. Every test file that names the owner imports only the owner (by
 name, or as the default import of a default-exported owner) and the test
-runner, uses the owner and each `const` built from it only to call the
+runner, exports nothing, uses the owner and each `const` built from it only to call the
 literal's own function properties, and makes no member call on what such a
 call returned. No other scanned workspace module names the owner, writes a
 specifier of the owner's module (a test helper, a barrel, any importer; a
-specifier whose last segment is the module's file name counts), or lists a
-directory and loads by a computed path. When every such call of the guarded
+specifier whose last segment is the module's file name counts), lists a
+directory and loads by a computed path, or, for a default-exported owner, takes
+a default (a default or namespace import, a `default` re-export, `require` or
+`import()`) from a non-relative specifier other than `node:`, which a package
+name, `#imports` or a bundler alias could point at the owner. No scanned module
+writes `import.meta.glob` or `require.context`, and the workspace holds no
+`.vue`, `.svelte` or `.astro` file. The scan includes the declared
+`handwritten_files`. When every such call of the guarded
 method provably leaves the condition false (or true, for an `else` arm), an
 `exposed` or `weakly_exposed` reading is withdrawn. A `new Set` of primitive
 literals, with or without plain type arguments, reads its `.size`; no other
 rule reads it. Anything else keeps the verdict: a call that enters the guard, a
 computed argument, the object or the method passed on, an inherited member such
 as `valueOf`, `setOf.call(..)`, a condition over a closure variable, a mock or
-a helper import. Two limits keep the older withdrawal where a caller may exist:
-the scan does not see a module reached only by a computed specifier that no
-directory listing accompanies, nor a `.vue`, `.svelte` or `.astro` component.
+a helper import. The remaining limits keep the withdrawal where a caller may
+exist: the scan does not follow a computed specifier that no directory listing
+accompanies; it does not read generated files, pruned directories such as
+`node_modules` or `dist` (declared `handwritten_files` excepted), or script in
+non-TS/JS files such as HTML or MDX; and a named-export owner reached only
+through a bare specifier that never spells its name (a namespace import of its
+package read reflectively) is not seen.
 The fixture is
 `typescript_returned_arrow_guard_unentered`, and
 `tests/returned_method_guard_tests.rs` pins the controls.

@@ -41,6 +41,17 @@ fn finding_beside(
     test: &str,
     others: &[(&str, &str)],
 ) -> Result<Finding, String> {
+    finding_configured(label, source, test, others, &[])
+}
+
+/// [`finding_beside`] with declared `handwritten_files`.
+fn finding_configured(
+    label: &str,
+    source: &str,
+    test: &str,
+    others: &[(&str, &str)],
+    handwritten: &[&str],
+) -> Result<Finding, String> {
     let line = source
         .lines()
         .position(|text| text == CHANGED)
@@ -52,14 +63,18 @@ fn finding_beside(
     for (path, text) in others {
         ts_write_file(&root.join(path), text)?;
     }
-    let result = TypeScriptAdapter.analyze_diff(
+    let config = crate::config::TypescriptLanguageConfig {
+        handwritten_files: handwritten.iter().map(|path| path.to_string()).collect(),
+        ..Default::default()
+    };
+    let result = TypeScriptAdapter::analyze_diff_with_handwritten_env(
         &ts_analysis_options(root.clone()),
-        &OraclePolicy::default(),
         &[ChangedFile {
             path: PathBuf::from("src/m.ts"),
             added_lines: vec![changed_line(line, CHANGED)],
             removed_lines: vec![changed_line(line, "        return { matched: false };")],
         }],
+        &config,
     );
     let _ = std::fs::remove_dir_all(&root);
     result?
@@ -383,6 +398,130 @@ fn a_caller_in_another_file_keeps_exposed() -> Result<(), String> {
                 "import { join } from 'node:path';\nexport const at = join('a', 'b');\n",
             )],
         )?,
+        "value.size === 0",
+    );
+    Ok(())
+}
+
+const ENTER: &str = "import { setOf } from '../src/m';\nsetOf().match(new Set());\n";
+
+#[test]
+fn a_component_in_the_workspace_keeps_exposed() -> Result<(), String> {
+    let component =
+        "<script>\nimport { setOf } from './m';\nsetOf().match(new Set());\n</script>\n";
+    for path in ["src/C.vue", "src/C.svelte", "src/C.astro"] {
+        let others = [(path, component)];
+        let finding = finding_beside("component", &plain_owner(), &one_test(MISS), &others)?;
+        assert_kept(path, &finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pattern_load_alone_keeps_exposed() -> Result<(), String> {
+    for (label, path, text) in [
+        (
+            "glob",
+            "src/all.ts",
+            "export const all = import.meta.glob('./*.ts', { eager: true });\n",
+        ),
+        (
+            "context",
+            "src/all.js",
+            "export const all = require.context('.', false, /ts$/);\n",
+        ),
+    ] {
+        let others = [(path, text)];
+        let finding = finding_beside(label, &plain_owner(), &one_test(MISS), &others)?;
+        assert_kept(label, &finding);
+    }
+    let test = one_test(&format!(
+        "  const all = import.meta.glob('../src/*.ts', {{ eager: true }});\n{MISS}"
+    ));
+    assert_kept(
+        "glob-in-test",
+        &finding("glob-in-test", &plain_owner(), &test)?,
+    );
+    Ok(())
+}
+
+#[test]
+fn a_declared_handwritten_caller_in_a_pruned_directory_keeps_exposed() -> Result<(), String> {
+    let others = [("dist/use.ts", ENTER)];
+    let test = one_test(MISS);
+    assert_kept(
+        "declared",
+        &finding_configured("declared", &plain_owner(), &test, &others, &["dist/use.ts"])?,
+    );
+    // Undeclared, `dist/` is build output and no caller.
+    assert_withdrawn(
+        "undeclared",
+        &finding_beside("undeclared", &plain_owner(), &test, &others)?,
+        "value.size === 0",
+    );
+    Ok(())
+}
+
+#[test]
+fn a_test_file_that_exports_keeps_exposed() -> Result<(), String> {
+    for (label, export) in [
+        ("instance", "export const o = setOf();\n"),
+        ("function", "export const make = () => setOf();\n"),
+    ] {
+        let test = format!("{}{export}", one_test(MISS));
+        let others = [(
+            "tests/n.test.ts",
+            "import { o } from './m.test';\no.match(new Set());\n",
+        )];
+        let finding = finding_beside(label, &plain_owner(), &test, &others)?;
+        assert_kept(label, &finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bare_default_import_beside_a_default_owner_keeps_exposed() -> Result<(), String> {
+    let default_owner = plain_owner().replace("export function", "export default function");
+    let test = format!(
+        "import {{ it, expect }} from 'vitest';\nimport make from '../src/m';\n\nit('d', () => {{\n{}}});\n",
+        MISS.replace("setOf()", "make()")
+    );
+    for (label, text) in [
+        (
+            "package",
+            "import make from 'pkg';\nmake().match(new Set());\n",
+        ),
+        (
+            "imports",
+            "import make from '#lib';\nmake().match(new Set());\n",
+        ),
+        ("namespace", "import * as p from 'pkg';\np.default();\n"),
+        (
+            "named-default",
+            "import {{ default as make }} from 'pkg';\nmake();\n",
+        ),
+        ("re-export", "export {{ default as make }} from 'pkg';\n"),
+        ("require", "const make = require('pkg');\n"),
+        ("dynamic", "export const load = () => import('pkg');\n"),
+    ] {
+        let text = text.replace("{{", "{").replace("}}", "}");
+        let others = [("src/use.ts", text.as_str())];
+        let finding = finding_beside(label, &default_owner, &test, &others)?;
+        assert_kept(label, &finding);
+    }
+    let harmless = "import { join } from 'pkg';\nimport fs from 'node:fs';\nimport type T from 'pkg';\nexport const at = join('a');\n";
+    let others = [("src/use.ts", harmless)];
+    assert_withdrawn(
+        "no-bare-default",
+        &finding_beside("no-bare-default", &default_owner, &test, &others)?,
+        "value.size === 0",
+    );
+    // A named export is reached only by its name, so a third-party default
+    // import says nothing about it.
+    let others = [("src/use.ts", "import React from 'react';\n")];
+    assert_withdrawn(
+        "named-owner",
+        &finding_beside("named-owner", &plain_owner(), &one_test(MISS), &others)?,
         "value.size === 0",
     );
     Ok(())

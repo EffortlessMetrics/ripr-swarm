@@ -11,24 +11,33 @@
 //! owner body is a single `return` of an object literal without `this`, the
 //! guard is the arrow's first statement, the owner module names the owner
 //! once, and each test file naming the owner imports only the owner and the
-//! test runner and uses the returned object only to call the literal's own
-//! function properties. No other scanned module may name the owner or write a
-//! specifier of its module (a helper, a barrel, another importer). Anything
+//! test runner, exports nothing, and uses the returned object only to call the
+//! literal's own function properties. No other scanned module may name the
+//! owner or write a specifier of its module (a helper, a barrel, another
+//! importer), or, for a default-exported owner, take a default from a
+//! non-relative specifier (a package name, `#imports`, a bundler alias). A
+//! pattern load (`import.meta.glob`, `require.context`) anywhere scanned, or
+//! a workspace that may hold component files, refuses too. Anything
 //! else (the object or a method passed on, an inherited method such as
 //! `valueOf`, `setOf.call(..)`, a method call on a method's result, an alias,
 //! a computed argument, a mock, a helper import) keeps the existing verdict.
 //!
-//! Known limits: a module reached only by a computed specifier that no
-//! directory listing accompanies, and a component file (`.vue`, `.svelte`,
-//! `.astro`), are not seen by that scan.
+//! Known limits, where a caller may exist and credit is still withdrawn: the
+//! scan does not follow a computed specifier that no directory listing
+//! accompanies; it does not read generated files, pruned directories
+//! (`node_modules`, `dist`) other than declared `handwritten_files`, or
+//! non-TS/JS files that hold script (HTML, MDX); and a named-export owner
+//! reached only through a bare specifier that never spells its name (a
+//! namespace import of the package read reflectively) is not seen.
 
 use std::path::{Path, PathBuf};
 
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BindingIdentifier, CallExpression, Declaration,
-    ExportDefaultDeclarationKind, Expression, FunctionBody, IdentifierReference, ImportExpression,
-    ObjectPropertyKind, PropertyKey, PropertyKind, Statement, VariableDeclarationKind,
-    VariableDeclarator,
+    Argument, ArrowFunctionExpression, BindingIdentifier, CallExpression, Declaration,
+    ExportAllDeclaration, ExportDefaultDeclarationKind, ExportNamedDeclaration, Expression,
+    FunctionBody, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
+    ImportExpression, ObjectPropertyKind, PropertyKey, PropertyKind, Statement,
+    TSExternalModuleReference, VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -358,6 +367,18 @@ pub(crate) fn method_calls_on_owner_values(
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
+        // An export hands a value built from the owner to another file.
+        if parsed.program.body.iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::ExportNamedDeclaration(_)
+                    | Statement::ExportDefaultDeclaration(_)
+                    | Statement::ExportAllDeclaration(_)
+                    | Statement::TSExportAssignment(_)
+            )
+        }) {
+            return None;
+        }
         let mut uses = Uses {
             source,
             owner_names: &owner_names,
@@ -368,6 +389,76 @@ pub(crate) fn method_calls_on_owner_values(
     })
     .ok()
     .flatten()
+}
+
+/// Whether a module may bind the default export of a module named by a
+/// non-relative specifier: a default or namespace import, a `default`
+/// re-export, `require(..)` or `import(..)`. `node:` built-ins are not such
+/// a specifier. A file that does not parse counts.
+pub(crate) fn may_take_a_bare_default(file: &Path, source: &str) -> bool {
+    parse_on_worker(file, source, |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return true;
+        }
+        let mut defaults = BareDefaults::default();
+        defaults.visit_program(&parsed.program);
+        defaults.found
+    })
+    .unwrap_or(true)
+}
+
+fn is_bare_specifier(specifier: &str) -> bool {
+    !specifier.starts_with('.') && !specifier.starts_with('/') && !specifier.starts_with("node:")
+}
+
+#[derive(Default)]
+struct BareDefaults {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for BareDefaults {
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        self.found |= !import.import_kind.is_type()
+            && is_bare_specifier(&import.source.value)
+            && import.specifiers.iter().flatten().any(|specifier| {
+                !matches!(specifier, ImportDeclarationSpecifier::ImportSpecifier(named)
+                    if named.imported.name() != "default")
+            });
+    }
+
+    fn visit_export_named_declaration(&mut self, export: &ExportNamedDeclaration<'a>) {
+        self.found |= export
+            .source
+            .as_ref()
+            .is_some_and(|source| is_bare_specifier(&source.value))
+            && export
+                .specifiers
+                .iter()
+                .any(|specifier| specifier.local.name() == "default");
+        walk::walk_export_named_declaration(self, export);
+    }
+
+    fn visit_export_all_declaration(&mut self, export: &ExportAllDeclaration<'a>) {
+        self.found |= export.exported.is_some() && is_bare_specifier(&export.source.value);
+    }
+
+    fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
+        self.found |= matches!(&import.source, Expression::StringLiteral(text)
+            if is_bare_specifier(&text.value));
+        walk::walk_import_expression(self, import);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.found |= matches!(&call.callee, Expression::Identifier(id) if id.name == "require")
+            && matches!(call.arguments.first(), Some(Argument::StringLiteral(text))
+                if is_bare_specifier(&text.value));
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_ts_external_module_reference(&mut self, module: &TSExternalModuleReference<'a>) {
+        self.found |= is_bare_specifier(&module.expression.value);
+    }
 }
 
 /// Names whose presence lets a test reach or replace code unseen.

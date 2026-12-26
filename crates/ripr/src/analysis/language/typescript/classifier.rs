@@ -10977,6 +10977,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Every path the diff changes (#18936). A related test in one of them
     /// may be new or re-expected, so nothing says it held before the edit.
     pub(crate) changed_paths: Vec<PathBuf>,
+    /// `[languages.typescript] handwritten_files` of this diff run (#21649):
+    /// the other-module scan reads the declared files too.
+    pub(crate) handwritten_files: Vec<String>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
     /// The package's manifest declares a test runner ripr does not recognise
     /// (#16962), so an empty relation set does not establish that no test
@@ -11034,6 +11037,7 @@ pub(crate) fn owner_line_context<'a>(
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
         changed_paths: Vec::new(),
+        handwritten_files: Vec::new(),
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
     }
@@ -12827,6 +12831,7 @@ fn classify_resolved_owner_once(
         && !unrecognized_runner_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
+        handwritten_files: &context.handwritten_files,
         single_line_replacement: context.single_line_replacement,
         single_owner_replacement: context.single_owner_replacement,
         all_tests,
@@ -14270,6 +14275,7 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
+    handwritten_files: &'a [String],
 }
 
 /// Rules that re-read the ladder verdict, in order:
@@ -15614,8 +15620,11 @@ fn ts_unentered_returned_method(context: &TsPostLadderContext<'_>) -> Option<TsU
 
 /// #21649: whether a module other than the owner's and the test files in
 /// `read` could call the owner: it names the owner, writes a specifier of the
-/// owner's module (an import, a re-export under any name, a loader call), or
-/// lists a directory and loads by a computed path. `None` when the scan is
+/// owner's module (an import, a re-export under any name, a loader call),
+/// lists a directory and loads by a computed path, or, for a default-exported
+/// owner, takes a default from a non-relative specifier. Any module that
+/// writes `import.meta.glob` or `require.context` counts, and so does a
+/// workspace that may hold component files. `None` when the scan is
 /// incomplete.
 fn ts_another_module_reaches_owner(
     context: &TsPostLadderContext<'_>,
@@ -15623,18 +15632,31 @@ fn ts_another_module_reaches_owner(
     read: &[&Path],
 ) -> Option<bool> {
     let owner = context.owner;
-    let scan = super::collect_workspace_typescript_files_with_handwritten(root, &[], &[]);
+    // A component's script block can call the owner, and the scan reads none.
+    if super::discovery::workspace_may_hold_component_sources(root) {
+        return Some(true);
+    }
+    // No excluded patterns: a file left out of analysis can still call.
+    let scan = super::collect_workspace_typescript_files_with_handwritten(
+        root,
+        context.handwritten_files,
+        &[],
+    );
     if scan.truncated || scan.skipped_links > 0 || scan.unlisted_entries > 0 {
         return None;
     }
     let stems = ts_module_stems(&owner.file)?;
     for path in &scan.files {
         let relative = path.strip_prefix(root).unwrap_or(path);
+        let text = super::read_source_text(&root.join(relative))
+            .map(super::bounded_read::normalize_crlf)?;
+        // A pattern load names no module, in a read test file too.
+        if text.contains("import.meta.glob") || text.contains("require.context") {
+            return Some(true);
+        }
         if relative == owner.file.as_path() || read.contains(&relative) {
             continue;
         }
-        let text = super::read_source_text(&root.join(relative))
-            .map(super::bounded_read::normalize_crlf)?;
         let reaches_module = |specifier: &String| {
             // The last segment also covers an alias the map does not model.
             let last = specifier.rsplit('/').next().unwrap_or(specifier);
@@ -15657,6 +15679,8 @@ fn ts_another_module_reaches_owner(
                 .any(reaches_module)
             || super::computed_module_loads::lists_files(&text)
                 && super::computed_module_loads::computed_load_line(&text).is_some()
+            || owner.exported_as_default
+                && super::returned_method_guard::may_take_a_bare_default(relative, &text)
         {
             return Some(true);
         }
