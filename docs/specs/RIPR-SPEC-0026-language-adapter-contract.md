@@ -99,7 +99,9 @@ Additive optional fields:
   `rust_transitive_reach_unresolved`,
   `rust_integration_public_api_path_unresolved`,
   `rust_macro_reach_unresolved`,
-  `python_transitive_reach_unresolved`).
+  `python_transitive_reach_unresolved`). The complete wire vocabulary is in
+  [Output Schema](../OUTPUT_SCHEMA.md#enums). [RIPR-SPEC-0414](RIPR-SPEC-0414-go-preview-static-facts.md#limitation-vocabulary)
+  defines the Go stop conditions and their boundaries with shared kinds.
 - `confidence_basis` (list of `{code, summary}`) and `confidence_why_capped`
   (one line): why a preview finding's per-class constant `confidence` is
   capped (#10700). Omitted when empty, which is always the case for Rust.

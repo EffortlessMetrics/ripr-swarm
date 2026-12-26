@@ -4114,7 +4114,21 @@ JSON fields:
   `rust_gated_doctest_unread`, or
   `rust_unowned_literal_reader_unresolved`, or
   `test_activation_unresolved`, or
-  `rust_computed_arm_input`.
+  `rust_computed_arm_input`, or
+  `go_build_context_unresolved`, or
+  `go_module_graph_unresolved`, or
+  `go_interface_dispatch`, or
+  `go_function_value`, or
+  `go_cgo_boundary`, or
+  `go_assembly_or_linkname`, or
+  `go_concurrency_observer`, or
+  `go_dynamic_table_or_subtest`, or
+  `go_testmain_gate`, or
+  `go_excluded_by_context`, or
+  `go_transitive_helper_unresolved`, or
+  `go_custom_cmp_options`, or
+  `go_test_variant_ambiguous`, or
+  `go_test_runner_unavailable`.
 - `rust_field_match_selector_unresolved`: a plain owner-parameter field selects a changed statement-free tail match. A strong oracle in a directly calling test exists, but the field value at that invocation and whether an assertion observes that invocation's return are unresolved. The match header and unique direct-arm lines may carry this metadata; computed selectors, local bindings, nested matches, guarded arms and ambiguous same-line subjects are excluded. This does not establish an `Option` type, same-invocation proof, coverage, or absence of a test gap. Finding/probe IDs, classes, RIPR stages, missing discriminators and raw class counts are unchanged. The existing typed-limitation contract withholds canonical repair-gap projection and can change repair readiness and derived gate routing; this names uncertainty, not resolved test debt. Inspect the existing call/assertion before adding a test. The optional kind uses the existing wire shape/version; consumers still require their own producer compatibility qualification.
 - `static_limitation` is an additive optional per-finding object emitted only
   when a finding with `static_limit_kind` also carries a complete structured
@@ -5039,6 +5053,20 @@ written by earlier versions, retain the summary-based classification.
 - `rust_unowned_literal_reader_unresolved` -- (RIPR-SPEC-0240, additive, #13843) A Rust `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` whose probe has no owner, whose line no indexed function spans, whose base and head text differ only inside string literals, and whose related tests are all proximity relations (`same_test_file`, a name token). The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `test_activation_unresolved` -- (additive, #19342) Every related Python test that could supply an oracle carries an activation or collection control (a skip or xfail mark, a `conftest.py` `collect_ignore` entry or collection hook, an `addopts` selection), so static evidence does not establish that the test runs. The finding is `static_unknown` with no repair card. These controls were reported as `decorator_indirection` before; owner decorators and route registration edits keep `decorator_indirection`.
 - `rust_computed_arm_input` -- (RIPR-SPEC-0229, additive, #15320) A Rust `weakly_exposed` finding on a changed, unguarded `match` arm whose scrutinee is computed inside the owner from at least one parameter, `self` or local derived from one (a call or method call such as `(a.parse::<u64>(), b.parse::<u64>())` or `(a.next(), b.next())`), whose value reaches the owner's returned result (the owner's tail expression, a `return` operand, a `let` binding later returned, or an arm body that is itself `return ..`), where a contributing related test calls the owner directly with a `strong` oracle whose `assert_eq!`/`assert_ne!` operand is the owner call itself, the arm produces a value (its body holds no `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `exit`/`abort` call, `continue` or `break`), the `match` is not inside a closure, and the diff changes no owner line from the owner's start through the `match` head. Class, stages and missing discriminators are unchanged; the canonical repair gap is withheld and `check` verification keeps refusing. Agent output prints one record and a `stop=` line instead of a gap row. This names the unknown arm selection, not a coverage claim.
+- `go_build_context_unresolved` — A constrained Go file has no configured build context, so ripr cannot determine whether the file participates.
+- `go_module_graph_unresolved` — The Go module or workspace graph is incomplete, so ripr cannot establish the package identity or dependency edge.
+- `go_interface_dispatch` — The call uses a Go interface method, and ripr cannot establish which concrete implementation it invokes.
+- `go_function_value` — The call uses a Go function or method value, and ripr cannot establish which function body it invokes.
+- `go_cgo_boundary` — The Go source refers to C through cgo, and ripr cannot trace behavior across that boundary.
+- `go_assembly_or_linkname` — The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked implementation.
+- `go_concurrency_observer` — The observation depends on a goroutine or channel, and ripr cannot trace the changed value to the observer.
+- `go_dynamic_table_or_subtest` — The Go table row or subtest cannot be identified statically, so ripr cannot establish which case is selected.
+- `go_testmain_gate` — The package has a non-transparent or unresolved `TestMain` that may skip, filter or repeat `m.Run`, so ripr cannot establish how its tests run.
+- `go_excluded_by_context` — The configured build context excludes the changed Go file, so ripr cannot analyze its behavior in that context.
+- `go_transitive_helper_unresolved` — The Go helper or public-API chain exceeds the two-call-edge bound, or traversal stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches the changed owner.
+- `go_custom_cmp_options` — Custom or unresolved go-cmp options, a reachable `Equal` method on a compared or nested type, or an unresolved compared type prevent ordinary equality semantics.
+- `go_test_variant_ambiguous` — Internal (`package foo`) and external (`package foo_test`) tests in one package directory share the selected runtime name, so `-json` events cannot be attributed to either variant.
+- `go_test_runner_unavailable` — The selected analysis target has no established compatible test runner or execution wrapper, so ripr cannot establish that its tests can run.
 
 Reserved `flow_sink` values:
 

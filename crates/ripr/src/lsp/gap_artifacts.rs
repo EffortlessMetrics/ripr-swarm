@@ -2725,6 +2725,20 @@ fn known_static_limit_kind(kind: &str) -> bool {
         StaticLimitKind::RustGatedDoctestUnread,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved,
         StaticLimitKind::TestActivationUnresolved,
+        StaticLimitKind::GoBuildContextUnresolved,
+        StaticLimitKind::GoModuleGraphUnresolved,
+        StaticLimitKind::GoInterfaceDispatch,
+        StaticLimitKind::GoFunctionValue,
+        StaticLimitKind::GoCgoBoundary,
+        StaticLimitKind::GoAssemblyOrLinkname,
+        StaticLimitKind::GoConcurrencyObserver,
+        StaticLimitKind::GoDynamicTableOrSubtest,
+        StaticLimitKind::GoTestmainGate,
+        StaticLimitKind::GoExcludedByContext,
+        StaticLimitKind::GoTransitiveHelperUnresolved,
+        StaticLimitKind::GoCustomCmpOptions,
+        StaticLimitKind::GoTestVariantAmbiguous,
+        StaticLimitKind::GoTestRunnerUnavailable,
     ]
     .iter()
     .any(|known| known.as_str() == kind)
