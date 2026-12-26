@@ -1,0 +1,35 @@
+name: ripr
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  quickstart:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@9b2b1badc752fc088a6bfddd976ca1620e8f0696
+  formats:
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [github, sarif, json]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - id: ripr
+        uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@9b2b1badc752fc088a6bfddd976ca1620e8f0696
+        with:
+          format: ${{ matrix.format }}
+      - name: Show outputs
+        shell: bash
+        env:
+          REPORT: ${{ steps.ripr.outputs.report }}
+          CODE: ${{ steps.ripr.outputs.exit-code }}
+        run: |
+          echo "exit-code=$CODE report=$REPORT"
+          wc -c "$REPORT"
+          head -c 3000 "$REPORT"
