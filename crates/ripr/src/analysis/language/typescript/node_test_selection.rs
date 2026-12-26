@@ -190,6 +190,13 @@ fn opinion(selection: &Selection, in_package: &str) -> Option<Opinion> {
     }
 }
 
+/// Node passes this path to the test subprocess without a leading
+/// `./`. A leading hyphen then introduces an option, even if the parent
+/// command selected the file explicitly (#21728).
+pub(super) fn runnable_path(relative: &str) -> bool {
+    !relative.starts_with('-')
+}
+
 /// Node's default `--test` patterns, for any JavaScript or TypeScript
 /// extension (TypeScript files join them when type stripping is on).
 pub(super) fn default_selects(in_package: &str) -> bool {

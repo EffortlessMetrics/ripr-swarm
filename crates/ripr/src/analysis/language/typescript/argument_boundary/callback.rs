@@ -44,6 +44,9 @@ struct Scripts {
 // credit, a declared script must actually select this file. A preload
 // can replace strictEqual, and a directory can run only its index.js.
 fn selects(script: &str, relative: &str) -> bool {
+    if !node_test_selection::runnable_path(relative) {
+        return false;
+    }
     let mut words = script
         .split([' ', '\t'])
         .filter(|word| !word.is_empty())
@@ -52,7 +55,10 @@ fn selects(script: &str, relative: &str) -> bool {
         return false;
     }
     if words.peek().is_none() {
-        return node_test_selection::default_selects(relative);
+        // Node skips hidden files and directories during default discovery.
+        // A literal argument can still name such a file.
+        return !relative.split('/').any(|part| part.starts_with('.'))
+            && node_test_selection::default_selects(relative);
     }
     let mut selected = false;
     for path in words {
@@ -103,9 +109,7 @@ fn commonjs_selection(root: &Path, file: &Path, test: &Path) -> Option<bool> {
         return None;
     }
     // Without a test script, use default discovery at the analysis root.
-    Some(selected.unwrap_or_else(|| {
-        file != test || node_test_selection::default_selects(&normalized_path(test))
-    }))
+    Some(selected.unwrap_or_else(|| file != test || selects("node --test", &normalized_path(test))))
 }
 
 // The syntax parser alone accepts strict-mode reserved bindings.

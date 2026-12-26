@@ -756,6 +756,91 @@ fn the_declared_node_script_must_run_the_callback_file() -> Result<(), Box<dyn E
 }
 
 #[test]
+fn node_selection_checks_hidden_and_option_like_paths() -> Result<(), Box<dyn Error>> {
+    for (file, import) in [
+        ("test/.s.test.js", "../lib/s"),
+        ("test/.private/s.js", "../../lib/s"),
+    ] {
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path();
+        // A visible sibling runs successfully even when Node skips this file.
+        node_files(root, &CAPTURE.replace("../lib/s", import), "{}")?;
+        fs::write(
+            root.join("test/other.test.js"),
+            "const { test } = require('node:test')\ntest('other', () => {})\n",
+        )?;
+        fs::create_dir(root.join("test/.private"))?;
+        fs::rename(root.join("test/s.test.js"), root.join(file))?;
+        for package in ["{}", r#"{"scripts":{"test":"node --test"}}"#] {
+            fs::write(root.join("package.json"), package)?;
+            let row = node_predicate(root, PICK)?;
+            assert_eq!(row["classification"], "static_unknown", "{file}");
+            assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
+        }
+        let command = format!("node --test {file}");
+        let package = serde_json::json!({"scripts":{"test":command}});
+        fs::write(root.join("package.json"), package.to_string())?;
+        let row = node_predicate(root, PICK)?;
+        assert_eq!(row["classification"], "exposed", "{file}");
+        assert_eq!(row["typescript_preview_card"]["verify"]["command"], command);
+    }
+    // Node treats the child process path as an option, even if the
+    // package script passes the file as `./-s.test.js`.
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    node_files(root, &CAPTURE.replace("../lib/s", "./lib/s"), "{}")?;
+    fs::rename(root.join("test/s.test.js"), root.join("-s.test.js"))?;
+    for package in ["{}", r#"{"scripts":{"test":"node --test ./-s.test.js"}}"#] {
+        fs::write(root.join("package.json"), package)?;
+        let row = node_predicate(root, PICK)?;
+        assert_eq!(row["classification"], "static_unknown");
+        assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
+        assert!(row["typescript_preview_card"]["verify"]["command"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_uncertain_runner_still_points_to_the_boundary_assertion() -> Result<(), Box<dyn Error>> {
+    // The script is outside the literal path subset. Do not claim an
+    // observer, but keep the file, registration and assertion line together.
+    let pkg = r#"{"scripts":{"test":"node --test --test-concurrency=1"}}"#;
+    let (imports, body) = CAPTURE.split_at(CAPTURE.find("test('keeps").ok_or("missing test")?);
+    let near = body.replace("599", "598");
+    for (row, line) in [
+        (node_check(PICK, CAPTURE, pkg, true)?, 8),
+        (
+            node_check(PICK, &format!("{imports}{near}{body}"), pkg, false)?,
+            13,
+        ),
+        (
+            node_check(PICK, &format!("{imports}{body}{near}"), pkg, false)?,
+            8,
+        ),
+    ] {
+        assert_eq!(row["classification"], "static_unknown");
+        let card = &row["typescript_preview_card"];
+        assert_eq!(card["related_test"]["name"], "keeps 599");
+        assert_eq!(card["related_test"]["line"], line - 3);
+        assert_eq!(card["verify"]["command"], "node --test test/s.test.js");
+        assert_eq!(card["repair_packet_ready"], false);
+        let evidence = row["evidence"].as_array().ok_or("missing evidence")?;
+        let target = format!("typescript_oracle_evidence_ref: test/s.test.js:{line}");
+        assert!(evidence.iter().any(|e| e == &target));
+        assert!(
+            evidence
+                .iter()
+                .any(|e| e == "typescript_oracle_expected: 599")
+        );
+        assert!(!evidence.iter().any(|e| {
+            e.as_str()
+                .is_some_and(|s| s.starts_with("related_test_observer:"))
+        }));
+    }
+    Ok(())
+}
+
+#[test]
 fn node_rejects_a_hashbang_after_a_byte_order_mark() -> Result<(), Box<dyn Error>> {
     let prefix = "\u{feff}#!/usr/bin/env node\n";
     for row in [

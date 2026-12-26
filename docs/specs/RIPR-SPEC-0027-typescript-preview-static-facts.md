@@ -698,14 +698,21 @@ also excludes reserved bindings, possible numeric escapes and hashbangs.
 Any of these can prevent startup, for example when a byte order mark
 precedes the hashbang. Each declared `scripts.test` on the test's path
 must select that file from its own package directory. With no script,
-or a plain `node --test`, Node's default file patterns apply. With literal
-relative paths, one path must name the file itself. A directory argument
-or a quoted reference in another file cannot establish selection. A preload
+or a plain `node --test`, Node's default file patterns apply. Discovery
+skips names beginning with a dot, including directory names. An explicit
+literal path can select such a file and must name the file itself.
+Node can treat a package-relative path beginning with a hyphen as an
+option in the test subprocess. RIPR withholds callback credit and the
+bare Node verification command. A directory argument or a quoted
+reference in another file cannot establish selection. A preload
 can replace the assertion before any tests run and also precludes credit.
 
 If the capture matches but test selection is uncertain, the preview
 reports `static_unknown` and withholds the repair packet. It directs the
-reader to check how the test command runs the existing assertion.
+reader to check how the test command runs the existing assertion. Even
+then, the card and assertion reference identify that check. A neighboring
+check of another input cannot supply the verification target. The
+unconfirmed test earns no observer credit.
 
 The function's only statement changes the upper bound in
 `if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must

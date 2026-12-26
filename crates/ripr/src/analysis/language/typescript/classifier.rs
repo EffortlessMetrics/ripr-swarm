@@ -12711,7 +12711,7 @@ fn classify_resolved_owner_once(
                 strongest_kind.as_str()
             )],
         )
-    } else if argument_witnesses.callback_runner_unconfirmed && static_limit.is_none() {
+    } else if argument_witnesses.unconfirmed_callback.is_some() && static_limit.is_none() {
         // #21728: a matching capture already checks this input. Its
         // execution is uncertain, just as for a conditional registration.
         callback_runner_unknown = true;
@@ -14074,7 +14074,7 @@ fn classify_resolved_owner_once(
     // Both the boundary activation and the exact-return witness pair a live
     // assertion with its input. Their indices follow the same candidate order
     // as the public rows. An assertion-site reference alone cannot do this.
-    if related.len() > 1
+    let callback_target = if related.len() > 1
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
         && let Some(index) = predicate_activations
@@ -14084,16 +14084,25 @@ fn classify_resolved_owner_once(
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
-        // #21728: the card uses the first equally strong row and oracle
-        // metadata uses the last. Once all row-indexed decisions are final,
-        // keep both on the test whose capture actually saw the boundary.
-        if argument_witnesses.callback_observer == Some(index)
-            && let Some(observer) = related_candidates.get(index)
-            && let Some(prefix) = related.get_mut(..=index)
-        {
-            prefix.rotate_right(1);
-            oracle_candidates = std::slice::from_ref(observer);
-        }
+        argument_witnesses.callback_observer.filter(|&i| i == index)
+    } else if callback_runner_unknown
+        && class == ExposureClass::StaticUnknown
+        && static_limit.is_none()
+    {
+        // Keep the verification target without naming a live observer.
+        argument_witnesses.unconfirmed_callback
+    } else {
+        None
+    };
+    // #21728: the card uses the first equally strong row and oracle
+    // metadata uses the last. Once all row-indexed decisions are final,
+    // keep both on the test whose capture checks the boundary.
+    if let Some(index) = callback_target
+        && let Some(target) = related_candidates.get(index)
+        && let Some(prefix) = related.get_mut(..=index)
+    {
+        prefix.rotate_right(1);
+        oracle_candidates = std::slice::from_ref(target);
     }
     if let Some(witness) = &loop_count_credit {
         evidence.push(format!(

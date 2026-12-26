@@ -1733,7 +1733,8 @@ fn verify_command_for_discovery_on(
     test_file: &Path,
     windows: bool,
 ) -> Option<String> {
-    let file_str = package_relative_file_arg(discovery, test_file, windows)?;
+    let node_test = discovery.framework_hint == Some(TsFramework::NodeTest);
+    let file_str = package_relative_file_arg(discovery, test_file, windows, node_test)?;
 
     // Framework takes priority over runner.
     let cmd = match discovery.framework_hint {
@@ -1806,7 +1807,7 @@ pub(crate) fn verify_command_for_test_file(
         if node_test_cannot_load(test_file) {
             return None;
         }
-        let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;
+        let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
         return Some(format!("node --test {file_str}"));
     }
     verify_command_for_discovery(discovery, test_file)
@@ -1862,6 +1863,7 @@ fn package_relative_file_arg(
     discovery: &PackageDiscovery,
     test_file: &Path,
     windows: bool,
+    node_test: bool,
 ) -> Option<String> {
     let pkg_root = discovery.package_root.as_deref()?;
     // `test_file` may already be relative to the workspace root (which is
@@ -1873,7 +1875,11 @@ fn package_relative_file_arg(
         .unwrap_or_else(|_| test_file.to_path_buf());
     // Normalize separators: CRITICAL for Windows-blessed goldens to pass
     // Linux CI.
-    crate::domain::shell_quote_file_arg_for_host(&normalized_path(&rel_file), windows)
+    let relative = normalized_path(&rel_file);
+    if node_test && !super::node_test_selection::runnable_path(&relative) {
+        return None;
+    }
+    crate::domain::shell_quote_file_arg_for_host(&relative, windows)
 }
 
 /// The package runner's launcher for a binary installed in the package's
