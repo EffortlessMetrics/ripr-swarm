@@ -652,11 +652,11 @@ runs at -1 but both versions return zero. Here the example is -2.
 
 The diff must insert exactly that guard into an existing synchronous
 function or block arrow with one plain positional parameter and one
-unchanged return. The adapter removes the inserted lines and checks that
-the previous body parses to that return. Separate edits outside the
-function do not supply its old condition. The guard compares the
-parameter with a finite decimal
-literal, on either side of `<`, `<=`, `>` or `>=`. For an integer bound
+unchanged return. The adapter reconstructs the previous module and checks
+that the same direct export had only that return. A blank or comment can
+be replaced by the guard. Inert sibling edits are allowed. Ambiguous
+exports and possible reassignments supply no witness. The guard compares
+the parameter with a finite decimal literal, on either side of `<`, `<=`, `>` or `>=`. For an integer bound
 the preview tries the bound and the two nearest safe integers on each side,
 keeping only inputs that enter the guard. It suggests an input
 only if evaluating the two numeric returns at that input gives distinct

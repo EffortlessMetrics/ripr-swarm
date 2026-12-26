@@ -3,7 +3,16 @@
 #![cfg(feature = "lang-typescript")]
 
 use serde_json::Value;
-use std::{fs, process::Command};
+use std::fs;
+
+#[path = "common/mod.rs"]
+mod common;
+#[expect(
+    dead_code,
+    reason = "policy:21930-guard-cli: reuse the TypeScript CLI runner with independent guard fixtures"
+)]
+#[path = "support/typescript_related_rows.rs"]
+mod rows;
 
 fn inspect(old: &str, new: &str, tail: &str, assertions: &str) -> Result<Vec<Value>, String> {
     inspect_after("", old, new, tail, assertions)
@@ -72,63 +81,44 @@ fn run_check(
     ] {
         fs::write(root.join(file), contents).map_err(|e| e.to_string())?;
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args([
-            "check",
-            "--quiet",
-            "--root",
-            ".",
-            "--format",
-            "json",
-            "--diff",
-            "change.diff",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let output = rows::run(
+        root,
+        &["check", "--format", "json", "--diff", "change.diff"],
+    )?;
+    let report: Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
     let findings = report["findings"].as_array().ok_or("missing findings")?;
     assert_eq!(
         findings.first().ok_or("missing guard")?["probe"]["line"],
         first_line
     );
     let finding = &findings[0];
-    if finding["preview_actionability"]["repair_packet_ready"] == true {
+    let ready = finding["preview_actionability"]["repair_packet_ready"] == true;
+    let withheld_exact = finding["classification"] == "weakly_exposed"
+        && finding["missing_discriminators"][0]["value"].is_string()
+        && finding["related_tests"].as_array().is_some_and(
+            |rows| matches!(rows.as_slice(), [row] if row["oracle_strength"] == "strong"),
+        );
+    if ready || withheld_exact {
         let missing = finding["missing_discriminators"][0]["value"]
             .as_str()
             .ok_or("missing input")?;
         let id = finding["id"].as_str().ok_or("missing finding id")?;
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(root)
-            .args([
-                "explain",
-                "--quiet",
-                "--root",
-                ".",
-                "--format",
-                "agent",
-                "--diff",
-                "change.diff",
-                id,
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(text.contains(&format!("|missing={missing}|")), "{text}");
-        assert!(
-            text.contains("\nopen=preview-language evidence is advisory"),
-            "{text}"
-        );
+        let text = rows::run(
+            root,
+            &["explain", "--format", "agent", "--diff", "change.diff", id],
+        )?;
+        if ready {
+            assert!(text.contains(&format!("|missing={missing}|")), "{text}");
+            assert!(
+                text.contains("\nopen=preview-language evidence is advisory"),
+                "{text}"
+            );
+        } else {
+            assert!(
+                text.contains("\nstop=") && !text.contains("\nopen="),
+                "{text}"
+            );
+        }
     }
     Ok(findings.clone())
 }
@@ -456,6 +446,51 @@ fn a_direct_default_import_can_observe_the_changed_result() -> Result<(), String
         );
         let findings = run_check(source, test, diff, 2)?;
         assert_eq!(findings[0]["classification"], "exposed");
+        assert!(findings[0]["typescript_repair_packet"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_blank_or_comment_is_not_an_existing_guard() -> Result<(), String> {
+    for old in ["  ", "  // handle negatives", "  /* handle negatives */"] {
+        let findings = inspect(
+            old,
+            "  if (v < 0) return 0;",
+            "v * 2",
+            "expect(f(0)).toBe(0);",
+        )?;
+        advises(&findings[0], -1);
+        let hit = inspect(
+            old,
+            "  if (v < 0) return 0;",
+            "v * 2",
+            "expect(f(-1)).toBe(0);",
+        )?;
+        assert_eq!(hit[0]["classification"], "exposed");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_redirected_export_is_not_evidence_of_the_old_result() -> Result<(), String> {
+    for (import, old, new) in [
+        ("f", "export default zero;", "export default f;"),
+        ("{ f }", "export { zero as f };", "export { f };"),
+    ] {
+        let head = "function f(v: number) {";
+        let guard = "  if (v < 0) return 0;";
+        let sibling = "function zero(v: number) { return 0; }";
+        let source = format!("{head}\n{guard}\n  return v * 2;\n}}\n{sibling}\n{new}\n");
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {import} from './f';\ntest('check', () => {{ expect(f(-1)).toBe(0); }});\n"
+        );
+        let diff = format!(
+            "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,5 +1,6 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n {sibling}\n-{old}\n+{new}\n"
+        );
+        let findings = run_check(source, test, diff, 2)?;
+        assert_ne!(findings[0]["classification"], "exposed");
+        assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
         assert!(findings[0]["typescript_repair_packet"].is_null());
     }
     Ok(())

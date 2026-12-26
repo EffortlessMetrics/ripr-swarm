@@ -17,3 +17,7 @@ Analyze the insertion in `diff.patch` with the TypeScript preview adapter.
 
 Both the guard and its separate return stay `infection_unknown`. Neither
 claims an observed difference or supplies a ready repair packet.
+
+## Must Not
+
+An entering input alone must never count as a changed result. Neither finding may name the non-entering boundary or offer a repair packet.

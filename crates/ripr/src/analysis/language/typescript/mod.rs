@@ -1887,9 +1887,12 @@ impl TypeScriptAdapter {
                 .filter(|facts| facts.parse_error.is_none())?;
                 Some((source.lines().collect::<Vec<_>>(), facts))
             });
-            let guard_changes = ast_probe_facts.as_ref().and_then(|(lines, _)| {
-                classifier::added_guard::Changes::new(changed, lines, |line| {
-                    counterparts.contains_key(&line)
+            let guard_changes = ast_probe_facts.as_ref().and_then(|_| {
+                let source = source_by_normalized.get(&changed_norm)?;
+                classifier::added_guard::Changes::new(changed, source, |line| {
+                    counterparts
+                        .get(&line)
+                        .is_some_and(|old| !classifier::added_guard::trivia(&old.text))
                 })
             });
             // #14097: the wrapped signature of a new owner, read once per

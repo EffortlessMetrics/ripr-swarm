@@ -28,14 +28,27 @@ enum Site {
 /// old side of the added guard.
 pub(in super::super) struct Changes {
     headers: BTreeSet<usize>,
-    added: BTreeMap<usize, bool>,
+    added: BTreeSet<usize>,
     removed: BTreeSet<usize>,
+    originals: BTreeMap<String, (String, String)>,
+}
+
+/// Only blank lines and whole-line comments can be removed without
+/// displacing a prior statement. The complete old AST is still required.
+pub(in super::super) fn trivia(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty()
+        || text.starts_with("//")
+        || text
+            .strip_prefix("/*")
+            .and_then(|rest| rest.split_once("*/"))
+            .is_some_and(|(_, suffix)| suffix.trim().is_empty())
 }
 
 impl Changes {
     pub(in super::super) fn new(
         changed: &ChangedFile,
-        lines: &[&str],
+        source: &str,
         paired: impl Fn(usize) -> bool,
     ) -> Option<Self> {
         let headers: BTreeSet<_> = changed
@@ -50,23 +63,94 @@ impl Changes {
         let added = changed
             .added_lines
             .iter()
-            .map(|row| {
-                let matches = row.line.checked_sub(1).and_then(|i| lines.get(i)).copied()
-                    == Some(row.text.as_str());
-                (row.line, matches)
-            })
-            .collect();
+            .map(|row| row.line)
+            .collect::<BTreeSet<_>>();
+        let originals = if added.len() < source.lines().count() {
+            unchanged_bindings(changed, source).unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
         let removed = changed
             .removed_lines
             .iter()
+            .filter(|row| !trivia(&row.text))
             .map(|row| row.new_side_line)
             .collect();
         Some(Self {
             headers,
             added,
             removed,
+            originals,
         })
     }
+}
+
+/// The call must reach this same direct export on each side. A new
+/// export list or a sibling assignment can redirect it even when the
+/// function body itself changed only by the insertion. Parse each module
+/// once per file and share the verified prior expressions between sites.
+fn unchanged_bindings(
+    changed: &ChangedFile,
+    current: &str,
+) -> Option<BTreeMap<String, (String, String)>> {
+    let previous = comment_whitespace_only::reconstruct_old_source(
+        current,
+        &changed.added_lines,
+        &changed.removed_lines,
+    )?;
+    let mut old = direct_exports(&changed.path, &previous)?;
+    let new = direct_exports(&changed.path, current)?;
+    Some(
+        new.into_iter()
+            .filter_map(|(name, (default, source))| {
+                let (was_default, previous) = old.remove(&name)?;
+                (default == was_default).then_some((name, (source, previous)))
+            })
+            .collect(),
+    )
+}
+
+fn direct_exports(file: &Path, module: &str) -> Option<BTreeMap<String, (bool, String)>> {
+    parse_on_worker(file, module, |file, module, arena| {
+        let parsed = Parser::new(arena, module, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        let mut load = module_siblings::LoadOrder::new(&parsed.program);
+        let source = SourceText::new(module);
+        let mut exports = BTreeMap::new();
+        for statement in &parsed.program.body {
+            match statement {
+                Statement::ExportDefaultDeclaration(export)
+                    if matches!(
+                        export.declaration,
+                        ExportDefaultDeclarationKind::FunctionDeclaration(_)
+                    ) => {}
+                _ if !load.admit(statement, module, &[]) => return None,
+                Statement::ExportNamedDeclaration(export) => match export.declaration.as_ref()? {
+                    Declaration::FunctionDeclaration(_) => {}
+                    Declaration::VariableDeclaration(vars)
+                        if vars.kind == oxc_ast::ast::VariableDeclarationKind::Const => {}
+                    _ => continue,
+                },
+                _ => continue,
+            }
+            for owner in owners::owners_from_statement(statement, file, &source, &[]) {
+                let Some(text) = owner.source_text else {
+                    continue;
+                };
+                if exports
+                    .insert(owner.name, (owner.exported_as_default, text))
+                    .is_some()
+                {
+                    return None;
+                }
+            }
+        }
+        Some(exports)
+    })
+    .ok()
+    .flatten()
 }
 
 #[derive(Default)]
@@ -349,8 +433,8 @@ impl Guard {
             return None;
         }
         let added = changes.added.range(range.clone());
-        let (&start, _) = added.clone().next()?;
-        let (&end, _) = added.clone().next_back()?;
+        let &start = added.clone().next()?;
+        let &end = added.clone().next_back()?;
         if start == owner.start_line
             && end == owner.end_line
             && added.clone().count() == end - start + 1
@@ -361,10 +445,13 @@ impl Guard {
         let isolated = start > owner.start_line
             && end < owner.end_line
             && changes.removed.range(range).next().is_none()
-            && added
-                .enumerate()
-                .all(|(i, (&line, &matches))| matches && start.checked_add(i) == Some(line));
+            && added.count() == end - start + 1;
         let source = owner.source_text.as_deref()?;
+        let previous = changes
+            .originals
+            .get(&owner.name)
+            .filter(|(current, _)| current == source)
+            .map(|(_, prior)| prior.clone());
         let base = owner.source_start_line();
         let inputs: BTreeSet<_> = candidates
             .iter()
@@ -425,17 +512,20 @@ impl Guard {
                 },
                 _ => return Some(result),
             };
-            // Reconstruct the previous owner from the verified insertion.
-            // Its only statement must be this same fall-through. In
-            // particular, a line comment or newly closed block comment
-            // cannot turn a newly live return into evidence about the base.
-            let previous: String = source
-                .split_inclusive('\n')
-                .enumerate()
-                .filter_map(|(offset, text)| {
-                    (!(start..=end).contains(&(base + offset))).then_some(text)
-                })
-                .collect();
+            // Check the actual prior declaration, including its parameter
+            // list. Only this insertion may separate the two expressions.
+            let Some(previous) = previous else {
+                return Some(result);
+            };
+            let unchanged = source.lines().enumerate().filter_map(|(offset, text)| {
+                (!(start..=end).contains(&(base + offset))).then_some(text)
+            });
+            if !unchanged
+                .filter(|text| !trivia(text))
+                .eq(previous.lines().filter(|text| !trivia(text)))
+            {
+                return Some(result);
+            }
             let Ok(old) =
                 Parser::new(allocator, &previous, source_type_for(file)).parse_expression()
             else {
@@ -451,7 +541,12 @@ impl Guard {
             else {
                 return Some(result);
             };
-            if original.span.source_text(&previous) != tail.span.source_text(source) {
+            if !original
+                .span
+                .source_text(&previous)
+                .lines()
+                .eq(tail.span.source_text(source).lines())
+            {
                 return Some(result);
             }
             let (BindingPattern::BindingIdentifier(id), Some(before), Some(after)) = (
