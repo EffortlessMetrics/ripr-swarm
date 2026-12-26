@@ -1,9 +1,15 @@
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
+  "crates/ripr/src/analysis/language/python/derived_expectation_tests.rs::an_imported_forwarder_uses_the_defining_module_of_its_aliased_callee",
+  "crates/ripr/src/analysis/language/python/derived_expectation_tests.rs::callable_aliases_and_writes_to_the_observed_dictionary_slot_are_derived",
+  "crates/ripr/src/analysis/language/python/tests.rs::library_helper_requires_the_workspace_import_to_reach_the_external_library",
+  "crates/ripr/src/analysis/language/python/tests.rs::library_equality_uses_the_same_evidence_in_diff_and_repo",
   "crates/ripr/src/analysis/language/python/tests.rs::bare_bool_credit_requires_a_proven_bool_target_in_both_modes",
 ]
 code = [
+  "crates/ripr/src/analysis/language/python/derived_expectation.rs",
+  "crates/ripr/src/analysis/language/python/known_equality_helpers.rs",
   "crates/ripr/src/analysis/language/python/bool_oracle.rs",
   "crates/ripr/src/analysis/language/python/repo/evidence.rs",
 ]
