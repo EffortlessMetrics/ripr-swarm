@@ -3,6 +3,8 @@ id = "RIPR-SPEC-0001"
 tests = [
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_comparison_of_a_computed_value_is_judged_at_the_call",
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_boundary_element_is_credited_and_another_is_not",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_read_of_a_part_of_the_list_is_not_credited",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_position_differs_only_where_the_whole_option_is_read",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/list_elements/tests.rs::an_outcome_compares_what_the_function_returns",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/list_elements/tests.rs::another_shape_over_a_list_is_refused",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/list_elements/tests.rs::a_counting_or_collecting_loop_names_its_result",

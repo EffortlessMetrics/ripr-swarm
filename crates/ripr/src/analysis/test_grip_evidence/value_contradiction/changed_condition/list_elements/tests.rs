@@ -9,6 +9,8 @@ fn an_outcome_compares_what_the_function_returns() {
         (Outcome::Number, one, both, true),
         // One element each, so a count of them is the same.
         (Outcome::Number, one, other, false),
+        (Outcome::List, one, both, true),
+        (Outcome::List, one, none, true),
         (Outcome::Any, one, none, true),
         (Outcome::Any, one, both, false),
         (Outcome::All, one, both, true),

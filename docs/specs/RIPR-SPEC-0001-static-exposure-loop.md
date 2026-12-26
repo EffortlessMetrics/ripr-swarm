@@ -665,6 +665,13 @@ function is one `iter()` chain that ends in `any`, `all`, `position` or
 `filter(..).count()`, or one loop that adds one, pushes or returns a `bool`
 under that condition alone. Any other body is not read this way.
 
+A list that differs between the versions may still share its first element, or
+be non-empty on both. So a pushed list counts only where an equality compares
+the call's whole result or its `.len()`, and a `position` only where it compares
+the whole `Option` or its `.unwrap()`, on the call itself or on a local that is
+not `mut`. An index, `first()`, `is_empty()`, `is_some()` or a further chain
+earns nothing.
+
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is
 `relational_check` / `weak`, so it cannot establish exact discrimination or

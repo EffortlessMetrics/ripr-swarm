@@ -5,7 +5,9 @@
 //! The condition reads one element, so it is judged at each element that the
 //! call's list spells, and the answers are combined as the function does.
 
-use super::ChangedCondition;
+use super::super::{assertion_operands, equality_assertion_shape, let_initializer};
+use super::{ChangedCondition, owner_calls};
+use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -17,8 +19,10 @@ use ra_ap_syntax::{
 /// What the function returns, given which elements the condition accepts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// Grows with each accepted element: a count, or a list of them.
+    /// How many are accepted.
     Number,
+    /// A list with one entry for each accepted element.
+    List,
     /// Whether one is accepted.
     Any,
     /// Whether all are accepted.
@@ -31,13 +35,24 @@ impl Outcome {
     fn differs(self, new: &[bool], old: &[bool]) -> bool {
         let number = |answers: &[bool]| answers.iter().filter(|accepted| **accepted).count();
         match self {
-            Self::Number => number(new) != number(old),
+            Self::Number | Self::List => number(new) != number(old),
             Self::Any => new.contains(&true) != old.contains(&true),
             Self::All => new.contains(&false) != old.contains(&false),
             Self::First => {
                 let first = |answers: &[bool]| answers.iter().position(|accepted| *accepted);
                 first(new) != first(old)
             }
+        }
+    }
+
+    /// The methods that leave a difference in the result visible, when a test
+    /// may read only a part of the result: `f(&[6, 5])[0]` is 6 for `[6]` and
+    /// for `[6, 5]`. `None` when an assertion on the call reads all of it.
+    fn whole_reads(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::List => Some(&[".len()"]),
+            Self::First => Some(&[".unwrap()"]),
+            Self::Number | Self::Any | Self::All => None,
         }
     }
 }
@@ -55,6 +70,7 @@ struct ElementCondition {
 /// a table. `None` when either is another kind of function or anything is not
 /// read.
 pub(super) fn separates_at(
+    name: &str,
     (current, baseline): (&str, &str),
     test: &TestSummary,
     arguments: &[String],
@@ -62,6 +78,11 @@ pub(super) fn separates_at(
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<bool> {
     let (new, old) = (read(current)?, read(baseline)?);
+    if let Some(reads) = new.outcome.whole_reads()
+        && !compares_whole_result(test, name, arguments, reads)
+    {
+        return None;
+    }
     let around = |text: &str, condition: TextRange| {
         let before = text.get(..usize::from(condition.start()))?;
         let after = text.get(usize::from(condition.end())..)?;
@@ -93,6 +114,75 @@ pub(super) fn separates_at(
     Some(separates)
 }
 
+/// Whether an equality of `test` compares all that the call of `name` with
+/// these `arguments` returned, itself or in a local that is not `mut`, or what
+/// one of `reads` gives of it. An index, `first()`, `is_empty()` or a further
+/// chain may read a part that both versions share.
+fn compares_whole_result(
+    test: &TestSummary,
+    name: &str,
+    arguments: &[String],
+    reads: &[&str],
+) -> bool {
+    let body = test.body.as_str();
+    test.assertions.iter().any(|assertion| {
+        let text = assertion.text.as_str();
+        if equality_assertion_shape(text).is_some_and(|(inequality, _)| inequality) {
+            return false;
+        }
+        assertion_operands(text, body).iter().any(|operand| {
+            let written = operand.text.trim().trim_start_matches('&').trim();
+            let whole = reads
+                .iter()
+                .find_map(|read| written.strip_suffix(read))
+                .unwrap_or(written)
+                .trim();
+            let local = operand.binding.as_deref().unwrap_or(whole);
+            if binds_mutably(body, local) {
+                return false;
+            }
+            let bound = let_initializer(body, whole, text);
+            is_call_with(bound.as_deref().unwrap_or(whole), name, arguments)
+        })
+    })
+}
+
+/// Whether `body` declares `local` as `mut`, so that it may have changed since.
+fn binds_mutably(body: &str, local: &str) -> bool {
+    mask_comments_and_strings(body)
+        .split("mut ")
+        .skip(1)
+        .any(|after| {
+            after.trim_start().strip_prefix(local).is_some_and(|rest| {
+                !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
+        })
+}
+
+/// Whether `written` is one call of `name` with `arguments`, a path before the
+/// name aside.
+fn is_call_with(written: &str, name: &str, arguments: &[String]) -> bool {
+    let written = written.trim();
+    let Some(calls) = owner_calls(written, name) else {
+        return false;
+    };
+    let [(_, read)] = calls.as_slice() else {
+        return false;
+    };
+    let Some((path, call)) = written
+        .find(&format!("{name}("))
+        .and_then(|at| written.split_at_checked(at))
+    else {
+        return false;
+    };
+    read == arguments
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+        && super::super::super::delimited_contents_at(call, name.len())
+            .is_some_and(|inside| name.len() + inside.len() + 2 == call.len())
+}
+
 /// The local that `function` returns when it is one loop that counts or
 /// collects the elements for which `condition` holds.
 pub(in crate::analysis) fn loop_result_of_condition(
@@ -101,7 +191,8 @@ pub(in crate::analysis) fn loop_result_of_condition(
 ) -> Option<String> {
     let found = read(function)?;
     let own = usize::from(found.condition.start())..usize::from(found.condition.end());
-    if found.outcome != Outcome::Number || function.get(own)? != condition {
+    if !matches!(found.outcome, Outcome::Number | Outcome::List) || function.get(own)? != condition
+    {
         return None;
     }
     let ast::Expr::PathExpr(result) = owner_of(function)?.body()?.tail_expr()? else {
@@ -200,7 +291,11 @@ fn read_loop(statements: &[ast::Stmt], tail: &ast::Expr) -> Option<ElementCondit
                 && accepted_text.starts_with(&format!("{tail}.push("))
                 && matches!(start.as_str(), "Vec::new()" | "vec![]");
             let counts = accepted_text == format!("{tail}+=1") && start.starts_with('0');
-            (pushes || counts).then_some(Outcome::Number)?
+            match (pushes, counts) {
+                (true, _) => Outcome::List,
+                (_, true) => Outcome::Number,
+                _ => return None,
+            }
         }
         (None, ast::Expr::ReturnExpr(returned)) => {
             let returned = returned.expr()?.syntax().text().to_string();

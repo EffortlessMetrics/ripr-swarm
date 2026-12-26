@@ -132,7 +132,14 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     };
     separates()
         .or_else(|| {
-            list_elements::separates_at((current, &baseline), test, arguments, index, constant)
+            list_elements::separates_at(
+                &owner.name,
+                (current, &baseline),
+                test,
+                arguments,
+                index,
+                constant,
+            )
         })
         .unwrap_or(false)
 }

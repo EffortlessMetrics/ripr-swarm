@@ -810,6 +810,97 @@ fn a_boundary_element_is_credited_and_another_is_not() -> Result<(), String> {
     Ok(())
 }
 
+/// #21446: `f(5, vec![6, 5])` is `[6]` with `>` and `[6, 5]` with `>=`. Only a
+/// test that compares the whole list or its length tells them apart.
+#[test]
+fn a_read_of_a_part_of_the_list_is_not_credited() -> Result<(), String> {
+    let collect = "pub fn f(least: i32, v: Vec<i32>) -> Vec<i32> {\n    let mut out = Vec::new();\n    for &x in &v {\n        if COND {\n            out.push(x);\n        }\n    }\n    out\n}\n";
+    for (owner, body, exposed) in [
+        (collect, "assert_eq!(app::f(5, vec![6, 5]), vec![6]);", true),
+        (collect, "assert_eq!(app::f(5, vec![6, 5]).len(), 1);", true),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r, vec![6]);",
+            true,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r.len(), 1);",
+            true,
+        ),
+        (collect, "assert_eq!(app::f(5, vec![6, 5])[0], 6);", false),
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5]).first(), Some(&6));",
+            false,
+        ),
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5]).is_empty(), false);",
+            false,
+        ),
+        (
+            collect,
+            "assert_eq!(app::f(0, vec![0, 6]).iter().sum::<i32>(), 6);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r[0], 6);",
+            false,
+        ),
+        (
+            collect,
+            "let r = app::f(5, vec![6, 5]);\n    assert_eq!(r.len().min(1), 1);",
+            false,
+        ),
+        (
+            collect,
+            "let mut r = app::f(5, vec![6, 5]);\n    r.truncate(1);\n    assert_eq!(r, vec![6]);",
+            false,
+        ),
+        // The whole list of another call.
+        (
+            collect,
+            "assert_eq!(app::f(5, vec![6, 5])[0], 6);\n    assert_eq!(app::f(4, vec![6, 5]), vec![6, 5]);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, "x >= least", "x > least", body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21446: `position` differs in value, not in being found, so only a read of
+/// the whole `Option` tells the two versions apart. The path from a closure to
+/// the returned value stays unread either way.
+#[test]
+fn a_position_differs_only_where_the_whole_option_is_read() -> Result<(), String> {
+    let owner = "pub fn f(v: &[i32]) -> Option<usize> {\n    v.iter().position(|x| COND)\n}\n";
+    for (body, class) in [
+        (
+            "assert_eq!(app::f(&[5, 6]), Some(1));",
+            "propagation_unknown",
+        ),
+        (
+            "assert_eq!(app::f(&[5, 6]).unwrap(), 1);",
+            "propagation_unknown",
+        ),
+        (
+            "assert_eq!(app::f(&[5, 6]).is_some(), true);",
+            "infection_unknown",
+        ),
+    ] {
+        assert_eq!(
+            predicate_class(owner, "*x >= 5", "*x > 5", body)?,
+            class,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
 /// #21446: a comparison of a computed value is evaluated at the call too.
 #[test]
 fn a_comparison_of_a_computed_value_is_judged_at_the_call() -> Result<(), String> {
