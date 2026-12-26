@@ -2642,6 +2642,91 @@ still calls the original withholds too. Not read: a static write
 (`Cart.total = ...`) from another module, a computed key, a bare, aliased or
 computed specifier, and a writer only a runner setup file loads.
 
+### Differential evaluation through a same-module caller (#20723)
+
+A free function or `const` arrow that related tests reach only through callers
+in its own module reads `static_unknown`: the syntax does not show that a
+test's input reaches the changed line, or that the helper's value reaches the
+asserted one. For a Predicate or ReturnValue finding under that one reading
+(never the callback, cross-module or mixed-entry readings, and never under a
+static limit) the adapter evaluates the module. It reads `exposed` only when
+all of the following hold; otherwise the reading is unchanged, including when
+the module evaluates and no assertion tells the versions apart.
+
+- **Edit.** The changed line is in a run of added lines that removed nothing
+  and starts a whole `if` with no `else`, or a one-line `return`, that lies
+  inside that run; or one added line replaced exactly one removed line and
+  starts an `if` or a one-line `return`.
+- **Alterations.** The module with only that change taken back: the added
+  statement replaced by `;`, or the old line restored. For a relational `if`
+  condition also the module with `>`/`>=` or `<`/`<=` flipped. An `if`
+  condition must be a comparison (relational, `===`, `!==`), a name, a member
+  read, a call or a negated one of those; `&&`, `||` and `??` are not read.
+  Each alteration needs an assertion that tells it from the written module.
+  The whole base file is not the alteration: in one added run with several
+  arms, a test of one arm must not credit another.
+- **Old module.** The same assertion must also tell the whole old module from
+  the written one: every added line of the file dropped and every removed line
+  put back together. The old module must load under the same rules and give a
+  value other than the expected literal. Changes that cancel each other on the
+  asserted input therefore earn nothing, although each differs when taken back
+  alone.
+- **Assertion.** `expect(<call>).toBe|toEqual|toStrictEqual(<literal>)` or
+  `assert.strictEqual|deepStrictEqual(<call>, <literal>)`, where `<call>`
+  calls a named or default import, from a relative specifier naming only the
+  owner's file, with literal arguments (literals, arithmetic on number
+  literals and plain object literals). The written module gives exactly the
+  expected literal (`Object.is`) and the altered module completes with a
+  different value.
+- **The assertion runs.** The test file's top level, and the body of every
+  `describe` in it, hold only imports (top level), function, type and interface
+  declarations, `const`/`let` declarations of literals, and `describe`, `it` or
+  `test` calls with a written title, a function and at most a numeric timeout.
+  Any other statement anywhere there (an `if`, loop, `switch`, `try`, block,
+  `return`, `throw`, other call, `require`, `await`, class) refuses the whole
+  file, because it could skip a registration or fail the load. The assertion is
+  a direct statement of a parameterless `it`/`test` callback reached through
+  parameterless, synchronous `describe` calls. Every earlier statement of that body is a
+  literal declaration or an assertion of the form above that the written module
+  satisfies. A related test under a conditional-registration marker refuses.
+  The test file imports only runner and assertion modules and the owner's
+  module; holds no mock, spy, hook, focus or skip name (`vi`, `jest`,
+  `before*`, `only`, `skip`, `skipIf`, `runIf`, `extend` and the like),
+  `process` or reflective global; writes or deletes no member of `Math` or
+  `Number`; and declares none of the names the case is read through. A related
+  test with a module or setup-file mock refuses. A `vitest.config`,
+  `vite.config`, `vitest.workspace` or `jest.config` file, or a `package.json`
+  `jest` section, in the test file's directory or above refuses when it names
+  `setupFiles`, `setupFilesAfterEnv`, `setupTestFrameworkScriptFile`,
+  `globalSetup`, `automock`, `exclude` or `testPathIgnorePatterns`. Other
+  runner settings, command-line flags and presets are not read here.
+- **The module is closed.** Its top level holds only function declarations,
+  `const` declarations whose values the evaluator computes or inert literals,
+  type declarations, type-only imports and export lists. No value import, `let`,
+  `var`, class, enum or load-time statement; nothing reassigns a top-level
+  name; `Math` and `Number` appear only as property reads. Declarations are
+  taken in source order: an initializer that reads or calls a later `const`
+  refuses, as Node throws while loading it.
+- **Evaluation.** Number, string, boolean, `null`, `undefined` and literal
+  object values; `const`/`let` declarations, blocks, `if` and `return`;
+  `+ - * / %`, relational operators on numbers, `===`, `!==`, `!`, unary
+  `-`/`+`, `typeof`, `&&`, `||`, `??`, conditionals, template literals,
+  property reads and one `?.` on literal objects, `Math.abs`, `round`,
+  `floor`, `ceil`, `trunc`, `min`, `max`, `Number.isFinite`, `isNaN`,
+  `isInteger`, and calls of the module's own functions with plain parameters.
+  A number is turned into text only where the JavaScript spelling is certain
+  (safe integers, the non-finite values and short decimals). Anything else, a
+  `throw`, or a spent budget gives no value and no credit. The budgets are
+  20,000 steps and 16 calls deep per evaluation, 2,000,000 steps for all
+  evaluations of one module, 2,000 bytes per string, 256 values per object
+  counted as a tree, 1,000,000 bytes of values constructed or copied per
+  evaluation and 256 declared names per block.
+
+The finding names the test, its assertion, the alteration and the value the
+altered module gives, spelled as JavaScript spells it on one line and cut with
+`...` past 120 characters. This is a reading of the source under a stated subset,
+not a test run.
+
 ### Observation guard
 
 The guard runs at ladder step 4. Predicate, MatchArm, ErrorPath and
@@ -5064,6 +5149,12 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #20723 (differential evaluation through a same-module caller):
+  `crates/ripr/tests/typescript_entry_differential.rs` pins the credited edit
+  shapes through `check` with a withheld twin for each, and
+  `classifier/entry_differential/tests.rs` pins evaluator results printed by
+  Node, the unmodeled constructs and module shapes, and the edit shapes.
+
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
   `readonly string[]` parameter, an edit to the separator
@@ -6302,6 +6393,10 @@ keys); do not take the next number.
   production `check` output.
 
 ## Implementation Mapping
+
+- #20723: `classifier/entry_differential.rs` owns the edit, test-file and
+  alteration reading, `entry_differential/machine.rs` the evaluator, and
+  `classifier.rs` admits the credit only for the same-module-caller unknown.
 
 - #10157: `call_removal_guard.rs` owns parsed receiver/order witnesses;
   `classifier.rs` admits only its additional call-deletion credit.

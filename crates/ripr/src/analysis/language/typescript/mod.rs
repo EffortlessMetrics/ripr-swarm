@@ -1839,6 +1839,15 @@ impl TypeScriptAdapter {
                 && counterparts
                     .iter()
                     .all(|(&line, removed)| line == removed.line);
+            let changed_line_runs =
+                std::rc::Rc::new(classifier::entry_differential::ChangedLineRuns {
+                    added: changed.added_lines.iter().map(|added| added.line).collect(),
+                    removed: changed
+                        .removed_lines
+                        .iter()
+                        .map(|removed| (removed.new_side_line, removed.text.clone()))
+                        .collect(),
+                });
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
@@ -2015,6 +2024,8 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.changed_line_runs =
+                                Some(std::rc::Rc::clone(&changed_line_runs));
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,
