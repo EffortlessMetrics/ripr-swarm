@@ -3229,14 +3229,21 @@ exit 0
             String::from_utf8_lossy(&retained).contains("protocolVersion"),
             "the reply line stays in the retained probe stdout: {retained:?}"
         );
-        assert!(
-            matches!(
-                outcome.terminated.as_deref(),
-                None | Some("handshake complete")
+        match outcome.terminated.as_deref() {
+            Some("handshake complete") => {}
+            // The peer's own exit was seen first: nothing terminated it, so
+            // its clean exit code must survive.
+            None => assert_eq!(
+                outcome.exit_code,
+                Some(0),
+                "a peer that exited by itself keeps its clean exit code"
             ),
-            "a replying peer ends by its own exit or by the handshake: {:?}",
-            outcome.terminated
-        );
+            Some(other) => {
+                return Err(format!(
+                    "a replying peer ends by its own exit or by the handshake, not: {other}"
+                ));
+            }
+        }
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }
