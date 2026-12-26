@@ -328,8 +328,8 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         bare_sibling_modules: Vec::new(),
         constant_rebinding: Default::default(),
         taken_exit: None,
-        may_be_skipped: false,
         collected_from: None,
         doctest_example: false,
+        may_be_skipped: false,
     }
 }

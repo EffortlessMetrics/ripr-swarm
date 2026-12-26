@@ -381,8 +381,8 @@ pub(super) fn that_may_be_missing(owner: &super::PythonOwner) -> super::PythonOw
     missing
 }
 
-/// Leaves an owner unable to pass evidence on: a definition that may not be
-/// the one that runs relates no test to anything it calls.
+/// Leaves an owner unable to pass evidence on: a definition in a block that
+/// may not be the one that runs relates no test to anything it calls.
 pub(super) fn drop_call_edges(owner: &mut super::PythonOwner) {
     owner.same_class_callees.clear();
     drop_calls_out_of_the_definition(owner);
@@ -406,12 +406,12 @@ pub(super) fn drop_calls_out_of_the_definition(owner: &mut super::PythonOwner) {
 ///
 /// A conditional definition (#20409) stays an owner and records that its
 /// binding is not established: another file may supply the name, set
-/// `typing.TYPE_CHECKING`, or be the `typing` module that is imported.
+/// `typing.TYPE_CHECKING`, or be the `typing` module that is imported
+/// ([`withdraw_decided_by_a_shadowed_typing`]).
 pub(super) fn retain_workspace_certain(
     owners: &mut Vec<super::PythonOwner>,
     file: &std::path::Path,
     foreign: &super::module_value::ForeignWrites,
-    typing_shadowed: bool,
 ) {
     for owner in owners.iter_mut().filter(|owner| owner.file == file) {
         let flag = match owner.conditional {
@@ -421,8 +421,7 @@ pub(super) fn retain_workspace_certain(
         };
         let binding = binding_name(owner);
         let flag_replaced = flag
-            && (typing_shadowed
-                || foreign.may_rebind("TYPE_CHECKING", std::path::Path::new("typing.py"))
+            && (foreign.may_rebind("TYPE_CHECKING", std::path::Path::new("typing.py"))
                 || foreign.may_rebind("version_info", std::path::Path::new("sys.py")));
         if flag_replaced || foreign.may_rebind(&binding, file) {
             owner.conditional = unestablished(&binding);
@@ -435,6 +434,21 @@ pub(super) fn retain_workspace_certain(
             || (!foreign.may_rebind(&owner.name, file)
                 && !foreign.may_rebind("version_info", std::path::Path::new("sys.py")))
     });
+}
+
+/// Withdraws a definition a decided test runs, where a workspace file may be
+/// the `typing` module its `TYPE_CHECKING` came from.
+pub(super) fn withdraw_decided_by_a_shadowed_typing(
+    owners: &mut [super::PythonOwner],
+    file: &std::path::Path,
+) {
+    for owner in owners
+        .iter_mut()
+        .filter(|owner| owner.file == file && owner.conditional == ConditionalDefinition::Decided)
+    {
+        owner.conditional = unestablished(&binding_name(owner));
+        drop_call_edges(owner);
+    }
 }
 
 /// The statements of the arm a decided condition chain certainly runs.

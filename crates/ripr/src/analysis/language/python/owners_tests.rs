@@ -243,12 +243,16 @@ pub(super) fn collect_owners_from_statements(
             }
             _ => {}
         }
-        // A top-level definition a later block may replace.
+        // A top-level definition a later block may replace. It keeps its call
+        // edges: it still runs where that block does not, and reach through
+        // it is a weak relation that credits nothing.
         if let Some((_, binding)) = conditional
             .iter()
             .find(|(other, _)| std::ptr::eq(*other, stmt))
         {
-            mark_conditional(&mut out[first..], binding);
+            for owner in &mut out[first..] {
+                owner.conditional = binding.clone();
+            }
         }
     }
 }
@@ -831,7 +835,7 @@ fn owner_from_function(
         } else {
             (Vec::new(), Vec::new())
         };
-    let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
+    let value_refs = super::module_callees::own_scope_value_refs(body, args);
     let alias_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::own_scope_alias_calls(body, &parameters)
     } else {
@@ -844,14 +848,10 @@ fn owner_from_function(
     } else {
         Vec::new()
     };
+    let may_yield = term_facts.may_yield();
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
-        && super::owner_method_result::constructs_own_class(
-            args,
-            body,
-            is_async,
-            term_facts.may_yield(),
-        );
+        && super::owner_method_result::constructs_own_class(args, body, is_async, may_yield);
     // The repair-placement reader needs more than `constructs_own_class`: a
     // body that can run off its end hands back `None` on that path, so it is
     // no factory for a receiver the repair card names (#18811).
@@ -903,6 +903,17 @@ fn owner_from_function(
             direct_class_return: direct_class_return(body),
             constructs_own_class,
             constructs_own_class_on_every_path,
+            returns_only_class: if context.class_context.is_none() {
+                super::owner_method_result::returns_only_class(
+                    args,
+                    body,
+                    is_async,
+                    may_yield,
+                    &text_for_range(context.source, range),
+                )
+            } else {
+                None
+            },
             bound_names: super::module_constants::closure_owner_scope_names(
                 args,
                 body,
@@ -1599,6 +1610,7 @@ pub(super) fn collect_tests_from_statements(
                     generated_inputs,
                     framework,
                     doctest_example: false,
+                    may_be_skipped: false,
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
@@ -1610,7 +1622,6 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
-                    may_be_skipped: false,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1796,6 +1807,7 @@ pub(super) fn collect_tests_from_statements(
                     generated_inputs,
                     framework,
                     doctest_example: false,
+                    may_be_skipped: false,
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
@@ -1807,7 +1819,6 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
-                    may_be_skipped: false,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

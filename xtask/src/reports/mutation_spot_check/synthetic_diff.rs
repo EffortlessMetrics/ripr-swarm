@@ -90,7 +90,7 @@ pub(crate) struct LanguageProfile {
 
 pub(crate) const TYPESCRIPT: LanguageProfile = LanguageProfile {
     language: "typescript",
-    extensions: &["ts", "tsx", "mts", "cts"],
+    extensions: &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
     skip_dirs: &[],
     requires_recorded_diff: false,
 };
@@ -889,6 +889,7 @@ pub(crate) fn spot_check_synthetic_repo(repo: &SyntheticRepo<'_>) -> Result<Repo
         mutant_set_sha256: mutant_set_sha256(sources),
         metrics: json!({"mutants_total": mutants_total}),
         records: scored.records,
+        feature_disabled: None,
         pilot: Err("ripr pilot is not run for synthetic-diff repos".to_string()),
         synthetic: Some(json!({
             "agreement_method": AGREEMENT_METHOD,
@@ -1534,6 +1535,66 @@ mod tests {
         assert_eq!(by_id("1")?.verdict_token, "exposed");
         assert_eq!(by_id("10")?.verdict_token, "reachable_unrevealed");
         assert_eq!(by_id("10")?.join_method, AGREEMENT_METHOD);
+        Ok(())
+    }
+
+    /// A Stryker run over a plain JavaScript package names `.js`, `.jsx`,
+    /// `.mjs` and `.cjs` sources. The TypeScript adapter analyzes that whole
+    /// family, so the profile scores them too instead of reading every
+    /// mutant as `non_target_language_file` (#20296).
+    #[test]
+    fn javascript_sources_are_scored_by_the_typescript_profile() -> Result<(), String> {
+        let paths = ["index.js", "lib/view.jsx", "lib/esm.mjs", "lib/common.cjs"];
+        let mut sources: Vec<MutationSource> = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                source(
+                    path,
+                    SOURCE,
+                    vec![mutant(
+                        &index.to_string(),
+                        (2, 6),
+                        (2, 15),
+                        "qty > 10",
+                        "caught",
+                    )],
+                )
+            })
+            .collect();
+        sources.push(source(
+            "lib/data.json",
+            SOURCE,
+            vec![mutant("json", (2, 6), (2, 15), "qty > 10", "caught")],
+        ));
+        let read = |_: &str| Some(SOURCE.to_string());
+        let mut checked = Vec::new();
+        let mut run = |file: &str, _: &SyntheticEdit| -> Result<Value, CheckError> {
+            checked.push(file.to_string());
+            Ok(check_json(
+                &[("exposed", file, 2, "typescript:discount")],
+                true,
+                None,
+            ))
+        };
+        let scored = score_mutants(&TYPESCRIPT, &sources, &read, &mut run, 10)?;
+        assert_eq!(checked, paths);
+        assert_eq!((scored.eligible, scored.selected), (4, 4));
+        let dispositions: Vec<&str> = scored
+            .records
+            .iter()
+            .map(|record| record.disposition.as_str())
+            .collect();
+        assert_eq!(
+            dispositions,
+            [
+                CANONICAL_PRECISE,
+                CANONICAL_PRECISE,
+                CANONICAL_PRECISE,
+                CANONICAL_PRECISE,
+                NON_SOURCE_FILE
+            ]
+        );
         Ok(())
     }
 

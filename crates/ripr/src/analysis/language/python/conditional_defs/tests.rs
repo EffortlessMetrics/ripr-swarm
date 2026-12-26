@@ -250,6 +250,40 @@ fn conditional_members_are_owners_and_unestablished_ones_call_nothing() -> Check
 }
 
 #[test]
+fn a_top_level_definition_a_block_may_replace_keeps_its_calls() -> Check {
+    let file = Path::new("app.py");
+    let source = "import os\n\n\ndef helper(a):\n    return a + 1\n\n\ndef f(a):\n    return helper(a)\n\n\nclass C():\n    def m(self, a):\n        return helper(a)\n\n\nif os.name == 'nt':\n    def f(a):\n        return helper(a) + 1\n\n    class C():\n        def m(self, a):\n            return helper(a) + 1\n";
+    let owners = extract_owners(file, source);
+    // The later copy may not run at all, so it still relates nothing.
+    for (name, callees) in [
+        ("f", [vec!["helper".to_string()], Vec::new()]),
+        ("C.m", [vec!["helper".to_string()], Vec::new()]),
+    ] {
+        let mut found: Vec<_> = owners
+            .iter()
+            .filter(|owner| owner.qualified_name == name)
+            .collect();
+        found.sort_by_key(|owner| owner.start_line);
+        assert_eq!(
+            found
+                .iter()
+                .map(|owner| owner.module_callees.clone())
+                .collect::<Vec<_>>(),
+            callees,
+            "{name}"
+        );
+        assert!(
+            found.iter().all(|owner| matches!(
+                owner.conditional,
+                ConditionalDefinition::Unestablished { .. }
+            )),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn another_file_or_a_shadowed_typing_withdraws_a_conditional_definition() -> Check {
     let file = Path::new("app.py");
     let source = "from typing import TYPE_CHECKING\n\nif (x):\n    class C():\n        def m(self):\n            return 1\n\nif not TYPE_CHECKING:\n    def f():\n        return 2\n";
@@ -261,7 +295,10 @@ fn another_file_or_a_shadowed_typing_withdraws_a_conditional_definition() -> Che
             &Default::default(),
         )
         .excluding(file);
-        retain_workspace_certain(&mut owners, file, &foreign, typing_shadowed);
+        retain_workspace_certain(&mut owners, file, &foreign);
+        if typing_shadowed {
+            withdraw_decided_by_a_shadowed_typing(&mut owners, file);
+        }
         ["C.m", "f"].map(|name| {
             owners
                 .iter()

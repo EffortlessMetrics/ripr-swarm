@@ -97,6 +97,51 @@ fn limit_test(body: &str) -> String {
     format!("from hostile.settings import over_limit\n\n\ndef test_it():\n{body}\n")
 }
 
+#[test]
+fn two_argument_round_matches_python_digit_semantics() {
+    use super::module_value::{Scope, Value, evaluate};
+    use rustpython_parser::ast::Mod;
+    use rustpython_parser::{Mode, parse};
+
+    fn run(text: &str) -> Option<Value> {
+        let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
+            return None;
+        };
+        let zero = Value::Int(0);
+        evaluate(
+            expression.body.as_ref(),
+            &Scope {
+                constant: "",
+                value: &zero,
+                parameters: Some(&[]),
+                constant_spellings: &[],
+                reader_spellings: &[],
+                reader: None,
+                model: None,
+                receiver: None,
+                floats: true,
+                callee: None,
+            },
+        )
+    }
+
+    fn float_bits(value: Option<Value>) -> Option<u64> {
+        match value {
+            Some(Value::Float(value)) => Some(value.to_bits()),
+            _ => None,
+        }
+    }
+
+    assert_eq!(float_bits(run("round(2.675, 2)")), Some(2.67f64.to_bits()));
+    assert_eq!(float_bits(run("round(1.005, 2)")), Some(1.0f64.to_bits()));
+    assert_eq!(float_bits(run("round(2.5, 0)")), Some(2.0f64.to_bits()));
+    assert_eq!(run("round(2.5)"), Some(Value::Int(2)));
+    assert_eq!(float_bits(run("round(1.2, True)")), Some(1.2f64.to_bits()));
+    assert_eq!(run("round(123, 2)"), Some(Value::Int(123)));
+    assert_eq!(run("round(1.2, 2.0)"), None);
+    assert_eq!(run("round(1.2, 21)"), None);
+}
+
 fn assert_credited(finding: &Finding) {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     assert!(
@@ -1056,7 +1101,7 @@ fn unreferenced_malformed_modules_do_not_erase_exact_credit() -> Check {
             .map(|(file, source)| (Path::new(file), *source)),
         false,
     );
-    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
+    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
     assert_eq!(
         owners
             .iter()
@@ -1417,7 +1462,7 @@ fn foreign_conditional_bindings_are_not_certain_owners() -> Check {
             [(Path::new("app.py"), writer)].into_iter(),
             false,
         );
-        super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
+        super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
         assert!(owners.iter().all(|owner| !owner.version_conditional));
     }
     let mut owners = owners_of(source);
@@ -1427,7 +1472,7 @@ fn foreign_conditional_bindings_are_not_certain_owners() -> Check {
         [(Path::new("app.py"), read)].into_iter(),
         false,
     );
-    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
+    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
     assert_eq!(
         owners
             .iter()
@@ -3609,5 +3654,26 @@ fn a_definition_that_may_be_missing_is_credited_only_by_a_test_that_needs_it() -
         "from hostile.settings import *\n\ndef test_it():\n    assert abs(9) == 9\n",
     )?;
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// A caller a later block may replace still reaches what it calls, but the
+/// reach grades nothing (#20409).
+#[test]
+fn a_caller_a_later_block_may_replace_still_relates_its_test() -> Check {
+    let source = "import os\n\n\ndef helper(a):\n    return a + 2\n\n\ndef f(a):\n    return helper(a)\n\n\nif os.name == 'nt':\n    def f(a):\n        return a\n";
+    let finding = classify_edit(
+        source,
+        5,
+        "    return a + 2",
+        "    return a + 1",
+        &[(
+            "tests/test_settings.py",
+            "from hostile.settings import f\n\n\ndef test_it():\n    assert f(1) == 2\n",
+        )],
+        true,
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     Ok(())
 }
