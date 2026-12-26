@@ -1768,13 +1768,21 @@ const CALLING_B_FMT: &str = "fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::R
 #[test]
 fn a_cfg_test_only_impl_is_neither_a_caller_nor_an_impl() -> Result<(), String> {
     // One production `fmt` caller; a `#[cfg(test)]` impl that also calls the
-    // owner must not make the name look ambiguous.
+    // owner must not make the name look ambiguous, so the finding reads as it
+    // does with the production impl alone (#20999): the call through `fmt` is
+    // undecided, not ruled out.
     let impls = format!(
         "{}#[cfg(test)]\nimpl fmt::Display for B {{\n    {CALLING_B_FMT}\n}}\n",
         display_impl("A")
     );
     let finding = pad_finding_with("pad-cfg-test-impl", &pad_lib(&impls), OTHER_TEST)?;
-    assert_bare_no_static_path(&finding, "cfg-test-impl");
+    let alone = pad_finding_with(
+        "pad-cfg-test-impl-alone",
+        &pad_lib(&display_impl("A")),
+        OTHER_TEST,
+    )?;
+    assert_eq!(finding.class, ExposureClass::InfectionUnknown);
+    assert_eq!(finding.class, alone.class);
     assert_unlimited(&finding, "cfg-test-impl");
     Ok(())
 }
