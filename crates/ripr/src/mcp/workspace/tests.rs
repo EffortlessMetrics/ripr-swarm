@@ -1613,13 +1613,55 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
     git(&["init", "-q", "-b", "main"])?;
     let untyped = CoreError::message("git diff failed: transient");
 
-    // Control: healthy, full-history repository keeps the retry route.
-    let healthy = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
+    // With no commit yet the same call fails the same way, typed or not
+    // (#20434): the untyped failure names the staged route, not a retry.
+    let unborn_untyped = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
     assert!(
-        healthy.recovery.starts_with("retry ripr_refresh"),
+        unborn_untyped.recovery.contains("no commit yet")
+            && !unborn_untyped.recovery.starts_with("retry ripr_refresh"),
         "{}",
-        healthy.recovery
+        unborn_untyped.recovery
     );
+    // A cancelled attempt was not failing for want of a commit, and the
+    // staged call is already the route: both keep the retry.
+    let cancelled_unborn: CoreError = crate::analysis::cancellation::AnalysisCancellation {
+        kind: crate::analysis::cancellation::AnalysisAbortKind::Cancelled,
+    }
+    .into();
+    for (error, base, source) in [
+        (&cancelled_unborn, Some("main"), RefreshSource::Committed),
+        (&untyped, Some("HEAD"), RefreshSource::Worktree),
+    ] {
+        let failure = check_failure(error, &dir, base, source);
+        assert!(
+            failure.recovery.starts_with("retry ripr_refresh"),
+            "{}",
+            failure.recovery
+        );
+    }
+    // A typed base failure with no commit asks for no other `base`.
+    let unborn = check_failure(
+        &CoreError::base_unresolvable("no such base"),
+        &dir,
+        Some("gone"),
+        RefreshSource::Committed,
+    );
+    assert!(
+        unborn.recovery.contains("no commit yet"),
+        "{}",
+        unborn.recovery
+    );
+    git(&[
+        "-c",
+        "user.name=ripr fixture",
+        "-c",
+        "user.email=fixture@ripr.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "first",
+    ])?;
 
     // Shallow clone: the fetch comes first and the retry is conditional.
     std::fs::write(dir.join(".git").join("shallow"), "0".repeat(40) + "\n")
@@ -1722,16 +1764,19 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
         failure.recovery
     );
     // A typed kind wins over the shallow clone.
-    let typed = check_failure(
-        &CoreError::base_unresolvable("no such base"),
-        &dir,
-        Some("gone"),
-        RefreshSource::Committed,
-    );
+    let unresolved = CoreError::base_unresolvable("no such base");
+    let typed = check_failure(&unresolved, &dir, Some("gone"), RefreshSource::Committed);
     assert!(
         typed.recovery.contains("different `base`"),
         "{}",
         typed.recovery
+    );
+    // Control: a repository with history keeps the retry route.
+    let healthy = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
+    assert!(
+        healthy.recovery.starts_with("retry ripr_refresh"),
+        "{}",
+        healthy.recovery
     );
     // The oversized guard matches through a Context wrapper too.
     let wrapped_big = oversized.with_context("loading diff");
@@ -4792,4 +4837,19 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
         "{cross}"
     );
     Ok(())
+}
+
+/// Only an absent or replaced root needs a restart; a permission or other I/O
+/// failure can clear while the session runs (#20434).
+#[test]
+fn only_an_absent_or_replaced_root_counts_as_gone() {
+    use std::io::{Error, ErrorKind};
+    assert!(!super::stat_says_gone(Ok(true)));
+    assert!(super::stat_says_gone(Ok(false)));
+    for kind in [ErrorKind::NotFound, ErrorKind::NotADirectory] {
+        assert!(super::stat_says_gone(Err(Error::from(kind))), "{kind:?}");
+    }
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::Other] {
+        assert!(!super::stat_says_gone(Err(Error::from(kind))), "{kind:?}");
+    }
 }

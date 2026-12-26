@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- MCP failure answers name a next step that works when followed: conflict markers say to resolve them (and offer the committed read), a branch with no commit says so and gives the `git add` route, also where the default base resolves beside it, a marker-less `--root` inside a repository, or on or inside a bare repository, that Git agrees to open no longer suggests `git init`, and a root deleted during a refresh answers with the restart route instead of blaming git. (#20434)

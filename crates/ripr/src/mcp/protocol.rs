@@ -1032,8 +1032,14 @@ pub(super) fn unavailable_recovery(status: &WorkspaceStatus) -> Option<String> {
         Some(code) => (code.as_str(), code.cause(status.root.source)),
         None => ("unknown", "the root could not be validated".to_string()),
     };
+    // A root inside a repository, or a bare one, also needs to say which
+    // directory to restart at (#20434).
+    let shape = match (&status.root.unmarked, status.root.error_code) {
+        (Some(_), Some(code)) => format!(" Next: {}.", status.root.next_step(code)),
+        _ => String::new(),
+    };
     Some(format!(
-        "Workspace unavailable ({code}): {cause}. This server resolves its root once at startup; restart it with `ripr mcp --stdio --root <repository>` pointing at the repository to analyze."
+        "Workspace unavailable ({code}): {cause}. This server resolves its root once at startup; restart it with `ripr mcp --stdio --root <repository>` pointing at the repository to analyze.{shape}"
     ))
 }
 

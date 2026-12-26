@@ -1,0 +1,1 @@
+crates/ripr/tests/support/mcp_followed_recovery.rs|Command::new|1|product/mcp|runs the git grep command a conflict-marker recovery prints, through sh as printed, so the test follows the step rather than matching its text (#20434)

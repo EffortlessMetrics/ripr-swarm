@@ -48,6 +48,8 @@ mod process_observation;
 #[path = "support/mcp_scope_contract.rs"]
 mod scope_contract;
 
+#[path = "support/mcp_followed_recovery.rs"]
+mod followed_recovery;
 #[path = "support/mcp_renamed_tool_call.rs"]
 mod renamed_tool_call;
 #[cfg(feature = "lang-rust")]
@@ -71,7 +73,7 @@ fn worktree_ripr() -> Command {
 }
 
 fn run_mcp(root: &Path, chunks: &[&[u8]]) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, None)
+    run_mcp_with_input_custody(root, chunks, false, None, None)
 }
 
 fn run_mcp_with_observation_retention(
@@ -79,7 +81,7 @@ fn run_mcp_with_observation_retention(
     chunks: &[&[u8]],
     retention_directory: &Path,
 ) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory))
+    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory), None)
 }
 
 fn run_mcp_with_input_custody(
@@ -87,11 +89,18 @@ fn run_mcp_with_input_custody(
     chunks: &[&[u8]],
     hold_input_until_exit: bool,
     retention_directory: Option<&Path>,
+    git_ceiling: Option<&Path>,
 ) -> Result<Output, String> {
     let (executable, executable_sha256) =
         Observation::executable_custody(Path::new(env!("CARGO_BIN_EXE_ripr")))?;
     let launched = Instant::now();
-    let mut child = worktree_ripr()
+    let mut command = worktree_ripr();
+    // A marker-less fixture must not be answered for by an enclosing checkout
+    // (#20434): the cargo config points the temp directory inside this one.
+    if let Some(ceiling) = git_ceiling {
+        command.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
+    let mut child = command
         .args(["mcp", "--stdio", "--root"])
         .arg(root)
         // The default listing must not depend on the caller's environment.
@@ -2579,7 +2588,8 @@ fn unavailable_workspace_evidence_names_restart_before_any_refresh() -> Result<(
             "jsonrpc": "2.0", "id": "survivor", "method": "tools/call",
             "params": { "_meta": current_meta(), "name": "ripr_workspace_status", "arguments": {} }
         }))?);
-        let output = run_mcp(root, &[&requests.concat()])?;
+        let output =
+            run_mcp_with_input_custody(root, &[&requests.concat()], false, None, Some(&temp))?;
         let responses = response_lines_with_root_warning(&output)?;
         if responses.len() != 19 {
             return Err(format!(
@@ -6010,6 +6020,8 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
     let base =
         std::env::temp_dir().join(format!("ripr-mcp-root-warn-{}-{stamp}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
+    // The cargo config points TMPDIR inside this checkout, so the run is
+    // ceilinged at `base` to leave the plain directory in no repository.
     let plain_dir = base.join("plain");
     let git_dir = base.join("repo");
     std::fs::create_dir_all(&plain_dir).map_err(|error| error.to_string())?;
@@ -6027,6 +6039,7 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
         worktree_ripr()
             .args(["mcp", "--stdio", "--root"])
             .arg(root)
+            .env("GIT_CEILING_DIRECTORIES", &base)
             .stdin(Stdio::null())
             .output()
             .map_err(|error| error.to_string())

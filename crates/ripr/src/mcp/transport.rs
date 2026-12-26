@@ -1127,7 +1127,7 @@ fn startup_warning(status: &WorkspaceStatus) -> Option<String> {
         Some(code) => (
             code.as_str(),
             code.cause(status.root.source),
-            code.next_step(status.root.source),
+            status.root.next_step(code),
         ),
         None => (
             "unknown",

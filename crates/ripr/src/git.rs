@@ -959,16 +959,30 @@ pub(crate) fn inherited_repository_selector() -> Option<&'static str> {
 /// [`probe_work_tree_root`]. `None` when Git finds no work tree, refuses the
 /// directory, or cannot run.
 pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Option<PathBuf> {
-    let args = ["rev-parse", "--show-toplevel"];
-    let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
-    let timeout = timeout.unwrap_or(Duration::ZERO);
-    clear_repository_selectors(&mut command);
-    let describe = format!("git top-level probe in {}", dir.display());
-    let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
+    let output = run_git_discovery_probe(dir, &["rev-parse", "--show-toplevel"], timeout)
         .ok()
         .filter(|output| output.status.success())?;
     let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// Ask Git what it discovers from `dir` itself, with the inherited repository
+/// selectors removed. `GIT_CEILING_DIRECTORIES` still bounds the walk, as for
+/// any Git command. `Err` means Git did not run to completion.
+pub(crate) fn run_git_discovery_probe(
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, CoreError> {
+    let (mut command, timeout) = git_command_within(dir, args, Some(timeout));
+    clear_repository_selectors(&mut command);
+    let describe = format!("git discovery probe in {}", dir.display());
+    collect_output_with_deadline_and_limit(
+        command,
+        timeout.unwrap_or(Duration::ZERO),
+        64 * 1024,
+        &describe,
+    )
 }
 
 /// The enclosing index entry for this checkout, even when its own
