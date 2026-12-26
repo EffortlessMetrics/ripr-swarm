@@ -524,6 +524,177 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
                 .to_string(),
         ),
         (
+            "constant-exact-destructured-assignment-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  let write;
+  ({ set: write } = Reflect);
+  write(q, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-destructured-global-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+const { set: write } = globalThis.Reflect;
+
+test('t', () => {
+  const q = new Colord(10);
+  write(q, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-dynamic-destructured-assignment-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const key = 'set';
+  let write;
+  ({ [key]: write } = Reflect);
+  write(q, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-member-assigned-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const ns = {};
+  ns.R = Reflect;
+  ns.R.set(q, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-nested-member-assigned-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const ns = {};
+  ({ inner: ns.R } = { inner: Reflect });
+  ns.R.set(q, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-member-carried-object-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const box = {};
+  box.value = q;
+  Reflect.set(box.value, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-dynamic-member-assigned-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const key = 'R';
+  const ns = {};
+  ns[key] = Reflect;
+  ns.R.set(q, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-aliased-member-assigned-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const carrier = {};
+  carrier.R = Reflect;
+  const ns = carrier;
+  ns.R.set(q, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "member-carrier-helper-this-constructor",
+            "import { colord, Colord } from '../src/colord';
+
+function helper(box: any) {
+  Reflect.set(box.value, 'isBig', () => true);
+}
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    const box: any = {};
+    box.value = this;
+    helper(box);
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "nested-destructured-member-carrier-helper-this-constructor",
+            "import { colord, Colord } from '../src/colord';
+
+function helper(box: any) {
+  Reflect.set(box.value, 'isBig', () => true);
+}
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    const box: any = {};
+    ({ inner: box.value } = { inner: this });
+    helper(box);
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
             "namespace-reflect-constructor",
             "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    const R = Reflect;\n    const write = R.set;\n    write(this, 'isBig', () => true);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
                 .to_string(),

@@ -6,12 +6,14 @@
   subclasses shown to inherit the member unchanged; overriding subclasses,
   prototype/object mutation shapes, and composed expressions that can yield
   them do not, and neither do unresolved helper/import calls or objects
-  overridden through an identity alias by a direct, destructured, dynamically
-  spelled, global-object or namespace/member-aliased mutation intrinsic,
-  including a statically spread target or a `call`/`apply`/immediate-`bind`
-  invocation.
+  overridden through an identity alias or member carrier by a direct,
+  destructuring-projected (declaration or assignment), dynamically spelled,
+  global-object or namespace/member-aliased mutation intrinsic, including one
+  installed by member assignment, a statically spread target, or a
+  `call`/`apply`/immediate-`bind` invocation.
   Constructors are likewise opaque when
-  `this`, or a nested or destructured value that can carry it, reaches an
+  `this`, or a nested, destructured, or member-assigned value that can carry
+  it, reaches an
   unproven call, construction or tagged template; freezing intrinsics keep
   their narrow exception only while neither a freeze-member assignment nor a
   mutation-intrinsic write to their namespace may have rewritten them.

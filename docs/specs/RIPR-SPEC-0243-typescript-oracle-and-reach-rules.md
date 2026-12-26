@@ -4497,9 +4497,11 @@ the masker.
     resolved the same way. A resolved constant whose object is written at the
     asserted member or `__proto__`, through a computed member, or through a
     reflective/object mutation intrinsic, whether the write names the constant
-    or an identity alias, whether the intrinsic is direct, destructured,
-    dynamically spelled or reached through the global object or a small
-    namespace/member alias, and whether it is invoked directly, through
+    or an identity alias or an imperatively built member carrier, whether the
+    intrinsic is direct, projected by a destructuring declaration or
+    assignment, dynamically spelled or reached through the global object or a
+    small namespace/member alias (including one installed by member
+    assignment), and whether it is invoked directly, through
     `call`/`apply` or an immediate `bind`, or with a statically spread
     target, is not an immutable
     control and refuses. A top-level
@@ -4510,7 +4512,8 @@ the masker.
     or any value that can carry it, to an unproven call, construction or
     tagged template is opaque, whether the instance is a direct argument,
     nested inside another expression, or followed through a small local
-    destructuring or identifier alias chain. Freezing intrinsics are the
+    destructuring, identifier alias, or imperatively assigned member-carrier
+    chain. Freezing intrinsics are the
     narrow exception only when their `Object`/`Reflect` root is unshadowed,
     their exact member spelling is used, no assignment in the file writes a
     `freeze`/`seal`/`preventExtensions` member through any object spelling,

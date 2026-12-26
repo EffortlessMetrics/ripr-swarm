@@ -2198,6 +2198,104 @@ fn assignment_maybe_default_names(
     }
 }
 
+fn member_expression_root_name<'a>(expression: &'a Expression<'a>) -> Option<&'a str> {
+    match expression.get_inner_expression() {
+        Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_) => {
+            member_root_name(expression)
+        }
+        Expression::ChainExpression(chain)
+            if matches!(
+                &chain.expression,
+                oxc_ast::ast::ChainElement::StaticMemberExpression(_)
+                    | oxc_ast::ast::ChainElement::ComputedMemberExpression(_)
+            ) =>
+        {
+            member_root_name(expression)
+        }
+        _ => None,
+    }
+}
+
+fn array_assignment_member_root_names(
+    target: &oxc_ast::ast::ArrayAssignmentTarget<'_>,
+) -> Vec<String> {
+    let mut names: Vec<String> = target
+        .elements
+        .iter()
+        .flatten()
+        .flat_map(assignment_maybe_default_member_root_names)
+        .collect();
+    if let Some(rest) = &target.rest {
+        names.extend(assignment_target_member_root_names(&rest.target));
+    }
+    names
+}
+
+fn object_assignment_member_root_names(
+    target: &oxc_ast::ast::ObjectAssignmentTarget<'_>,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    for property in &target.properties {
+        if let oxc_ast::ast::AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) =
+            property
+        {
+            names.extend(assignment_maybe_default_member_root_names(
+                &property.binding,
+            ));
+        }
+    }
+    if let Some(rest) = &target.rest {
+        names.extend(assignment_target_member_root_names(&rest.target));
+    }
+    names
+}
+
+fn assignment_maybe_default_member_root_names(
+    target: &oxc_ast::ast::AssignmentTargetMaybeDefault<'_>,
+) -> Vec<String> {
+    use oxc_ast::ast::AssignmentTargetMaybeDefault as Maybe;
+    let root = match target {
+        Maybe::AssignmentTargetWithDefault(default) => {
+            return assignment_target_member_root_names(&default.binding);
+        }
+        Maybe::StaticMemberExpression(member) => member_root_name(&member.object),
+        Maybe::ComputedMemberExpression(member) => member_root_name(&member.object),
+        Maybe::TSAsExpression(wrapped) => member_expression_root_name(&wrapped.expression),
+        Maybe::TSSatisfiesExpression(wrapped) => member_expression_root_name(&wrapped.expression),
+        Maybe::TSNonNullExpression(wrapped) => member_expression_root_name(&wrapped.expression),
+        Maybe::TSTypeAssertion(wrapped) => member_expression_root_name(&wrapped.expression),
+        Maybe::ArrayAssignmentTarget(array) => return array_assignment_member_root_names(array),
+        Maybe::ObjectAssignmentTarget(object) => {
+            return object_assignment_member_root_names(object);
+        }
+        _ => None,
+    };
+    root.map(str::to_string).into_iter().collect()
+}
+
+/// Every object root whose member one assignment target writes, however the
+/// target is nested. Local identifier writes are not member writes. The root
+/// is deliberately coarse (`box` for `box.value`): once JavaScript stores a
+/// value inside an object graph, later member reads can carry that value
+/// without preserving the exact path in a small static model.
+pub(crate) fn assignment_target_member_root_names(target: &AssignmentTarget<'_>) -> Vec<String> {
+    use oxc_ast::ast::AssignmentTarget as Target;
+    let root = match target {
+        Target::StaticMemberExpression(member) => member_root_name(&member.object),
+        Target::ComputedMemberExpression(member) => member_root_name(&member.object),
+        Target::TSAsExpression(wrapped) => member_expression_root_name(&wrapped.expression),
+        Target::TSSatisfiesExpression(wrapped) => member_expression_root_name(&wrapped.expression),
+        Target::TSNonNullExpression(wrapped) => member_expression_root_name(&wrapped.expression),
+        Target::TSTypeAssertion(wrapped) => member_expression_root_name(&wrapped.expression),
+        Target::ArrayAssignmentTarget(array) => return array_assignment_member_root_names(array),
+        Target::ObjectAssignmentTarget(object) => {
+            return object_assignment_member_root_names(object);
+        }
+        _ => None,
+    };
+    root.map(str::to_string).into_iter().collect()
+}
+
 /// Every value binding an assignment target writes, however deeply it
 /// destructures. Member targets write no local binding and return empty.
 pub(crate) fn assignment_target_names(target: &AssignmentTarget<'_>) -> Vec<String> {

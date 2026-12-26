@@ -70,6 +70,7 @@ pub(super) struct EnvironmentLayer {
     intrinsic_mutations: HashSet<String>,
     intrinsic_namespace_mutated: bool,
     identity_aliases: HashMap<String, HashSet<String>>,
+    member_carriers: HashMap<String, HashSet<String>>,
 }
 
 /// One test's input facts: the expensive file-level scan shared for the run,
@@ -133,14 +134,44 @@ impl InputEnvironment {
         false
     }
 
+    fn carrier_may_carry(&self, carrier: &str, name: &str, seen: &mut HashSet<String>) -> bool {
+        if !seen.insert(carrier.to_string()) {
+            return false;
+        }
+        for layer in [Some(&self.body), self.file.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for (carrier_root, carried_names) in &layer.member_carriers {
+                if !self.bindings_may_alias(carrier, carrier_root) {
+                    continue;
+                }
+                for carried in carried_names {
+                    if self.bindings_may_alias(carried, name)
+                        || self.carrier_may_carry(carried, name, seen)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn mutation_root_may_be(&self, name: &str, root: &str) -> bool {
+        root == UNKNOWN_MUTATION_ROOT
+            || self.bindings_may_alias(name, root)
+            || self.carrier_may_carry(root, name, &mut HashSet::new())
+    }
+
     fn binding_mutation_can_override(&self, name: &str, member_name: &str) -> bool {
         self.any_layer(|layer| {
             layer
                 .intrinsic_mutations
                 .iter()
-                .any(|root| root == UNKNOWN_MUTATION_ROOT || self.bindings_may_alias(name, root))
+                .any(|root| self.mutation_root_may_be(name, root))
                 || layer.member_writes.iter().any(|(root, writes)| {
-                    self.bindings_may_alias(name, root)
+                    self.mutation_root_may_be(name, root)
                         && Self::writes_can_override(writes, member_name)
                 })
         })
@@ -512,7 +543,13 @@ struct BindingScan {
     potential_namespace_intrinsic_mutations: Vec<(Vec<String>, Option<String>, String)>,
     potential_higher_order_intrinsic_mutations: Vec<(Vec<String>, Vec<String>, String)>,
     destructured_intrinsic_candidates: Vec<(String, String, String)>,
+    /// Names introduced through object/array destructuring rather than an
+    /// exact identifier binding. Their container projections are opaque:
+    /// when the source may be a mutation namespace, the projected value may
+    /// carry one of that namespace's mutation intrinsics.
+    destructured_bindings: HashSet<String>,
     identity_aliases: HashMap<String, HashSet<String>>,
+    member_value_reads: Vec<(String, Vec<String>)>,
     binding_expression_spans: HashMap<String, Vec<(u32, u32)>>,
 }
 
@@ -532,7 +569,9 @@ impl BindingScan {
             potential_namespace_intrinsic_mutations,
             potential_higher_order_intrinsic_mutations,
             destructured_intrinsic_candidates,
+            destructured_bindings,
             identity_aliases,
+            member_value_reads,
             binding_expression_spans,
         } = self;
         let mut initializers = HashMap::new();
@@ -568,7 +607,7 @@ impl BindingScan {
                 .iter()
                 .any(|(callee, _)| binding_expressions.contains_key(callee));
         let (namespace_bindings, mut intrinsic_bindings) = if needs_mutation_binding_resolution {
-            mutation_binding_sets(&binding_expressions)
+            mutation_binding_sets(&binding_expressions, &destructured_bindings)
         } else {
             (HashSet::new(), HashSet::new())
         };
@@ -625,12 +664,17 @@ impl BindingScan {
                 || root == "Reflect"
                 || namespace_bindings.contains(root)
         });
+        let mut member_carriers: HashMap<String, HashSet<String>> = HashMap::new();
+        for (root, reads) in member_value_reads {
+            member_carriers.entry(root).or_default().extend(reads);
+        }
         EnvironmentLayer {
             initializers,
             member_writes,
             intrinsic_mutations,
             intrinsic_namespace_mutated,
             identity_aliases,
+            member_carriers,
         }
     }
 
@@ -714,6 +758,7 @@ impl<'a> Visit<'a> for BindingScan {
                 self.record_binding_expression(name, init);
             } else {
                 for name in super::owners::binding_pattern_names(&declarator.id) {
+                    self.destructured_bindings.insert(name.clone());
                     self.record_binding_value(&name, init);
                 }
             }
@@ -727,15 +772,21 @@ impl<'a> Visit<'a> for BindingScan {
     }
 
     fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
-        if assignment.operator == oxc_ast::ast::AssignmentOperator::Assign {
+        if assignment.operator.is_assign() || assignment.operator.is_logical() {
             if let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(identifier) =
                 &assignment.left
             {
                 self.record_binding_expression(identifier.name.as_str(), &assignment.right);
             } else {
                 for name in super::owners::assignment_target_names(&assignment.left) {
+                    self.destructured_bindings.insert(name.clone());
                     self.record_binding_value(&name, &assignment.right);
                 }
+            }
+            for root in super::owners::assignment_target_member_root_names(&assignment.left) {
+                self.record_binding_value(&root, &assignment.right);
+                self.member_value_reads
+                    .push((root, expression_identifier_reads(&assignment.right)));
             }
         }
         walk::walk_assignment_expression(self, assignment);
@@ -992,6 +1043,7 @@ fn binding_value(text: &str) -> BindingValue {
 /// roots stay fail-closed.
 fn mutation_binding_sets(
     binding_expressions: &HashMap<String, Vec<String>>,
+    destructured_bindings: &HashSet<String>,
 ) -> (HashSet<String>, HashSet<String>) {
     let mut parsed_values: HashMap<&str, BindingValue> = HashMap::new();
     let parsed: HashMap<&str, Vec<BindingValue>> = binding_expressions
@@ -1040,7 +1092,11 @@ fn mutation_binding_sets(
             .filter(|(name, values)| {
                 !intrinsic_bindings.contains(**name)
                     && values.iter().any(|value| match value {
-                        BindingValue::Identifier(target) => intrinsic_bindings.contains(target),
+                        BindingValue::Identifier(target) => {
+                            intrinsic_bindings.contains(target)
+                                || (destructured_bindings.contains(**name)
+                                    && namespace_bindings.contains(target))
+                        }
                         BindingValue::MutationMethod { object_reads } => object_reads
                             .iter()
                             .any(|object| namespace_bindings.contains(object)),
@@ -1054,6 +1110,10 @@ fn mutation_binding_sets(
                                 || mutation_objects
                                     .iter()
                                     .any(|object| namespace_bindings.contains(object))
+                                || (destructured_bindings.contains(**name)
+                                    && identifiers
+                                        .iter()
+                                        .any(|identifier| namespace_bindings.contains(identifier)))
                         }
                         BindingValue::Unparseable => true,
                         BindingValue::Other => false,

@@ -405,11 +405,12 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
             &mut self,
             assignment: &oxc_ast::ast::AssignmentExpression<'a>,
         ) {
-            if assignment.operator == oxc_ast::ast::AssignmentOperator::Assign {
-                self.record_binding(
-                    super::owners::assignment_target_names(&assignment.left),
-                    &assignment.right,
-                );
+            if assignment.operator.is_assign() || assignment.operator.is_logical() {
+                let mut names = super::owners::assignment_target_names(&assignment.left);
+                names.extend(super::owners::assignment_target_member_root_names(
+                    &assignment.left,
+                ));
+                self.record_binding(names, &assignment.right);
             }
             oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
         }
