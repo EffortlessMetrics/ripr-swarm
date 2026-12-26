@@ -483,6 +483,13 @@ and elsewhere; and a module below a gated file that a `#[path]` places
 outside the gated file's module directory, when something else reads it with
 `include_str!`.
 
+The rule errs toward failing. Two shapes are known to fail on a tree the
+whole unit accepts: a Cargo configuration file that sets `build.target`
+(the pass file lists are then not found), and a method whose `impl` names a
+type that shares its name with an unrelated type another pass flags. Both
+failures name `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`. A finding about code one macro
+call made is confirmed only by a finding about the same call.
+
 ## Decisions
 
 1. **Bound by attempts and by summed duration.** Adopted: both

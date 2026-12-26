@@ -491,6 +491,48 @@ fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), Str
     Ok(())
 }
 
+/// One macro called twice makes the same tokens twice. Each pass uses one
+/// call's item and flags the other's at the same definition place: the
+/// whole unit uses both, so neither finding confirms the other.
+#[test]
+fn findings_of_different_macro_calls_do_not_confirm_each_other() -> Result<(), String> {
+    let (start, end) = place("fn later", "later");
+    let made = |call_start: u64| {
+        serde_json::json!({
+            "reason": "compiler-message",
+            "message": {
+                "level": "error", "message": "function `later` is never used",
+                "code": { "code": "dead_code" }, "rendered": format!("error: made at {call_start}"),
+                "spans": [{
+                    "file_name": SHARED, "byte_start": start, "byte_end": end, "is_primary": true,
+                    "expansion": { "span": {
+                        "file_name": SHARED, "byte_start": call_start, "byte_end": call_start + 12,
+                        "expansion": null,
+                    } },
+                }],
+            },
+        })
+        .to_string()
+    };
+    let first_call = place("struct Wrap;", "struct").0;
+    let second_call = place("struct S {", "struct").0;
+    let different_calls = [
+        pass(failed(&[made(first_call)])?, &[SHARED]),
+        pass(failed(&[made(second_call)])?, &[SHARED]),
+    ];
+    assert_eq!(failing_findings(&different_calls), Vec::<String>::new());
+    // The same call flagged by both passes is unused in the whole unit.
+    let same_call = [
+        pass(failed(&[made(first_call)])?, &[SHARED]),
+        pass(failed(&[made(first_call)])?, &[SHARED]),
+    ];
+    assert_eq!(
+        failing_findings(&same_call),
+        [format!("error: made at {first_call}")]
+    );
+    Ok(())
+}
+
 /// A `#[path]` with `..` keeps its spelling in diagnostics and dependency
 /// files; the gate map names the file plainly.
 #[test]

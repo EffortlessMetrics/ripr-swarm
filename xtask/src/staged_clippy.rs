@@ -39,6 +39,11 @@
 //! - one ungated file mounted both below a gated module and elsewhere;
 //! - a module below a gated file that a `#[path]` places outside the gated
 //!   file's module directory, when something else reads it with `include_str!`.
+//!
+//! It errs toward failing. Known to fail on a tree the whole unit accepts: a
+//! Cargo configuration file that sets `build.target` (the pass file lists are
+//! not found), and a method whose `impl` names a type sharing its name with
+//! an unrelated type another pass flags. The opt-out covers both.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -702,8 +707,12 @@ pub(crate) fn failing_findings(
                     .map_or(&[][..], |findings| findings.usage.as_slice());
                 let confirming = others
                     .iter()
+                    // One macro can make the same tokens in several calls;
+                    // only a finding about the same call confirms this one.
                     .filter(|candidate| {
-                        candidate.lint == finding.lint && candidate.range.file == *file
+                        candidate.lint == finding.lint
+                            && candidate.range.file == *file
+                            && candidate.call_sites == finding.call_sites
                     })
                     .map(|candidate| (candidate.range.start, candidate.range.end))
                     .collect::<Vec<_>>();
