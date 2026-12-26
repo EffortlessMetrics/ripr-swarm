@@ -26,6 +26,7 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
         "        env:\n",
         "          CARGO_PROFILE_TEST_STRIP: debuginfo\n",
         "          RIPR_TEST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/ripr\n",
+        "          LLVM_PROFILE_FILE_NAME: ripr-%1m.profraw\n",
         "        run: target/debug/repo-policy run-coverage"
     );
     let controls = concat!(
@@ -50,6 +51,11 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
     assert!(!retained(&text.replace(
         "target/llvm-cov-target/debug/ripr",
         "target/debug/ripr"
+    )));
+    // #16128: one profile per test process does not fit on the runner.
+    assert!(!retained(&text.replace(
+        "LLVM_PROFILE_FILE_NAME: ripr-%1m.profraw",
+        "LLVM_PROFILE_FILE_NAME: ripr-%p-%1m.profraw"
     )));
     for replacement in ["symbols", "true", "none"] {
         assert!(!retained(&text.replace(
