@@ -950,6 +950,10 @@ fn spells_from_str_of(
         }) else {
             return false;
         };
+        // `Wrapper::<T>::from_str` is `Wrapper`'s own, not `T`'s.
+        if open > 0 && qualifier[open - 1] == "::" {
+            return false;
+        }
         let inner = &qualifier[open + 1..qualifier.len() - 1];
         let (self_ty, trait_ty) = match inner.iter().position(|&token| token == "as") {
             Some(split) => (&inner[..split], Some(&inner[split + 1..])),

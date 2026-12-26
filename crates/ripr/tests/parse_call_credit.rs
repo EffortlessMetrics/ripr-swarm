@@ -683,6 +683,10 @@ fn another_type_whose_name_ends_like_the_owner_does_not_spell_its_from_str() -> 
             "tail_name_qualified",
             beside("let _ = <BigSize as FromStr>::from_str(\"7\");", unrelated),
         ),
+        (
+            "other_types_turbofish",
+            beside("let _ = BigSize::<Size>::from_str(\"7\");", unrelated),
+        ),
     ])
 }
 
