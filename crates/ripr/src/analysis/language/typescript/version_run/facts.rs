@@ -21,6 +21,20 @@ const WRITING_METHODS: [&str; 14] = [
     "compile",
 ];
 
+/// Built-in objects whose functions the reader runs as the language has them.
+const BUILTINS: [&str; 10] = [
+    "Array",
+    "Boolean",
+    "JSON",
+    "Math",
+    "Number",
+    "Object",
+    "Reflect",
+    "RegExp",
+    "String",
+    "globalThis",
+];
+
 #[derive(Default)]
 pub(super) struct FileFacts {
     /// Names assigned, updated, deleted from, or changed through a method;
@@ -39,6 +53,8 @@ pub(super) struct FileFacts {
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
     in_target: usize,
+    /// See [`FileFacts::keeps_builtins`].
+    hands_on_a_builtin: bool,
 }
 
 impl FileFacts {
@@ -61,6 +77,20 @@ impl FileFacts {
     /// Whether `name` has one declaration in the whole file.
     pub(super) fn declared_once(&self, name: &str) -> bool {
         self.declared.get(name) == Some(&1)
+    }
+
+    /// Whether the built-in functions are the language's own as far as the file
+    /// shows: it writes to none, declares none again, keeps none under another
+    /// name, reaches no prototype, and imports no local module for its effect
+    /// alone (`import "./setup"`).
+    pub(super) fn keeps_builtins(&self, source: &str) -> bool {
+        !self.hands_on_a_builtin
+            && !BUILTINS
+                .iter()
+                .any(|name| self.written.contains(*name) || self.declared.contains_key(*name))
+            && !["prototype", "getPrototypeOf", "__proto__"]
+                .iter()
+                .any(|name| source.contains(name))
     }
 
     /// The names the file refers to.
@@ -124,6 +154,21 @@ impl<'a> Visit<'a> for FileFacts {
 
     fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
         *self.declared.entry(name.name.to_string()).or_default() += 1;
+    }
+
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        self.hands_on_a_builtin |=
+            import.specifiers.is_none() && import.source.value.starts_with('.');
+        walk::walk_import_declaration(self, import);
+    }
+
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        if let Some(value) = &declared.init
+            && let Expression::Identifier(name) = unwrapped_any(value)
+        {
+            self.hands_on_a_builtin |= BUILTINS.contains(&name.name.as_str());
+        }
+        walk::walk_variable_declarator(self, declared);
     }
 
     fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {

@@ -579,3 +579,42 @@ fn a_list_that_grows_while_it_is_walked_is_not_read() {
     let test = "import { f } from \"./m\";\nit(\"c\", () => {\n  expect(f(0)).toBe(2);\n});\n";
     assert!(unseen(source, "x * 2", "x", test, &["f(0)"]).is_some());
 }
+
+/// A file may replace a built-in function in ways that the text of the owner
+/// and of the assertion does not show.
+#[test]
+fn a_file_that_may_replace_a_builtin_is_not_read() {
+    let reads = |module: &str, test: &str| {
+        let source =
+            format!("{module}export function f(s: string): boolean {{\n  return @@;\n}}\n");
+        let test = format!(
+            "{test}import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  expect(f(\"a\")).toBe(true);\n}});\n"
+        );
+        unseen(
+            &source,
+            "Number.isInteger(s.trim().length) && s.length < 3",
+            "Number.isInteger(s.trim().length) && s.length < 4",
+            &test,
+            &["f(\"a\")"],
+        )
+        .is_some()
+    };
+    assert!(reads("", ""));
+    assert!(reads("import \"node:fs\";\n", "import \"vitest\";\n"));
+    assert!(reads(
+        "const n = Number(\"1\");\n",
+        "const n = [\"1\"].map(Number);\n"
+    ));
+    for text in [
+        "import \"./setup\";\n",
+        "const M = Number;\nM.isInteger = () => false;\n",
+        "namespace Number {\n  export const isInteger = (n: any) => false;\n}\n",
+        "Number.isInteger = () => false;\n",
+        "(String.prototype as any).trim = () => \"\";\n",
+        "(String as any)[\"prototype\"].trim = () => \"\";\n",
+        "Object.getPrototypeOf(\"\").trim = () => \"\";\n",
+    ] {
+        assert!(!reads(text, ""), "module: {text}");
+        assert!(!reads("", text), "test: {text}");
+    }
+}

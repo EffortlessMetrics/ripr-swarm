@@ -551,7 +551,6 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "    const result = dir('silver');\n    expect(result).toBe(7);\n",
         ),
         ("shared-computed", "    expect(dir(pick())).toBe(7);\n"),
-        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
         (
             "shared-double-quote",
             "    expect(dir(\"silver\")).toBe(7);\n",
@@ -569,10 +568,11 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             finding.missing
         );
     }
-    // A comma inside a block or line comment is not an argument slot: the
-    // argument list stays unreadable, so the shared-result exclusion does not
+    // A spread is no plain argument, and a comma inside a block or line comment
+    // is not an argument slot: the argument list stays unreadable, so the shared-result exclusion does not
     // apply. `gold` never enters the `silver` arm, which another rule may read.
     for (label, body) in [
+        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
         (
             "shared-comment-comma",
             "    expect(dir('gold' /* , 'silver' */)).toBe(7);\n",

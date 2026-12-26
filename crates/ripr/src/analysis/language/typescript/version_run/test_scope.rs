@@ -61,7 +61,7 @@ impl<'a> TestFile<'a> {
         let facts = facts::FileFacts::read(program, &readers);
         let replaced = sources.iter().any(|module| facts.mocked.contains(*module))
             || modules.iter().any(|module| !facts.only_reads(module))
-            || file.source.contains(".prototype");
+            || !facts.keeps_builtins(&file.source);
         (!replaced).then(|| Self {
             program,
             path: file.path.clone(),

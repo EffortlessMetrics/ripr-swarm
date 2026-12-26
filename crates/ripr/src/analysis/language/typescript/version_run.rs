@@ -160,6 +160,9 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
+        if !facts.keeps_builtins(source) {
+            return None;
+        }
         let names = steady_names(&program.body, &facts);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
@@ -394,7 +397,7 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
             if items.is_empty() {
                 let numbers = vec![Value::Num(2.0), Value::Num(3.0)];
                 axis.extend(Value::array(numbers));
-                axis.extend(text("a".to_string()).and_then(|word| Value::array(vec![word])));
+                axis.extend(text("a").and_then(|word| Value::array(vec![word])));
             }
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, words, numbers) {
