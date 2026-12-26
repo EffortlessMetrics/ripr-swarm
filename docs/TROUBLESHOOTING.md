@@ -156,8 +156,8 @@ Exit code `2`. Without `--base`, `ripr check` looks for `origin`'s default
 branch, then `origin/main`, `origin/master` and a local `main` or `master`;
 this repository has none of them, for example because its trunk has another
 name. Pass `--base <ref>`, or set `base_ref` under `[analysis]` in `ripr.toml`.
-`ripr doctor` still exits `0` here and prints a recommended first command you
-can run as is.
+`ripr doctor` still exits `0` here and, once the repository has a commit,
+prints a recommended first command you can run as is.
 
 ### The base does not resolve
 

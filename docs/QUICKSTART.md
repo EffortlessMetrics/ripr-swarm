@@ -861,15 +861,22 @@ change it. A step past its bound is terminated and reported as
 `timed out after <N> second(s)`; a value that is not a whole number is refused. It cannot be combined with `--check` or `--check-output`.
 The packet JSON (`selected.also_missing`) still carries every later step with
 its literal command. Commit your test first, because the
-committed diff does not include uncommitted edits. For Rust, after a successful
-repair the final state `no actionable gap` is expected: the gap is already
-addressed. For Python and TypeScript, `first-pr` currently ends in
-`blocked artifact` (`source_corpus_provenance_unavailable`) once no gap is
-left, because it cannot bind preview evidence to the workspace; rely on the
-repair receipt and `ripr check` instead (tracked in
-[#20681](https://github.com/EffortlessMetrics/ripr-swarm/issues/20681)).
-`no actionable gap` also appears when no repairable PR-local gap was selected; read the printed
-`Reason:` line to tell which.
+committed diff does not include uncommitted edits.
+
+After a repair, delete `target/ripr/reports` and `target/ripr/review` before
+you run `first-pr` again. For Rust it reuses the artifacts of the earlier run
+without checking that they predate your edit, and repeats the old `top gap`
+(tracked in
+[#21572](https://github.com/EffortlessMetrics/ripr-swarm/issues/21572)). With
+fresh artifacts, a repaired Rust gap ends in the state `no actionable gap`: the
+gap is already addressed. For Rust that state also appears when no repairable
+PR-local gap was selected; read the printed `Reason:` line to tell which.
+
+For Python and TypeScript, `first-pr` currently ends in `blocked artifact`
+(`source_corpus_provenance_unavailable`) whenever no repairable gap is
+selected, including after a successful repair, because it cannot bind preview
+evidence to the workspace. Run the test you added, then confirm with
+`ripr check`.
 
 ## Troubleshooting
 
