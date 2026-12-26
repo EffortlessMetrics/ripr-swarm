@@ -14484,6 +14484,12 @@ ripr policy history \
   --out-jsonl .ripr/policy-history.jsonl
 ```
 
+`--commit` takes a revision. A full 40- or 64-character commit id is stored as
+typed, even when the checkout does not hold it (a shallow CI clone). A branch,
+tag, short id or `HEAD` is stored as the full commit id it names in the Git
+repository at the root. A value that names no commit, or a full id of a tree or blob,
+is refused (exit 2).
+
 The report writes:
 
 ```text
@@ -14514,7 +14520,7 @@ JSON shape:
   "root": ".",
   "generated_at": "unix_ms:1778277000000",
   "current": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "recommended_mode": "acknowledgeable",
@@ -14579,7 +14585,7 @@ JSON shape:
     }
   },
   "example_append_record": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "current_policy_ceiling": "ready_for_acknowledgeable",

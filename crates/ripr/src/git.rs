@@ -71,7 +71,7 @@ const GIT_OUTPUT_DISPLAY_MAX_CHARS: usize = 500;
 /// Bound and terminal-escape one git output stream for the unified failure
 /// message. Control characters are escaped before the cap so the displayed
 /// prefix is exactly what is limited.
-fn bounded_git_output(bytes: &[u8], max_chars: usize) -> String {
+pub(crate) fn bounded_git_output(bytes: &[u8], max_chars: usize) -> String {
     let text = String::from_utf8_lossy(bytes);
     let escaped = crate::terminal_text::terminal_safe(text.trim().to_string());
     if escaped.chars().count() <= max_chars {
@@ -995,6 +995,54 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
         .filter(|output| output.status.success())?;
     let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// `rev-parse --verify` of `revision`, answered by the repository `dir` itself
+/// belongs to (#20553).
+///
+/// `revision` is passed as typed: a caller that wants a commit resolves the
+/// spelling first and peels the returned id, because a `^{commit}` appended to
+/// a path or message pattern (`HEAD:a`, `:/text`) changes what it names.
+/// `--end-of-options` keeps a spelling that starts with `-` from being read as
+/// an option.
+pub(crate) fn rev_parse_verify(
+    dir: &Path,
+    revision: &str,
+    timeout: Duration,
+) -> Result<Output, CoreError> {
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        revision,
+    ];
+    rev_parse_in_own_repository(dir, &args, timeout)
+}
+
+/// `rev-parse --is-shallow-repository` for `dir`: `true` or `false` in any
+/// repository Git can read, bare ones included, and Git's refusal otherwise
+/// (#20553).
+pub(crate) fn rev_parse_shallow(dir: &Path, timeout: Duration) -> Result<Output, CoreError> {
+    rev_parse_in_own_repository(dir, &["rev-parse", "--is-shallow-repository"], timeout)
+}
+
+/// A `rev-parse` call with inherited repository selectors removed, as in
+/// [`discovered_work_tree_toplevel`], so a hook's `GIT_DIR` cannot answer for
+/// another repository. A promisor clone is not asked to fetch a missing
+/// object. A non-zero exit is `Ok`.
+fn rev_parse_in_own_repository(
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, CoreError> {
+    let (mut command, remaining) = git_command_within(dir, args, Some(timeout));
+    clear_repository_selectors(&mut command);
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    let describe = format!("git revision probe in {}", dir.display());
+    collect_output_with_deadline(command, remaining, &describe)
 }
 
 /// Test the exact checkout path in the enclosing index and HEAD. An
