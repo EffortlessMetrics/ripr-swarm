@@ -629,24 +629,27 @@ pub(crate) fn unanalyzed_state_notes(output: &CheckOutput) -> Vec<UnanalyzedStat
             &output.findings,
             &output.untracked_working_tree_source_paths,
         );
-        let (read, rest) = (reading.read, reading.rest);
-        if let Some(mut message) =
-            crate::output::analyzed_revisions::working_tree_untracked_message(&rest, str::to_string)
-        {
-            if reading.rest_may_hold_tests {
+        if let Some(mut message) = crate::output::analyzed_revisions::working_tree_untracked_message(
+            &reading.rest,
+            str::to_string,
+        ) {
+            // The shared sentence is about changed behavior; where a test in
+            // one of these files may count, say both and title neither alone.
+            let title = if reading.rest_may_hold_tests {
                 message.push_str(&format!(
                     " Note that {}.",
                     crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
                 ));
-            }
-            warnings.push(UnanalyzedStateNote {
-                title: "untracked files not analyzed",
-                message,
-            });
+                "untracked files not analyzed as changed code"
+            } else {
+                "untracked files not analyzed"
+            };
+            warnings.push(UnanalyzedStateNote { title, message });
         }
-        if let Some(message) =
-            crate::output::analyzed_revisions::untracked_tests_read_message(&read, str::to_string)
-        {
+        if let Some(message) = crate::output::analyzed_revisions::untracked_tests_read_message(
+            &reading,
+            str::to_string,
+        ) {
             warnings.push(UnanalyzedStateNote {
                 title: "untracked tests read",
                 message,

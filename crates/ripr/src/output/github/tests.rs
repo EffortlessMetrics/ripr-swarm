@@ -229,6 +229,30 @@ fn working_tree_read_names_untracked_test_files_it_related() {
         ),
         "{rendered}"
     );
+    // A kept test that asserts nothing about the change was read, and only
+    // "may count" is true of it.
+    let new_test = output.findings[0].related_tests.len() - 1;
+    output.findings[0].related_tests[new_test].miss =
+        Some(crate::domain::RelatedTestMiss::AssertionNotObserving);
+    let hedged = render(&output);
+    assert!(
+        hedged.contains("(tests/new.rs) were read and may count toward these results"),
+        "{hedged}"
+    );
+    // More related tests matched than were kept: the other files are not
+    // called unread.
+    output.findings[0].related_tests_matched_total = Some(12);
+    let capped = render(&output);
+    assert!(
+        capped.contains(
+            "::warning title=ripr untracked files not analyzed as changed code::Untracked files (src/extra.rs)"
+        ) && capped.contains(
+            "Note that a test there may still count toward these results, because not every related test is kept."
+        ),
+        "{capped}"
+    );
+    output.findings[0].related_tests_matched_total = None;
+
     // Control: with no related test in it, the file is only "not analyzed".
     output.findings[0].related_tests.clear();
     let plain = render(&output);

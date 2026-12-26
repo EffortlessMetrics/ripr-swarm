@@ -124,7 +124,7 @@ fn render_working_tree_disclosure(out: &mut String, output: &CheckOutput, bounde
                 }
             }
             if let Some(message) = crate::output::analyzed_revisions::untracked_tests_read_message(
-                &reading.read,
+                &reading,
                 escape_terminal_display,
             ) {
                 out.push_str(&format!("\nNote: {message}\n"));
@@ -718,9 +718,10 @@ fn untracked_header_line(output: &CheckOutput, bounded: bool) -> Option<String> 
         let listing =
             crate::output::analyzed_revisions::name_paths(&reading.read, escape_terminal_display);
         lines.push_str(&format!(
-            "untracked tests read: {} {} ({listing}); their tests count toward these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n",
+            "untracked tests read: {} {} ({listing}); their tests {} these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n",
             reading.read.len(),
-            noun(reading.read.len())
+            noun(reading.read.len()),
+            reading.read_verb()
         ));
     }
     Some(lines)
@@ -732,6 +733,7 @@ fn untracked_reading(output: &CheckOutput) -> crate::output::analyzed_revisions:
     if !crate::output::analyzed_revisions::is_working_tree_read(output) {
         return crate::output::analyzed_revisions::UntrackedReading {
             read: Vec::new(),
+            read_all_credit: true,
             rest: output.untracked_working_tree_source_paths.clone(),
             rest_may_hold_tests: false,
         };

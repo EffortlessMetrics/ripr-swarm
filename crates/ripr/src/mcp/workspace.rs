@@ -693,18 +693,26 @@ impl Snapshot {
             &self.findings,
             &self.scope.untracked,
         );
+        let may_hold = crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+            .replace("these results", "this snapshot");
         if !reading.read.is_empty() {
             let listing =
                 crate::output::analyzed_revisions::name_paths(&reading.read, str::to_string);
+            let verb = reading.read_verb();
+            let others = if reading.rest_may_hold_tests {
+                format!(" Other untracked files are present, and {may_hold}.")
+            } else {
+                String::new()
+            };
             return Some(format!(
-                "tests in untracked files ({listing}) were read and count toward this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will not see them."
+                "tests in untracked files ({listing}) were read and {verb} this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will not see them.{others}"
             ));
         }
         reading.rest_may_hold_tests.then(|| {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
             format!(
-                "untracked files are present and {}; run `git add <paths>` for the test files before you commit, or a committed refresh will not see them.",
-                crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
-                    .replace("these results", "this snapshot")
+                "untracked files are present ({listing}) and {may_hold}; run `git add <paths>` for the test files among them before you commit, or a committed refresh will not see them."
             )
         })
     }

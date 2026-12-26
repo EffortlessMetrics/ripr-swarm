@@ -94,7 +94,10 @@ head it analyzed.
   `ripr untracked tests read` warning and the MCP working-tree refresh and
   gap-list answers a sentence that name it, say its tests count toward the
   results although Git does not hold them, and give the step that keeps the
-  result after a commit (`git add`). The other untracked files keep the
+  result after a commit (`git add`). Where every kept test from the file
+  carries another miss (no assertion, an assertion that does not observe
+  the change), the test was read and can still move a class, so the same
+  line says its tests "may count". The other untracked files keep the
   disclosure above. A finding keeps at most eight related tests; when one
   matched more than it kept, the crediting file may be one the list dropped,
   so the disclosure for the other files says "not analyzed as changed code"

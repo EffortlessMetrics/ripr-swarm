@@ -4187,9 +4187,21 @@ fn header_names_untracked_test_files_the_worktree_read_related() {
         "{rendered}"
     );
 
+    // A kept test whose assertions do not observe the change was read, and
+    // only "may count" is true of it.
+    let new_test = output.findings[0].related_tests.len() - 1;
+    output.findings[0].related_tests[new_test].miss =
+        Some(crate::domain::RelatedTestMiss::AssertionNotObserving);
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "untracked tests read: 1 file (tests/new.rs); their tests may count toward these results but Git"
+        ),
+        "{rendered}"
+    );
+
     // An examined test with no path to the change decided nothing: its file
     // is not called read.
-    let new_test = output.findings[0].related_tests.len() - 1;
     output.findings[0].related_tests[new_test].miss =
         Some(crate::domain::RelatedTestMiss::NoCallPath);
     let rendered = render(&output);
