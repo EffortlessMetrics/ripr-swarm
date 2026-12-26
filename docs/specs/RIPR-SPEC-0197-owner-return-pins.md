@@ -6111,7 +6111,10 @@ the operators, shared references, a short list of standard methods, and for a
 text the methods that search, cut, split or recase it (#21639). For a list it
 reads the methods that pick, reorder, map, filter or total its parts, `collect`
 into a `Vec` or a `String`, and `push`, `sort` and the like on a local
-(#21646). It
+(#21646). Decimal numbers, characters, tuples and `parse()` are read as well
+(#21656), a `parse()` without a type only where a `let` or the return type
+gives it. A decimal function whose result depends on the platform, such as
+`sin` or `powf`, is not. It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct
@@ -6127,7 +6130,10 @@ attribute in a body, a valued or labelled `break`, a panic, a failing
 assertion, more than 1,024 steps, or a test with parameters or with an
 attribute other than `#[test]`. No answer keeps the reading the change had. An
 equivalent rewrite keeps it too: the versions must differ at one of a grid of
-at most four integer, `bool`, string or list inputs.
+at most four integer, decimal, `bool`, character, string, `Option` or list
+inputs. Two decimal results that differ by rounding alone count as the same
+there. A file that gives a name such as `f64`, `Option` or `Vec` a meaning of
+its own is not read.
 
 This run and the statement run above give no answer when an item outside the
 functions uses the owner or renames it (a `static` table, a `const` value, an

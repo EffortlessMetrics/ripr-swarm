@@ -790,3 +790,62 @@ fn twice(list: &mut Vec<i32>) {
     }
     Ok(())
 }
+
+// #21656: decimals, characters, tuples and parsed texts.
+#[test]
+fn a_decimal_character_tuple_or_parse_that_agrees_is_not_exposed() -> Result<(), String> {
+    for (signature, change, agrees, separates) in [
+        (
+            "(a: f64) -> f64",
+            ("a * 1.1", "a * 1.2"),
+            "assert_eq!(value(0.0), 0.0);",
+            "assert_eq!(value(10.0), 12.0);",
+        ),
+        (
+            "(a: f32) -> f32",
+            ("a * 2.0", "a + 2.0"),
+            "assert_eq!(value(2.0), 4.0);",
+            "assert_eq!(value(3.0), 5.0);",
+        ),
+        (
+            "(v: &[f64]) -> f64",
+            (
+                "v.iter().sum::<f64>() * 1.0",
+                "v.iter().sum::<f64>() / v.len() as f64",
+            ),
+            "assert_eq!(value(&[2.0]), 2.0);",
+            "assert_eq!(value(&[2.0, 4.0]), 3.0);",
+        ),
+        (
+            "(c: char) -> char",
+            ("c.to_ascii_uppercase()", "c.to_ascii_lowercase()"),
+            "assert_eq!(value('5'), '5');",
+            "assert_eq!(value('A'), 'a');",
+        ),
+        (
+            "(a: (i32, i32)) -> i32",
+            ("a.0", "a.1"),
+            "assert_eq!(value((1, 1)), 1);",
+            "assert_eq!(value((1, 2)), 2);",
+        ),
+        (
+            "(s: &str) -> Option<i32>",
+            ("s.parse().ok()", "s.trim().parse().ok()"),
+            "assert_eq!(value(\"5\"), Some(5));",
+            "assert_eq!(value(\" 5\"), Some(5));",
+        ),
+    ] {
+        let lib = format!("pub fn value{signature} {{\n    {}\n}}\n", change.1);
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    // The same sum in another order is no change that a test could notice.
+    let change = ("a + b + 0.1", "0.1 + b + a");
+    let lib = format!(
+        "pub fn value(a: f64, b: f64) -> f64 {{\n    {}\n}}\n",
+        change.1
+    );
+    assert!(exposed(&lib, change, "assert_eq!(value(1.0, 2.0), 3.1);")?);
+    Ok(())
+}

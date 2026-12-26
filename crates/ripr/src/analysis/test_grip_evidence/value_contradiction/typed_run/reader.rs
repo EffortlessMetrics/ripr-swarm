@@ -2,8 +2,11 @@
 //! it.
 
 use super::context::{Context, function_in};
+use super::decimals::{self, FloatType};
 use super::imports::{Imports, imported_in_a_block};
+use super::inputs::default_value;
 use super::lists;
+use super::parsing::parsed_type;
 use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
 use crate::analysis::syntax::{
     parse_clean_expression, parse_clean_source_file, parse_clean_source_file_memoized,
@@ -54,8 +57,12 @@ pub(super) struct Place {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Type {
     Int(IntType),
+    Float(FloatType),
     Bool,
+    Char,
     Text,
+    Tuple(Vec<Type>),
+    Option(Box<Type>),
     /// A slice or a `Vec`.
     List(Box<Type>),
     Record(String),
@@ -82,8 +89,12 @@ pub(super) enum Expression {
     Constant(Data),
     Local(String),
     Typed(Type, Box<Expression>),
-    Cast(IntType, Box<Expression>),
-    Convert(IntType, Box<Expression>),
+    /// To a number or a character.
+    Cast(Type, Box<Expression>),
+    /// `f64::from(..)`.
+    Convert(Type, Box<Expression>),
+    /// `text.parse()`, and the type it makes.
+    Parse(Type, Box<Expression>),
     Negate(Box<Expression>),
     Not(Box<Expression>),
     And(Box<Expression>, Box<Expression>),
@@ -366,6 +377,8 @@ pub(super) fn declared(
     self_type: Option<&str>,
     context: &Context<'_>,
 ) -> Option<Type> {
+    // A part whose type is not read keeps what is known of its value.
+    let within = |ty: &ast::Type| declared(ty, self_type, context).unwrap_or(Type::Other);
     Some(match ty {
         ast::Type::RefType(reference) if reference.mut_token().is_some() => return None,
         ast::Type::RefType(reference) => declared(&reference.ty()?, self_type, context)?,
@@ -374,28 +387,36 @@ pub(super) fn declared(
             Type::List(Box::new(declared(&list.ty()?, self_type, context)?))
         }
         ast::Type::PathType(path) => {
-            if let Some(part) = vec_part(&path.path()?) {
+            if let Some(part) = part_of(&path.path()?, "Vec") {
                 return Some(Type::List(Box::new(declared(&part, self_type, context)?)));
+            }
+            if let Some(part) = part_of(&path.path()?, "Option") {
+                return Some(Type::Option(Box::new(within(&part))));
             }
             let name = path.syntax().text().to_string();
             match name.as_str() {
                 "bool" => Type::Bool,
+                "char" => Type::Char,
                 "str" | "String" => Type::Text,
                 "Self" => Type::Record(self_type?.to_string()),
                 name if IntType::named(name).is_some() => Type::Int(IntType::named(name)?),
+                name if FloatType::named(name).is_some() => Type::Float(FloatType::named(name)?),
                 "u128" | "i128" => return None,
                 name if context.record(name).is_some() => Type::Record(name.to_string()),
                 _ => Type::Other,
             }
         }
+        ast::Type::TupleType(parts) if parts.fields().next().is_some() => {
+            Type::Tuple(parts.fields().map(|part| within(&part)).collect())
+        }
         _ => Type::Other,
     })
 }
 
-/// The `T` of `Vec<T>`.
-fn vec_part(path: &ast::Path) -> Option<ast::Type> {
+/// The `T` of `Vec<T>`, for `Vec` as the `name`.
+fn part_of(path: &ast::Path, name: &str) -> Option<ast::Type> {
     let segment = path.segment()?;
-    if path.qualifier().is_some() || segment.name_ref()?.text() != "Vec" {
+    if path.qualifier().is_some() || segment.name_ref()?.text() != name {
         return None;
     }
     let mut arguments = segment.generic_arg_list()?.generic_args();
@@ -510,10 +531,7 @@ impl Reader<'_, '_> {
             }
             ast::Expr::BinExpr(binary) => self.binary(binary, depth)?,
             ast::Expr::CastExpr(cast) => {
-                let Type::Int(ty) = self.declared(&cast.ty()?)? else {
-                    return None;
-                };
-                Expression::Cast(ty, self.boxed(cast.expr(), depth)?)
+                Expression::Cast(self.declared(&cast.ty()?)?, self.boxed(cast.expr(), depth)?)
             }
             ast::Expr::BlockExpr(block) if block.label().is_none() => {
                 Expression::Block(self.block(block, depth)?)
@@ -638,10 +656,15 @@ impl Reader<'_, '_> {
             return Some(Expression::Local("self".to_string()));
         }
         // `i32::MAX`.
-        let Some(ty) = IntType::named(&path.qualifier()?.syntax().text().to_string()) else {
+        let qualifier = path.qualifier()?.syntax().text().to_string();
+        let name = path.segment()?.name_ref()?.text().to_string();
+        if let Some(value) = decimals::constant(&qualifier, &name) {
+            return Some(Expression::Constant(value));
+        }
+        let Some(ty) = IntType::named(&qualifier) else {
             return self.imported(path, depth);
         };
-        let value = match path.segment()?.name_ref()?.text().to_string().as_str() {
+        let value = match name.as_str() {
             "MAX" => ty.limits()?.1,
             "MIN" => ty.limits()?.0,
             _ => return None,
@@ -803,7 +826,16 @@ impl Reader<'_, '_> {
             };
             if name == "from" {
                 if let Some(ty) = IntType::named(qualifier) {
-                    return Some(Expression::Convert(ty, argument(&mut arguments)?));
+                    let argument = argument(&mut arguments)?;
+                    return Some(Expression::Convert(Type::Int(ty), argument));
+                }
+                if let Some(ty) = FloatType::named(qualifier) {
+                    let argument = argument(&mut arguments)?;
+                    return Some(Expression::Convert(Type::Float(ty), argument));
+                }
+                if qualifier == "char" {
+                    let argument = argument(&mut arguments)?;
+                    return Some(Expression::Convert(Type::Char, argument));
                 }
                 if qualifier == "String" {
                     return Some(Expression::Typed(Type::Text, argument(&mut arguments)?));
@@ -856,7 +888,7 @@ impl Reader<'_, '_> {
                 Some(function) => self.member(ty, &function, depth)?,
                 None if name == "default" && arguments.is_empty() => {
                     let ty = Type::Record(ty.to_string());
-                    let value = super::example(&ty, self.context, true, super::MAX_INPUTS)?;
+                    let value = default_value(&ty, self.context)?;
                     return Some(Expression::Constant(value));
                 }
                 None => return None,
@@ -889,7 +921,7 @@ impl Reader<'_, '_> {
             }
             None => None,
         };
-        if spelled.is_some() && !matches!(name.as_str(), "collect" | "sum" | "product") {
+        if spelled.is_some() && !matches!(name.as_str(), "collect" | "sum" | "product" | "parse") {
             return None;
         }
         // One of a type or trait of the file is read below.
@@ -920,6 +952,28 @@ impl Reader<'_, '_> {
         {
             let ty = spelled.unwrap_or(Type::Other);
             return Some(Expression::Total(op, ty, Box::new(receiver)));
+        }
+        let of_the_library = arguments.is_empty() && self.context.members(&name).is_empty();
+        if name == "parse" && of_the_library {
+            let ty = match spelled {
+                Some(ty) => ty,
+                None => self.declared(&parsed_type(call)?)?,
+            };
+            return Some(Expression::Parse(ty, Box::new(receiver)));
+        }
+        if name == "unwrap_or_default"
+            && of_the_library
+            && let Expression::Parse(ty, _) = &receiver
+        {
+            arguments.push(Expression::Constant(default_value(ty, self.context)?));
+            let name = "unwrap_or".to_string();
+            return Some(Expression::Method(
+                name,
+                Box::new(receiver),
+                arguments,
+                Vec::new(),
+                None,
+            ));
         }
         let mut places = Vec::new();
         for member in self.context.members(&name) {
@@ -1168,6 +1222,7 @@ fn literal_pattern(literal: &ast::LiteralPat) -> Option<Data> {
         constant(&literal.literal()?)?,
     ) {
         (true, Data::Int(value, ty)) => Some(Data::Int(value.checked_neg()?, ty)),
+        (true, Data::Float(value, ty)) => Some(Data::Float(-value, ty)),
         (true, _) => None,
         (false, value) => Some(value),
     }
@@ -1178,7 +1233,23 @@ fn constant(literal: &ast::Literal) -> Option<Data> {
         ast::LiteralKind::Bool(value) => Some(Data::Bool(value)),
         ast::LiteralKind::String(text) => Some(Data::Text(text.value().ok()?.into_owned())),
         ast::LiteralKind::Char(character) => Some(Data::Char(character.value().ok()?)),
+        ast::LiteralKind::Byte(byte) => {
+            let byte = i128::from(byte.value().ok()?);
+            Some(Data::Int(byte, IntType::named("u8")))
+        }
+        ast::LiteralKind::FloatNumber(number) => {
+            let ty = match number.suffix() {
+                Some(suffix) => Some(FloatType::named(suffix)?),
+                None => None,
+            };
+            Some(decimals::literal(decimals::spelled(&number)?, ty))
+        }
         ast::LiteralKind::IntNumber(number) => {
+            // `2f64`.
+            if let Some(ty) = number.suffix().and_then(FloatType::named) {
+                let value = i32::try_from(number.value().ok()?).ok()?;
+                return Some(decimals::literal(f64::from(value), Some(ty)));
+            }
             let value = i128::try_from(number.value().ok()?).ok()?;
             let ty = match number.suffix() {
                 Some(suffix) => Some(IntType::named(suffix)?),
