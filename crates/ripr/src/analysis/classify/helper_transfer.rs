@@ -1736,30 +1736,6 @@ pub(crate) fn resolve_chain_noting_private_rule(
     (chain, fired)
 }
 
-/// `chain` with the delegation above its top function: the one inherent
-/// method of that function's own name, which the name-keyed walk cannot
-/// climb (`qualified_hop::namesake_method_delegation`, #5330). `None` when
-/// there is no such edge. The classifier reads this only when `chain` relates
-/// no test that reaches `owner`.
-pub(in crate::analysis) fn namesake_delegation_chain(
-    chain: &HelperChain,
-    owner: &FunctionSummary,
-    index: &RustIndex,
-    workspace_complete: bool,
-) -> Option<HelperChain> {
-    if !workspace_complete || chain.hops.len() >= MAX_HELPER_HOPS {
-        return None;
-    }
-    let top = chain.hops.last().map_or(owner, |hop| &hop.caller);
-    let delegation = qualified_hop::namesake_method_delegation(top, index)?;
-    let mut hops = chain.hops.clone();
-    hops.push(delegation);
-    Some(HelperChain {
-        hops,
-        stop_above: None,
-    })
-}
-
 /// [`resolve_chain`] with the private-entry rule off.
 pub(crate) fn resolve_chain_without_private_rule(
     callee_name: &str,
@@ -6066,6 +6042,30 @@ fn contains_word(text: &str, word: &str) -> bool {
         let after = text[at + word.len()..].chars().next();
         !before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
             && !after.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    })
+}
+
+/// `chain` with the delegation above its top function: the one inherent
+/// method of that function's own name, which the name-keyed walk cannot
+/// climb (`qualified_hop::namesake_method_delegation`, #5330). `None` when
+/// there is no such edge. The classifier reads this only when `chain` relates
+/// no test that reaches `owner`.
+pub(in crate::analysis) fn namesake_delegation_chain(
+    chain: &HelperChain,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+) -> Option<HelperChain> {
+    if !workspace_complete || chain.hops.len() >= MAX_HELPER_HOPS {
+        return None;
+    }
+    let top = chain.hops.last().map_or(owner, |hop| &hop.caller);
+    let delegation = qualified_hop::namesake_method_delegation(top, index)?;
+    let mut hops = chain.hops.clone();
+    hops.push(delegation);
+    Some(HelperChain {
+        hops,
+        stop_above: None,
     })
 }
 
