@@ -814,6 +814,17 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.literal_setattr_callback =
             owner.qualified_name == owner.name && callbacks.contains(&owner.name);
     }
+    // #18358: a name dispatch is read only where `getattr` is the builtin.
+    if snapshot
+        .owners
+        .iter()
+        .any(|owner| !owner.same_class_dispatch.is_empty())
+        && !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("getattr")
+    {
+        for owner in &mut snapshot.owners {
+            owner.same_class_dispatch.clear();
+        }
+    }
     let value_tables: std::collections::HashMap<String, Vec<String>> =
         super::module_callees::module_value_tables(&module.body)
             .into_iter()

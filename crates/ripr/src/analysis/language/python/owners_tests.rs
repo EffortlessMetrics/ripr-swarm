@@ -721,11 +721,28 @@ fn owner_from_function(
         args,
         &parameters,
     ));
-    let same_class_callees = super::same_class_callees::same_class_callees_from_body(
-        body,
-        super::same_class_callees::method_receiver_name(&parameters, &decorators),
-        super::same_class_callees::receiver_is_instance(&decorators),
-    );
+    let (same_class_callees, mut same_class_dispatch) =
+        super::same_class_callees::same_class_callees_from_body(
+            body,
+            super::same_class_callees::method_receiver_name(&parameters, &decorators),
+            super::same_class_callees::receiver_is_instance(&decorators),
+            &parameters
+                .iter()
+                .map(|parameter| parameter.name.as_str())
+                .collect::<Vec<_>>(),
+        );
+    // #18358: a parameter or local named `getattr` is not the builtin. A module
+    // binding of the name is refused for the whole file after extraction.
+    if !same_class_dispatch.is_empty()
+        && super::module_constants::closure_owner_scope_names(
+            args,
+            body,
+            &text_for_range(context.source, range),
+        )
+        .is_none_or(|names| names.iter().any(|name| name == "getattr"))
+    {
+        same_class_dispatch.clear();
+    }
     // A handler whose every decorator is a static route decorator is called
     // by the framework when its route is requested, so a helper it calls is
     // reached through the handler (#14150), like a click command through its
@@ -830,6 +847,7 @@ fn owner_from_function(
             &text_for_range(context.source, range),
         ),
         same_class_callees,
+        same_class_dispatch,
         module_callees,
         opaque_callees,
         opaque_decorator,
@@ -999,6 +1017,7 @@ fn owner_from_class(
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
@@ -1057,6 +1076,7 @@ pub(super) fn module_owner(
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,
