@@ -1,0 +1,21 @@
+{
+  "id": "ts_clause_boundary_other_clause_on",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_clause_boundary_other_clause_on",
+  "vector": "boundary_input_at_one_clause_while_every_other_clause_holds_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

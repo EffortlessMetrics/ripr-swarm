@@ -371,7 +371,7 @@ fn a_spot_outside_the_changed_lines_is_not_offered_as_the_start() -> Result<(), 
     on_default.assert_changed_paths(Form::RootOnDefaultBranch, "src/lib.rs")?;
     let unscoped = on_default.ripr(&["repair", "--root", "."])?;
     assert!(
-        unscoped.contains("ripr looked at ") && unscoped.contains("repair route not ready"),
+        unscoped.contains("ripr found ") && unscoped.contains("repair route not ready"),
         "control: with nothing to scope by, repair lists the repository's spots:\n{unscoped}"
     );
 
@@ -403,7 +403,7 @@ fn no_resolvable_base_keeps_the_unscoped_list_and_says_so() -> Result<(), String
     // by the plain statement that nothing could be scoped.
     let repair = repo.ripr(&["repair", "--root", "."])?;
     assert!(
-        repair.contains("ripr looked at ")
+        repair.contains("ripr found ")
             && repair.contains("repair route not ready")
             && repair.contains("could not tell which lines you changed"),
         "no base means no narrowing:\n{repair}"
@@ -511,6 +511,31 @@ fn an_explicit_base_wins_over_inference() -> Result<(), String> {
     Ok(())
 }
 
+/// A bad automatic-selection base degrades to the repository-wide selection;
+/// strict base validation belongs to an explicit `agent repair --gap-id`
+/// comparison, not this facade fallback.
+#[test]
+fn an_unresolvable_explicit_base_keeps_the_unscoped_automatic_start() -> Result<(), String> {
+    let new = HELPER_BASE.replace("v / 10", "v / 5");
+    let repo = Repo::package(HELPER_BASE, &new, HELPER_TEST, Form::RootOnDefaultBranch)?;
+    let ran = repo.run(&["repair", "--root", ".", "--base", "no-such-ref"])?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("Repair prepared for seam"),
+        "the unscoped fallback must still start the only eligible seam:\nstdout:\n{}\nstderr:\n{}",
+        ran.stdout,
+        ran.stderr
+    );
+    assert!(
+        ran.stderr
+            .contains("could not read a diff against `no-such-ref`")
+            && ran.stderr.contains(NOT_NARROWED_START),
+        "the fallback must remain honest about the unreadable comparison:\n{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
 #[test]
 fn repair_base_is_refused_with_an_item() -> Result<(), String> {
     let repo = all_gripped(Form::FeatureBranch)?;
@@ -538,9 +563,13 @@ fn an_explicit_base_narrows_a_selection_to_the_changed_spot() -> Result<(), Stri
         .ok_or_else(|| format!("the unscoped list must offer the changed spot:\n{wide}"))?;
     let other_spot = start_offered_for(&wide, "src/lib.rs:2")
         .ok_or_else(|| format!("the unscoped list must offer the other spot:\n{wide}"))?;
-    let narrow = repo.ripr(&["repair", "--root", ".", "--base", "HEAD~1"])?;
+    // #17670: the start must also finish with its handoff card (exit 0),
+    // not stop after the attempt began.
+    let ran = repo.run(&["repair", "--root", ".", "--base", "HEAD~1"])?;
+    assert_eq!(ran.code, Some(0), "{}\n{}", ran.stdout, ran.stderr);
+    let narrow = format!("{}\n{}", ran.stdout, ran.stderr);
     assert!(
-        narrow.contains(&format!("for gap `{changed_spot}`")),
+        narrow.contains(&format!("Repair prepared for seam {changed_spot} ")),
         "the one start must be the changed spot's seam:\n{narrow}"
     );
     assert!(!narrow.contains(&other_spot), "{narrow}");

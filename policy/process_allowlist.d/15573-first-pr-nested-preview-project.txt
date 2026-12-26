@@ -1,0 +1,1 @@
+crates/ripr/tests/first_pr_nested_preview_project.rs|Command::new|2|15573-first-pr-nested-preview-project|Fixture setup runs local git (init/commit) in a temp repository and the built ripr binary (check, first-pr) against it; no shell or network.

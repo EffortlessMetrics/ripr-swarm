@@ -31,7 +31,7 @@ RUN_PATH = f"actions/runs/{RUN}"
 MAIN = "git/ref/heads/main"
 
 
-def fixture(docs=False, extension=False):
+def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None, refusal_hygiene=None):
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -43,11 +43,20 @@ def fixture(docs=False, extension=False):
                                           sha=SHA, ref=f"refs/heads/{branch}") for name in
                                      ("rust-gates.yml", "rust-test-shards.yml", "vscode-e2e.yml")])
     outcomes = {
-        "Route Ripr Rust Small": "success", "Detect Docs-Only Surface": "success",
-        "Admit PR Candidate": "success", "vscode surface": "success", RESULT: "success",
-        "Ripr Rust Small on CX43": "skipped", "Ripr Rust Small on CPX42": "skipped",
-        "Ripr Rust Small on CX53": "skipped", "Ripr Docs Gate": "success" if docs else "skipped",
+        "Detect Docs-Only Surface": "success", "Admit PR Candidate": "success",
+        "vscode surface": "success", RESULT: "success",
+        "Ripr Docs Gate": "success" if docs else "skipped",
     }
+    if failure_stops:
+        outcomes.update({"Stop the merge group after a hosted gate failure": "skipped",
+                         "Stop the merge group after a hosted test failure": "skipped"})
+    if admission_policy:
+        outcomes["Repository policy preflight for the admitted head"] = admission_policy
+    if refusal_hygiene:
+        outcomes["Remove merge-ready after an admission refusal"] = refusal_hygiene
+    if legacy:
+        outcomes.update({"Route Ripr Rust Small": "success", "Ripr Rust Small on CX43": "skipped",
+                         "Ripr Rust Small on CPX42": "skipped", "Ripr Rust Small on CX53": "skipped"})
     outcomes["vscode extension e2e / vscode" if extension else "vscode extension e2e"] = "success" if extension else "skipped"
     if docs:
         outcomes.update({"Ripr Rust Small on GitHub Hosted": "skipped", PREFIX: "skipped"})
@@ -77,6 +86,34 @@ def fixture(docs=False, extension=False):
     return {MAIN: dict(ref="refs/heads/main", object=dict(type="commit", sha=SHA)),
             RUNS: dict(total_count=1, workflow_runs=[run]), RUN_PATH: copy.deepcopy(run),
             JOBS: dict(total_count=len(jobs), jobs=jobs), CHECKS: dict(total_count=1, check_runs=[check])}
+
+
+def packed_fixture():
+    facts = fixture()
+    inventory = facts[JOBS]
+    rows = inventory["jobs"]
+    first = next(row for row in rows if row["name"] == f"{PREFIX} / Rust tests shard 1 of 2")
+    second = next(row for row in rows if row["name"] == f"{PREFIX} / Rust tests shard 2 of 2")
+    rows.remove(second)
+    inventory["total_count"] -= 1
+    first["name"] = f"{PREFIX} / Rust tests packed workspace"
+    first["steps"] = [dict(name=name, status="completed", conclusion="success") for name in (
+        "Build the test binaries one memory-heavy crate at a time",
+        "Check covered-by with the prepared workspace binary",
+        "Upload the xtask binary",
+        "Check native queue group before required tests",
+        "Prepare packed partition receipts",
+        "Required Rust tests (concurrent native partitions)",
+        "Upload partition 1 results",
+        "Upload partition 2 results",
+        "Perl adapter library tests (lang-perl)",
+        "Strict Rust-only ripr library Clippy",
+    )]
+    verifier = next(row for row in rows if row["name"] == f"{PREFIX} / Rust test shards verify")
+    verifier["steps"] = [dict(name=name, status="completed", conclusion="success") for name in (
+        "Validate partition upload IDs", "Check the shards are a complete, disjoint, green cover",
+        "Upload combined test results", "Publish verified test receipt")]
+    return facts
 
 
 class NativeAPI:
@@ -125,6 +162,9 @@ entry = {"route": route, "write": not is_read}
 with calls.open("a") as output: output.write(json.dumps(entry) + "\n")
 mode = os.environ.get("OBSERVER_MODE", "")
 if route == "search/issues":
+    if mode == "search_unavailable":
+        print("gh: Server Error (HTTP 502)", file=sys.stderr)
+        raise SystemExit(1)
     print("" if mode == "no_tracker" else "7")
     raise SystemExit(0)
 if "/issues" in route:
@@ -166,6 +206,114 @@ class MainQualificationTests(unittest.TestCase):
                     self.assertEqual("green", result["verdict"], result)
                     self.assertEqual((RUN, ATTEMPT, SHA), (result["run_id"], result["run_attempt"], result["sha"]))
                     self.assertEqual([MAIN, RUNS, RUN_PATH, JOBS, CHECKS, RUN_PATH, RUNS, MAIN], api.calls)
+
+    def test_green_failure_stops_must_be_the_complete_skipped_pair(self):
+        for docs in (False, True):
+            facts = fixture(docs=docs, failure_stops=True)
+            self.assertEqual(self.observe(facts)["verdict"], "green")
+        for name in ("Stop the merge group after a hosted gate failure",
+                     "Stop the merge group after a hosted test failure"):
+            for conclusion in ("success", "failure", "cancelled"):
+                with self.subTest(name=name, conclusion=conclusion):
+                    facts = fixture(failure_stops=True)
+                    job(facts, name)["conclusion"] = conclusion
+                    self.unknown(facts)
+            facts = fixture(failure_stops=True)
+            jobs = facts[JOBS]
+            jobs["jobs"].remove(job(facts, name))
+            jobs["total_count"] -= 1
+            self.unknown(facts)
+
+    def test_superseded_sweep_is_optional_housekeeping_not_proof(self):
+        sweep = "Cancel superseded merge-group runs"
+        for conclusion in ("success", "failure", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep, conclusion=conclusion,
+                                                html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                                check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+                facts[JOBS]["total_count"] += 1
+                self.assertEqual("green", self.observe(facts)["verdict"])
+        for status, conclusion in (("in_progress", None), ("completed", "cancelled")):
+            with self.subTest(status=status, conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep, status=status,
+                                                conclusion=conclusion,
+                                                html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                                check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+                facts[JOBS]["total_count"] += 1
+                self.unknown(facts)
+        # The housekeeping job never makes a failed producer or an extra job acceptable.
+        facts = fixture(failure_stops=True)
+        job(facts, f"{PREFIX} / Rust tests shard 2 of 2")["conclusion"] = "failure"
+        facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep,
+                                        html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                        check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+        facts[JOBS]["total_count"] += 1
+        self.unknown(facts)
+        facts = fixture(legacy=True)
+        facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep,
+                                        html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                        check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+        facts[JOBS]["total_count"] += 1
+        self.unknown(facts)
+
+    def test_admission_policy_row_is_skipped_housekeeping_never_proof(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.assertEqual(self.observe(fixture(docs=docs, failure_stops=True, admission_policy="skipped"))["verdict"], "green")
+        for conclusion in ("success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.unknown(fixture(failure_stops=True, admission_policy=conclusion))
+        self.unknown(fixture(legacy=True, admission_policy="skipped"))
+
+    def test_refusal_hygiene_row_is_skipped_housekeeping_never_proof(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.assertEqual(self.observe(fixture(docs=docs, failure_stops=True, refusal_hygiene="skipped"))["verdict"], "green")
+        for conclusion in ("success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.unknown(fixture(failure_stops=True, refusal_hygiene=conclusion))
+        self.unknown(fixture(legacy=True, refusal_hygiene="skipped"))
+
+    def test_skipped_stops_do_not_admit_other_roster_changes(self):
+        for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):
+            facts = fixture(failure_stops=True)
+            job(facts, "Stop the merge group after a hosted gate failure")["name"] = replacement
+            self.unknown(facts)
+        facts = fixture(failure_stops=True)
+        facts[JOBS]["jobs"].remove(job(facts, f"{PREFIX} / Rust tests shard 2 of 2"))
+        facts[JOBS]["total_count"] -= 1
+        self.unknown(facts)
+
+    def test_complete_historical_layout_remains_observable(self):
+        for docs in (False, True):
+            for extension in (False, True):
+                with self.subTest(docs=docs, extension=extension):
+                    result = self.observe(fixture(docs, extension, legacy=True))
+                    self.assertEqual("green", result["verdict"], result)
+
+    def test_retired_private_route_cannot_coexist_with_hosted_failure_stops(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.unknown(fixture(docs=docs, legacy=True, failure_stops=True))
+
+    def test_partial_historical_layout_cannot_supply_current_proof(self):
+        retired = ("Route Ripr Rust Small", "Ripr Rust Small on CX43",
+                   "Ripr Rust Small on CPX42", "Ripr Rust Small on CX53")
+        for missing in retired:
+            with self.subTest(missing=missing):
+                facts = fixture(legacy=True)
+                facts[JOBS]["jobs"] = [row for row in facts[JOBS]["jobs"] if row["name"] != missing]
+                facts[JOBS]["total_count"] -= 1
+                self.unknown(facts)
+        for name in retired:
+            for conclusion in ("success", "skipped"):
+                if conclusion == ("success" if name == retired[0] else "skipped"):
+                    continue
+                facts = fixture(legacy=True)
+                job(facts, name)["conclusion"] = conclusion
+                self.unknown(facts)
 
     def test_no_landed_correspondence_never_selects_a_nearby_success_or_failure(self):
         facts = fixture()
@@ -289,7 +437,7 @@ class MainQualificationTests(unittest.TestCase):
         facts = fixture()
         job(facts, f"{PREFIX} / Rust tests shard 2 of 2")["name"] = f"{PREFIX} / Rust tests shard 2 of 4"
         self.unknown(facts)
-        facts = fixture()
+        facts = fixture(legacy=True)
         job(facts, "Ripr Rust Small on CX43")["conclusion"] = "success"
         self.unknown(facts)
 
@@ -332,6 +480,68 @@ class MainQualificationTests(unittest.TestCase):
         with patch.object(OBSERVER.subprocess, "run", return_value=completed):
             with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
                 OBSERVER.GitHub().get("git/ref/heads/main")
+
+    def test_transport_retries_transient_faults_inside_the_budget(self):
+        fault = subprocess.CompletedProcess([], 1, b"", b"gh: Server Error (HTTP 502)")
+        ok = subprocess.CompletedProcess([], 0, b'{"ok":true}', b"")
+        with patch.object(OBSERVER.subprocess, "run", side_effect=[fault, ok]) as spawn, \
+             patch.object(OBSERVER.time, "sleep") as pause, patch("sys.stderr", new=io.StringIO()) as log:
+            self.assertEqual({"ok": True}, OBSERVER.GitHub().get("git/ref/heads/main"))
+        self.assertEqual(2, spawn.call_count)
+        self.assertEqual(1, pause.call_count)
+        self.assertIn("HTTP 502", log.getvalue())
+        timeout = subprocess.TimeoutExpired(["gh"], 15)
+        with patch.object(OBSERVER.subprocess, "run", side_effect=[timeout, ok]), \
+             patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()):
+            self.assertEqual({"ok": True}, OBSERVER.GitHub().get("git/ref/heads/main"))
+
+    def test_transport_gives_up_on_persistent_or_non_transient_faults(self):
+        for stderr, calls in ((b"gh: Server Error (HTTP 503)", OBSERVER.ATTEMPTS),
+                              (b"gh: Too Many Requests (HTTP 429)", OBSERVER.ATTEMPTS),
+                              (b"gh: Not Found (HTTP 404)", 1), (b"sensitive token", 1)):
+            with self.subTest(stderr=stderr):
+                fault = subprocess.CompletedProcess([], 1, b"sensitive response", stderr)
+                with patch.object(OBSERVER.subprocess, "run", return_value=fault) as spawn, \
+                     patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()) as log:
+                    with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
+                        OBSERVER.GitHub().get("git/ref/heads/main")
+                self.assertEqual(calls, spawn.call_count)
+                self.assertNotIn("sensitive", log.getvalue())
+        timeout = subprocess.TimeoutExpired(["gh"], 15)
+        with patch.object(OBSERVER.subprocess, "run", side_effect=timeout) as spawn, \
+             patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()):
+            with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_unavailable$"):
+                OBSERVER.GitHub().get("git/ref/heads/main")
+        self.assertEqual(OBSERVER.ATTEMPTS, spawn.call_count)
+
+    def test_transport_never_retries_past_the_read_budget(self):
+        fault = subprocess.CompletedProcess([], 1, b"", b"gh: Server Error (HTTP 502)")
+        api = OBSERVER.GitHub()
+        api.deadline = OBSERVER.time.monotonic() + 2
+        with patch.object(OBSERVER.subprocess, "run", return_value=fault) as spawn, \
+             patch.object(OBSERVER.time, "sleep") as pause, patch("sys.stderr", new=io.StringIO()):
+            with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
+                api.get("git/ref/heads/main")
+        self.assertEqual(1, spawn.call_count)
+        self.assertEqual(0, pause.call_count)
+
+    def test_moved_main_is_distinct_from_an_unreadable_ref(self):
+        facts = fixture()
+        facts[MAIN]["object"]["sha"] = OTHER
+        self.assertEqual("main_moved", self.unknown(facts)["reason"])
+        for broken in ({"object": {"type": "commit", "sha": "short"}}, {"object": None}, []):
+            with self.subTest(broken=broken):
+                facts = fixture()
+                facts[MAIN] = broken if not isinstance(broken, dict) else {**facts[MAIN], **broken}
+                self.assertEqual("main_ref_unreadable", self.unknown(facts)["reason"])
+
+    def test_actual_tracker_search_outage_leaves_the_tracker_and_verdict_alone(self):
+        for verdict in ("green", "red"):
+            with self.subTest(verdict=verdict):
+                result, calls = self.tracker(verdict, "search_unavailable")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn("Tracker search unavailable", result.stdout)
+                self.assertFalse(any(row["write"] for row in calls), calls)
 
     def tracker(self, verdict, mode=""):
         with tempfile.TemporaryDirectory(prefix="main-tracker-") as temporary:
@@ -391,6 +601,8 @@ class MainQualificationTests(unittest.TestCase):
     def test_actual_judge_fails_unknown_missing_wrong_subject_and_red(self):
         for payload, expected in ((None, "unknown"), ({"verdict": "green", "sha": OTHER}, "unknown"),
                                   ({"verdict": "unknown", "sha": SHA}, "unknown"),
+                                  ({"verdict": "unknown", "sha": SHA, "reason": "main_ref_unreadable"}, "unknown"),
+                                  ({"verdict": "unknown", "sha": OTHER, "reason": "main_moved"}, "unknown"),
                                   ({"verdict": "red", "sha": SHA}, "red"),
                                   ({"verdict": "green", "sha": SHA}, "green")):
             with tempfile.TemporaryDirectory(prefix="main-judge-") as temporary:
@@ -404,6 +616,21 @@ class MainQualificationTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(0 if expected == "green" else 1, result.returncode, result.stderr)
                 self.assertEqual(f"verdict={expected}\n", output.read_text())
+
+    def test_actual_judge_reports_a_moved_main_as_superseded_not_red(self):
+        with tempfile.TemporaryDirectory(prefix="main-judge-") as temporary:
+            root = Path(temporary)
+            (root / "main-health-sentinel").mkdir()
+            (root / "main-health-sentinel/qualification.json").write_text(json.dumps(
+                {"verdict": "unknown", "sha": SHA, "reason": "main_moved"}))
+            output = root / "output"
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", workflow_step("Judge native observation")],
+                                    env={**os.environ, "RUNNER_TEMP": str(root), "GITHUB_OUTPUT": str(output), "GITHUB_SHA": SHA},
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("Observed main superseded", result.stdout)
+            # Still unknown, so the reconcile step neither opens nor heals a tracker.
+            self.assertEqual("verdict=unknown\n", output.read_text())
 
 
 
@@ -647,6 +874,42 @@ print(json.dumps(value))
         api = NativeAPI(self.facts)
         api.after[RUN_PATH] = dict(self.facts[RUN_PATH], run_attempt=2)
         self.assertNotIn("hosted_group_digest", OBSERVER.observe(REPO, self.group, api, self.freeze))
+
+
+
+class PackedObserverTests(unittest.TestCase):
+    def test_exact_transition_accepts_old_and_new(self):
+        for facts in (fixture(), packed_fixture()):
+            self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "green")
+
+    def test_packed_steps_are_ordered_unique_and_successful(self):
+        for edit in (
+            lambda steps: steps.pop(),
+            lambda steps: steps.append(copy.deepcopy(steps[-1])),
+            lambda steps: steps.reverse(),
+            lambda steps: next(step for step in steps if step["name"] == "Check native queue group before required tests").update(conclusion="skipped"),
+            lambda steps: next(step for step in steps if step["name"] == "Required Rust tests (concurrent native partitions)").update(status="in_progress"),
+        ):
+            facts = packed_fixture()
+            found = job(facts, f"{PREFIX} / Rust tests packed workspace")
+            edit(found["steps"])
+            self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+
+    def test_packed_without_verifier_or_with_parallel_extra_refuses(self):
+        for step in range(4):
+            facts = packed_fixture()
+            job(facts, OBSERVER.VERIFY)["steps"][step]["conclusion"] = "skipped"
+            self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+        facts = packed_fixture()
+        job(facts, f"{PREFIX} / Rust test shards verify")["steps"] = []
+        self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+        facts = packed_fixture()
+        old = job(fixture(), f"{PREFIX} / Rust tests shard 2 of 2")
+        facts[JOBS]["jobs"].append(old)
+        facts[JOBS]["total_count"] += 1
+        result = OBSERVER.observe(REPO, SHA, NativeAPI(facts))
+        self.assertEqual((result["verdict"], result["reason"]),
+                         ("unknown", "mixed_packed_and_parallel_layout"))
 
 
 if __name__ == "__main__":

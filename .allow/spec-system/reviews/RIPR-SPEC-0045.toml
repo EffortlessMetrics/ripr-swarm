@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0045"
+spec_path = "docs/specs/RIPR-SPEC-0045-finding-to-gap-alignment.md"
+content_digest = "sha256:7794ab00660427293fa739f4e115b94be38537212a6c8f8c1e00a6b4a33c29e8"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "Recorded scenarios and their negative controls connect finding alignment to the audit and scorecard. The remaining gap is an independent replay across real line movement, grouping and presentation-text changes beyond the retained examples."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:5a9fb346359a4914dd7a70ac96b6da116ece759d63d61649d695187649b0c176"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

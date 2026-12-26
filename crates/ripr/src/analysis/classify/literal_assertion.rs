@@ -17,6 +17,11 @@
 //! `assert!(g(2).is_err())` or `g(2).unwrap_err()`, or reads a binding bound
 //! from an owner call) gets the count the test has without the literal.
 
+mod constant_receipt;
+mod field_projection;
+pub(super) use constant_receipt::compares_constant_helper_receipt;
+pub(in crate::analysis) use field_projection::compares_fresh_field_projection;
+
 use crate::analysis::classifier::oracle_binds_sink_identity;
 use crate::analysis::extract::{
     assertion_compared_operands, assertion_compares_only_literals, assertion_oracle_text,
@@ -57,6 +62,14 @@ pub(super) fn is_unconditional_closed_call_assertion(
     assertion: &OracleFact,
     closed_callee: &dyn Fn(&str) -> bool,
 ) -> bool {
+    has_only_closed_call_operands(assertion, closed_callee)
+        && is_unconditional_statement(test, assertion)
+}
+
+pub(super) fn has_only_closed_call_operands(
+    assertion: &OracleFact,
+    closed_callee: &dyn Fn(&str) -> bool,
+) -> bool {
     let Some(operands) = assertion_compared_operands(&assertion.text) else {
         return false;
     };
@@ -67,7 +80,6 @@ pub(super) fn is_unconditional_closed_call_assertion(
                 .is_some_and(|expr| closed_operand(&expr, closed_callee, &mut calls, 0))
         })
         && calls > 0
-        && is_unconditional_statement(test, assertion)
 }
 
 /// Nesting deeper than this is not read.
@@ -169,21 +181,23 @@ fn parse_operand(operand: &str) -> Option<ast::Expr> {
 
 /// Whether `assertion` is itself a top-level statement (or the tail
 /// expression) of `test`'s body, located at the assertion's own line.
-fn is_unconditional_statement(test: &TestSummary, assertion: &OracleFact) -> bool {
+pub(super) fn is_unconditional_statement(test: &TestSummary, assertion: &OracleFact) -> bool {
+    unconditional_statement(test, assertion).is_some()
+}
+
+fn unconditional_statement(
+    test: &TestSummary,
+    assertion: &OracleFact,
+) -> Option<ra_ap_syntax::SyntaxNode> {
     let body = test.body.as_str();
-    let Some(parse) = parse_clean_source_file(body) else {
-        return false;
-    };
-    let Some(list) = parse
+    let parse = parse_clean_source_file(body)?;
+    let list = parse
         .tree()
         .syntax()
         .descendants()
-        .find_map(ast::Fn::cast)
-        .and_then(|function| function.body())
-        .and_then(|block| block.stmt_list())
-    else {
-        return false;
-    };
+        .find_map(ast::Fn::cast)?
+        .body()?
+        .stmt_list()?;
     let wanted = squash(&assertion.text);
     let at_assertion = |node: &ra_ap_syntax::SyntaxNode| {
         let start = usize::from(node.text_range().start());
@@ -191,12 +205,11 @@ fn is_unconditional_statement(test: &TestSummary, assertion: &OracleFact) -> boo
         line.is_some_and(|line| test.start_line.saturating_add(line) == assertion.line)
             && squash(&node.text().to_string()) == wanted
     };
-    let top_level = list
+    let statement = list
         .statements()
-        .any(|statement| at_assertion(statement.syntax()))
-        || list
-            .tail_expr()
-            .is_some_and(|tail| at_assertion(tail.syntax()));
+        .map(|stmt| stmt.syntax().clone())
+        .chain(list.tail_expr().map(|expr| expr.syntax().clone()))
+        .find(at_assertion)?;
     // The fact records only a line and text, so any second macro call on the
     // same line with the same squashed text, nested (`if g(2) {
     // assert_eq!("a b", "ab"); } assert_eq!("ab", "ab");`, a closure body)
@@ -207,7 +220,7 @@ fn is_unconditional_statement(test: &TestSummary, assertion: &OracleFact) -> boo
         .filter_map(ast::MacroCall::cast)
         .filter(|call| at_assertion(call.syntax()))
         .count();
-    top_level && twins <= 1
+    (twins <= 1).then_some(statement)
 }
 
 /// Whether `test` holds at least one assertion and every one is an
@@ -246,6 +259,7 @@ pub(super) fn reads_owner_result(
     test_body: &str,
     assertion: &OracleFact,
     owner: Option<&str>,
+    free_owner: bool,
 ) -> bool {
     let Some(owner) = owner.filter(|owner| !owner.is_empty()) else {
         return false;
@@ -255,6 +269,7 @@ pub(super) fn reads_owner_result(
         &mask_comments_and_strings(&compared),
         &mask_comments_and_strings(test_body),
         Some(owner),
+        free_owner,
     )
 }
 

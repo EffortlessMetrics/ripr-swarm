@@ -4,17 +4,14 @@ use crate::config::{RiprConfig, tests_only_parse};
 use crate::domain::ExposureClass;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(label: &str) -> Result<Self, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
+        let stamp = crate::testing::unique_temp_suffix();
         let root = std::env::temp_dir().join(format!("ripr-handwritten-{label}-{stamp}"));
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        eprintln!("Handwritten recovery fixture: {}", root.display());
         Ok(Self(root))
     }
     fn write(&self, relative: &str, text: &str) -> Result<(), String> {
@@ -24,10 +21,9 @@ impl Fixture {
         }
         fs::write(path, text).map_err(|e| e.to_string())
     }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+
+    fn cleanup(self) -> Result<(), String> {
+        fs::remove_dir_all(&self.0).map_err(|error| format!("remove {}: {error}", self.0.display()))
     }
 }
 
@@ -114,7 +110,7 @@ fn handwritten_files_diff_recovery_indexes_effective_test_without_renaming() -> 
             .and_then(serde_json::Value::as_bool),
         Some(false)
     );
-    Ok(())
+    fixture.cleanup()
 }
 
 #[test]
@@ -179,6 +175,73 @@ fn handwritten_files_recovery_serializes_bounded_ascii_and_unicode_paths() -> Re
             Some(false)
         );
         assert!(crate::output::human::render(&output).contains("handwritten_files"));
+        fixture.cleanup()?;
     }
     Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn repo_scope_excludes_only_measured_typescript_inputs() -> Result<(), String> {
+    use crate::app::check_workspace_repo_with_config;
+    let fixture = Fixture::new("typescript-repo-scope")?;
+    let source = "export function positive(n: number) { return n > 0; }\n";
+    fixture.write("src/lib.ts", source)?;
+    fixture.write("jest.config.ts", source)?;
+    let enabled = "[languages]\nenabled = ['typescript']\n";
+    let owned =
+        format!("{enabled}[languages.typescript]\nhandwritten_files = ['jest.config.ts']\n");
+    for (root, config, production, excluded) in [
+        (fixture.0.clone(), enabled, 1, Some(1)),
+        (fixture.0.clone(), owned.as_str(), 2, Some(0)),
+        (fixture.0.join("absent"), enabled, 0, None),
+    ] {
+        let output = check_workspace_repo_with_config(
+            CheckInput {
+                root,
+                ..Default::default()
+            },
+            &tests_only_parse(config)?,
+        )?;
+        assert_eq!(
+            output.summary.typescript_repo_scope_excluded_files,
+            excluded
+        );
+        let row = output
+            .summary
+            .changed_files_by_language
+            .iter()
+            .find(|row| row.language == "typescript")
+            .ok_or("missing TypeScript count")?;
+        assert_eq!(row.files, production);
+        assert_eq!(
+            output
+                .findings
+                .iter()
+                .any(|f| f.probe.location.file.ends_with("jest.config.ts")),
+            excluded == Some(0)
+        );
+        let json: serde_json::Value = serde_json::from_str(&crate::output::json::render(&output))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            json.get("typescript_repo_scope_excluded_files"),
+            excluded
+                .filter(|n| *n > 0)
+                .map(serde_json::Value::from)
+                .as_ref()
+        );
+        let human = crate::output::human::render(&output);
+        assert_eq!(
+            human.contains("Repo scope excluded 1 discovered"),
+            excluded == Some(1)
+        );
+        if excluded.is_none() {
+            assert!(output.language_runs.iter().any(|run| {
+                run.reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("typescript_repo_root_unreadable"))
+            }));
+        }
+    }
+    fixture.cleanup()
 }

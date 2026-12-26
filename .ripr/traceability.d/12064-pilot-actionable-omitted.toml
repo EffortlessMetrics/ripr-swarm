@@ -2,5 +2,5 @@
 [[extend]]
 id = "RIPR-SPEC-0091"
 tests = [
-  "crates/ripr/src/output/agent_seam_packets.rs::tests::pilot_packet_bound_counts_omitted_actionable_packets",
+  "crates/ripr/src/output/agent_seam_packets_tests.rs::pilot_packet_bound_counts_omitted_actionable_packets",
 ]

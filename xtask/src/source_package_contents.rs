@@ -27,6 +27,9 @@ use std::path::Path;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, AstToken, Edition, SourceFile};
 
+mod retained;
+pub(crate) use retained::{ClosedCrate, read_closed_crate};
+
 /// Reads every regular member of a `.crate` (gzip tar) below `top_dir/`,
 /// keyed by package-relative path.
 pub(crate) fn read_crate_members(
@@ -134,19 +137,40 @@ fn is_library_source(path: &str) -> bool {
     path.starts_with("src/") && path.ends_with(".rs")
 }
 
-/// Files that a production `mod` declaration or include in `members` needs
-/// but `members` lacks. `check-package-content` runs this on the
-/// `cargo package --list` members read from the working tree, so a manifest
-/// exclusion that drops a production module fails per PR, not only in the
-/// publish rehearsal (#16317 shipped `executable_tests.rs` excluded).
-pub(crate) fn missing_declared_files(
+/// Findings obtained from the same production module graph as the archive check.
+pub(crate) struct ListedModuleFindings {
+    pub(crate) missing_production: Vec<String>,
+    pub(crate) listed_test_only: Vec<String>,
+}
+
+/// Checks Cargo's pre-rehearsal inventory without packaging or compiling it.
+/// Match only positively identified test/Kani modules here. The rehearsal's
+/// broader archive checks still govern the final staged contents.
+pub(crate) fn listed_module_findings(
     members: &BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<String>, String> {
+) -> Result<ListedModuleFindings, String> {
     let graph = module_graph(members)?;
-    Ok(graph_missing_files(&graph, members)
-        .into_iter()
-        .map(str::to_string)
-        .collect())
+    Ok(ListedModuleFindings {
+        missing_production: graph_missing_files(&graph, members)
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        listed_test_only: members
+            .keys()
+            .filter(|path| {
+                !graph.compiled.contains(*path)
+                    && graph.is_test_only(path)
+                    // The file can be needed to resolve an unconditional
+                    // mod declaration or read by a production include even
+                    // when its own inner cfg disables its Rust items.
+                    && !graph
+                        .required
+                        .iter()
+                        .any(|alternatives| alternatives.contains(path))
+            })
+            .cloned()
+            .collect(),
+    })
 }
 
 fn graph_missing_files<'a>(

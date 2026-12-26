@@ -1,0 +1,13 @@
+# Per-class stock unittest receivers for bare boolean pins (#17331).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/bool_oracle_tests.rs::given_a_mixin_or_an_unseen_base_elsewhere_in_the_file_then_a_stock_class_is_still_credited",
+  "crates/ripr/src/analysis/language/python/bool_oracle_tests.rs::negative_control_given_a_class_whose_own_mro_may_redefine_the_assertion_then_it_stays_uncredited",
+  "crates/ripr/src/analysis/language/python/bool_oracle_tests.rs::stock_receiver_scan_judges_the_innermost_class_and_keeps_the_file_rule_outside_classes",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/oracles.rs",
+  "crates/ripr/src/analysis/language/python/oracles/stock_receivers.rs",
+  "crates/ripr/src/analysis/language/python/source_utils.rs",
+]

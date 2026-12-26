@@ -8,7 +8,7 @@ tests = [
   "crates/ripr/src/app/kani_import/native/tests.rs::captured_fail_fast_partial_does_not_invent_the_missing_harness",
   "crates/ripr/src/app/kani_import/tests.rs::retained_native_captures_keep_exact_bytes_source_and_unattested_authority",
   "crates/ripr/src/app/kani_import/tests.rs::retained_capture_refuses_different_source_or_export_under_unchanged_binding",
-  "crates/ripr/src/output/kani_report.rs::tests::captured_vacuous_success_matches_honesty_projection_and_complete_markdown",
+  "crates/ripr/src/output/kani_report/tests.rs::captured_vacuous_success_matches_honesty_projection_and_complete_markdown",
 ]
 code = [
   "crates/ripr/src/app/kani_import.rs",

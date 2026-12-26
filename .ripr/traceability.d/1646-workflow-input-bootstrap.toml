@@ -1,0 +1,16 @@
+# Exact event-bound input data, before live authorization or execution.
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "xtask/src/release_authority/event_commands/workflow_admission/bootstrap/tests.rs::workflow_bootstrap_captures_exact_data_without_granting_authority",
+  "xtask/src/release_authority/event_commands/workflow_admission/bootstrap/tests.rs::workflow_bootstrap_refuses_changed_event_record_or_capture",
+  "xtask/src/release_authority/event_commands/workflow_admission/bootstrap/tests.rs::workflow_bootstrap_refuses_incomplete_ambiguous_or_oversized_data",
+  "xtask/src/release_authority/event_commands/workflow_admission/bootstrap/tests.rs::workflow_bootstrap_locator_is_closed_canonical_data_context",
+  "xtask/src/release_authority/event_commands/workflow_admission/bootstrap/tests.rs::workflow_bootstrap_rechecks_remote_after_capture",
+  "xtask/src/release_github_transaction/workflow_input_bundle.rs::tests::workflow_bundle_captures_only_the_complete_bounded_data_set",
+]
+code = [
+  "xtask/src/release_authority/event_commands/workflow_admission/bootstrap.rs::run",
+  "xtask/src/release_authority/event_commands/workflow_admission/bootstrap.rs::collect",
+  "xtask/src/release_github_transaction/workflow_input_bundle.rs::capture_workflow_input_bundle",
+]

@@ -67,13 +67,17 @@ first Ready, validate the body offline and fix every line it names:
 
 Publish a coherent candidate as Draft. The review, repair and evidence boundaries
 below apply to candidate preparation. Ordinary development does not request CI.
-The selected, reviewed candidate uses the installed qualification route. Apply
-`merge-ready` to request PR qualification, inspect its results, make the final
+The selected, reviewed candidate requests the installed PR Result with
+`merge-ready`. Read its [proof phase](MERGE_FLOW.md#native-h-admission-and-g-qualification):
+the protected-base native admission generation selects metadata-only H admission;
+older bases and history-sync retain full H qualification. Admission establishes
+eligibility to enqueue. Inspect the current Result and findings, make the final
 integration judgment, then use
 [the native-queue procedure](MERGE_FLOW.md#native-queue-landing-procedure)
-for conditional landing and actual-G qualification. Auxiliary event retirement
-does not replace that producer with cheap H admission. Retire its label request
-only after the replacement is qualified and enforced.
+for full selected actual-G qualification and conditional protected landing. The
+label remains the H request until its replacement is qualified and enforced.
+Auxiliary event retirement does not change this phase contract.
+
 The delivery owner completes this preparation order:
 
 1. Bind the exact candidate head and integration basis. Complete directed
@@ -137,14 +141,15 @@ repair/proof/review wave. Preserve unaffected evidence.
 
 ### Retained label-request reconciliation
 
-These details apply while the installed qualification producer still needs its
+These details apply while the installed H Result producer still needs its
 label request. A selected, reviewed candidate may use that route; it is not
 development feedback and cannot restore a retired auxiliary subscriber. Before a label request,
 read the current head, label and admitted run state, including the run subject:
 
 - Preserve a queued or running current-subject run and its link; reapplying the
   label cancels it. Yield the remote wait.
-- A retained label and conflict notice with no admitted run is not qualification.
+- A retained label and conflict notice with no admitted run do not establish a
+  successful H Result.
   Once the conflict and prerequisites are resolved, remove and re-add the label
   to request the current subject. Confirm admission.
 - A terminal infrastructure failure requires diagnosis and the supported retry
@@ -295,7 +300,8 @@ cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
 cargo xtask check-doc-roles
 cargo xtask check-droid-review-config
-cargo xtask check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>
+cargo xtask check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]
+cargo xtask honesty-report-recapture <case-id>
 cargo xtask check-executable-files
 cargo xtask check-file-policy
 cargo xtask check-covered-by
@@ -307,6 +313,7 @@ cargo xtask check-local-context
 cargo xtask check-network-policy
 cargo xtask check-no-panic-family [--propose]
 cargo xtask check-output-contracts
+cargo xtask check-parallel-build-dir
 cargo xtask check-identity-registry
 cargo xtask check-positioning-language
 cargo xtask check-pr
@@ -375,9 +382,9 @@ cargo xtask recommendation-calibration [--root <path>] [--pr-guidance <path>] [-
 cargo xtask release-readiness --version <version>
 cargo xtask release-server-archive --version <version> --target <triple> --executable <name> --archive <zip\|tar.gz>
 cargo xtask release-server-manifest --version <version> --repository <owner/repo>
-cargo xtask release-upload-assets --version <version>
 cargo xtask release-crates-io-transaction-observe --request <request.json>
 cargo xtask release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
+cargo xtask release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>
 cargo xtask release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> \| --resume-after <published>]
 cargo xtask release-github-transaction-observe --request <request.json>
 cargo xtask release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>
@@ -483,6 +490,12 @@ stand in for formatting proof. Formatting runs once in the hosted early step,
 instead of again inside `ci-policy` (#8198). The later dependency, process and
 network steps are retained. No measured duration saving or complete 20-minute
 route is claimed. Ordinary local `precommit` keeps formatting and selected Clippy.
+When that selection lints `ripr` (or widens to the workspace), local
+`precommit` also runs the merge queue's Rust-only library Clippy,
+`cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings`.
+The default-feature `--all-targets` pass cannot see items that are dead only in
+the Rust-only build, and until #19956 the queue's test shard was the first
+place that lint ran.
 
 `precommit` is the cheap non-mutating guardrail. It checks formatting, spec
 format and numbering, and the policy surfaces that should fail quickly before
@@ -527,8 +540,11 @@ every host. The hosted workflow keeps its explicit `cargo fmt --check` step.
 Local `precommit` also runs `goldens check` when the diff against
 `origin/main` touches output-surface code (`crates/ripr/src/output/`,
 `crates/ripr-contract/src/domain/`, `lsp.rs`, `docs/OUTPUT_SCHEMA.md`,
-`policy/output_contracts.txt`) or a fixture `expected/` file, because renderer
-wording changes make stale goldens the usual way main goes red (#8421). Other
+`policy/output_contracts.txt`), production analysis source under
+`crates/ripr/src/analysis/` (test modules excluded) or a fixture `expected/`
+file. Renderer wording changes make stale goldens the usual way main goes red
+(#8421), and analysis-only diffs that flip a fixture already on main were the
+most common golden failure in the merge queue on 2026-12-20 (#19956). Other
 diffs print a skip line and do not pay for the fixture run. Real drift fails
 `precommit`. If fixtures only fail because their locked dependencies cannot be
 prepared in the environment, `precommit` prints `goldens check: INCOMPLETE
@@ -536,9 +552,13 @@ prepared in the environment, `precommit` prints `goldens check: INCOMPLETE
 to close the gap, and hosted CI still owns those fixtures. The step is not part
 of the hosted collect-all policy run, which has its own goldens job.
 
-Start `cargo xtask check-fast`, `ci-fast`, `precommit` and `shape` at the
-RIPR workspace root. A call from a member or documentation directory reports
-the resolved root and exits before formatting or writing gate reports.
+Run `cargo xtask shape`, `fix-pr`, `check-fast`, `ci-fast`, `precommit`,
+`check-pr` and `ci-full` from the RIPR workspace root. From a member or
+documentation directory, the command prints the current directory and the
+required root. Change to that root and rerun the command. The check also
+rejects a different Cargo workspace missing the expected RIPR members.
+These refusals precede formatting, allowlist edits, gate reports and
+`check-pr` scratch files.
 
 The strict `check-fast` receipt consumer requires all six unconditional `Ran`
 receipts (`fmt --check`, static-language, command-catalog, generated,
@@ -825,10 +845,10 @@ outputs without mutating checked-in files. It also writes
 `target/ripr/reports/golden-drift.json` so reviewers can inspect semantic drift
 before any blessing. `goldens bless <fixture> --reason "RIPR-SPEC-NNNN: <reviewed change>"` requires both placeholders filled with the fixture name, a governing spec id from `docs/specs/`, and a short reviewed change description; the reason must cite an existing `RIPR-SPEC-NNNN`, then records
 the explicit blessing reason, updates expected JSON and human outputs, and
-appends the fixture expected-output changelog only for surfaces that differ
+writes one `expected/bless-log/` entry naming only the surfaces that differ
 under the gate comparison. Gate-equivalent output preserves the original
-expected bytes and leaves the changelog untouched. On Windows, any genuine
-change is refused before writing expected files or the changelog: the Windows
+expected bytes and writes no entry. On Windows, any genuine
+change is refused before writing expected files or an entry: the Windows
 projection cannot establish canonical Linux golden bytes. Apply changes from
 the Linux arbiter platform; the sanctioned route is documented in
 [Validation commands](agent-context/validation.md#golden-fixtures-and-the-blessing-platform).
@@ -1022,8 +1042,8 @@ state files. It writes `target/ripr/reports/local-context.md` and
 
 `check-supply-chain` runs `cargo deny check advisories licenses bans sources`
 using `deny.toml` and writes `target/ripr/reports/supply-chain.md`. It is a
-local and CI security preflight; duplicate dependency findings are warnings
-until the dependency graph baseline is stable.
+local and CI security preflight; a crate built at two versions fails unless
+it is in the reasoned `[bans] skip` baseline in `deny.toml` (#17933).
 
 `ci-fast` is the current non-mutating local and CI check lane. It runs the Rust
 checks plus the existing policy checks for static language, panic-family usage,
@@ -1371,10 +1391,12 @@ remaining policy checks; it does not add another nine-scan pass.
 command's five acceptance cases to its actual-driver tests and production owner.
 
 The policy inventory (the maintained execution authority is `PRECOMMIT_GATE_COMMANDS`
-and `precommit_policy` in `xtask/src/main.rs`) is:
+and `precommit_policy` in `xtask/src/main.rs`) starts with the bounded
+formatting check. Run `cargo xtask precommit` from the repository root on
+native Windows to check formatting and continue through the policy gates below.
+On Unix, `cargo fmt --check` runs the formatting check alone.
 
 ```bash
-cargo fmt --check
 cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-allow-attributes
@@ -1387,6 +1409,7 @@ cargo xtask check-workflows
 cargo xtask check-droid-review-config
 cargo xtask check-spec-format
 cargo xtask check-spec-numbering
+cargo xtask check-generation-pins
 cargo xtask check-fixture-contracts
 cargo xtask check-rust-judged-panel
 cargo xtask check-release-challenge-selection
@@ -1402,6 +1425,7 @@ cargo xtask check-output-contracts
 cargo xtask check-identity-registry
 cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
+cargo xtask check-doc-roles
 cargo xtask check-changelog-fragments
 cargo xtask check-readme-state
 cargo xtask markdown-links
@@ -1410,12 +1434,15 @@ cargo xtask check-command-catalog
 cargo xtask check-generated
 cargo xtask check-badge-diff-policy
 cargo xtask check-generated-clean
+cargo xtask check-ripr-agent-disposition
 cargo xtask check-proof-packs
 cargo xtask check-release-targets
+cargo xtask check-package-content
 cargo xtask check-dependencies
 cargo xtask check-process-policy
 cargo xtask check-network-policy
 cargo xtask check-lint-policy
+cargo xtask check-user-text
 ```
 
 Install local git hooks with:
@@ -1429,6 +1456,34 @@ This writes a ripr-managed `.git/hooks/pre-commit` hook that runs
 pre-existing hook is already ripr-managed, the command updates it idempotently.
 If a pre-existing hook is not ripr-managed, the command refuses to overwrite it
 so local user hooks are not clobbered.
+
+## Compare a declared release retention obligation
+
+From the swarm checkout, capture one PR observation and compare it with the
+0.11.0 cut checklist. For example, #16434 accepted an explicit amendment of the
+W7 row for #3529. Its squash commit is the receipt for that amendment.
+
+```bash
+gh pr view 3529 --repo EffortlessMetrics/ripr-swarm --json number,state,url > pr-state.json &&
+cargo xtask check-release-targets --retention-pr pr-state.json --accepted-amendment d6beee1f578fbad331fbc28b3bd4c13431feabae
+```
+
+For an outstanding obligation, omit `--accepted-amendment`. A closed or
+merged PR with its “Retain PR #…” row unchecked produces a nonzero mismatch.
+An open PR passes the closure comparison. Missing, ambiguous or unreadable
+inputs produce an error. The result describes the supplied observation.
+
+For a checked row, supply the full commit named by the release owner's
+accepted consumption or supersession decision. The checker verifies local
+`origin/main` ancestry, the unchecked-to-checked change, a changed record
+explicitly consuming or superseding the linked PR, and agreement with the
+row in the checkout. The compact form is a single affirmative sentence such
+as `[PR #3529](https://github.com/EffortlessMetrics/ripr-swarm/pull/3529) is explicitly superseded by [successor](https://github.com/EffortlessMetrics/ripr/issues/1768).`
+The checker also recognizes the recorded 0.11.0 transaction form in #16434.
+Other wording remains unverified. Choosing the accepted decision requires
+reading the owner's record. The checker does not establish live successor
+or artifact availability or grant approval. It reads one
+declared checklist form and prints its finding without contacting GitHub.
 
 ## Release milestone fixture comparison
 
@@ -1461,6 +1516,12 @@ depends on the capture preserving the observed links and IDs. The command writes
 only when the local comparison is `in_sync`. The report is evidence about the
 supplied fixture alone. See the [fixture comparison contract](specs/RIPR-SPEC-0452-release-milestone-fixture-parity.md)
 for comparison and refusal rules.
+
+Run `cargo xtask check-release-targets --live` for a bounded read of
+EffortlessMetrics/ripr-swarm through the authenticated GitHub CLI. The live
+report includes all milestones, all issues and open pull requests. A partial
+connection or unavailable repository produces a nonzero exit. Read the result
+in `target/ripr/reports/release-milestone-live.{json,md}`.
 
 ## CI Reports
 

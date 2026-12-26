@@ -4,6 +4,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { copiedProjectPytestCommand } from './projectPytest';
 import {
   cockpitUnavailableMessage,
   interpretCockpitObjectResponse,
@@ -26,14 +27,16 @@ import type {
   RiprSuggestedAssertionTarget,
   RiprTargetedTestBriefTarget,
   RiprAgentLoopCommandTarget,
-  RiprActionableGapQueueStatus,
-  RiprActionableGapQueueState,
   RiprLanguageClient,
   RiprSetupStatus,
   RiprStatusContext,
   RiprReceiptArtifactStatus
 } from './client';
+import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
 import { blockedRepairStart, REPAIR_START_ACTION_NAME, type BlockedRepairStart } from './repairStart';
+import { repairUnavailableMessage } from './repairUnavailableMessage';
+import { contextMissMessage, nearestFindingLine, parseContextMiss, type ContextMiss } from './contextMiss';
+import { commandAtCursor, isRiprFinding, riprDiagnosticsAtCursor, type CursorActionRequest } from './cursorActions';
 
 export interface AgentHandoffHost {
   readonly runtime: RiprClientRuntime;
@@ -69,6 +72,19 @@ const DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE =
   'ripr targeted-test commands run from a ripr diagnostic: open a file with ripr diagnostics, use Quick Fix (Ctrl+. or Cmd+.) on one, and pick the targeted-test command from there.';
 
 export { DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE };
+
+const AGENT_COMMAND_GUIDANCE =
+  'ripr agent loop commands run from a ripr diagnostic: open a file with ripr diagnostics, use Quick Fix (Ctrl+. or Cmd+.) on one, and pick the agent command from there.';
+
+/** What each agent-loop command copies, for a line that does not offer it. */
+const AGENT_COMMAND_NOUNS: Readonly<Record<string, string>> = {
+  'ripr.copyAgentRepairCommand': 'repair start command',
+  'ripr.copyAgentPacketCommand': 'agent packet command',
+  'ripr.copyAgentBriefCommand': 'agent brief command',
+  'ripr.copyAfterSnapshotCommand': 'after-snapshot command',
+  'ripr.copyAgentVerifyCommand': 'verify command',
+  'ripr.copyAgentReceiptCommand': 'result record command',
+};
 
 interface StartRepairAction {
   title: string;
@@ -259,7 +275,7 @@ function repoGapMap(
   lines.push('Safe next commands');
   lines.push('- Refresh saved-workspace evidence before acting on stale queue state.');
   lines.push('- Regenerate actionable-gaps artifacts with the tooling that produced them.');
-  lines.push('- Use ripr: Copy Current Repair Packet only for a validated top actionable gap.');
+  lines.push('- Use ripr: Start or Continue Repair to work on a validated top actionable gap.');
   lines.push('');
   lines.push('Non-claims');
   lines.push('- This map is read-only orientation.');
@@ -749,6 +765,94 @@ function startRepairActionDescription(command: vscode.Command): string | undefin
   }
 }
 
+/**
+ * What Start Current Repair says when it found no repair to start and opened
+ * the spot's closest related test instead (#18817).
+ */
+function relatedTestFallbackMessage(command: vscode.Command): string {
+  const first = command.arguments?.[0] as { test_name?: unknown } | undefined;
+  const testName = typeof first?.test_name === 'string' && first.test_name.trim() !== ''
+    ? first.test_name.trim()
+    : undefined;
+  return `ripr has no repair to start for this spot, so it opened the closest related test${testName ? `, ${testName}` : ''}. `
+    + 'Check whether that test runs the changed code before adding a test.';
+}
+
+/** One ripr finding the palette `Copy Context` can copy from the cursor line. */
+interface CursorFindingChoice extends vscode.QuickPickItem {
+  target: RiprContextTarget;
+}
+
+/**
+ * The finding diagnostics on the cursor line, as the context targets their
+ * own Inspect quick fix carries. Run from the Command Palette, `Copy Context`
+ * has no target, and the line selector it fell back to is refused when the
+ * line holds more than one finding (a changed comparison is usually both a
+ * `predicate` and a `return_value` finding), so the copy failed on exactly
+ * the lines a user points at. Diagnostics under the cursor win over the rest
+ * of the line; one finding per id.
+ */
+function cursorFindingChoices(editor: vscode.TextEditor, documentUri: vscode.Uri): CursorFindingChoice[] {
+  if (editor.document.uri.toString() !== documentUri.toString()) {
+    return [];
+  }
+  const position = editor.selection.active;
+  const onLine = vscode.languages
+    .getDiagnostics(documentUri)
+    .filter((diagnostic) =>
+      diagnostic.source === 'ripr'
+      && diagnostic.range.start.line <= position.line
+      && diagnostic.range.end.line >= position.line
+      && typeof diagnosticFindingId(diagnostic) === 'string'
+    );
+  const containing = onLine.filter((diagnostic) => diagnostic.range.contains(position));
+  const candidates = containing.length > 0 ? containing : onLine;
+  const choices = new Map<string, CursorFindingChoice>();
+  for (const diagnostic of candidates) {
+    const findingId = diagnosticFindingId(diagnostic);
+    if (!findingId || choices.has(findingId)) {
+      continue;
+    }
+    const data = (diagnostic as { data?: Record<string, unknown> }).data ?? {};
+    const probeId = typeof data.probe_id === 'string' ? data.probe_id : findingId;
+    const family = typeof data.probe_family === 'string' ? data.probe_family : undefined;
+    const code = diagnosticCodeText(diagnostic);
+    choices.set(findingId, {
+      label: [code, family].filter(Boolean).join(' · ') || findingId,
+      description: findingId,
+      detail: diagnostic.message,
+      target: {
+        uri: documentUri.toString(),
+        line: diagnostic.range.start.line + 1,
+        finding_id: findingId,
+        probe_id: probeId,
+      },
+    });
+  }
+  return [...choices.values()];
+}
+
+function diagnosticFindingId(diagnostic: vscode.Diagnostic): string | undefined {
+  const data = (diagnostic as { data?: unknown }).data;
+  if (typeof data !== 'object' || data === null) {
+    return undefined;
+  }
+  const findingId = (data as { finding_id?: unknown }).finding_id;
+  return typeof findingId === 'string' && findingId.trim() !== '' ? findingId : undefined;
+}
+
+/** The test-gap Inspect action's target: a seam id and no packet label. */
+function isSeamContextCommand(command: vscode.Command): boolean {
+  const first = command.arguments?.[0] as { seam_id?: unknown; label?: unknown } | undefined;
+  return typeof first?.seam_id === 'string' && first.label === undefined;
+}
+
+/** How many findings a refused `ripr context` line selector matched, if it says. */
+function ambiguousSelectorMatchCount(message: string): number | undefined {
+  const match = /selector "[^"]*" matched (\d+) findings/.exec(message);
+  return match ? Number(match[1]) : undefined;
+}
+
 export {
   actionableGapQueueSuppressedMessage,
   commandForAction,
@@ -818,6 +922,39 @@ export class AgentHandoffController {
       return;
     }
 
+    if (!target && editor) {
+      // From the Command Palette: copy the finding the cursor is on, the way
+      // its Inspect quick fix would, instead of a line selector that the CLI
+      // refuses when the line holds several findings.
+      const choices = cursorFindingChoices(editor, documentUri);
+      if (choices.length > 1) {
+        const picked = await this.host.runtime.showQuickPick(choices, {
+          placeHolder: 'This line has several ripr findings: pick the one to copy context for',
+          matchOnDescription: true,
+          matchOnDetail: true,
+        });
+        if (!picked) {
+          return;
+        }
+        target = picked.target;
+      } else if (choices.length === 1) {
+        target = choices[0].target;
+      } else if (riprDiagnosticsAtCursor(editor).some(isRiprSeamDiagnostic)) {
+        // A test-gap diagnostic has no finding id, so the line selector would
+        // miss it: copy what its Inspect quick fix copies.
+        const inspect = await this.commandAtCursorOf(editor, {
+          command: 'ripr.copyContext',
+          noun: 'context',
+          fallback: 'Open a file with ripr diagnostics before copying ripr context.',
+          accept: isSeamContextCommand,
+        });
+        if (!inspect) {
+          return;
+        }
+        target = inspect.arguments?.[0] as RiprContextTarget;
+      }
+    }
+
     const client = this.host.getClient();
     if (client && (target?.finding_id || target?.seam_id || target?.gap_id)) {
       try {
@@ -870,10 +1007,18 @@ export class AgentHandoffController {
     if (!server || !this.host.actionRootStillCurrent(generation, documentUri, (target) => this.host.copyActionRootBlocker(target))) {
       return;
     }
-    const relativePath = path.relative(workspaceFolder.uri.fsPath, documentUri.fsPath);
+    // ripr names files with `/` on every platform; a Windows `path.relative`
+    // gives `\`, which the CLI accepts but every ripr location spells with `/`.
+    const relativePath = path.relative(workspaceFolder.uri.fsPath, documentUri.fsPath).split(path.sep).join('/');
     const activeLine = editor ? editor.selection.active.line + 1 : undefined;
     const line = lineFromTarget(target) ?? activeLine ?? 1;
-    const selector = `${relativePath}:${line}`;
+    const lineSelector = `${relativePath}:${line}`;
+    // A known finding id names exactly one finding; the line selector is
+    // refused when its line holds several.
+    const findingId = typeof target?.finding_id === 'string' && target.finding_id.trim() !== ''
+      ? target.finding_id.trim()
+      : undefined;
+    const selector = findingId ?? lineSelector;
     // An empty base lets `ripr context` resolve the repository's default
     // branch the same way the language server does.
     const baseRef = config.baseRef.trim();
@@ -897,8 +1042,156 @@ export class AgentHandoffController {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.host.output.appendLine(`ripr context failed: ${message}`);
+      const matched = findingId ? undefined : ambiguousSelectorMatchCount(message);
+      if (matched !== undefined && matched > 1) {
+        this.warnAmbiguousContextLine(lineSelector, matched, config);
+        return;
+      }
+      const miss = findingId ? undefined : parseContextMiss(message, lineSelector);
+      if (miss) {
+        this.tellContextMiss(miss, documentUri, relativePath, line);
+        return;
+      }
       this.host.warnWithOutput(`ripr context failed for ${selector}.`);
     }
+  }
+
+  /**
+   * A line with no finding is an answer, not a failure. Not awaited, like the
+   * other notifications with a button.
+   */
+  private tellContextMiss(miss: ContextMiss, uri: vscode.Uri, file: string, line: number): void {
+    const target = nearestFindingLine(miss, line);
+    const action = target === undefined ? 'Show Output' : `Go to Line ${target}`;
+    let message = contextMissMessage(miss, file.replace(/\\/g, '/'), line);
+    const editor = vscode.window.activeTextEditor;
+    if (editor?.document.uri.toString() === uri.toString() && riprDiagnosticsAtCursor(editor).some(isRiprFinding)) {
+      message += ' Quick Fix (Ctrl+. or Cmd+.) on the ripr diagnostic here lists what ripr offers.';
+    }
+    void Promise.resolve(this.host.runtime.showInformationMessage(message, action))
+      .then(async (choice) => {
+        if (choice !== action) {
+          return;
+        }
+        if (target === undefined) {
+          this.host.output.show();
+          return;
+        }
+        const shown = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+        const position = new vscode.Position(target - 1, 0);
+        shown.selection = new vscode.Selection(position, position);
+        shown.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      })
+      .catch((error) => {
+        this.host.output.appendLine(`ripr information notification failed: ${String(error)}`);
+      });
+  }
+
+  /**
+   * The command a palette invocation stands for: the one the cursor line
+   * offers. Says why and returns `undefined` when there is none.
+   */
+  async commandAtCursorOf(
+    editor: vscode.TextEditor | undefined,
+    request: CursorActionRequest
+  ): Promise<vscode.Command | undefined> {
+    const ripr = editor && this.host.isRiprFileDocument(editor.document) ? editor : undefined;
+    const rootBlocker = ripr ? this.host.activeDocumentRootBlocker(ripr.document) : undefined;
+    if (rootBlocker) {
+      this.host.runtime.showInformationMessage(rootBlocker);
+      return undefined;
+    }
+    try {
+      return await commandAtCursor(ripr, this.host.runtime, request);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.host.output.appendLine(`ripr could not collect the actions at the cursor: ${message}`);
+      this.host.warnWithOutput('ripr could not collect the actions at the cursor.');
+      return undefined;
+    }
+  }
+
+  /**
+   * What `Copy Repair Packet at Cursor` says when the line has no packet. When
+   * Quick Fix offers a repair start there, name it and offer to run it, so the
+   * two surfaces agree (#19697 treated a test-gap line as not repairable).
+   */
+  async explainNoRepairPacket(editor: vscode.TextEditor, fallback: string): Promise<void> {
+    const here = riprDiagnosticsAtCursor(editor);
+    if (here.length > 0) {
+      const range = editor.document.lineAt(editor.selection.active.line).range;
+      let start: vscode.Command | undefined;
+      try {
+        const actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+          'vscode.executeCodeActionProvider',
+          editor.document.uri,
+          range
+        );
+        start = (actions ?? [])
+          .map(commandForAction)
+          .find((command) => command?.command === 'ripr.copyAgentRepairCommand');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.host.output.appendLine(`ripr could not collect the actions at the cursor: ${message}`);
+      }
+      if (start) {
+        const copy = 'Copy Repair Command';
+        const offered = start;
+        void Promise.resolve(this.host.runtime.showInformationMessage(
+          'There is no repair packet to copy for this line. Its Quick Fix (Ctrl+. or Cmd+.) offers "Start repair: copy repair command" instead.',
+          copy
+        ))
+          .then(async (choice) => {
+            if (choice === copy) {
+              await vscode.commands.executeCommand(offered.command, ...(offered.arguments ?? []));
+            }
+          })
+          .catch((error) => {
+            this.host.output.appendLine(`ripr information notification failed: ${String(error)}`);
+          });
+        return;
+      }
+      const blocked = await this.serverBlockedStart(editor.document.uri, range);
+      if (blocked?.actionName === REPAIR_START_ACTION_NAME) {
+        this.host.runtime.showInformationMessage(
+          `There is no repair packet to copy for this line, and ripr cannot start a repair here yet. ${blocked.reason}`
+        );
+        return;
+      }
+    }
+    this.host.runtime.showInformationMessage(repairUnavailableMessage(
+      vscode.languages.getDiagnostics(editor.document.uri),
+      editor.selection.active.line,
+      'copy',
+      fallback,
+      editor.document.isDirty
+    ));
+  }
+
+  /**
+   * The several-findings refusal of a line selector, said as what to do
+   * instead of a bare "context failed". Not awaited, like every other
+   * warning: the copy command ends while the notification stays open.
+   */
+  private warnAmbiguousContextLine(lineSelector: string, matched: number, config: RiprConfig): void {
+    const showAll = 'Show All Findings';
+    const hidden = config.diagnosticProfile !== 'full';
+    const message = hidden
+      ? `${lineSelector} has ${matched} ripr findings, and the actionable profile hides them. `
+        + 'Show all findings (set ripr.diagnosticProfile to "full"), then put the cursor on the one you want and run Copy Context again.'
+      : `${lineSelector} has ${matched} ripr findings. Put the cursor on the one you want, or use its Quick Fix (Ctrl+. or Cmd+.), and copy its context from there.`;
+    const shown = hidden
+      ? this.host.runtime.showWarningMessage(message, showAll)
+      : this.host.runtime.showWarningMessage(message);
+    void Promise.resolve(shown)
+      .then(async (choice) => {
+        if (choice === showAll) {
+          await vscode.commands.executeCommand('workbench.action.openSettings', 'ripr.diagnosticProfile');
+        }
+      })
+      .catch((error) => {
+        this.host.output.appendLine(`ripr warning notification failed: ${String(error)}`);
+      });
   }
 
   async startCurrentRepair(): Promise<void> {
@@ -941,7 +1234,13 @@ export class AgentHandoffController {
           return;
         }
       }
-      this.host.runtime.showInformationMessage('No current ripr repair gap is available near the active selection.');
+      this.host.runtime.showInformationMessage(repairUnavailableMessage(
+        vscode.languages.getDiagnostics(editor.document.uri),
+        editor.selection.active.line,
+        'start',
+        'No current ripr repair gap is available near the active selection.',
+        editor.document.isDirty
+      ));
       return;
     }
 
@@ -1003,10 +1302,17 @@ export class AgentHandoffController {
     if (!selected) {
       return;
     }
-    await vscode.commands.executeCommand(
+    const result = await vscode.commands.executeCommand<unknown>(
       selected.command.command,
       ...(selected.command.arguments ?? [])
     );
+    if (candidates.length === 1 && selected.command.command === 'ripr.openRelatedTest' && result === true) {
+      // #18817: with no repair packet here the only candidate is the related
+      // test. Opening it without a word read as a jump to an unrelated file
+      // (semver: an activation_unknown spot opened `test_wildcard`). A
+      // refused open has already said why, so it gets no note.
+      this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
+    }
   }
 
   /**
@@ -1047,8 +1353,15 @@ export class AgentHandoffController {
 
   async copySuggestedAssertion(target?: RiprSuggestedAssertionTarget): Promise<void> {
     if (!target) {
-      this.host.runtime.showInformationMessage(DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE);
-      return;
+      const offered = await this.commandAtCursorOf(vscode.window.activeTextEditor, {
+        command: 'ripr.copySuggestedAssertion',
+        noun: 'suggested assertion',
+        fallback: DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE,
+      });
+      target = offered?.arguments?.[0] as RiprSuggestedAssertionTarget | undefined;
+      if (!target) {
+        return;
+      }
     }
     const assertion = typeof target?.assertion === 'string' ? target.assertion.trim() : '';
     if (!assertion) {
@@ -1067,8 +1380,15 @@ export class AgentHandoffController {
 
   async copyTargetedTestBrief(target?: RiprTargetedTestBriefTarget): Promise<void> {
     if (!target) {
-      this.host.runtime.showInformationMessage(DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE);
-      return;
+      const offered = await this.commandAtCursorOf(vscode.window.activeTextEditor, {
+        command: 'ripr.copyTargetedTestBrief',
+        noun: 'targeted test brief',
+        fallback: DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE,
+      });
+      target = offered?.arguments?.[0] as RiprTargetedTestBriefTarget | undefined;
+      if (!target) {
+        return;
+      }
     }
     const brief = typeof target?.brief === 'string' ? target.brief.trim() : '';
     if (!brief) {
@@ -1085,16 +1405,34 @@ export class AgentHandoffController {
     }
   }
 
-  async copyAgentLoopCommand(target?: RiprAgentLoopCommandTarget): Promise<void> {
-    // Invoked from the palette without a diagnostic target: say what to do
-    // instead of appearing to no-op (#2083). This must precede the root
-    // blocker check, which would otherwise swallow the guidance when no
+  async copyAgentLoopCommand(target?: RiprAgentLoopCommandTarget, commandId?: string): Promise<void> {
+    // Invoked from the palette without a diagnostic target: take the one the
+    // cursor line offers, or say what to do (#2083). This must precede the
+    // root blocker check, which would otherwise swallow the guidance when no
     // editor is active. Platform-neutral: Quick Fix is Ctrl+. on
     // Windows/Linux and Cmd+. on macOS.
+    if (!target && commandId) {
+      const offered = await this.commandAtCursorOf(vscode.window.activeTextEditor, {
+        command: commandId,
+        noun: AGENT_COMMAND_NOUNS[commandId] ?? 'agent command',
+        fallback: AGENT_COMMAND_GUIDANCE,
+        blockedReason: commandId === 'ripr.copyAgentRepairCommand'
+          ? async (range) => {
+            const editor = vscode.window.activeTextEditor;
+            const blocked = editor ? await this.serverBlockedStart(editor.document.uri, range) : undefined;
+            return blocked?.actionName === REPAIR_START_ACTION_NAME
+              ? `ripr cannot start this repair yet. ${blocked.reason}`
+              : undefined;
+          }
+          : undefined,
+      });
+      target = offered?.arguments?.[0] as RiprAgentLoopCommandTarget | undefined;
+      if (!target) {
+        return;
+      }
+    }
     if (!target) {
-      this.host.runtime.showInformationMessage(
-        'ripr agent loop commands run from a ripr diagnostic: open a file with ripr diagnostics, use Quick Fix (Ctrl+. or Cmd+.) on one, and pick the agent command from there.'
-      );
+      this.host.runtime.showInformationMessage(AGENT_COMMAND_GUIDANCE);
       return;
     }
 
@@ -1105,7 +1443,10 @@ export class AgentHandoffController {
     }
 
     const generation = this.host.getStartGeneration();
-    const command = validatedAgentLoopCommand(target, await workspaceRedirectRoots(this.host.getWorkspaceRoot()));
+    const roots = await workspaceRedirectRoots(this.host.getWorkspaceRoot());
+    const command = target.label === 'gap_project_verify'
+      ? await copiedProjectPytestCommand(target, roots)
+      : validatedAgentLoopCommand(target, roots);
     if (!this.host.actionRootStillCurrent(generation, uriFromTarget(target), (checkTarget) => this.host.copyActionRootBlocker(checkTarget))) {
       return;
     }

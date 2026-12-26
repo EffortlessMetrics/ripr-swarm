@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-// Counts producer visits and map lookups for the focused scale test. Tree
-// comparisons are outside this counter and remain covered by the timing test.
+// Counts producer visits and indexed lookup calls for the focused work tests.
+// Comparisons inside the standard library's ordered collections are excluded.
 #[cfg(test)]
 thread_local! {
     static RUN_WORK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -50,7 +50,19 @@ pub struct ChangedLine {
     pub new_side_line: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    static REPLACEMENT_RUN_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ChangedFile {
+    /// Times this thread has built a file's replacement runs, the pass under
+    /// every positional pairing map.
+    #[cfg(test)]
+    pub(crate) fn replacement_run_builds() -> usize {
+        REPLACEMENT_RUN_BUILDS.with(std::cell::Cell::get)
+    }
+
     /// The removed line this added line replaced, paired by position inside
     /// one replacement block. See [`Self::replacement_counterparts`]; a
     /// caller visiting every added line of a file should build that map once
@@ -433,6 +445,8 @@ impl ChangedFile {
     /// new-side coordinate where the block's added run starts.
     fn replacement_runs(&self) -> Vec<ReplacementRun<'_>> {
         let mut runs = Vec::new();
+        #[cfg(test)]
+        REPLACEMENT_RUN_BUILDS.with(|count| count.set(count.get() + 1));
         if self.removed_lines.is_empty() {
             return runs;
         }

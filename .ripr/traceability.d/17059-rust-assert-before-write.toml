@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = ["crates/ripr/tests/predicate_owner_value_masked.rs::repo_exact_boolean_read_before_a_later_write_keeps_the_owner_value"]
+code = ["crates/ripr/src/analysis/classify/owner_value_sink.rs"]

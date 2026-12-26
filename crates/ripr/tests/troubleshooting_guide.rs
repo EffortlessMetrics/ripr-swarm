@@ -23,6 +23,13 @@ const BASE_TEST: &str =
     "use tg::price;\n#[test]\nfn small() {\n    assert_eq!(price(2, 3), 6);\n}\n";
 const BOUNDARY_TEST: &str = "use tg::price;\n#[test]\nfn small() {\n    assert_eq!(price(2, 3), 6);\n}\n#[test]\nfn boundary() {\n    assert_eq!(price(9, 3), 27);\n    assert_eq!(price(10, 3), 25);\n    assert_eq!(price(11, 3), 28);\n}\n";
 const LONE_FN: &str = "pub fn lonely(x: u32) -> u32 {\n    if x > 3 { x + 1 } else { x }\n}\n";
+/// A test reaches `inner` only through a macro call, which ripr names but
+/// does not trace (RIPR-SPEC-0114).
+const MACRO_LIB: &str = "mod internal;\n\nmacro_rules! call_inner {\n    ($a:expr, $b:expr) => {\n        internal::inner($a, $b)\n    };\n}\n\npub fn outer(a: i32, b: i32) -> i32 {\n    call_inner!(a, b)\n}\n";
+const MACRO_INNER_BASE: &str = "pub(crate) fn inner(a: i32, b: i32) -> i32 {\n    if a >= b {\n        a - b\n    } else {\n        b\n    }\n}\n";
+const MACRO_INNER_CHANGED: &str = "pub(crate) fn inner(a: i32, b: i32) -> i32 {\n    if a > b {\n        a - b\n    } else {\n        b\n    }\n}\n";
+const MACRO_TEST: &str =
+    "use tg::outer;\n#[test]\nfn difference() {\n    assert_eq!(outer(10, 3), 7);\n}\n";
 /// The production change as a patch whose paths carry a prefix the tree
 /// does not have.
 const PREFIXED_PATCH: &str = "diff --git a/sub/src/lib.rs b/sub/src/lib.rs\n--- a/sub/src/lib.rs\n+++ b/sub/src/lib.rs\n@@ -1,5 +1,5 @@\n pub fn price(qty: u32, unit: u32) -> u32 {\n-    if qty > 10 {\n+    if qty >= 10 {\n         qty * unit - 5\n     } else {\n         qty * unit\n";
@@ -374,6 +381,19 @@ const SITUATIONS: &[Situation] = &[
         reproduce: || {
             let repo = Scratch::repo()?;
             repo.write("src/lib.rs", &format!("{BASE_SRC}{LONE_FN}"))?;
+            repo.ripr(&["check"]).map(Some)
+        },
+    },
+    Situation {
+        section: "\"no path\" although a test covers the code",
+        exit: 0,
+        reproduce: || {
+            let repo = Scratch::repo()?;
+            repo.write("src/lib.rs", MACRO_LIB)?;
+            repo.write("src/internal.rs", MACRO_INNER_BASE)?;
+            repo.write("tests/t.rs", MACRO_TEST)?;
+            repo.commit("macro reach")?;
+            repo.write("src/internal.rs", MACRO_INNER_CHANGED)?;
             repo.ripr(&["check"]).map(Some)
         },
     },

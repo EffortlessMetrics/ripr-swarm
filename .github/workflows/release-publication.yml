@@ -1,0 +1,338 @@
+# One release publication controller (ripr#1646).
+#
+# Topology: an eligibility job captures the owner-authorized inputs and runs the
+# live route verifier; exactly one statically named environment job then
+# repeats that admission inside its own process, records the durable
+# publication start and runs its single channel writer. The route table
+# (profile/transaction -> environment -> credential) is owned by
+# xtask/src/release_authority/event_commands/workflow_admission/route.rs and
+# this file is checked against it by that module's workflow tests.
+#
+# NO-PUBLICATION CANARY. The start and writer steps carry a literal `if: false`
+# while the writers are absent. A literal condition is fixed when the workflow
+# is parsed: no earlier step, environment file or job output can change it. A
+# run therefore performs admission and route verification only: no start is
+# recorded, no credential is read and nothing is published. Removing the
+# literal is a separate reviewed change that also needs the owner's release
+# authorization record; the policy tests refuse it until both writer commands
+# exist, and refuse any secret reference outside those steps' own env.
+#
+# The authorization packet binds this file's blob at the workflow commit, so a
+# change here needs a fresh authorization; nothing outside this file (no
+# composite action, no reusable workflow) carries controller behavior.
+name: Release Publication
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_authorization:
+        description: Exact release_authorization continuation string from the owner authorization record
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  eligibility:
+    # Read-only: may run beside other eligibility checks for the same release.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    outputs:
+      environment: ${{ steps.route.outputs.environment }}
+      concurrency_key: ${{ steps.route.outputs.concurrency_key }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+
+      - name: Build the release controller
+        run: cargo build --locked -p xtask
+
+      - name: Capture the authorized workflow inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/release-inputs"
+          cargo xtask release-authority bootstrap-workflow --remote origin --out "$inputs"
+          receipt="$inputs/workflow-inputs-receipt.json"
+          jq -e '.outcome == "data_captured"' "$receipt" >/dev/null
+          repository=$(jq -er '.repository' "$receipt")
+          issue=$(jq -er '.issue' "$receipt")
+          comment=$(jq -er '.comment_id' "$receipt")
+          body=$(jq -er '.body_sha256' "$receipt")
+          printf '%s\0' --repository "$repository" --issue "$issue" --comment "$comment" \
+            --expected-body-sha256 "$body" --bindings "$inputs/bindings.json" --remote origin \
+            --ship-packet "$inputs/ship.json" --retained-catalog "$inputs/catalog.json" \
+            --transaction-request "$inputs/request.json" > "$RUNNER_TEMP/release-args"
+
+      - name: Verify the publication route
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          out="$RUNNER_TEMP/release-route"
+          cargo xtask release-authority verify-publication-route "${args[@]}" --out "$out"
+          receipt="$out/publication-route-receipt.json"
+          jq -e '.outcome == "eligible_for_environment" and .live_write_authority == false' "$receipt" >/dev/null
+          environment=$(jq -er '.route.environment' "$receipt")
+          # An unknown route must fail here rather than skip every writer job.
+          case "$environment" in
+            github-prerelease-publish | github-release-publish | crates-io-publish) ;;
+            *) echo "::error::unreviewed publication environment $environment"; exit 1 ;;
+          esac
+          key=$(jq -er '.concurrency_key | select(test("^[0-9a-f]{64}$"))' "$receipt")
+          printf 'environment=%s\nconcurrency_key=%s\n' "$environment" "$key" >> "$GITHUB_OUTPUT"
+
+  github-prerelease:
+    needs: eligibility
+    if: needs.eligibility.outputs.environment == 'github-prerelease-publish'
+    runs-on: ubuntu-latest
+    environment: github-prerelease-publish
+    concurrency:
+      group: release-publication-${{ needs.eligibility.outputs.concurrency_key }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    env:
+      RIPR_RELEASE_ENVIRONMENT: github-prerelease-publish
+      SCHEDULED_KEY: ${{ needs.eligibility.outputs.concurrency_key }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+
+      # Build before any credential reaches a step.
+      - name: Build the release controller
+        run: cargo build --locked -p xtask
+
+      - name: Capture the authorized workflow inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/release-inputs"
+          cargo xtask release-authority bootstrap-workflow --remote origin --out "$inputs"
+          receipt="$inputs/workflow-inputs-receipt.json"
+          jq -e '.outcome == "data_captured"' "$receipt" >/dev/null
+          repository=$(jq -er '.repository' "$receipt")
+          issue=$(jq -er '.issue' "$receipt")
+          comment=$(jq -er '.comment_id' "$receipt")
+          body=$(jq -er '.body_sha256' "$receipt")
+          printf '%s\0' --repository "$repository" --issue "$issue" --comment "$comment" \
+            --expected-body-sha256 "$body" --bindings "$inputs/bindings.json" --remote origin \
+            --ship-packet "$inputs/ship.json" --retained-catalog "$inputs/catalog.json" \
+            --transaction-request "$inputs/request.json" > "$RUNNER_TEMP/release-args"
+
+      # The scheduled key is data from another job: repeat admission here and
+      # require the same release identity and environment.
+      - name: Re-verify the publication route in this job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          out="$RUNNER_TEMP/release-route"
+          cargo xtask release-authority verify-publication-route "${args[@]}" --out "$out"
+          jq -e --arg key "$SCHEDULED_KEY" --arg env "$RIPR_RELEASE_ENVIRONMENT" \
+            '.outcome == "eligible_for_environment" and .concurrency_key == $key and .route.environment == $env' \
+            "$out/publication-route-receipt.json" >/dev/null
+
+      - name: Record the publication start
+        if: false
+        env:
+          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          cargo xtask release-authority record-publication-start "${args[@]}" --out "$RUNNER_TEMP/release-start"
+
+      - name: Publish the GitHub prerelease
+        if: false
+        env:
+          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
+          RIPR_GITHUB_RELEASE_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          cargo xtask release-authority publish-github "${args[@]}" --out "$RUNNER_TEMP/release-publication"
+
+
+  github-release:
+    needs: eligibility
+    if: needs.eligibility.outputs.environment == 'github-release-publish'
+    runs-on: ubuntu-latest
+    environment: github-release-publish
+    concurrency:
+      group: release-publication-${{ needs.eligibility.outputs.concurrency_key }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    env:
+      RIPR_RELEASE_ENVIRONMENT: github-release-publish
+      SCHEDULED_KEY: ${{ needs.eligibility.outputs.concurrency_key }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+
+      # Build before any credential reaches a step.
+      - name: Build the release controller
+        run: cargo build --locked -p xtask
+
+      - name: Capture the authorized workflow inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/release-inputs"
+          cargo xtask release-authority bootstrap-workflow --remote origin --out "$inputs"
+          receipt="$inputs/workflow-inputs-receipt.json"
+          jq -e '.outcome == "data_captured"' "$receipt" >/dev/null
+          repository=$(jq -er '.repository' "$receipt")
+          issue=$(jq -er '.issue' "$receipt")
+          comment=$(jq -er '.comment_id' "$receipt")
+          body=$(jq -er '.body_sha256' "$receipt")
+          printf '%s\0' --repository "$repository" --issue "$issue" --comment "$comment" \
+            --expected-body-sha256 "$body" --bindings "$inputs/bindings.json" --remote origin \
+            --ship-packet "$inputs/ship.json" --retained-catalog "$inputs/catalog.json" \
+            --transaction-request "$inputs/request.json" > "$RUNNER_TEMP/release-args"
+
+      # The scheduled key is data from another job: repeat admission here and
+      # require the same release identity and environment.
+      - name: Re-verify the publication route in this job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          out="$RUNNER_TEMP/release-route"
+          cargo xtask release-authority verify-publication-route "${args[@]}" --out "$out"
+          jq -e --arg key "$SCHEDULED_KEY" --arg env "$RIPR_RELEASE_ENVIRONMENT" \
+            '.outcome == "eligible_for_environment" and .concurrency_key == $key and .route.environment == $env' \
+            "$out/publication-route-receipt.json" >/dev/null
+
+      - name: Record the publication start
+        if: false
+        env:
+          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          cargo xtask release-authority record-publication-start "${args[@]}" --out "$RUNNER_TEMP/release-start"
+
+      - name: Publish the GitHub release
+        if: false
+        env:
+          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
+          RIPR_GITHUB_RELEASE_TOKEN: ${{ secrets.RIPR_GITHUB_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          cargo xtask release-authority publish-github "${args[@]}" --out "$RUNNER_TEMP/release-publication"
+
+
+  crates-io:
+    needs: eligibility
+    if: needs.eligibility.outputs.environment == 'crates-io-publish'
+    runs-on: ubuntu-latest
+    environment: crates-io-publish
+    concurrency:
+      group: release-publication-${{ needs.eligibility.outputs.concurrency_key }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    env:
+      RIPR_RELEASE_ENVIRONMENT: crates-io-publish
+      SCHEDULED_KEY: ${{ needs.eligibility.outputs.concurrency_key }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+
+      # Build before any credential reaches a step.
+      - name: Build the release controller
+        run: cargo build --locked -p xtask
+
+      - name: Capture the authorized workflow inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/release-inputs"
+          cargo xtask release-authority bootstrap-workflow --remote origin --out "$inputs"
+          receipt="$inputs/workflow-inputs-receipt.json"
+          jq -e '.outcome == "data_captured"' "$receipt" >/dev/null
+          repository=$(jq -er '.repository' "$receipt")
+          issue=$(jq -er '.issue' "$receipt")
+          comment=$(jq -er '.comment_id' "$receipt")
+          body=$(jq -er '.body_sha256' "$receipt")
+          printf '%s\0' --repository "$repository" --issue "$issue" --comment "$comment" \
+            --expected-body-sha256 "$body" --bindings "$inputs/bindings.json" --remote origin \
+            --ship-packet "$inputs/ship.json" --retained-catalog "$inputs/catalog.json" \
+            --transaction-request "$inputs/request.json" > "$RUNNER_TEMP/release-args"
+
+      # The scheduled key is data from another job: repeat admission here and
+      # require the same release identity and environment.
+      - name: Re-verify the publication route in this job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          out="$RUNNER_TEMP/release-route"
+          cargo xtask release-authority verify-publication-route "${args[@]}" --out "$out"
+          jq -e --arg key "$SCHEDULED_KEY" --arg env "$RIPR_RELEASE_ENVIRONMENT" \
+            '.outcome == "eligible_for_environment" and .concurrency_key == $key and .route.environment == $env' \
+            "$out/publication-route-receipt.json" >/dev/null
+
+      - name: Record the publication start
+        if: false
+        env:
+          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          cargo xtask release-authority record-publication-start "${args[@]}" --out "$RUNNER_TEMP/release-start"
+
+      - name: Publish the crates
+        if: false
+        env:
+          GH_TOKEN: ${{ secrets.RIPR_RELEASE_CONTROL_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t args < "$RUNNER_TEMP/release-args"
+          cargo xtask release-authority publish-crates-io "${args[@]}" --out "$RUNNER_TEMP/release-publication"

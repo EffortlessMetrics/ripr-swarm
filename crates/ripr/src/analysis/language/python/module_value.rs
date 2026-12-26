@@ -42,6 +42,7 @@ use super::table_reads::{
     unsafe_table_uses_lexed,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
+use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
@@ -49,7 +50,7 @@ use std::path::Path;
 
 /// Words that mark a file able to rewrite another module's attribute at
 /// runtime without an assignment statement.
-const DYNAMIC_WRITERS: [&str; 21] = [
+pub(super) const DYNAMIC_WRITERS: [&str; 21] = [
     "setattr",
     "__globals__",
     "f_globals",
@@ -95,6 +96,9 @@ pub(super) struct ForeignWrites {
     /// Some other file reflects ([`mentions_reflection`]): it may reach a
     /// module's namespace under a name built at runtime (#9226).
     reflection_elsewhere: bool,
+    /// Some other file spells a name-writing reflective construct, which a
+    /// bare `sys.path` edit does not ([`mentions_name_reflection_with`]).
+    name_reflection_elsewhere: bool,
     /// Some other file has the module's module name (its file stem, or its
     /// package directory for `__init__.py`): under pytest's `prepend` import
     /// mode, an extra import root, or a package beating a same-named module,
@@ -120,6 +124,11 @@ pub(super) struct ForeignWrites {
     /// call to one of its readers (#9619). Filled per run, never cached.
     #[serde(skip)]
     forwarders: Vec<ForwarderModule>,
+    /// The same view with the dynamic words of files that only set or delete
+    /// environment keys through `monkeypatch` hidden (#13723). Only the
+    /// environment-default reading consumes it. Filled per run, never cached.
+    #[serde(skip)]
+    environment_view: Option<std::sync::Arc<ForeignWrites>>,
 }
 
 /// One write set of a [`ForeignWrites`]: the words some source other than
@@ -325,6 +334,34 @@ pub(super) fn mentions_reflection(source: &str) -> bool {
 /// holding the source's sorted words looks each spelling up instead of
 /// scanning the source once per spelling (#10914).
 fn mentions_reflection_with(mentions: &dyn Fn(&str) -> bool) -> bool {
+    mentions_name_reflection_with(mentions)
+        || (mentions("sys") && (mentions("modules") || mentions("path")))
+}
+
+/// Whether the name-reflective spellings occur as code, not only in comments
+/// or strings: a Sphinx `conf.py` comment about a "dir" is not reflection. An
+/// unlexable source keeps the word answer.
+fn reflects_names_in_code(source: &str) -> bool {
+    let lexed = LexedSource::new(source);
+    if !lexed.complete() {
+        return true;
+    }
+    let code: std::collections::BTreeSet<&str> = lexed
+        .tokens()
+        .iter()
+        .filter_map(|(tok, _, _)| match tok {
+            rustpython_parser::Tok::Name { name } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    mentions_name_reflection_with(&|identifier| code.contains(identifier))
+}
+
+/// [`mentions_reflection_with`] without the bare `sys.path` / `sys.modules`
+/// clause: spellings that can write a module namespace under a runtime name.
+/// A Sphinx `conf.py` that edits `sys.path` is reflective in the first sense
+/// only (#16975).
+fn mentions_name_reflection_with(mentions: &dyn Fn(&str) -> bool) -> bool {
     REFLECTIVE_SPELLINGS
         .iter()
         .chain(&FRAME_WALKERS)
@@ -338,7 +375,6 @@ fn mentions_reflection_with(mentions: &dyn Fn(&str) -> bool) -> bool {
             "vars",
         ])
         .any(|spelling| mentions(spelling))
-        || (mentions("sys") && (mentions("modules") || mentions("path")))
 }
 
 /// Words that replace what an `import` binds (#9226).
@@ -358,7 +394,7 @@ const IMPORT_SYSTEM: [&str; 12] = [
 ];
 
 /// Spellings that reach a module's objects without writing their names.
-const REFLECTIVE_SPELLINGS: [&str; 16] = [
+pub(super) const REFLECTIVE_SPELLINGS: [&str; 16] = [
     "exec",
     "getattr",
     "dir",
@@ -635,6 +671,8 @@ struct IndexedSource<'a> {
     reflective_opaque: bool,
     /// The file reflects, whatever tables the workspace holds.
     reflects: bool,
+    /// The file spells a name-writing reflective construct.
+    reflects_names: bool,
     /// The file may bind names it does not spell byte for byte ([`names_may_differ`]).
     loose_names: bool,
     /// For a package `__init__.py`, submodule stems its bindings may shadow.
@@ -751,6 +789,17 @@ impl<'a> ForeignIndex<'a> {
     /// The writes in every source but `own`, with `unknown` when some
     /// workspace file went unread.
     pub(super) fn excluding(&self, own: &Path) -> ForeignWrites {
+        self.excluding_with_inert_writers(own, |_| false)
+    }
+
+    /// [`Self::excluding`], also hiding the dynamic words of each parsed file
+    /// `inert` accepts. Their attribute assignments and every flag still
+    /// count: only the dynamic-writer reading of their words is withdrawn.
+    pub(super) fn excluding_with_inert_writers(
+        &self,
+        own: &Path,
+        inert: impl Fn(&Path) -> bool,
+    ) -> ForeignWrites {
         if self.unknown && self.files.is_empty() {
             return ForeignWrites {
                 unknown: true,
@@ -760,6 +809,7 @@ impl<'a> ForeignIndex<'a> {
         let mut excluded = SourceCounts::default();
         let mut reflective_opaque = false;
         let mut reflection_elsewhere = false;
+        let mut name_reflection_elsewhere = false;
         let mut shares_module_name = false;
         let mut names_may_differ_elsewhere = false;
         let mut unparsed = Vec::new();
@@ -768,8 +818,15 @@ impl<'a> ForeignIndex<'a> {
                 excluded = excluded.merge(SourceCounts::of(indexed));
                 continue;
             }
+            if indexed.assigned.is_some() && inert(indexed.file) {
+                count_distinct(
+                    &mut excluded.dynamic_words,
+                    indexed.dynamic_words.iter().flatten().copied(),
+                );
+            }
             reflective_opaque |= indexed.reflective_opaque;
             reflection_elsewhere |= indexed.reflects;
+            name_reflection_elsewhere |= indexed.reflects_names;
             shares_module_name |= same_module_name(indexed.file, own);
             names_may_differ_elsewhere |= indexed.loose_names;
             if indexed.assigned.is_none() {
@@ -867,12 +924,14 @@ impl<'a> ForeignIndex<'a> {
             ),
             reflective_opaque,
             reflection_elsewhere,
+            name_reflection_elsewhere,
             shares_module_name,
             names_may_differ_elsewhere,
             unknown,
             init_submodule_shadows,
             init_submodule_receiver_opaque,
             forwarders: Vec::new(),
+            environment_view: None,
         }
     }
 
@@ -1091,9 +1150,11 @@ pub(super) fn import_path_configured<'a>(
             "tox.ini",
         ]
         .iter()
-        .any(|name| match std::fs::read_to_string(base.join(name)) {
-            Ok(text) => sets_unread_import_path(name.ends_with(".toml"), &text),
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        .any(|name| {
+            match crate::bounded_input::read_repository_artifact(base.join(name)) {
+                Ok(text) => sets_unread_import_path(name.ends_with(".toml"), &text),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
         })
     })
 }
@@ -1309,7 +1370,7 @@ pub(super) fn compiled_package_shadow(
         // has no `__init__.py`, so a package directory below the workspace
         // root is never an import root of its own for the prefix rule.
         let package_base =
-            !base.as_os_str().is_empty() && root.join(base).join("__init__.py").is_file();
+            !base.as_os_str().is_empty() && is_file_exactly(&root.join(base).join("__init__.py"));
         (0..parts.len()).any(|start| {
             let mut directory = root.join(base);
             for (depth, name) in parts[start..].iter().enumerate() {
@@ -1322,13 +1383,22 @@ pub(super) fn compiled_package_shadow(
                 {
                     let path = directory.join(name);
                     if !own_ancestors.contains(&path)
-                        && (path.with_extension("py").is_file() || initializer_in_package(&path))
+                        && (is_file_exactly(&path.with_extension("py"))
+                            || initializer_in_package(&path))
                     {
                         return true;
                     }
                 }
                 directory.push(name);
-                if !directory.is_dir() {
+                // The owner's own directories are spelled exactly already;
+                // another root's are candidates read in Python's
+                // letter-case rules (#16385).
+                let present = if own_ancestors.contains(&directory) {
+                    directory.is_dir()
+                } else {
+                    is_dir_exactly(&directory)
+                };
+                if !present {
                     return false;
                 }
             }
@@ -1339,8 +1409,8 @@ pub(super) fn compiled_package_shadow(
 
 /// Whether `directory` is a directory holding a package initializer of any
 /// kind; a path that is not a directory holds none.
-fn initializer_in_package(directory: &Path) -> bool {
-    directory.is_dir() && initializer_in(directory)
+pub(super) fn initializer_in_package(directory: &Path) -> bool {
+    is_dir_exactly(directory) && initializer_in(directory)
 }
 
 /// Whether `directory` holds a package initializer of any kind (`__init__`
@@ -1544,6 +1614,17 @@ impl ForeignWrites {
         self.forwarders = forwarders;
     }
 
+    /// Records the view the environment-default reading uses (#13723).
+    pub(super) fn set_environment_view(&mut self, view: ForeignWrites) {
+        self.environment_view = Some(std::sync::Arc::new(view));
+    }
+
+    /// The view without environment-only `monkeypatch` writers, when the
+    /// workspace pass built one.
+    pub(super) fn environment_view(&self) -> Option<&ForeignWrites> {
+        self.environment_view.as_deref()
+    }
+
     /// Whether some other workspace file may bind names it does not spell
     /// byte for byte (a non-ASCII name, or a non-UTF-8 source encoding).
     pub(super) fn names_may_differ_elsewhere(&self) -> bool {
@@ -1564,6 +1645,20 @@ impl ForeignWrites {
     /// reader is evaluated, not for plain names such as `version_info`.
     pub(super) fn may_replace_reader_code(&self) -> bool {
         CODE_SLOTS.iter().any(|slot| self.attributes.contains(slot))
+    }
+
+    /// The table-specific part of [`Self::may_mutate_table`]: another file
+    /// rebinds, writes or names `name`, or any file spells a construct that
+    /// writes a namespace under a runtime name. Unlike it, a file whose only
+    /// reflective spelling is a `sys.path` edit does not count, so a reach-only
+    /// consumer (#16975) is not disabled by a Sphinx `conf.py`.
+    pub(super) fn may_rewrite_named(&self, name: &str, module_file: &Path) -> bool {
+        self.unknown
+            || self.name_reflection_elsewhere
+            || self.may_rebind(name, module_file)
+            || self.reflective_opaque
+            || self.table_unsafe.contains(name)
+            || self.reflective_words.contains(name)
     }
 
     /// Whether another file may change the contents of the dict-literal
@@ -2063,6 +2158,7 @@ fn scan_source<'a>(
             }
         },
         reflects: mentions_reflection_with(&mentions),
+        reflects_names: mentions_name_reflection_with(&mentions) && reflects_names_in_code(source),
         loose_names: match lexes {
             Some(lexes) => {
                 debug_assert_eq!(

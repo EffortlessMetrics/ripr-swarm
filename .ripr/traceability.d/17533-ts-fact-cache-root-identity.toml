@@ -1,0 +1,11 @@
+# TypeScript per-file facts are keyed by the workspace root's identity, not its
+# spelling, so `.` and the absolute root share them (#17533).
+[[extend]]
+id = "RIPR-SPEC-0363"
+tests = [
+  "crates/ripr/tests/typescript_fact_cache_root_spelling.rs::facts_cached_under_one_root_spelling_are_reused_under_another",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/fact_store.rs",
+  "crates/ripr/src/analysis/language/typescript/tsconfig.rs",
+]

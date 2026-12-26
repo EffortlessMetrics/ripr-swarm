@@ -3260,10 +3260,7 @@ mod tests {
     fn corpus_git_test_root(label: &str) -> Result<std::path::PathBuf, String> {
         let root = std::env::temp_dir().join(format!(
             "ripr-bench-corpus-git-{label}-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or(0)
+            crate::tests::unique_temp_suffix()
         ));
         fs::create_dir_all(&root)
             .map_err(|error| format!("create corpus git test root: {error}"))?;

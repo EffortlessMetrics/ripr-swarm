@@ -161,7 +161,7 @@
       },
       "suggested_test": {
         "expected_file": "tests/pricing.rs",
-        "near_test": "discounted_total_boundary_discriminator",
+        "near_test": "discounted_total_boundary_test",
         "recommended_file": "tests/pricing.rs",
         "target_quality": "not_applicable"
       }

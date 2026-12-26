@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/tests_extract_inline_loader.rs"]
+tests = ["crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::inline_node_loader_only_withholds_its_current_module_literal"]

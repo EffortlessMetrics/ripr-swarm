@@ -6,7 +6,7 @@
 
 use super::inventory::RemoteInventory;
 use super::model::GitHubReleaseTransactionRequest;
-use super::plan::{Decision, Planned, Step, VerifiedAuthorization, decide};
+use super::plan::{Decision, Planned, ProvenancePolicy, Step, VerifiedAuthorization, decide_under};
 use serde::Serialize;
 
 pub(crate) const RECEIPT_SCHEMA: &str = "ripr.release.github_transaction.receipt.v1";
@@ -15,6 +15,16 @@ pub(crate) trait Transport {
     /// One fresh read. A failed read is reported inside the inventory as
     /// unavailable, never as absent.
     fn observe(&mut self, request: &GitHubReleaseTransactionRequest) -> RemoteInventory;
+    /// Revalidate authority, custody and remote state and durably reserve the
+    /// exact intent before dispatch. A refusal attempted no remote write.
+    fn prepare(
+        &mut self,
+        _request: &GitHubReleaseTransactionRequest,
+        _authorization: &VerifiedAuthorization,
+        _step: &Step,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     /// Perform exactly one mutation. `Err` means its outcome is unknown.
     fn perform(
         &mut self,
@@ -31,6 +41,8 @@ pub(crate) enum Outcome {
     Complete,
     /// The decision core stopped; see `last.decision`.
     Stopped,
+    /// Fresh pre-dispatch validation refused; this step was not submitted.
+    RefusedBeforeWrite,
     /// A write reported failure. What it changed is in `last`, read afterwards.
     WriteOutcomeUnknown,
     /// A write reported success but a fresh read still proposes the same step.
@@ -53,6 +65,22 @@ pub(crate) fn run(
     authorization: &VerifiedAuthorization,
     transport: &mut dyn Transport,
 ) -> Receipt {
+    run_under(
+        request,
+        authorization,
+        ProvenancePolicy::Required,
+        transport,
+    )
+}
+
+pub(crate) fn run_under(
+    request: &GitHubReleaseTransactionRequest,
+    authorization: &VerifiedAuthorization,
+    provenance: ProvenancePolicy,
+    transport: &mut dyn Transport,
+) -> Receipt {
+    let decide =
+        |inventory: &RemoteInventory| decide_under(request, authorization, inventory, provenance);
     let receipt = |outcome, detail: String, performed, last| Receipt {
         schema: RECEIPT_SCHEMA,
         outcome,
@@ -60,11 +88,11 @@ pub(crate) fn run(
         performed,
         last,
     };
-    // A tag, a draft, one upload per subject and a finalization.
-    let most_steps = request.subjects.len() + 3;
+    // A draft, one upload per subject and a finalization. The tag is pre-existing.
+    let most_steps = request.subjects.len() + 2;
     let mut performed: Vec<Step> = Vec::new();
     loop {
-        let planned = decide(request, authorization, &transport.observe(request));
+        let planned = decide(&transport.observe(request));
         let step = match &planned.decision {
             Decision::Stop { stop } => {
                 let detail = stop.detail.clone();
@@ -79,9 +107,12 @@ pub(crate) fn run(
             let detail = "a write reported success but a fresh read does not show it".to_string();
             return receipt(Outcome::StepNotObserved, detail, performed, planned);
         }
+        if let Err(error) = transport.prepare(request, authorization, &step) {
+            return receipt(Outcome::RefusedBeforeWrite, error, performed, planned);
+        }
         performed.push(step.clone());
         if let Err(error) = transport.perform(request, authorization, &step) {
-            let after = decide(request, authorization, &transport.observe(request));
+            let after = decide(&transport.observe(request));
             return receipt(Outcome::WriteOutcomeUnknown, error, performed, after);
         }
     }

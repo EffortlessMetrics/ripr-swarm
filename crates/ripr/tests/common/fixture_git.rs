@@ -121,17 +121,49 @@ pub fn fixture_git_ok_with_deadline(
     args: &[&str],
     deadline: Duration,
 ) -> Result<(), String> {
+    fixture_git_ok_budgeted(root, args, &|| deadline)
+}
+
+/// `fixture_git_ok` under an absolute batch deadline. Every launch this
+/// invocation makes (the pre-commit HEAD probe, the command, the commit
+/// reconcile probe and the idempotent retry) gets the time left until
+/// `until` at the moment it is attempted, capped at `FIXTURE_GIT_DEADLINE`,
+/// so one remaining duration is never spent twice. No launch is attempted
+/// once `until` has passed: the runner refuses a zero allowance without
+/// spawning. A child started just before `until` is stopped by its own
+/// allowance, so it can outlive `until` only by spawn and poll latency.
+// Shared test helper; dead in targets that only consume `fixture_git_ok`
+// (see .ripr/allow-attributes.txt).
+#[allow(
+    dead_code,
+    reason = "consumed by the cli_smoke target and the helper self-tests only"
+)]
+pub fn fixture_git_ok_until(root: &Path, args: &[&str], until: Instant) -> Result<(), String> {
+    fixture_git_ok_budgeted(root, args, &|| {
+        until
+            .saturating_duration_since(Instant::now())
+            .min(FIXTURE_GIT_DEADLINE)
+    })
+}
+
+/// Shared body of the `fixture_git_ok` family. `allowance` is asked once
+/// per launch, immediately before it.
+fn fixture_git_ok_budgeted(
+    root: &Path,
+    args: &[&str],
+    allowance: &dyn Fn() -> Duration,
+) -> Result<(), String> {
     let subcommand = fixture_subcommand(args);
     // A `commit` is reconciled against the revision it started from. A
     // failed pre-commit probe is not an unborn repository, so it
     // propagates instead of seeding the comparison with `None`.
     let head_before = if subcommand == Some("commit") {
-        fixture_head(root, deadline)?
+        fixture_head(root, allowance())?
     } else {
         None
     };
 
-    let first = match run_git_deadline(root, args, deadline) {
+    let first = match run_git_deadline(root, args, allowance()) {
         Ok(FixtureGitOutcome::Finished(output)) if output.status.success() => return Ok(()),
         Ok(FixtureGitOutcome::Finished(output)) => {
             return Err(format!(
@@ -151,7 +183,7 @@ pub fn fixture_git_ok_with_deadline(
     // post-commit probe leaves landing unprovable, so the original
     // timeout is reported.
     if subcommand == Some("commit") {
-        match fixture_head(root, deadline) {
+        match fixture_head(root, allowance()) {
             Ok(head_after) => {
                 let landed = head_after.is_some() && head_after != head_before;
                 if landed {
@@ -172,7 +204,7 @@ pub fn fixture_git_ok_with_deadline(
     if !retryable {
         return Err(first);
     }
-    match run_git_deadline(root, args, deadline) {
+    match run_git_deadline(root, args, allowance()) {
         Ok(FixtureGitOutcome::Finished(output)) if output.status.success() => Ok(()),
         Ok(FixtureGitOutcome::Finished(output)) => Err(format!(
             "fixture git {args:?} failed again in {}: {}",

@@ -2,11 +2,11 @@
 [[extend]]
 id = "RIPR-SPEC-0001"
 tests = [
-  "crates/ripr/src/analysis/probes/lexical.rs::tests::inline_const_assertion_selects_no_runtime_family",
+  "crates/ripr/src/analysis/probes/lexical/tests.rs::inline_const_assertion_selects_no_runtime_family",
   "crates/ripr/tests/inline_const_assertion_probe_family.rs::added_inline_const_assertion_is_not_a_runtime_predicate",
   "crates/ripr/tests/inline_const_assertion_probe_family.rs::edited_inline_const_assertion_is_not_a_runtime_predicate",
   "crates/ripr/tests/inline_const_assertion_probe_family.rs::value_const_block_keeps_its_predicate_reading",
-  "crates/ripr/src/analysis/probes/lexical.rs::tests::split_inline_const_assertion_lines_cover_the_block",
+  "crates/ripr/src/analysis/probes/lexical/tests.rs::split_inline_const_assertion_lines_cover_the_block",
   "crates/ripr/tests/inline_const_assertion_probe_family.rs::added_split_inline_const_assertion_is_not_a_runtime_predicate",
   "crates/ripr/tests/inline_const_assertion_probe_family.rs::edited_split_inline_const_assertion_is_not_a_runtime_predicate",
   "crates/ripr/tests/inline_const_assertion_probe_family.rs::edited_split_assertion_arguments_are_not_a_runtime_predicate",

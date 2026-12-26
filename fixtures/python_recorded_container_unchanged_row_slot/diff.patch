@@ -1,0 +1,12 @@
+diff --git a/src/clock.py b/src/clock.py
+--- a/src/clock.py
++++ b/src/clock.py
+@@ -4,7 +4,7 @@
+         self._seen = []
+ 
+     def tick(self, n):
+-        self._seen.append([n, n])
++        self._seen.append([n, n + 1])
+         return self.hours + n
+ 
+     def count(self):

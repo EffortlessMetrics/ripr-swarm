@@ -1,0 +1,2 @@
+packaging/npm/qualification/lib/journey.cjs|net.connect(|1|packaging/npm-qualification|#15786: the qualification journey opens a socket only to the loopback registry it just started (127.0.0.1 on an ephemeral port) to exercise the published launcher end to end.
+packaging/npm/qualification/test/journey.test.cjs|http.request(|1|packaging/npm-qualification|#15786: the journey test issues one HTTP request against the same loopback qualification server it starts in-process; no external host is contacted.

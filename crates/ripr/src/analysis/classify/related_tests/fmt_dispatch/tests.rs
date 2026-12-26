@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::super::find_related_tests;
 use crate::analysis::facts::{FileFacts, FunctionSourceRole, OwnedRustIndex};
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
@@ -1060,6 +1061,7 @@ fn a_trait_only_constructor_does_not_type_the_receiver() {
     make.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
         trait_path: "Make".to_string(),
         self_ty: "DecodeError".to_string(),
+        impl_generics: None,
     };
     let body = "let e = DecodeError::make(3);\nformat!(\"{:?}\", e);";
     let related = reasons_full(
@@ -1245,4 +1247,24 @@ fn only_leaf_imports_rebind_a_macro_name() {
     assert!(braced.is_empty(), "{braced:?}");
     let renamed = reasons_with(&owner, 0, &[&body], &["use mylog::log as format;\n"]);
     assert!(renamed.is_empty(), "{renamed:?}");
+}
+
+#[test]
+fn a_nested_item_in_a_dispatcher_body_refuses_it() {
+    // #18342 review: `inner` is never called, so its formatting is not the
+    // outer function's.
+    assert!(super::body_may_rebind_names(
+        "fn to_k(s: &str) -> String { fn inner(s: &str) -> String { AsK(s).to_string() } s.to_string() }"
+    ));
+    for item in ["impl", "trait", "mod", "struct", "use"] {
+        let body = format!("fn to_k(s: &str) -> String {{ {item} X {{}} AsK(s).to_string() }}");
+        assert!(super::body_may_rebind_names(&body), "{item}");
+    }
+    assert!(!super::body_may_rebind_names(
+        "fn to_k(s: &str) -> String { AsK(s).to_string() }"
+    ));
+    // A `fn` in a comment or string is masked.
+    assert!(!super::body_may_rebind_names(
+        "fn to_k(s: &str) -> String { // fn inner\n AsK(s).to_string() }"
+    ));
 }

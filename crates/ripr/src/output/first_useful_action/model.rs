@@ -4,6 +4,7 @@ use serde::Serialize;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FirstUsefulActionInput {
+    pub(crate) gap_base: Option<String>,
     pub(crate) root: String,
     pub(crate) generated_at: String,
     pub(crate) pr_guidance_path: Option<String>,
@@ -15,6 +16,7 @@ pub(crate) struct FirstUsefulActionInput {
     pub(crate) gate_decision_path: Option<String>,
     pub(crate) coverage_frontier_path: Option<String>,
     pub(crate) editor_context_path: Option<String>,
+    pub(crate) pr_guidance_sha256: Option<String>,
     pub(crate) pr_guidance_json: Option<Result<String, String>>,
     pub(crate) assistant_proof_json: Option<Result<String, String>>,
     pub(crate) gap_ledger_json: Option<Result<String, String>>,
@@ -48,6 +50,12 @@ pub(crate) struct FirstUsefulActionReport {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(super) struct ActionInputs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) gap_base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) pr_guidance_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) pr_guidance_digest_basis: Option<&'static str>,
     pub(super) pr_guidance: Option<String>,
     pub(super) assistant_proof: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

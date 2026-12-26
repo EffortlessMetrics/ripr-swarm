@@ -12,17 +12,13 @@ use super::tsconfig::{TsAliasMap, load_alias_map};
 use super::workspace_packages::WorkspacePackages;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn computed() -> usize {
     ALIAS_RESOLUTIONS_COMPUTED.with(std::cell::Cell::get)
 }
 
 fn temp_dir(label: &str) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-alias-memo-{label}-{stamp}"));
     let _ = fs::create_dir_all(&dir);
     dir

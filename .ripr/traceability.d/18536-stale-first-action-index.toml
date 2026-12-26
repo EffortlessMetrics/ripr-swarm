@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0024"
+tests = [
+  "crates/ripr/src/output/report_packet_index/tests.rs::stale_first_action_remains_available_and_warns_without_owning_the_gate",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::python_ledger_reaches_first_action_and_ci_panel",
+]

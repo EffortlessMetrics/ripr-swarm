@@ -1,0 +1,21 @@
+{
+  "id": "rust_enum_cast_clamp_separating_asserted_variant_promotes",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/enum_cast_clamp_separating_variant_exposed",
+  "vector": "clamp_on_an_enum_receiver_cast_differs_at_an_asserted_variant",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

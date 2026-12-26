@@ -6,7 +6,6 @@
 
 use crate::output::start_here_state::START_HERE_STALE_EVIDENCE;
 use serde_json::Value;
-use std::fs;
 use std::path::Path;
 
 pub(crate) const START_HERE_RIPR_VERSION_FIELD: &str = "ripr_version";
@@ -24,7 +23,9 @@ pub(crate) enum StartHereVersionFreshness {
 }
 
 pub(crate) fn start_here_json_version_freshness(json_path: &Path) -> StartHereVersionFreshness {
-    let Ok(text) = fs::read_to_string(json_path) else {
+    // `ripr doctor` reads this fixed checkout path; a FIFO there must read as
+    // unreadable, not block (#19025).
+    let Ok(text) = crate::bounded_input::read_repository_artifact(json_path) else {
         return StartHereVersionFreshness::Unreadable;
     };
     let Ok(packet) = serde_json::from_str::<Value>(&text) else {
@@ -69,67 +70,4 @@ pub(crate) fn start_here_version_stale_detail(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn current_version_is_fresh() {
-        let packet = json!({ START_HERE_RIPR_VERSION_FIELD: producing_ripr_version() });
-        assert_eq!(
-            start_here_packet_version_freshness(&packet),
-            StartHereVersionFreshness::Current
-        );
-        assert_eq!(
-            start_here_version_stale_detail(&StartHereVersionFreshness::Current),
-            None
-        );
-    }
-
-    #[test]
-    fn missing_version_is_stale_evidence() -> Result<(), String> {
-        let packet = json!({ "schema_version": "0.1", "tool": "ripr" });
-        let freshness = start_here_packet_version_freshness(&packet);
-        assert_eq!(freshness, StartHereVersionFreshness::Missing);
-        let detail = start_here_version_stale_detail(&freshness)
-            .ok_or_else(|| "missing version should be stale".to_string())?;
-        assert!(detail.contains(START_HERE_STALE_EVIDENCE), "{detail}");
-        assert!(detail.contains("missing ripr_version"), "{detail}");
-        Ok(())
-    }
-
-    #[test]
-    fn other_version_is_stale_evidence() -> Result<(), String> {
-        let recorded = if producing_ripr_version() == "0.10.0" {
-            "0.9.0"
-        } else {
-            "0.10.0"
-        };
-        let packet = json!({ START_HERE_RIPR_VERSION_FIELD: recorded });
-        let freshness = start_here_packet_version_freshness(&packet);
-        assert_eq!(
-            freshness,
-            StartHereVersionFreshness::Mismatch {
-                recorded: recorded.to_string()
-            }
-        );
-        let detail = start_here_version_stale_detail(&freshness)
-            .ok_or_else(|| "mismatched version should be stale".to_string())?;
-        assert!(detail.contains(START_HERE_STALE_EVIDENCE), "{detail}");
-        assert!(detail.contains(recorded), "{detail}");
-        assert!(detail.contains(producing_ripr_version()), "{detail}");
-        Ok(())
-    }
-
-    #[test]
-    fn missing_file_is_unreadable_stale_evidence() -> Result<(), String> {
-        let freshness = start_here_json_version_freshness(Path::new(
-            "/nonexistent-ripr-start-here-packet.json",
-        ));
-        assert_eq!(freshness, StartHereVersionFreshness::Unreadable);
-        let detail = start_here_version_stale_detail(&freshness)
-            .ok_or_else(|| "unreadable packet should be stale".to_string())?;
-        assert!(detail.contains(START_HERE_STALE_EVIDENCE), "{detail}");
-        Ok(())
-    }
-}
+mod tests;

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn pair(owner: &str, changed: usize, old_line: &str) -> Option<(String, String)> {

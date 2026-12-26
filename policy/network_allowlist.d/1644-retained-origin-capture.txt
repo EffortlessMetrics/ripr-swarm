@@ -1,0 +1,6 @@
+# Actual network inventory, public ripr#1644 retained-byte custody.
+# xtask/src/release_github_transaction/origin_http.rs uses the existing owned
+# bounded byte-capture process API for fixed-host gh api GETs only. The sealed
+# ship catalog supplies exact Git and Actions artifact locators; no write,
+# caller-selected host, artifact-name search or local fallback is exposed.
+# gh is not matched by the lexical network scanner; no unused exception is added.

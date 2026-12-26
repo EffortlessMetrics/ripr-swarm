@@ -101,8 +101,10 @@ impl AttributedArchive {
         let target = owned_root.join("package-target");
         // The published `ripr` is packaged from a publish stage (#14198), so
         // the qualified archive is too (#15204): the stage is a clone of the
-        // admitted commit with inline test modules stripped, and the archive
-        // inventory below accepts only committed blobs or their exact strip.
+        // admitted commit with the publish transform applied (inline test
+        // modules stripped, unpublished comments blanked; #20334), and the
+        // archive inventory below accepts only committed blobs or their exact
+        // transform.
         let stage = publish_stage_for(&source, owned_root)?;
         let workspace = stage.as_deref().unwrap_or_else(|| source.root());
         let manifest = workspace.join("Cargo.toml");
@@ -552,13 +554,7 @@ mod tests {
             owned_cargo_config(&fixture.0, "install", &target, None, &BTreeMap::new())?;
         let raw = std::fs::read_to_string(&config_path).map_err(|error| error.to_string())?;
         let parsed: toml::Value = toml::from_str(&raw).map_err(|error| error.to_string())?;
-        assert_eq!(
-            parsed["build"]["build-dir"].as_str(),
-            target
-                .canonicalize()
-                .map_err(|error| error.to_string())?
-                .to_str()
-        );
+        assert_eq!(parsed["build"]["build-dir"].as_str(), target.to_str());
         assert_eq!(
             parsed
                 .get("target")
@@ -579,6 +575,136 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn owned_root(tag: &str) -> Result<OwnedExtraction, String> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-owned-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_nanos()
+        ));
+        if let Some(parent) = root.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+        Ok(OwnedExtraction(root))
+    }
+
+    #[test]
+    fn owned_cargo_config_spells_the_build_directory_as_the_target_operand() -> Result<(), String> {
+        let fixture = owned_root("spelling")?;
+        // The redundant component keeps the operand's spelling apart from its canonical
+        // form on every host, which is what a canonical `\\?\` path does on Windows.
+        let target = fixture.0.join(".").join("target");
+        let install = install_args(
+            Path::new("x"),
+            Path::new("x"),
+            Path::new("x"),
+            &target,
+            None,
+        );
+        let package = package_args(Path::new("x"), Path::new("x"), &target, false, &[], None);
+        for (phase, args) in [("install", install), ("package", package)] {
+            let operand = args
+                .windows(2)
+                .find(|pair| pair[0] == "--target-dir")
+                .map(|pair| pair[1].as_str())
+                .ok_or_else(|| format!("{phase} arguments lack --target-dir"))?;
+            let config_path =
+                owned_cargo_config(&fixture.0, phase, &target, None, &BTreeMap::new())?;
+            let raw = std::fs::read_to_string(&config_path).map_err(|error| error.to_string())?;
+            let parsed: toml::Value = toml::from_str(&raw).map_err(|error| error.to_string())?;
+            let configured = parsed["build"]["build-dir"].as_str();
+            assert_eq!(configured, Some(operand), "{phase}");
+            // Control (#17052): the canonical spelling is a second name for the
+            // operand's directory, and with the two spelled apart a qualified install
+            // under Cargo 1.95.0 on Windows waited on the artifact-directory lock until
+            // its deadline.
+            let canonical = target.canonicalize().map_err(|error| error.to_string())?;
+            assert_ne!(
+                configured,
+                canonical.to_str(),
+                "{phase}: this fixture does not give the canonical form a second spelling"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn owned_cargo_config_refuses_a_relative_build_target_before_creating_anything()
+    -> Result<(), String> {
+        let fixture = owned_root("relative")?;
+        let error = owned_cargo_config(
+            &fixture.0,
+            "install",
+            Path::new("elsewhere/target"),
+            None,
+            &BTreeMap::new(),
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(
+            error.contains("owned Cargo build target must be absolute"),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&fixture.0)
+                .map_err(|error| error.to_string())?
+                .count(),
+            0,
+            "a refused operand left something in the owned root"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn qualified_command_deadline_names_the_deadline_and_the_last_output() {
+        #[cfg(unix)]
+        let (program, flag, waiting, silent) = (
+            "sh",
+            "-c",
+            "echo 'Blocking waiting for file lock on artifact directory' >&2; sleep 30",
+            "sleep 30",
+        );
+        #[cfg(windows)]
+        let (program, flag, waiting, silent) = (
+            "cmd",
+            "/C",
+            "echo Blocking waiting for file lock on artifact directory 1>&2 & ping -n 30 127.0.0.1 > nul",
+            "ping -n 30 127.0.0.1 > nul",
+        );
+        // The clock starts before the child is spawned, so the limit leaves a slow runner
+        // time to start the shell and write its line.
+        let deadline = |script: &str| {
+            let args = [flag.to_string(), script.to_string()];
+            qualified_command(
+                Path::new(program),
+                &args,
+                &std::env::temp_dir(),
+                Duration::from_secs(5),
+                "deadline witness",
+            )
+            .err()
+            .unwrap_or_else(|| "the witness exited before its deadline".to_string())
+        };
+        let prefix = "deadline witness exceeded owned process deadline (deadline 5s, ran ";
+        let error = deadline(waiting);
+        assert!(error.starts_with(prefix), "{error}");
+        assert!(
+            error.ends_with(
+                "last stderr line: Blocking waiting for file lock on artifact directory"
+            ),
+            "{error}"
+        );
+        // A child that said nothing gets no line of its own.
+        let error = deadline(silent);
+        assert!(
+            error.starts_with(prefix) && error.ends_with(')') && !error.contains("stderr"),
+            "{error}"
+        );
     }
 }
 
@@ -821,7 +947,7 @@ impl InstalledCandidate {
             "executable_sha256": format!("{:x}", Sha256::digest(&self.executable_bytes)),
             "archive": self.archive.path, "executable": self.binary,
             "archive_source": archive_source,
-            "archive_entry_contract": "ordinary product archive entries are committed blobs, or under the stripped source root exactly the inline-test strip of one; product dirty Cargo VCS evidence requires the stage marker naming the admitted commit and the exact strip; companions outside the strip root retain committed ordinary bytes and no marker or strip evidence even when the shared workspace is dirty",
+            "archive_entry_contract": "ordinary product archive entries are committed blobs, or under the stripped source root exactly the publish-stage transform of one (inline tests stripped, unpublished comments blanked); product dirty Cargo VCS evidence requires the stage marker naming the admitted commit and the exact transform; companions outside the strip root retain committed ordinary bytes and no marker or strip evidence even when the shared workspace is dirty",
             "installed_executable": self.installed_binary,
             "compiler_artifact": self.producer.artifact,
             "compiler_installed_bytes_equal_at_capture": true,
@@ -852,6 +978,11 @@ fn owned_cargo_config(
     toolchain: Option<&InstallToolchain>,
     patch_paths: &BTreeMap<String, PathBuf>,
 ) -> Result<PathBuf, String> {
+    // A relative spelling would resolve under the child's working directory, so it is
+    // refused before this function creates anything.
+    if !target_root.is_absolute() {
+        return Err("owned Cargo build target must be absolute".to_string());
+    }
     let temporary = root.join(format!("{phase}-temporary"));
     std::fs::create_dir(&temporary)
         .map_err(|error| format!("create owned Cargo temporary directory: {error}"))?;
@@ -934,12 +1065,20 @@ fn owned_cargo_config(
     }
     std::fs::create_dir_all(target_root)
         .map_err(|error| format!("create owned Cargo build target: {error}"))?;
-    let target_root = target_root
+    // Containment is decided on the canonical form. The configured value below keeps
+    // the caller's spelling instead, which must read exactly as its `--target-dir`
+    // operand: Cargo 1.95.0 on Windows waited on its own "file lock on artifact
+    // directory" until the owned deadline when the two named one directory with
+    // different spellings, a canonical `\\?\` form beside a plain one (#17052).
+    let canonical_target = target_root
         .canonicalize()
         .map_err(|error| format!("resolve owned Cargo build target: {error}"))?;
-    if target_root == owned_root || !target_root.starts_with(&owned_root) {
+    if canonical_target == owned_root || !canonical_target.starts_with(&owned_root) {
         return Err("Cargo build target escapes its owned root".to_string());
     }
+    let build_dir = target_root
+        .to_str()
+        .ok_or_else(|| "owned Cargo build target is not UTF-8".to_string())?;
     let build = config
         .entry("build".to_string())
         .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
@@ -947,12 +1086,7 @@ fn owned_cargo_config(
         .ok_or_else(|| "owned Cargo build configuration is not a table".to_string())?;
     build.insert(
         "build-dir".to_string(),
-        toml::Value::String(
-            target_root
-                .to_str()
-                .ok_or_else(|| "owned Cargo build target is not UTF-8".to_string())?
-                .to_string(),
-        ),
+        toml::Value::String(build_dir.to_string()),
     );
     let path = root.join(format!("{phase}-cargo-config.toml"));
     std::fs::write(
@@ -997,7 +1131,18 @@ fn qualified_command_with_environment(
         context,
     )?;
     if output.timed_out {
-        return Err(format!("{context} exceeded owned process deadline"));
+        // A silent wait is a symptom, not a diagnosis: Cargo's last line names the
+        // lock or step it stopped at, and a deadline is only readable beside the
+        // measured time (#17052).
+        let mut error = format!(
+            "{context} exceeded owned process deadline (deadline {timeout:?}, ran {:?})",
+            output.duration
+        );
+        if let Some(line) = last_stderr_line(&output.stderr) {
+            error.push_str("; last stderr line: ");
+            error.push_str(&line);
+        }
+        return Err(error);
     }
     if !output.status.is_some_and(|status| status.success()) {
         return Err(format!(
@@ -1009,8 +1154,21 @@ fn qualified_command_with_environment(
     Ok(output)
 }
 
-/// Stage the admitted commit for packaging when its stripped source root holds
-/// inline test modules; otherwise package the admitted checkout itself.
+/// The last non-empty stderr line, cut to its final 300 characters.
+fn last_stderr_line(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim_end)
+        .find(|line| !line.trim().is_empty())?;
+    let skip = line.chars().count().saturating_sub(300);
+    Some(line.chars().skip(skip).collect())
+}
+
+/// Stage the admitted commit for packaging when the publish transform changes
+/// a file under its stripped source root; otherwise package the admitted
+/// checkout itself.
 fn publish_stage_for(
     source: &AdmittedSource,
     owned_root: &Path,
@@ -1023,16 +1181,16 @@ fn publish_stage_for(
         }
         let text = std::str::from_utf8(blob)
             .map_err(|error| format!("committed {path} is not UTF-8: {error}"))?;
-        let stripped = crate::publish_stage::strip_inline_test_modules(text)
+        let stripped = crate::publish_stage::publish_transform(text)
             .map_err(|error| format!("committed {path}: {error}"))?;
-        strippable |= stripped.modules > 0;
+        strippable |= stripped.changed();
     }
     if !strippable {
         return Ok(None);
     }
     if source.package_prefix() != "crates/ripr/" {
         return Err(format!(
-            "inline test modules under {root} belong to a package outside crates/ripr/"
+            "publish-transform changes under {root} belong to a package outside crates/ripr/"
         ));
     }
     let stage = owned_root.join("publish-stage");
@@ -1107,6 +1265,12 @@ fn package_args(
     packages: &[String],
     jobs: Option<usize>,
 ) -> Vec<String> {
+    #[cfg(windows)]
+    let manifest = if staged {
+        crate::publish_stage::ordinary_staged_manifest(manifest).unwrap_or(manifest)
+    } else {
+        manifest
+    };
     let mut args = vec![
         "--config".to_string(),
         config.to_string_lossy().into_owned(),
@@ -1393,17 +1557,17 @@ impl<'a> ArchiveRules<'a> {
         self.package_prefix.is_empty() || strip_root.starts_with(self.package_prefix)
     }
 
-    /// The publish-stage strip of the committed blob at `committed_path`,
-    /// when it is under the stripped source root and removes a module.
+    /// The publish-stage transform of the committed blob at `committed_path`,
+    /// when it is under the stripped source root and changes the blob.
     fn committed_strip(&self, committed_path: &str) -> Option<String> {
         let root = format!("{}/", crate::publish_stage::STRIPPED_SOURCE_ROOT);
         if !(committed_path.starts_with(&root) && committed_path.ends_with(".rs")) {
             return None;
         }
         let text = std::str::from_utf8(self.committed(committed_path)?).ok()?;
-        crate::publish_stage::strip_inline_test_modules(text)
+        crate::publish_stage::publish_transform(text)
             .ok()
-            .filter(|stripped| stripped.modules > 0)
+            .filter(crate::publish_stage::Stripped::changed)
             .map(|stripped| stripped.text)
     }
 }

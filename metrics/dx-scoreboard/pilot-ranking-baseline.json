@@ -9,6 +9,7 @@
         "failed": 0,
         "meets_target": 2,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "ranking",
@@ -33,13 +34,26 @@
     "baseline_revision": null,
     "baseline_runner_class": null,
     "ceiling_breaches": [],
+    "completeness_failures": [],
+    "counts": {
+      "below_target": 7,
+      "failed": 0,
+      "meets_target": 2,
+      "not_measured": 0,
+      "total": 9,
+      "uncompared": 0
+    },
     "enabled": false,
     "failed_comparisons": [],
     "failed_instruments": [],
+    "failure_kind": null,
+    "rebaseline_required": [],
     "regressions": [],
     "review": [],
     "status": "not_run",
-    "uncompared": []
+    "strict_completeness": false,
+    "uncompared": [],
+    "zero_evidence_boards": []
   },
   "metrics": [
     {
@@ -55,10 +69,11 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "ingested from pilot-ranking: 2 confirmed, 7 refuted of 15 picks (by tier: seam 2/2, line 0/0, owner 0/7) over 5 of 5 repositories, corpus 2026-10-04.1",
+          "detail": "ingested from pilot-ranking: 2 confirmed, 4 refuted of 15 picks (by tier: seam 2/2, line 0/0, owner 0/4) over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "below_target",
-          "value": 0.2222
+          "value": 0.3333
         }
       ],
       "source": "ingest:pilot-ranking",
@@ -66,7 +81,7 @@
       "target": 0.6,
       "title": "Pilot's top 5 picks per crate where a mutant at the seam, its line or its function was missed (of picks a label can judge)",
       "unit": "ratio",
-      "value": 0.2222
+      "value": 0.3333
     },
     {
       "baseline": {
@@ -81,10 +96,11 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "ingested from pilot-ranking: 6 confirmed, 10 refuted of 30 picks (by tier: seam 6/6, line 0/0, owner 0/10) over 5 of 5 repositories, corpus 2026-10-04.1",
+          "detail": "ingested from pilot-ranking: 7 confirmed, 7 refuted of 30 picks (by tier: seam 7/7, line 0/0, owner 0/7) over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "below_target",
-          "value": 0.375
+          "value": 0.5
         }
       ],
       "source": "ingest:pilot-ranking",
@@ -92,7 +108,7 @@
       "target": 0.6,
       "title": "Pilot's top 10 picks per crate where a mutant at the seam, its line or its function was missed (of picks a label can judge)",
       "unit": "ratio",
-      "value": 0.375
+      "value": 0.5
     },
     {
       "baseline": {
@@ -107,10 +123,11 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "ingested from pilot-ranking: 6 confirmed, 10 refuted of 30 picks (by tier: seam 6/6, line 0/0, owner 0/10) over 5 of 5 repositories, corpus 2026-10-04.1",
+          "detail": "ingested from pilot-ranking: 7 confirmed, 7 refuted of 30 picks (by tier: seam 7/7, line 0/0, owner 0/7) over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "below_target",
-          "value": 0.5333
+          "value": 0.4667
         }
       ],
       "source": "ingest:pilot-ranking",
@@ -118,7 +135,7 @@
       "target": 0.8,
       "title": "Pilot's top 10 picks a labeled mutant can judge (precision can rise by making picks unjudgeable)",
       "unit": "ratio",
-      "value": 0.5333
+      "value": 0.4667
     },
     {
       "baseline": {
@@ -135,6 +152,7 @@
         {
           "detail": "ingested from pilot-ranking: 19 distinct functions in 30 picks over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "below_target",
           "value": 0.6333
         }
@@ -159,8 +177,9 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "ingested from pilot-ranking: 6 confirmed, 10 refuted of 30 picks (by tier: seam 6/6, line 0/0, owner 0/10) over 5 of 5 repositories, corpus 2026-10-04.1",
+          "detail": "ingested from pilot-ranking: 7 confirmed, 7 refuted of 30 picks (by tier: seam 7/7, line 0/0, owner 0/7) over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "below_target",
           "value": 30.0
         }
@@ -185,8 +204,9 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "ingested from pilot-ranking: 2 confirmed, 7 refuted of 15 picks (by tier: seam 2/2, line 0/0, owner 0/7) over 5 of 5 repositories, corpus 2026-10-04.1",
+          "detail": "ingested from pilot-ranking: 2 confirmed, 4 refuted of 15 picks (by tier: seam 2/2, line 0/0, owner 0/4) over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "below_target",
           "value": 2.0
         }
@@ -211,10 +231,11 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "ingested from pilot-ranking: 2 confirmed, 7 refuted of 15 picks (by tier: seam 2/2, line 0/0, owner 0/7) over 5 of 5 repositories, corpus 2026-10-04.1",
+          "detail": "ingested from pilot-ranking: 2 confirmed, 4 refuted of 15 picks (by tier: seam 2/2, line 0/0, owner 0/4) over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "meets_target",
-          "value": 7.0
+          "value": 4.0
         }
       ],
       "source": "ingest:pilot-ranking",
@@ -222,7 +243,7 @@
       "target": 8.0,
       "title": "Pilot's top 5 picks per crate where every judging mutant was caught (pooled count)",
       "unit": "picks",
-      "value": 7.0
+      "value": 4.0
     },
     {
       "baseline": {
@@ -237,10 +258,11 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "ingested from pilot-ranking: 6 confirmed, 10 refuted of 30 picks (by tier: seam 6/6, line 0/0, owner 0/10) over 5 of 5 repositories, corpus 2026-10-04.1",
+          "detail": "ingested from pilot-ranking: 7 confirmed, 7 refuted of 30 picks (by tier: seam 7/7, line 0/0, owner 0/7) over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "below_target",
-          "value": 6.0
+          "value": 7.0
         }
       ],
       "source": "ingest:pilot-ranking",
@@ -248,7 +270,7 @@
       "target": 24.0,
       "title": "Pilot's top 10 picks per crate a missed mutant confirms (pooled count)",
       "unit": "picks",
-      "value": 6.0
+      "value": 7.0
     },
     {
       "baseline": {
@@ -263,10 +285,11 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "ingested from pilot-ranking: 6 confirmed, 10 refuted of 30 picks (by tier: seam 6/6, line 0/0, owner 0/10) over 5 of 5 repositories, corpus 2026-10-04.1",
+          "detail": "ingested from pilot-ranking: 7 confirmed, 7 refuted of 30 picks (by tier: seam 7/7, line 0/0, owner 0/7) over 5 of 5 repositories, corpus 2026-10-04.1",
           "repo": "pilot-ranking corpus 2026-10-04.1",
+          "scoring_rule_id": "pilot-ranking-2026-11-21",
           "status": "meets_target",
-          "value": 10.0
+          "value": 7.0
         }
       ],
       "source": "ingest:pilot-ranking",
@@ -274,7 +297,7 @@
       "target": 16.0,
       "title": "Pilot's top 10 picks per crate where every judging mutant was caught (pooled count)",
       "unit": "picks",
-      "value": 10.0
+      "value": 7.0
     }
   ],
   "report": "dx-scoreboard",
@@ -286,6 +309,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "serde",
@@ -302,6 +326,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "ripgrep",
@@ -318,6 +343,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "regex",
@@ -334,6 +360,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "ripr-swarm",
@@ -350,6 +377,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "cargo",
@@ -366,6 +394,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "rust-analyzer",
@@ -382,6 +411,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "tokio",
@@ -398,6 +428,58 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
+        "regressed": 0
+      },
+      "id": "bevy",
+      "language": "rust",
+      "metrics": [],
+      "note": "game engine workspace (~2,000 .rs files); the pinned change edits crates/bevy_pbr/src/material.rs and crates/bevy_sprite_render/src/mesh2d/material.rs",
+      "sha": "bd34fb2e03befade64de183470eb7cf19a18e28f",
+      "status": "not_measured"
+    },
+    {
+      "counts": {
+        "below_target": 0,
+        "comparison_failed": 0,
+        "failed": 0,
+        "meets_target": 0,
+        "not_measured": 0,
+        "partial": 0,
+        "regressed": 0
+      },
+      "id": "deno",
+      "language": "rust",
+      "metrics": [],
+      "note": "JavaScript runtime workspace (~1,050 .rs files); the pinned change edits libs/cli_parser/src/parse.rs and its two test files",
+      "sha": "685eb3b4b4ffaf2770480b8a99021e8b03292786",
+      "status": "not_measured"
+    },
+    {
+      "counts": {
+        "below_target": 0,
+        "comparison_failed": 0,
+        "failed": 0,
+        "meets_target": 0,
+        "not_measured": 0,
+        "partial": 0,
+        "regressed": 0
+      },
+      "id": "polars",
+      "language": "rust",
+      "metrics": [],
+      "note": "dataframe engine workspace (~2,300 .rs files); the pinned change edits six files across polars-arrow bitmap/array iterators and polars-ops IEJoin",
+      "sha": "3ec0fdbe0e65e88d38f61f11b72ead984297647d",
+      "status": "not_measured"
+    },
+    {
+      "counts": {
+        "below_target": 0,
+        "comparison_failed": 0,
+        "failed": 0,
+        "meets_target": 0,
+        "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "servo",
@@ -414,6 +496,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "ripr-swarm-2026-10",
@@ -430,6 +513,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "serde-no-rust",
@@ -446,6 +530,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "cargo-no-rust",
@@ -462,6 +547,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "click-python",
@@ -478,6 +564,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "poetry-python",
@@ -494,6 +581,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "pandas-python",
@@ -510,6 +598,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "django-python",
@@ -526,6 +615,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "defu-typescript",
@@ -542,6 +632,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "ky-typescript",
@@ -558,6 +649,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "h3-typescript",
@@ -574,6 +666,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "execa-typescript",
@@ -590,6 +683,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "destr-typescript",
@@ -606,6 +700,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "zod-typescript",
@@ -622,6 +717,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "valibot-typescript",
@@ -638,6 +734,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "remeda-typescript",
@@ -654,6 +751,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "vscode-typescript",
@@ -670,6 +768,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "typescript-compiler",
@@ -686,6 +785,7 @@
         "failed": 0,
         "meets_target": 0,
         "not_measured": 0,
+        "partial": 0,
         "regressed": 0
       },
       "id": "hono-typescript",
@@ -696,16 +796,17 @@
       "status": "not_measured"
     }
   ],
-  "revision": "d971210753a78130103bc8e721d5fd1f2ff8856a",
+  "revision": "1ab1becf8c93b36218af77af12852ae07f81e1cc",
   "rollup": {
     "below_target": 7,
     "comparison_failed": 0,
     "failed": 0,
     "meets_target": 2,
     "not_measured": 0,
+    "partial": 0,
     "regressed": 0
   },
-  "runner_class": "local-linux-x86_64-4cpu-intel-r-xeon-r-processor-2-10ghz",
+  "runner_class": "local-linux-x86_64-4cpu-amd-epyc-9v74-80-core-processor",
   "schema_version": "ripr-dx-scoreboard-v1",
   "tool": "ripr"
 }

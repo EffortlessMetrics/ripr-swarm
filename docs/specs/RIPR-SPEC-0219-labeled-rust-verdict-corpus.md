@@ -99,8 +99,13 @@ the edit keeps tests green and each listed mutant of the edited expression
 was applied on top; for a `behavior_change` the edit is its own single
 mutant. A mutant counts as detected (`tests_failed`) when the test command
 fails after compiling.
-Each mutant carries a written equivalence review and the one test that
-failed, named exactly (other failing tests go in the review). A mutant of a
+Each mutant carries a written equivalence review. A test kill names the
+failing test exactly (other failing tests go in the review). Existing
+`tests_failed` labels default to this kind. A compiled test command that
+exits on an unhandled failure before the runner reports a failing test may
+instead record `kill_kind: "process"`, a null `failing_test`, and the
+observed process failure in the review. It counts as command-level
+discrimination. A compiler diagnostic supplies no runtime outcome. A mutant of a
 `behavior_preserving_rewrite` also carries `mutated_line`: the trimmed anchor
 line with the mutant applied, empty when the mutant removes the statement.
 `replacement` stays the human-readable description; `mutated_line` is what a
@@ -171,7 +176,12 @@ relation ripr's reach stage treats as reaching the owner
 (`RelationReason::establishes_reach`, #5335): `direct_owner_call`,
 `helper_owner_call`, `re_export_chain_followed`, and
 `assertion_target_affinity`, which diff mode emits only for owners without a
-function. Proximity, name, import, fixture, and seam-callee relations do not
+function. A removed line that sat on a line of a function item with a body
+in the old file (from its first attribute or keyword to its closing brace)
+and has no owner in the current tree was function-bodied, so that relation
+is dropped for it (#20220). Removed lines that share a new-side line and
+their text share one answer: a module-level row whose text repeats a removed
+function line of the same hunk loses the relation too. Proximity, name, import, fixture, and seam-callee relations do not
 reach. A relation string ripr does not recognize counts as reaching. The rule
 reads the listed rows (at most eight, highest relation confidence first), so
 a reaching row ranked below the window goes uncounted.
@@ -185,7 +195,9 @@ a reaching row ranked below the window goes uncounted.
   run-owned workspace under `target/ripr/verdict-corpus/<language>/`, applies the case
   diff with a strict patch reader that refuses drifted context, runs
   `ripr check --json` on the cases in parallel, and writes `report.json` and
-  `report.md`. Parent workers parallelize cases; each analyzer child uses one
+  `report.md`. Both name the build that ran the cases (`analyzer_version`, the
+  fixture binary's `--version` line, which carries the commit and a `-dirty`
+  marker). Parent workers parallelize cases; each analyzer child uses one
   worker per Rayon pool and its own cache through a child-only environment overlay.
   This does not change the parent pool or interactive CLI defaults.
   It refuses an `--out` inside the expected directory.
@@ -279,19 +291,35 @@ mutants.
 
 The report states false-verdict, false-actionable (over discriminated
 cases), false-exposed and false-silent (over the rest), ideal, abstention,
-and contradiction rates as exact fractions, the verdict rates again per
-subject origin, and one row per case with its origin and a
-`changed_since_labeling` flag.
+avoidable-abstention, missed-credit (discriminated rows that abstain, over
+discriminated rows), and contradiction rates as exact fractions, the verdict
+rates again per subject origin, and one row per case with its origin, sorted
+anchored-finding stop reasons (an explicit empty array when there are none),
+and a `changed_since_labeling` flag.
 
 Every consumer deriving a report from committed rows first checks each row's
 subject, truth, origin, anchor, ideal verdict, packet provenance and scored
 outcome against its case and subject definitions. Missing or extra rows and
 missing subjects fail; inconsistent rows are rejected, never silently corrected
 or excluded from denominators. Public-proof receipts and scoreboard populations
-use this same corpus-owned check. It establishes record consistency, not fresh
-analyzer execution, retained-byte validation or independent re-adjudication of
-jointly changed definitions and observations. The scoreboard retains its
-additional source-byte, oracle and comparison-identity validation.
+use this same corpus-owned check.
+
+Scoreboard case populations carry the case's `origin`, `truth`, `outcome`,
+`abstention_expected`, sorted `classification_cluster`, and sorted
+RIPR-SPEC-0411 `stop_reasons` tuple as additive slice metadata. An explicit
+empty classification or stop-reason tuple is observed evidence; a missing field
+is incomplete metadata.
+Baseline comparison reports origin, classification-cluster and stop-reason
+cluster rates separately for unchanged fixed-cohort cases and for added or
+removed cases. The unchanged cohort stays anchored to its baseline slice: when
+an analyzer improvement moves a case out of a cluster, its current contribution
+still counts in the baseline cohort rather than shrinking that cohort's
+denominator. Added cases must never replace or dilute the fixed cohort; when
+either side lacks complete slice metadata, the comparison says so rather than
+fabricating a slice. It establishes record consistency, not fresh analyzer
+execution, retained-byte validation or independent re-adjudication of jointly
+changed definitions and observations. The scoreboard retains its additional
+source-byte, oracle and comparison-identity validation.
 
 The report splits abstentions into abstention-expected and avoidable
 (#12766). A case expects its abstention when its tests catch the change
@@ -358,6 +386,14 @@ the distinct codes seen in that case's run, and its `findings_scored`,
 the corpus counts. The summary is therefore a function of the rows: the dx
 scoreboard (`verdict-corpus:` sources) and the public proof receipt derive
 it from the committed rows, so parallel case PRs share no line.
+
+The derived report is not a run, so it names no analyzer build, and no
+committed file binds the rows to a revision: a recorded revision would be a
+pre-squash branch commit after merge, and a row digest would put one shared
+line back into every case PR. What ties the committed rows to a build is
+`verdict-corpus check-all` in the Rust gates job, which re-runs every case
+against the analyzer of the tree under test and fails on any moved row. The
+public proof page states that chain instead of a recorded identity (#6618).
 
 For a verdict-corpus population with a nonzero denominator, the Public Proof
 verdict table and shortfall prose compute percentages from the exact numerator
@@ -498,8 +534,11 @@ A case may carry an optional `expected_oracle`:
 `kind` is one of ripr's `oracle_kind` values (`exact_value`,
 `exact_error_variant`, `whole_object_equality`, `snapshot`,
 `relational_check`, `broad_error`, `smoke_only`, `mock_expectation`,
-`guarded_result_match`, `unknown`); `strength` is `strong`, `medium`,
-`weak` or `smoke`; `test` names the related test as ripr reports it (a
+`guarded_result_match`, `unknown`). The usual strengths are `strong`, `medium`,
+`weak` and `smoke`. A spec that gives a related test no recognizable
+assertion may adopt the pair `unknown` / `unknown`, as in RIPR-SPEC-0243
+example 7. An absent related test still scores `unobserved`.
+The `test` field names the related test as ripr reports it (a
 `module::` path prefix is accepted) and may be omitted only when the
 subject has one asserting test, in which case every related test counts;
 `spec` is the `RIPR-SPEC-NNNN#K` example that states the value. `validate`
@@ -816,6 +855,12 @@ The derived rates' consumers are tested beside them:
 `xtask/src/public_proof.rs`. The same consumer's
 `verdict_receipt_rejects_a_row_that_hides_a_false_verdict` rejects a false
 outcome relabeled as ideal while its independently loaded case stays unchanged.
+`only_a_run_names_the_analyzer_build`,
+`run_analyzer_version_names_every_distinct_build` and the ignored live
+`run_corpus_names_the_build_that_ran_it` in
+`xtask/src/reports/verdict_corpus_tests.rs` pin the run identity, and
+`verdict_section_names_what_ties_the_rows_to_a_build` in
+`xtask/src/public_proof.rs` pins the page statement.
 
 Public proof display regressions in `xtask/src/public_proof.rs`:
 

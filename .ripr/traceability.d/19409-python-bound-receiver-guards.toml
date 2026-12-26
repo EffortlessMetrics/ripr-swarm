@@ -1,0 +1,49 @@
+# Registers the bound-receiver credit guards (#19409) under the Python oracle
+# and reach rules spec that documents the sink-alignment branches.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_returned_value_that_cannot_carry_a_field_store_is_not_credited",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_field_store_the_return_reads_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_changed_return_expression_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_field_asserted_through_its_own_read_back_is_not_taken_by_this_branch",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_method_replaced_on_the_instance_is_not_credited",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::the_field_store_rule_reads_the_owner_body",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::replacement_is_read_from_the_test_body",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_return_before_the_store_in_source_order_does_not_keep_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::an_unconditional_loop_body_return_before_the_store_does_not_keep_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_return_after_the_store_keeps_its_credit_despite_an_earlier_guard",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_conditional_read_earlier_in_the_same_loop_is_not_credited",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_return_in_the_other_branch_of_the_stores_if_does_not_keep_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_return_after_the_whole_if_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_store_is_read_from_the_parse_not_the_changed_line_text",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_local_rebound_by_a_loop_walrus_or_tuple_target_does_not_carry",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_store_in_a_match_case_or_try_branch_is_judged_against_its_branches",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_read_above_the_store_in_a_loop_body_is_not_credited",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_local_rebound_by_an_except_or_case_name_does_not_carry",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_loop_that_always_exits_once_its_store_runs_does_not_carry",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_store_after_a_statement_that_always_exits_is_dead",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_read_past_an_exit_after_the_store_is_not_credited",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::bot_review_over_withholds_keep_their_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_returned_class_member_that_never_reads_the_stored_field_is_not_credited",
+  "crates/ripr/tests/python_effect_only_edit_result_credit.rs::a_self_field_read_through_a_method_call_keeps_exposed",
+  "crates/ripr/tests/python_effect_only_edit_result_credit.rs::a_returned_property_that_never_reads_the_stored_field_stays_weak",
+  "crates/ripr/tests/python_effect_only_edit_result_credit.rs::a_member_that_reads_the_stored_field_outside_its_result_stays_weak",
+]
+fixtures = [
+  "fixtures/python_bound_receiver_field_store_unreturned_no_exposed_credit",
+  "fixtures/python_bound_receiver_field_store_returned_control",
+  "fixtures/python_bound_receiver_replaced_method_no_exposed_credit",
+  "fixtures/python_bound_receiver_field_store_guard_clause_no_exposed_credit",
+  "fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard.rs",
+]
+outputs = [
+  "fixtures/python_bound_receiver_field_store_unreturned_no_exposed_credit/expected/check.json",
+  "fixtures/python_bound_receiver_field_store_returned_control/expected/check.json",
+  "fixtures/python_bound_receiver_replaced_method_no_exposed_credit/expected/check.json",
+  "fixtures/python_bound_receiver_field_store_guard_clause_no_exposed_credit/expected/check.json",
+  "fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/expected/check.json",
+]

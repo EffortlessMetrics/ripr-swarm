@@ -1,0 +1,11 @@
+diff --git a/lib/calc.js b/lib/calc.js
+index 1111111..2222222 100644
+--- a/lib/calc.js
++++ b/lib/calc.js
+@@ -1,5 +1,5 @@
+ function price(q) {
+-  return q * 3;
++  return q * 4;
+ }
+ 
+ function flat(q) {

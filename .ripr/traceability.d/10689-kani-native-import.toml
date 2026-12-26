@@ -4,7 +4,7 @@ tests = [
   "crates/ripr/src/app/kani_import.rs::tests",
   "crates/ripr/src/app/kani_import/native.rs::tests",
   "crates/ripr/src/cli/commands/kani_report.rs::tests",
-  "crates/ripr/src/output/kani_report.rs::tests::honesty_corpus_matches_real_import_projection",
+  "crates/ripr/src/output/kani_report/tests.rs::honesty_corpus_matches_real_import_projection",
 ]
 code = [
   "crates/ripr-contract/src/domain/external_verification.rs",

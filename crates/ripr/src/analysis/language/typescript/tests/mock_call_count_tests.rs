@@ -505,15 +505,15 @@ fn worker_refusal_falls_back_to_textual_mock_count_demotion() {
 #[test]
 fn worker_refusal_fallback_demotes_plain_sinon_counts_only() {
     let source = sinon_test(
-        "assert.equal(fn.callCount, 1); assert.equal(fn.callCount(), 1); assert.equal(fn.getCalls().length, 1); assert.equal(fn?.callCount, 1); assert.equal(fn.firstCall.args[0], 8);",
+        "assert.equal(fn.callCount, 1); assert.equal(fn.callCount(), 1); assert.equal(fn.getCalls().length, 1); assert.equal(fn?.callCount, 1); assert.equal(fn.firstCall.args[0], 8); assert.equal(fn.args.length, 1); assert.equal(fn.calls.count(), 1); assert.equal(fn.firstCall.args.length, 1);",
     );
     let mut tests = extract_tests(Path::new("tests/notify.test.ts"), &source);
     assert_eq!(tests.len(), 1);
-    assert_eq!(tests[0].assertions.len(), 5);
+    assert_eq!(tests[0].assertions.len(), 8);
     tests[0].body_text = "(".repeat(3000);
     assert_eq!(
         mock_call_count_assertions(&tests[0]),
-        vec![true, true, true, false, false]
+        vec![true, true, true, false, false, true, true, false]
     );
 }
 
@@ -541,6 +541,8 @@ fn sinon_style_call_counts_are_mock_counts() {
         "assert.equal(fn[\"callCount\"], 1);",
         "assert.equal(spies.send.callCount, 1);",
         "assert.equal(fn.getCalls().length, 1);",
+        "assert.equal(fn.args.length, 1);",
+        "assert.equal(fn.calls.count(), 1);",
         "const n = fn.callCount; assert.equal(n, 1);",
     ] {
         let tests = extract_tests(Path::new("tests/notify.test.ts"), &sinon_test(assertion));
@@ -556,12 +558,37 @@ fn sinon_style_call_counts_are_mock_counts() {
     }
 }
 
+/// #13766: one call's `args.length` is that call's arity, a discriminator for
+/// an added or dropped argument, so only the spy's own `args.length` counts.
+#[test]
+fn single_call_arity_is_not_a_mock_count() {
+    for assertion in [
+        "assert.equal(fn.firstCall.args.length, 1);",
+        "assert.equal(fn.lastCall.args.length, 1);",
+        "assert.equal(fn.getCall(0).args.length, 1);",
+        "assert.equal(fn.calls.mostRecent().args.length, 1);",
+    ] {
+        let tests = extract_tests(Path::new("tests/notify.test.ts"), &sinon_test(assertion));
+        let found: Vec<_> = tests
+            .iter()
+            .flat_map(|test| test.assertions.iter())
+            .collect();
+        assert_eq!(found.len(), 1, "{assertion}");
+        assert!(
+            !mock_call_count_assertion(found[0], &tests[0]),
+            "{assertion}"
+        );
+    }
+}
+
 #[test]
 fn sinon_style_call_counts_do_not_credit_a_changed_side_effect() -> Result<(), String> {
     for (index, assertion) in [
         "assert.equal(fn.callCount, 1);",
         "assert.equal(fn.callCount(), 1);",
         "assert.equal(fn.getCalls().length, 1);",
+        "assert.equal(fn.args.length, 1);",
+        "assert.equal(fn.calls.count(), 1);",
     ]
     .into_iter()
     .enumerate()

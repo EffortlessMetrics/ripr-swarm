@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 7a5566a..bd29769 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,7 @@ pub struct Conn<S> {
+ }
+ impl Conn<Open> {
+     pub fn cost(&self, n: u32) -> u32 {
+-        if n > 100 {
++        if n >= 100 {
+             2
+         } else {
+             1

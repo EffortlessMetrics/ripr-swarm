@@ -27,6 +27,9 @@ Spec:
 ADR:
 Plan item:
 Governing issue or accepted claim:
+Closing keyword: <!-- If this PR fully resolves the governing issue, replace this comment with Closes #N (use the issue number).
+For partial work, write "none" and leave a reconciliation comment on the issue after merge explaining what remains.
+If there is no governing issue, write "n/a". -->
 Acceptance delta (one sentence):
 
 <!-- A ripr <-> ripr-swarm sync merge with the `history-sync` label also adds the
@@ -184,7 +187,7 @@ normal CI cannot validate the revert, document that explicitly.
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo doc --workspace --no-deps`
 - [ ] `cargo package -p ripr --list`
-- [ ] `cargo publish -p ripr --dry-run`
+- [ ] `cargo xtask publish-dry-run`
 - [ ] `cargo xtask check-static-language`
 - [ ] `cargo xtask check-doc-artifacts`
 - [ ] `cargo xtask check-support-tiers`

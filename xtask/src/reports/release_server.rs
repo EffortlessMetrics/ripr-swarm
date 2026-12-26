@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{command_success_owned, run_owned};
+use crate::run_owned;
 
 pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
     if let Some(artifacts) = optional_release_arg(args, "packages-from") {
@@ -393,33 +393,6 @@ pub(crate) fn bound_descriptor_source(
     ))
 }
 
-pub(crate) fn release_upload_assets(args: &[String]) -> Result<(), String> {
-    let version = normalize_release_version(&required_release_arg(args, "version", "RAW_VERSION")?);
-    let tag = format!("v{version}");
-    if !command_success_owned(
-        "gh",
-        &["release".to_string(), "view".to_string(), tag.clone()],
-    )? {
-        run_owned(
-            "gh",
-            &[
-                "release".to_string(),
-                "create".to_string(),
-                tag.clone(),
-                "--title".to_string(),
-                format!("ripr {version}"),
-            ],
-        )?;
-    }
-
-    let mut upload_args = vec!["release".to_string(), "upload".to_string(), tag];
-    for path in sorted_dist_files(Path::new("dist"))? {
-        upload_args.push(path.to_string_lossy().to_string());
-    }
-    upload_args.push("--clobber".to_string());
-    run_owned("gh", &upload_args)
-}
-
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ReleaseServerAsset {
     pub(crate) target: String,
@@ -624,6 +597,22 @@ mod hash_reader_tests {
     }
 }
 
+/// Distinguishes directories that one process names in the same clock tick.
+/// Windows clocks tick coarsely, so parallel callers can read the same
+/// nanosecond value; pid plus time alone collided there (#19917). Used by
+/// the npm, package-family and payload staging/test directories;
+/// `wheel_native` keeps its own equivalent sequence from #19924.
+static UNIQUE_DIR_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn unique_dir_suffix() -> Result<String, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let sequence = UNIQUE_DIR_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(format!("{}-{nanos}-{sequence}", std::process::id()))
+}
+
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -665,3 +654,6 @@ pub(crate) fn server_asset_name(version: &str, target: &str, archive: &str) -> S
 
 #[cfg(test)]
 mod binstall_metadata;
+
+#[cfg(all(test, target_os = "linux"))]
+mod size_receipt_tests;

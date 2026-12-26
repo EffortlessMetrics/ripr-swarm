@@ -1,0 +1,12 @@
+diff --git a/src/lib.py b/src/lib.py
+index bd1c6fe..4c5736f 100644
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,6 +1,6 @@
+ def language(path):
+     if path.endswith((".py", ".pyi")):
+-        return "python"
++        return "Python"
+     if path.startswith("docs/"):
+         return "text"
+     return "other"

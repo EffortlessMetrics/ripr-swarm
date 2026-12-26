@@ -2010,3 +2010,11 @@ path = "docs/specs/RIPR-SPEC-0455-dx-scoreboard-generated-recall-rows.md"
 status = "proposed"
 owner = "test-infra"
 standalone_reason = "Pins the generated recall-of-missed and no-seam DX scoreboard rows so the #12900 mutation spot-check measures are produced by the report generator rather than hand-calculated (#12900)."
+
+[[artifact]]
+id = "RIPR-SPEC-0458"
+kind = "spec"
+path = "docs/specs/RIPR-SPEC-0458-rust-gap-id-agent-repair-route.md"
+status = "accepted"
+owner = "product-cli"
+standalone_reason = "Pins that agent repair --gap-id accepts the Rust producer gap id check prints and normalizes it into the existing canonical-gap seam repair route, with --base optional for Rust and still required for TypeScript/Python (#16327)."

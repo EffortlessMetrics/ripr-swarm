@@ -1,0 +1,12 @@
+diff --git a/lib/negotiator.js b/lib/negotiator.js
+--- a/lib/negotiator.js
++++ b/lib/negotiator.js
+@@ -8,7 +8,7 @@ function Negotiator(list) {
+ 
+ Negotiator.prototype.first = function first() {
+   var set = this.list;
+-  return set && set[0];
++  return set && set[1];
+ };
+ 
+ Negotiator.prototype.last = function last() {

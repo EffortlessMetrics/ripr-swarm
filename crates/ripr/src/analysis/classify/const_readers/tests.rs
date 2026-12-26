@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::const_readers"))]
 use super::{
     body_is_only, declaration_count, function_reads, imports_name, repeats_inline_module,
     returns_constant_whole, word_lines,
@@ -169,6 +170,27 @@ fn only_the_root_target_and_git_are_skipped() -> Result<(), String> {
     });
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     assert_eq!(scanned, Some(vec!["src/target/a.rs".to_string()]));
+    Ok(())
+}
+
+#[test]
+fn declared_targets_require_a_readable_manifest_and_a_scanned_file() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    std::fs::create_dir(root.join("target"))?;
+    std::fs::write(root.join("target/demo.rs"), "fn main() {}")?;
+    for (manifest, covered) in [
+        ("[workspace]", true),
+        ("[package", false),
+        ("[[example]]\nname='demo'\npath='target/demo.rs'", false),
+    ] {
+        std::fs::write(root.join("Cargo.toml"), manifest)?;
+        assert_eq!(
+            super::read_workspace_rust(root).is_some(),
+            covered,
+            "{manifest}"
+        );
+    }
     Ok(())
 }
 

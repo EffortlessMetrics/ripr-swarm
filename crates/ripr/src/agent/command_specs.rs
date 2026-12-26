@@ -6,7 +6,7 @@ use super::loop_commands::{
 };
 use crate::domain::{
     CancellationPolicy, CommandAuthorityBoundary, CommandCostClass, CommandExecutionMode,
-    CommandPlatform, CommandRole, CommandSpec, EnvironmentPolicy, ExpectedResultParser,
+    CommandId, CommandPlatform, CommandRole, CommandSpec, EnvironmentPolicy, ExpectedResultParser,
     NetworkPolicy, StdinPolicy,
 };
 use std::path::{Component, Path};
@@ -100,6 +100,35 @@ pub(crate) fn agent_receipt_command_spec(
         CommandExecutionMode::Direct,
         args,
         expected_writes,
+        display,
+    )
+}
+
+/// Typed form of the canonical `ripr receipt write` route (RIPR-SPEC-0079,
+/// #16329). The caller supplies the rendered `display` (the output layer's
+/// `receipt_write_command`) and the cwd-relative default receipt path the
+/// command writes, so this agent-layer helper does not import either owner.
+pub(crate) fn receipt_write_command_spec(
+    canonical_gap_id: &str,
+    verify_command: &str,
+    expected_write: String,
+    display: String,
+) -> CommandSpec {
+    command_spec(
+        "ripr:receipt:write",
+        CommandRole::Receipt,
+        CommandExecutionMode::Direct,
+        vec![
+            "receipt".to_string(),
+            "write".to_string(),
+            "--gap".to_string(),
+            canonical_gap_id.to_string(),
+            "--verify-command".to_string(),
+            verify_command.to_string(),
+            "--status".to_string(),
+            "not_run".to_string(),
+        ],
+        vec![expected_write],
         display,
     )
 }
@@ -848,6 +877,11 @@ pub(crate) fn agent_command_spec_from_display(
     }
 }
 
+fn command_spec_id(value: &str) -> CommandId {
+    CommandId::parse(value)
+        .unwrap_or_else(|_| CommandId::from_stored(format!("ripr:producer:wire-rejected:{value}")))
+}
+
 fn command_spec(
     command_id: &str,
     role: CommandRole,
@@ -858,7 +892,7 @@ fn command_spec(
 ) -> CommandSpec {
     CommandSpec {
         schema_version: CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: command_id.to_string(),
+        command_id: command_spec_id(command_id),
         role,
         execution_mode,
         program: "ripr".to_string(),
@@ -919,8 +953,9 @@ pub(crate) fn shell_words_for(command: &str, windows: bool) -> Option<Vec<String
             // renderer (`loop_commands::shell_arg`) documents bash
             // single-quote semantics, and the recovery parser must agree or
             // a single-quoted Windows-like token cannot round-trip. Outside
-            // single quotes the backslash keeps its escape meaning (unquoted
-            // and double-quoted behavior).
+            // single quotes the backslash keeps its escape meaning on bash
+            // (unquoted and double-quoted behavior); on Windows the
+            // unquoted form is a literal separator (see below).
             (Some('\''), '\\') => current.push(character),
             // #7729: on Windows the renderer quotes with double quotes, in
             // which cmd.exe and PowerShell keep a backslash literal; the
@@ -952,6 +987,16 @@ pub(crate) fn shell_words_for(command: &str, windows: bool) -> Option<Vec<String
                 current.push('"');
                 let _ = chars.next();
             }
+            // Unquoted backslash is a bash escape, but on the Windows
+            // console it is a literal separator: cmd.exe and PowerShell
+            // keep it (only backtick escapes there), and the #7729
+            // renderer emits it literally. Treating it as an escape on
+            // Windows mangles a pasted native root (a drive-letter root with
+            // backslash separators becomes one `Prefix`-carrying relative
+            // token), so the safety check cannot tell an inside root from a
+            // foreign one. Bash keeps the escape meaning, including inside
+            // double quotes.
+            (None, '\\') if windows => current.push(character),
             (_, '\\') => escaped = true,
             (Some(active), value) if value == active => quote = None,
             (Some(_), ';' | '&' | '|' | '<' | '>' | '`' | '$') => {

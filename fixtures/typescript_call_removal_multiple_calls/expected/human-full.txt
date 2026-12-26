@@ -25,7 +25,7 @@ Shared evidence and guidance
   E6 [findings 1, 2]: related test test/audit.test.ts:4 writes once uses strong exact value oracle: assert.equal(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
   N1 [findings 1, 2]: TypeScript preview advisory: add a test that exercises the changed behavior with an exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is emitted until the target shape is explicit
 
-Finding 1: WARNING src/audit.ts:2
+Finding 1: NOTE src/audit.ts:2
   id: probe:src_audit.ts:typescript_preview:a853f862
 Changed
   after:    void event;
@@ -49,7 +49,7 @@ Preview actionability
   evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/audit.ts:2 (typescript_preview_probe) source=probe:src_audit.ts:typescript_preview:a853f862 owner=emit
 Static exposure
-  weakly_exposed (warning, confidence 0.40)
+  weakly_exposed (note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
 Evidence
   shared evidence: E1, E2, E3, E4, E5, E6
@@ -83,7 +83,7 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_call_removal_multiple_calls/input --diff <cwd>/fixtures/typescript_call_removal_multiple_calls/diff.patch --mode fast probe:src_audit.ts:typescript_preview:a853f862
   ripr context --root <cwd>/fixtures/typescript_call_removal_multiple_calls/input --diff <cwd>/fixtures/typescript_call_removal_multiple_calls/diff.patch --mode fast --at probe:src_audit.ts:typescript_preview:a853f862
 
-Finding 2: WARNING src/audit.ts:3
+Finding 2: NOTE src/audit.ts:3
   id: probe:src_audit.ts:typescript_preview:fe5718af
 Changed
   after:    void sink;
@@ -107,7 +107,7 @@ Preview actionability
   evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/audit.ts:3 (typescript_preview_probe) source=probe:src_audit.ts:typescript_preview:fe5718af owner=emit
 Static exposure
-  weakly_exposed (warning, confidence 0.40)
+  weakly_exposed (note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
 Evidence
   shared evidence: E1, E2, E3, E4, E5, E6

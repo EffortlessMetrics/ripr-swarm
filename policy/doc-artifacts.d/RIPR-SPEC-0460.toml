@@ -1,0 +1,7 @@
+[[artifact]]
+id = "RIPR-SPEC-0460"
+kind = "spec"
+path = "docs/specs/RIPR-SPEC-0460-federated-semantic-conformance-corpus.md"
+status = "proposed"
+owner = "product-analysis"
+standalone_reason = "Issue #6314 defines the shared authority and history rules for language-owned conformance cases and frozen cohorts."

@@ -37,8 +37,12 @@ Policy impact:
 - Register this spec in `policy/doc-artifacts.toml` (via
   `policy/doc-artifacts.d/`) and `.ripr/traceability.d/`.
 - A new cache layer (`typescript-file-facts/{schema_version}/`) under the
-  seam-cache base; envelope schema version bumps on any serialized fact
-  spelling change.
+  seam-cache base. The envelope schema version moves when the part read
+  across builds changes (the leading envelope fields or the directory
+  layout). A fact-field change needs no bump: the entry file name and the
+  envelope both bind the build identity (#20594). A packaged crate patched
+  after packaging keeps its identity, so such a patch that changes a fact
+  field bumps the version.
 
 ## Problem
 
@@ -77,7 +81,9 @@ integrity digest covers the wire form.
 An envelope's filename and embedded identity bind the schema version, the
 analyzer identity, the normalized repository-relative path, and a hash of
 the source bytes. The workspace-root hash and the `tsconfig` alias-map
-digest are envelope-only admission checks. No mtime, ctime, or inode
+digest are envelope-only admission checks. Both hash the root's resolved
+identity, not its spelling, so a run from the root (`.`) and one from a
+package directory or with an absolute `--root` share envelopes (#17533). No mtime, ctime, or inode
 participates: a same-length rewrite with a restored modification time
 (`rsync -a`, `cp --preserve=timestamps`) misses and re-parses, mirroring
 the per-file cache contract the Rust adapter established (#2175/#3848).

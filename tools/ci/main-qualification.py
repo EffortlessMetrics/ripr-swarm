@@ -3,7 +3,7 @@
 This advisory reader accepts only G=M, the installed Actions producer, and its
 current complete attempt. The existing required Result owns applicability and
 proof aggregation. These checks bind that result to native facts and recognize
-the current hosted two-shard/docs layouts; they are not another proof planner.
+the current hosted parallel/packed two-partition and docs layouts; they are not another proof planner.
 """
 
 import argparse
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 
@@ -25,9 +26,34 @@ RESULT = "Ripr Rust Small Result"
 GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
 TESTS = "Ripr Rust Small tests on GitHub Hosted"
 SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
+PACKED = f"{TESTS} / Rust tests packed workspace"
+PACKED_STEPS = (
+    "Build the test binaries one memory-heavy crate at a time",
+    "Check covered-by with the prepared workspace binary",
+    "Upload the xtask binary",
+    "Check native queue group before required tests",
+    "Prepare packed partition receipts",
+    "Required Rust tests (concurrent native partitions)",
+    "Upload partition 1 results",
+    "Upload partition 2 results",
+    "Perl adapter library tests (lang-perl)",
+    "Strict Rust-only ripr library Clippy",
+)
 VERIFY = f"{TESTS} / Rust test shards verify"
+VERIFY_STEPS = ("Validate partition upload IDs", "Check the shards are a complete, disjoint, green cover",
+                "Upload combined test results", "Publish verified test receipt")
 DOCS = "Ripr Docs Gate"
-CORE = {"Route Ripr Rust Small", "Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
+CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
+FAILURE_STOPS = {"Stop the merge group after a hosted gate failure", "Stop the merge group after a hosted test failure"}
+# #17438: queue-only housekeeping that cancels other, superseded queue runs. It
+# runs no candidate code and feeds no Result, so its own outcome is not proof.
+SUPERSEDED_SWEEP = "Cancel superseded merge-group runs"
+# #17438: the H-only policy preflight is a skipped row in every main run.
+ADMISSION_POLICY = "Repository policy preflight for the admitted head"
+# The admission-refusal hygiene job runs only on a refused H request, so a
+# main run carries it skipped or, before its generation, not at all.
+REFUSAL_HYGIENE = "Remove merge-ready after an admission refusal"
+LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
     "Check out trusted admission bundle for the review recheck",
@@ -37,6 +63,8 @@ RESULT_STEPS = {
     "Summarize routed result",
 }
 REUSABLES = {"rust-gates.yml", "rust-test-shards.yml", "vscode-e2e.yml"}
+ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 3
 
 
 class Unknown(ValueError):
@@ -68,26 +96,63 @@ class GitHub:
         self.deadline = time.monotonic() + 120
 
     def get(self, suffix):
-        remaining = self.deadline - time.monotonic()
-        require(remaining > 0, "read_budget_exhausted")
-        try:
-            completed = subprocess.run(
-                ["gh", "api", "--hostname", "github.com", "--method", "GET",
-                 f"repos/{REPOSITORY}/{suffix}"],
-                capture_output=True, check=False, timeout=min(15, remaining),
-            )
-            require(completed.returncode == 0, "native_read_failed")
+        # A transient GitHub fault (HTTP 5xx or 429, or a timeout) is not
+        # a statement about main: retry it inside the same budget (#17171).
+        # Any other failure, or a fault that outlasts the retries, stays unknown.
+        for attempt in range(1, ATTEMPTS + 1):
+            remaining = self.deadline - time.monotonic()
+            require(remaining > 0, "read_budget_exhausted")
+            try:
+                completed = subprocess.run(
+                    ["gh", "api", "--hostname", "github.com", "--method", "GET",
+                     f"repos/{REPOSITORY}/{suffix}"],
+                    capture_output=True, check=False, timeout=min(15, remaining),
+                )
+            except subprocess.TimeoutExpired as error:
+                if self.backoff(attempt, "timeout"):
+                    continue
+                raise Unknown("native_read_unavailable") from error
+            except OSError as error:
+                raise Unknown("native_read_unavailable") from error
+            if completed.returncode != 0:
+                status = http_status(completed.stderr)
+                if status is not None and (status >= 500 or status == 429) and self.backoff(attempt, f"HTTP {status}"):
+                    continue
+                print(f"native read failed ({f'HTTP {status}' if status else 'no HTTP status'})", file=sys.stderr)
+                raise Unknown("native_read_failed")
             require(len(completed.stdout) <= 4 * 1024 * 1024, "native_response_too_large")
-            return json.loads(completed.stdout)
-        except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise Unknown("native_read_unavailable") from error
+            try:
+                return json.loads(completed.stdout)
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                raise Unknown("native_read_unavailable") from error
+        raise Unknown("native_read_failed")
+
+    def backoff(self, attempt, cause):
+        """Sleep before another attempt; False when retries or budget are spent."""
+        delay = RETRY_DELAY_SECONDS * attempt
+        if attempt >= ATTEMPTS or self.deadline - time.monotonic() <= delay + 1:
+            return False
+        print(f"native read attempt {attempt} hit a transient fault ({cause}); retrying", file=sys.stderr)
+        time.sleep(delay)
+        return True
+
+
+def http_status(stderr):
+    """Only the status code leaves gh's stderr; the rest may echo a response."""
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr or "")
+    match = re.search(r"\(HTTP ([1-5][0-9]{2})\)", text)
+    return int(match.group(1)) if match else None
 
 
 def current_main(api, sha):
     ref = api.get("git/ref/heads/main")
     require(type(ref) is dict and ref.get("ref") == "refs/heads/main"
-            and ref.get("object", {}).get("type") == "commit"
-            and ref.get("object", {}).get("sha") == sha, "main_moved_or_unreadable")
+            and type(ref.get("object")) is dict and ref["object"].get("type") == "commit"
+            and type(ref["object"].get("sha")) is str
+            and re.fullmatch(r"[0-9a-f]{40}", ref["object"]["sha"]), "main_ref_unreadable")
+    # A readable main at another commit supersedes this subject; the next
+    # observation reads the new main. It is still unknown, never green.
+    require(ref["object"]["sha"] == sha, "main_moved")
 
 
 def inventory(api, sha):
@@ -174,6 +239,20 @@ def verify_check(check, job, run, sha):
             and check.get("conclusion") == job.get("conclusion"), "wrong_check_provenance")
 
 
+def require_ordered_steps(job, names):
+    steps = job.get("steps")
+    require(type(steps) is list and all(type(step) is dict for step in steps),
+            "missing_packed_producer_steps")
+    positions = []
+    for name in names:
+        matches = [(index, step) for index, step in enumerate(steps) if step.get("name") == name]
+        require(len(matches) == 1 and matches[0][1].get("status") == "completed"
+                and matches[0][1].get("conclusion") == "success",
+                "missing_or_failed_packed_producer_control")
+        positions.append(matches[0][0])
+    require(positions == sorted(positions), "misordered_packed_producer_controls")
+
+
 def judge(run, jobs, result):
     require(run.get("status") == "completed" and result.get("status") == "completed", "qualification_incomplete")
     if result.get("conclusion") in {"failure", "timed_out", "action_required", "startup_failure"}:
@@ -181,8 +260,12 @@ def judge(run, jobs, result):
                 "inconsistent_native_conclusions")
         return "red", "landed_native_qualification_failed"
     require(run.get("conclusion") == "success" and result.get("conclusion") == "success", "qualification_not_successful")
+    sweep = {SUPERSEDED_SWEEP} & set(jobs)
+    require(all(jobs[name].get("status") == "completed"
+                and jobs[name].get("conclusion") in {"success", "failure", "skipped"} for name in sweep),
+            "incomplete_superseded_sweep")
     require(all(row.get("status") == "completed" and row.get("conclusion") in {"success", "skipped"}
-                for row in jobs.values()), "incomplete_or_failed_native_job")
+                for name, row in jobs.items() if name not in sweep), "incomplete_or_failed_native_job")
     steps = result.get("steps")
     require(type(steps) is list and all(type(step) is dict for step in steps), "missing_result_steps")
     for name in RESULT_STEPS:
@@ -190,15 +273,43 @@ def judge(run, jobs, result):
         require(len(matches) == 1 and matches[0].get("status") == "completed"
                 and matches[0].get("conclusion") == "success", "missing_or_failed_result_control")
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in CORE), "missing_admission_or_selection")
-    require(all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in UNSELECTED), "unsupported_execution_route")
+    # #14200 removes inventory and private-host legs from new qualifications.
+    # A complete historical hosted-fallback layout remains observable; missing
+    # or mixed historical jobs cannot impersonate the current hosted layout.
+    legacy = set(jobs) & (UNSELECTED | {LEGACY_ROUTE})
+    require(not legacy or legacy == UNSELECTED | {LEGACY_ROUTE}, "partial_historical_execution_route")
+    if legacy:
+        require(jobs[LEGACY_ROUTE].get("conclusion") == "success"
+                and all(jobs[name].get("conclusion") == "skipped" for name in UNSELECTED),
+                "unsupported_execution_route")
     # Recognize the native producer layout, not changed-file applicability.
     # Result has already enforced which route and optional extension were due.
     if jobs.get(DOCS, {}).get("conclusion") == "success":
         required = {DOCS}
         skipped = {"Ripr Rust Small on GitHub Hosted", TESTS}
+    elif PACKED in jobs:
+        require(not (SHARDS & jobs.keys()), "mixed_packed_and_parallel_layout")
+        require_ordered_steps(jobs[PACKED], PACKED_STEPS)
+        require_ordered_steps(jobs.get(VERIFY, {}), VERIFY_STEPS)
+        required = {GATES, VERIFY, PACKED}
+        skipped = {DOCS}
     else:
         required = {GATES, VERIFY, *SHARDS}
         skipped = {DOCS}
+    # The routed workflow added both failure stops together. Green runs from
+    # that generation include both skipped rows; earlier runs have neither.
+    if not FAILURE_STOPS.isdisjoint(jobs):
+        require(not legacy, "failure_stops_on_retired_execution_route")
+        skipped.update(FAILURE_STOPS)
+    require(not (legacy and sweep), "superseded_sweep_on_retired_execution_route")
+    # It only runs on an H merge-ready request, so a main run carries it skipped
+    # or, before its generation, not at all; it is never proof here.
+    if ADMISSION_POLICY in jobs:
+        require(not legacy, "admission_policy_on_retired_execution_route")
+        skipped.add(ADMISSION_POLICY)
+    if REFUSAL_HYGIENE in jobs:
+        require(not legacy, "refusal_hygiene_on_retired_execution_route")
+        skipped.add(REFUSAL_HYGIENE)
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in required)
             and all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in skipped),
             "incomplete_or_unsupported_producer_layout")
@@ -207,7 +318,8 @@ def judge(run, jobs, result):
     extension_name = next(iter(extension))
     require(jobs[extension_name]["conclusion"] == ("skipped" if extension_name == "vscode extension e2e" else "success"),
             "incomplete_extension_producer")
-    require(set(jobs) == CORE | UNSELECTED | required | skipped | extension | {RESULT}, "unsupported_or_extra_job_layout")
+    require(set(jobs) == CORE | legacy | required | skipped | extension | sweep | {RESULT},
+            "unsupported_or_extra_job_layout")
     return "green", "exact_landed_native_qualification_observed"
 
 

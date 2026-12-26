@@ -1,0 +1,11 @@
+# A tests/NAME.rs shadowed by an explicit [[test]] target of that name is not evidence (#19189).
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/assertion_helper_credit.rs::integration_file_shadowed_by_an_explicit_test_target_does_not_expose",
+  "crates/ripr/tests/assertion_helper_credit.rs::integration_file_that_no_explicit_test_target_shadows_still_exposes",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]

@@ -7,6 +7,10 @@
 const CALLER: &str = include_str!("../../../../.github/workflows/routed-rust.yml");
 const GATES: &str = include_str!("../../../../.github/workflows/rust-gates.yml");
 const SHARDS: &str = include_str!("../../../../.github/workflows/rust-test-shards.yml");
+const REQUIRED_TEST_COMMAND: &str = concat!(
+    "          cargo nextest --tool-config-file \"ripr-ci:$tool_config\"",
+    " run --workspace --profile ci --partition hash:${{ matrix.shard }}/2\n",
+);
 
 fn block<'a>(source: &'a str, name: &str, indent: usize) -> Option<&'a str> {
     let marker = format!("{}{name}:", " ".repeat(indent));
@@ -105,7 +109,7 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
         (
             gates,
             "Repository policy preflight",
-            "run: cargo xtask ci-policy",
+            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
         ),
         (
             gates,
@@ -125,7 +129,7 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
         (
             shards,
             "Required Rust tests (shard ${{ matrix.shard }} of 2)",
-            "          cargo nextest run --workspace --profile ci --partition hash:${{ matrix.shard }}/2\n",
+            REQUIRED_TEST_COMMAND,
         ),
     ] {
         let selected = step(source, name);
@@ -234,6 +238,30 @@ fn hit_or_miss_never_substitutes_for_compilation_or_tests() {
         };
         assert!(
             actual
+                .iter()
+                .any(|finding| finding.contains("mandatory recomputation"))
+        );
+    }
+}
+
+#[test]
+fn supervised_test_selection_remains_mandatory() {
+    for command in [
+        "          true\n".to_owned(),
+        format!(
+            "          printf '%s\\n' '{}'\n",
+            REQUIRED_TEST_COMMAND.trim()
+        ),
+        REQUIRED_TEST_COMMAND.replace("--workspace", "-p ripr"),
+        REQUIRED_TEST_COMMAND.replace("--profile ci", "--profile default"),
+        REQUIRED_TEST_COMMAND.replace("hash:${{ matrix.shard }}/2", "hash:1/4"),
+        REQUIRED_TEST_COMMAND.replace("--tool-config-file \"ripr-ci:$tool_config\" ", ""),
+        REQUIRED_TEST_COMMAND.replace("ripr-ci:$tool_config", "other:$tool_config"),
+    ] {
+        let changed = SHARDS.replace(REQUIRED_TEST_COMMAND, &command);
+        assert_ne!(changed, SHARDS);
+        assert!(
+            findings(CALLER, GATES, &changed)
                 .iter()
                 .any(|finding| finding.contains("mandatory recomputation"))
         );

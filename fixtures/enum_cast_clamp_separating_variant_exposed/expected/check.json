@@ -1,0 +1,164 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/enum_cast_clamp_separating_variant_exposed/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:fe45fda3f08379b85786ee4d1d22b3a94c9499b51cedca85042555eff4403831","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:275074d2",
+      "canonical_gap_id": "gap:rust:src/lib.rs:impl LevelFilter::to_level:return_value:return_value:level_from_usize*self_as_usize_.min_4",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:impl LevelFilter::to_level:return_value:return_value:level_from_usize*self_as_usize_.min_4",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "impl LevelFilter::to_level",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "level_from_usize*self_as_usize_.min_4"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:275074d2",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 35,
+        "expression": "Level::from_usize((*self as usize).min(4))"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach to_level: filters_map_to_their_levels"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: Level::from_usize((*self as usize).min(4))"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach to_level: filters_map_to_their_levels", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Level::from_usize((*self as usize).min(4))", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: Level::from_usize((*self as usize).min(4)) (line 35)", "related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Error), LevelFilter::Error.to_level());", "related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(None, LevelFilter::Off.to_level());", "related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Debug), LevelFilter::Trace.to_level());", "source enum variant value Level::Error at line 5", "source enum variant value LevelFilter::Error at line 5", "source enum variant value LevelFilter::Off at line 6", "source enum variant value Level::Debug at line 7", "source enum variant value LevelFilter::Trace at line 7"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"Level::from_usize((*self as usize).min(4))","line":35}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: Level::from_usize((*self as usize).min(4))", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach to_level: filters_map_to_their_levels", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "5": "assert_eq!(Some(Level::Error), LevelFilter::Error.to_level());",
+        "6": "assert_eq!(None, LevelFilter::Off.to_level());",
+        "7": "assert_eq!(Some(Level::Debug), LevelFilter::Trace.to_level());"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "Level::Error",
+            "context": "enum_variant"
+          },
+          {
+            "line": 5,
+            "value": "LevelFilter::Error",
+            "context": "enum_variant"
+          },
+          {
+            "line": 6,
+            "value": "LevelFilter::Off",
+            "context": "enum_variant"
+          },
+          {
+            "line": 7,
+            "value": "Level::Debug",
+            "context": "enum_variant"
+          },
+          {
+            "line": 7,
+            "value": "LevelFilter::Trace",
+            "context": "enum_variant"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "Level::Error",
+          "context": "enum_variant"
+        },
+        {
+          "line": 5,
+          "value": "LevelFilter::Error",
+          "context": "enum_variant"
+        },
+        {
+          "line": 6,
+          "value": "LevelFilter::Off",
+          "context": "enum_variant"
+        },
+        {
+          "line": 7,
+          "value": "Level::Debug",
+          "context": "enum_variant"
+        },
+        {
+          "line": 7,
+          "value": "LevelFilter::Trace",
+          "context": "enum_variant"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 3,
+      "related_tests": [
+        {
+          "name": "filters_map_to_their_levels",
+          "file": "tests/level.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(Some(Level::Error), LevelFilter::Error.to_level());",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        },
+        {
+          "name": "filters_map_to_their_levels",
+          "file": "tests/level.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(None, LevelFilter::Off.to_level());",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        },
+        {
+          "name": "filters_map_to_their_levels",
+          "file": "tests/level.rs",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(Some(Level::Debug), LevelFilter::Trace.to_level());",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

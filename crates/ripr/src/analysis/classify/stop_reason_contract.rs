@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::stop_reason_contract"))]
 //! Normative emission contract for [`StopReason`] (RIPR-SPEC-0411, #5514).
 //!
 //! Test-only registry: the module is `#[cfg(test)]`, so it carries no

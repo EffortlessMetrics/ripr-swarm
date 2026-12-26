@@ -1,0 +1,2 @@
+xtask/src/run/nextest_list.rs|Command::new|1|native-nextest-listing|#14906: invoke only the exact native libtest listing executable and arguments through the existing isolated OwnedProcess authority; no Cargo or test-run command is added.
+xtask/src/run/nextest_list/tests.rs|Command::new|2|native-nextest-listing-controls|#14906: real native self-listing and owned shell/descendant controls exercise output, deadline, signal and parent-exit behavior inside bounded test-session custody.

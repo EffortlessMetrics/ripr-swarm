@@ -103,12 +103,18 @@ Additive optional fields:
 - `confidence_basis` (list of `{code, summary}`) and `confidence_why_capped`
   (one line): why a preview finding's per-class constant `confidence` is
   capped (#10700). Omitted when empty, which is always the case for Rust.
-  Stable `code` values: `preview_stages_not_modeled` and
-  `syntax_first_no_type_resolution` (every preview finding), then at most one
-  evidence reason chosen in this order: `discriminator_not_established`
+  The stable codes start with `preview_stages_not_modeled` followed by
+  `syntax_first_no_type_resolution`. When a direct comparison establishes
+  both intermediate stages (RIPR-SPEC-0243), only the syntax cap applies.
+  At most one additional evidence reason follows, in order of precedence.
+  The choices are `discriminator_not_established`
   (`static_unknown`), `infection_not_established` (`infection_unknown`),
   `propagation_not_established` (`propagation_unknown`), `no_related_test`, `oracle_below_strong` (no strong
   oracle, including for `exposed`), `boundary_input_not_matched`,
+  `boundary_input_not_established` (a strong Python test reaches the owner
+  but its input cannot be placed against a computed or unbound operand, or
+  the changed predicate contains multiple order comparisons whose boundary
+  the reader cannot isolate), or
   `observation_not_confirmed`. The basis explains the score only: it never
   changes the score, the class, actionability or repair-packet readiness, and
   a preview score is not on the same scale as Rust's `confidence`.
@@ -135,10 +141,12 @@ Routing rules:
 
 - `*.rs` → Rust adapter (always).
 - `*.ts`, `*.tsx`, `*.mts`, `*.cts` → TypeScript adapter (preview; auto-enabled by
-  project detection when no `ripr.toml` exists).
+  project detection when no `languages.enabled` list is configured).
 - `*.js`, `*.jsx`, `*.mjs`, `*.cjs` → TypeScript-family adapter with
-  JavaScript preview labels (preview, opt-in).
-- `*.py` → Python adapter (preview, opt-in).
+  JavaScript preview labels (preview; auto-enabled by project detection when no
+  `languages.enabled` list is configured).
+- `*.py` → Python adapter (preview; auto-enabled by project detection when no
+  `languages.enabled` list is configured and the binary includes `lang-python`).
 - Future, not yet routed: `*.jl` will route to a Julia adapter (preview,
   opt-in) once that adapter lands with a `lang-julia` feature (see
   RIPR-SPEC-0405). Until then `.jl` stays an unanalyzed source language
@@ -166,21 +174,23 @@ enabled = ["rust"]
 ```
 
 The default `enabled` value is `["rust"]`. Preview adapters do not run
-when absent from explicit `enabled`. When `ripr.toml` is missing, a
+when absent from explicit `enabled`. When no `enabled` list is configured
+(no `ripr.toml`, or a `ripr.toml` that tunes only other settings), a
 language-specific project detector may add a preview adapter for a recognized
 project root. Python project detection is the first such exception;
 TypeScript project detection follows it, selecting the TypeScript adapter
-from a root `tsconfig.json` or `jsconfig.json`, or from detectable
+from a root project marker in `TYPESCRIPT_PROJECT_MARKERS`
+(`crates/ripr-contract/src/config/typescript.rs`), or from detectable
 TypeScript source (`.ts`, `.tsx`, `.mts`, `.cts`; not generated names,
-`.d.ts` declarations or excluded directories) below root `src` or `tests`. The same
-test applies to each non-hidden, non-excluded directory one level below the root and to
-each child of `packages/`, `apps/`, `libs/` and `libraries/`; vendored and
-excluded trees never select it, nor do deeper ones; below the root, hidden
-directories are skipped too. `package.json` alone does not select it, nor
-do tooling config files such as `eslint.config.js`
+`.d.ts` declarations or excluded directories) below root `src` or `tests`.
+The same test applies to each non-hidden, non-excluded directory one level
+below the root and to each child of `packages/`, `apps/`, `libs/` and
+`libraries/`; vendored and excluded trees never select it, nor do deeper ones;
+below the root, hidden directories are skipped too. `package.json` alone and
+tooling config files such as `eslint.config.js` do not select it
 (a `jsconfig.json` does mark a JavaScript project). A package-led root does:
 a `package.json` with JavaScript or TypeScript source at the root or under
-`src/`, `test/` or `tests/`, whether or not a Python project marker is also
+`src/`, `lib/`, `test/`, `tests/` or `__tests__/`, whether or not a Python project marker is also
 present (#11336). A `packages/`, `apps/`, `libs/` or `libraries/` child shaped
 that way selects it too, which is how a JavaScript-only workspace is selected
 (#15914). A running language server reloads the detected languages when one
@@ -195,7 +205,12 @@ Rust `tests/` hold integration tests and fixtures (#11418). A binary built witho
 `lang-typescript` ignores the detector silently. A
 `--languages rust,typescript` CLI flag overrides config when needed.
 
-An explicit `ripr.toml` is authoritative. For example, a Python-shaped
+The VS Code extension uses `tsconfig.json`, `jsconfig.json`, `deno.json`, and
+`deno.jsonc` as workspace activation markers. See
+[editor activation](../EDITOR_EXTENSION.md#activation).
+
+An explicit `[languages] enabled` list is authoritative; a `ripr.toml` without
+one keeps detection. For example, a Python-shaped
 repository with `[languages] enabled = ["rust"]` must keep Python preview
 disabled.
 
@@ -216,6 +231,13 @@ uncompiled preview language out of the effective set instead of refusing
 files gets a `language_adapter_unavailable` limitation naming the missing
 Cargo feature and a bounded listing of those files, so the analysis is not
 complete over them.
+
+The same omission applies to project detection under a `ripr.toml` that has
+no `[languages] enabled` list (#17502). When Python project markers are
+detected and the binary was built without `lang-python`, Rust is still
+analyzed and changed Python files get the same `language_adapter_unavailable`
+limitation. With no `ripr.toml` at all, detection still refuses and names the
+missing feature.
 
 ### Exact handwritten Rust recovery
 

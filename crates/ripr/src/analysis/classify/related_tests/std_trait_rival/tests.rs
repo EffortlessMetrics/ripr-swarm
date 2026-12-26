@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::super::dispatch_target::ReceiverKind;
 use super::super::{FunctionSummary, TestSummary, owner_call_is_direct};
 use super::{

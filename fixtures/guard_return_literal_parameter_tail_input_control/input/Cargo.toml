@@ -1,0 +1,8 @@
+[package]
+name = "guard_return_literal_parameter_tail_input_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "guard_return_literal_parameter_tail_input_control_fixture"
+path = "src/lib.rs"

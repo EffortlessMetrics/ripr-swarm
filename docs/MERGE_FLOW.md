@@ -2,7 +2,7 @@
 
 ## Live route and October 21 target
 
-**Live order: label PR qualification -> final published-head review -> native
+**Live order: label PR Result -> final published-head review -> native
 enqueue -> required queue run -> GitHub's protected squash.** The native queue is
 active and landing PRs: [#14710 entered the queue on November 14, 2026 and landed
 through it on November 15](https://github.com/EffortlessMetrics/ripr-swarm/pull/14710).
@@ -21,15 +21,16 @@ earned once per queue entry on the exact queued merge commit (see
 `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit
 must form a linear single-parent squash chain, bind to its live PR head and
 queue entry, pass candidate/cut/review/thread admission, and belong to the
-base repository before self-hosted runners are selected. The workflow also
-still requests full PR qualification on the explicit `merge-ready` label and
-retains manual dispatch. Ordinary main/master product replay is retired;
+base repository before hosted product jobs are allocated. The explicit
+`merge-ready` label requests the PR Result: the protected-base capability
+selects H admission or bootstrap full qualification as described below.
+Manual main qualification remains full. Ordinary main/master product replay is retired;
 [the landed observer](CI.md#main-health-sentinel) reads exact native G=M proof. The branch summary names
 `Ripr Rust Small Result` (application 15368); a complete current enforcement
 readback is still required before changing settings. A file or issue edit does
 not install new protection.
 
-The installed `merge-ready` label requests PR qualification; Ready alone requests
+The installed `merge-ready` label requests the PR Result; Ready alone requests
 nothing, and neither one enqueues the PR. After reviewing those results and the
 current findings, use the native queue procedure below. Do not treat either state
 as permission to skip checks or merge directly. Current user rulings and controller
@@ -40,17 +41,117 @@ accepted remain separate states.
 
 Development publication, updates and review use no Actions workflow after the
 #4842 auxiliary-trigger retirement. Label cutover and hosted App activation remain
-open. Main replay is retired with full H/G protection, opportunistic caches and
+open. Main replay is retired with current H admission and full G protection, opportunistic caches and
 mandatory cold recomputation; no recurring warmer is introduced (#7827).
 See [the event inventory](CI.md#development-events-and-retained-bootstrap-route).
 
-This source stage retains the installed required H producer. While GitHub still
-requires that check before enqueue, each delivery owner may request its
-`merge-ready` qualification for the selected, reviewed candidate. Native queue
-activation alone does not replace H qualification with cheap admission. The
-final caller cutover must qualify and enforce that replacement before retiring
-the label route; later publisher or control-profile prerequisites do not block
-this independently landable auxiliary-event retirement.
+The existing native Actions job remains the required H/G producer. Each owner
+requests `merge-ready` for the selected, source-reviewed candidate, inspects the
+phase-labelled Result and makes the final integration judgment before enqueue.
+The native H/G phase split below removes duplicated H product execution after
+its protected-base generation lands; it retains the label interface. Later
+publisher or control-profile work is not a prerequisite for this bounded change.
+
+### Native H admission and G qualification
+
+The two phases use the same required context and native Actions job lifetime:
+
+| Subject | Phase | Required work |
+| --- | --- | --- |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then formatting and product-independent workflow and agent-skill source policy (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
+| H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
+| Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
+| History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
+
+**Product-independent H source policy (#17709).** The job `Repository policy
+preflight for the admitted head` checks out only the preview and its parents
+(depth two). It verifies that the second parent of `github.sha` is the admitted
+head, then runs `cargo fmt --check` and
+`cargo run --locked -p repo-policy -- preflight`. These check formatting,
+workflow and agent-skill policy. The job skips the product cache, fixture
+fetch, RIPR build and native test compilation. Result requires success on H
+and a skipped job on every qualification. G still needs its own applicable
+formatting proof.
+
+The earlier #17438 mitigation ran full `xtask ci-policy` here after repeated
+queue failures ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
+That default feature graph reaches RIPR, and its policy coverage check enumerates
+native test binaries. Product-scoped G keeps both obligations. The former H-only
+listing switch can no longer suppress G's native enumeration. H catches fewer
+policy classes before enqueue and never claims native coverage or qualification.
+Docs changes that delete or rename a path or touch non-UTF-8 files forfeit the
+local listing skip. The report discloses when a run produced no fresh listing.
+See the [CI replacement](ci/CI_REPLACEMENT.md) for the remaining planning,
+product sharing, retirement and cost work.
+
+The capability comes from the hash-verified admission action checked out at P's
+immutable first parent for PRs. For queue runs, admission pins the earlier of
+G's base and protected main on the same chain. A missing or divergent comparison
+refuses admission. Result also verifies that the exact live queue ref still
+points to G before accepting qualification (#4834).
+The candidate action does not activate its own H shortcut. An absent capability
+keeps full H; an unknown nonempty capability refuses. Unknown or missing proof
+phases also refuse. Mechanical relocation may use H admission, but its G still
+needs the full selected product proof and exact typed relocation evidence.
+
+**Activation precondition:** before landing this source generation, revalidate
+that active ruleset
+[`18845973`](https://github.com/EffortlessMetrics/ripr-swarm/rules/18845973)
+applies to the current protected `main` branch, requires the native merge queue
+with `grouping_strategy=ALLGREEN` and `Ripr Rust Small Result`, and grants no
+bypass of those requirements. The November 30, 2026 readback established
+default/main targeting, ALLGREEN queue enforcement, the required Result and an
+empty bypass list; retain the fresh readback with the activation evidence.
+
+ALLGREEN requires each queued prefix to earn its own required G Result; an
+incremental docs-only tail does not qualify an unproved Rust prefix. HEADGREEN
+is outside this activation claim.
+
+[GitHub aggregates applicable rulesets and branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets#about-rule-layering),
+so additional protections cannot weaken this verified enforcement floor. The
+complete set of additional requirements is not established: this integration
+does not support the branch-rules union endpoint and cannot read classic branch
+protection with its current access. Continue to satisfy any additional
+requirements GitHub enforces through the ordinary PR and native queue route;
+this evidence does not claim a complete settings inventory.
+
+The workflow does not acquire admin permission or read settings on every run.
+No new result publisher, credential, permission, required context or ruleset is
+introduced. The existing read-only token still reads repository metadata.
+No development event or main-push subscription is added; `push` remains only
+the pre-existing non-subscribed compatibility case in the phase/result controls.
+
+An H admission green proves metadata eligibility for that request; it does not
+prove P or G product behavior, authorize a direct merge, or attest a landed M.
+The observer continues to accept exact native G=M proof only. This change
+preserves the installed caller trust boundary: a candidate-controlled workflow
+can already modify the native Result producer. It does not establish protected
+workflow-source enforcement merely because GitHub Actions issued the check.
+Final review/currentness reads are still not an atomic lock against a finding or
+withdrawal after the last read. Reconcile actual M if landing wins that race.
+
+**Ordinary-route acceptance:** first qualify and land the enabling candidate
+through its full H and full G runs. On the next eligible ordinary candidate,
+record H, P, the trusted base, run/attempt, reported generation and `admission`
+phase; confirm all product jobs are skipped and the Result is the expected
+native check. Measure request-to-Result time against the five-minute target,
+including runner wait separately. Before enqueue, recheck exact head and current
+review; then inspect the actual G's full selected portfolio and final Result,
+and read back protected M. Retain failures, cancellations and retries in the
+cost denominator. Source controls alone do not establish hosted timing, check
+attachment or an actual landing. It establishes neither the older <=20-minute
+elapsed active-qualification objective nor the newer <20 total raw runner-minute
+objective per accepted submission/stack, including H, G/prefixes, preparation,
+failures, cancellations and retries.
+
+**Rollback:** pause new admissions, restore the trusted bundle/caller to full H
+qualification and verify that behavior before any separately authorized removal
+of queue enforcement. Reconcile in-flight requests pinned to older bases and
+their cached admission Results; do not leave any cheap H success as sufficient
+protection for a direct landing. No settings change belongs to this source PR.
+Retain ALLGREEN until any separately authorized replacement has its own
+qualified scope/protection design; restoring full H alone does not establish
+compatibility with HEADGREEN.
 
 The PR's owning lead carries review, repair, qualification and landing through
 the applicable protected route without asking for routine repo permission again.
@@ -101,6 +202,14 @@ required result.
   the updated branch, then rerun before labeling. Repeat after a rebase. The
   hosted PR and queue jobs still run the full honesty gate on their own trees.
 - Apply lane-selecting labels such as `full-ci` before `merge-ready`.
+- If `Admit PR Candidate` refuses a `merge-ready` request, the routed workflow
+  automatically removes the `merge-ready` label from that PR and posts the
+  first refusal line as a comment (at most one comment per distinct refusal,
+  keyed by head and refusal text). A refused PR therefore cannot keep
+  re-requesting qualification on the same refusal. Fix the named refusal,
+  then re-apply `merge-ready` for a fresh request. The automatic strip only
+  removes that one label; it never adds labels, closes or drafts the PR, and
+  does not enqueue it or change queue settings.
 - A push after a request needs affected review/proof refreshed. Inspect current
   request and run state before any new request, using the shared handoff. Preserve
   a current-subject in-flight run; reapplying the label cancels it.
@@ -111,8 +220,9 @@ required result.
   [enqueue interface](#enqueue-interface) below. Never arm auto-merge as a wait,
   and never use the refused direct expected-head squash route (#14247).
 
-The existing docs-only route requires positive surface classification and the
-actual docs gate. Skipped Rust work is not described as executed Rust proof.
+In the qualification phase, the docs-only route requires positive surface
+classification and the actual docs gate. Admission-only H defers that proof to
+G. Skipped work is never described as executed product proof.
 Main being red does not justify repeating known-failing broad work; identify the
 existing incident/repair owner and preserve unrelated candidate evidence.
 
@@ -121,7 +231,7 @@ existing incident/repair owner and preserve unrelated candidate evidence.
 ```text
 cheap development / Draft publication
 -> focused proof + substantive review + joined repairs
--> apply merge-ready and inspect the current PR qualification results
+-> apply merge-ready and inspect the current PR Result and its proof phase
 -> exact-head product/scope judgment and conditional merge authorization
 -> native enqueue
 -> one expensive required qualification on current merge-group G
@@ -134,24 +244,81 @@ request for tests. All expected source changes and material review dispositions
 belong before it. The owner still handles ejection, new findings and final
 readback. No resident polling worker is needed while native CI owns the wait.
 
+### Focused tests before enqueue
+
+The `ripr` lib test does not build in a 15 GB cloud session container, so a
+change that touches it can otherwise reach the merge queue with its unit tests
+never run. A failing test there ejects the entry and rebuilds every entry behind
+it. Before the final review and enqueue, run the tests the change touches on a
+GitHub-hosted runner with the manual `Focused Tests` workflow
+(`focused-tests.yml`) on the pushed branch:
+
+```bash
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
+  -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+```
+
+`packages` is a space-separated list of workspace packages (default `ripr`), and
+`filter` is a nextest filterset (default `all()`). The run has two jobs: `lib`
+builds only the library unit tests and runs the filter's `kind(lib)` tests, and
+`other` builds every target and runs the rest. One job for both stopped fitting
+its time limit (#19693). When a filter can match on one side only, add
+`-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
+the `lib` job skips a named package that has no library target, such as
+`xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
+in any job fails the `Focused tests result` job rather than passing, and that
+job is the one verdict to cite. A change to path handling, line endings,
+process control or a `cfg`-gated branch can run the same selection on a native
+host with `-f 'inputs[runner]=windows-latest'` or
+`-f 'inputs[runner]=macos-latest'` (#5427). Those builds are cold, and a
+filter does not shrink a build, so name one package and one leg (`legs=lib`
+for `ripr` unit tests). Measured on 2026-12-24: the cold `ripr` unit-test build
+took 13.5 minutes on `windows-latest` (run 51687875302) and did not finish
+inside the step's 70 minutes on `macos-latest` (run 51687877839), so on macOS
+use this route only for packages other than `ripr` (its `other` leg builds
+the same unit-test target), and leave `ripr` to the macOS advisory lane. On
+Windows the selection leaves out the real-ACL tests (#10621). Read the run with
+`actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
+`head_sha` is the head you will enqueue. The branch must contain the workflow
+file, so a branch cut before it landed merges main first. This run is
+development evidence only: it is not qualification, not a required check and not
+merge authority, and the queue's `Ripr Rust Small Result` stays the proof of
+record.
+
 Keep H (reviewed head), P (historical PR synthetic merge), G (native queue
 composition) and M (actual landed commit/tree) distinct. A green P does not prove
 compatibility with a later base. Bind G to its base, ordered constituent heads,
 actual checkout/tree, selected proof, trusted producer and run/attempt. Squash
 changes commit identity; reconcile the corresponding tested and landed tree.
 
-GitHub requires required contexts before enqueue and again on G. Real cheap PR
-admission may replace expensive PR qualification only after queue-only landing
+GitHub requires required contexts before enqueue and again on G. Cheap PR
+admission is activated by the protected-base capability after queue-only landing
 is enforced and verified. Never emit unconditional/skipped required success or
 allow cheap admission to authorize a direct merge. Recheck current review and
 eligibility before G's final required result; unchanged H can acquire a blocker.
 
-Start native canaries with build concurrency 1, one-entry landing, squash and
-all entries required to pass. These are bootstrap settings, not a universal
-throughput ceiling. Merge limits do not batch builds. Tune from measured first-G
+The queue (ruleset `main`) builds up to 5 entries, squashes and requires all
+entries to pass. Merge limits do not batch builds. Tune from measured first-G
 pass rate, invalidations, queue age, capacity and cost per accepted change.
-The normal <=20-minute complete-active-qualification target remains; queue delay
-and failed/retried work are accounted separately, not omitted.
+
+On December 5, 2026, the owner authorized setting the build depth to 5, down
+from 20. In the preceding 24 hours, 611 groups landed 69 PRs for about 40,400
+raw job-minutes. 291 of those groups failed only because an entry ahead of them
+had failed. With at least about one entry in four failing its first group, a
+group deeper than about five rarely lands. Building it mostly adds invalidated
+work ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/14500#issuecomment-7446065815)).
+
+A group stops once a hosted lane has failed. When the gates job or the
+sharded test lane concludes `failure` on a `merge_group` run, a small job with
+no candidate code cancels the rest of the run. `Summarize routed result` still
+runs and fails on the cancelled lane, so the queue ejects the entry without
+waiting for the rest of the group. A cancellation can end a group early but
+never pass it. PR admission and manual dispatch do not stop early.
+The older <=20-minute complete-active-qualification objective measures elapsed
+time; report queue delay separately. The newer economics objective is <20 total
+raw runner-minutes per accepted submission/stack, including H, every G/prefix,
+preparation, failures, cancellations and retries. These are different measures;
+neither a fast metadata result nor one green G establishes the whole-stack cost.
 
 ### Enqueue interface
 
@@ -233,6 +400,26 @@ exact reviewed head immediately before issuing it:
    28, 2026) is not on `main` yet, and the group composes it under yours: when
    one is queued, wait for it to land and compare again.
 
+   A wording PR avoids this for everyone else by adding an entry to the golden
+   wording migration table (`xtask/src/reports/fixtures/wording_migrations.rs`,
+   #19434) in the same commit as the wording change. `goldens check` then
+   accepts a human golden that still carries the entry's exact old text when
+   replacing it with the new text reproduces the output, so queued fixture PRs
+   with the old wording keep passing in either landing order. JSON surfaces
+   never migrate. Migration is `goldens check` equivalence only; bless
+   planning still sees the canonical-byte change so an explicit bless can drain
+   old wording. A later sweep PR re-blesses the remaining old-wording goldens
+   and deletes the entry. When the old line holds a per-fixture path, add a
+   line rule instead (`LINE_MIGRATIONS`, #17605): an old prefix, one path token
+   with no whitespace or backtick, an old suffix, and the list of accepted new
+   spans. It is checked line by line, and every other line must still match.
+   A variable one-to-two-line split neither form can express needs a dedicated
+   narrow split rule in the same module: name its issue, match the whole
+   retired shape, preserve its variable data exactly, restrict it to the
+   surfaces where that shape is valid, and prove it hides no unrelated drift.
+   `VERIFY_CONFIDENCE_SPLIT_MIGRATIONS` is the installed example (#17363); do
+   not widen one into a generic line rewriter without a second use.
+
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
    `pr`), or merge `main` and re-bless locally. When that produces a new head,
@@ -241,6 +428,27 @@ exact reviewed head immediately before issuing it:
    `merge-ready` for a fresh run on the unchanged head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
    about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
    from before them, and six groups of one wave reported its drift.
+5. The bot reviewers have finished on that head. On December 10, 2026 two of
+   them each published a check run on the head: `CodeRabbit` and
+   `Graphite / AI Reviews`. Read them on every page (the filter also prints
+   Graphite's `mergeability_check` run, which is not a review):
+
+   ```bash
+   gh api --paginate -X GET "repos/EffortlessMetrics/ripr-swarm/commits/<full reviewed head sha>/check-runs" -f per_page=100 --jq '.check_runs[] | select(.app.slug == "coderabbitai" or .app.slug == "graphite-app") | [.name, .status, .conclusion, .output.title] | @tsv'
+   ```
+
+   Wait while either is `queued` or `in_progress`, then read the review
+   threads again and disposition and resolve any that are open. A `CodeRabbit`
+   run that completed `neutral` with the title `Review rate limited` (#18846)
+   did not review the head. That review can still arrive later, so it is not a
+   clean result: read the threads again before the entry reaches the front.
+
+Admission re-reads the live threads in every queue run, so a thread opened
+after the entry exists refuses that entry's composition until it is resolved
+(#17438). The repository's `.coderabbit.yaml` asks for that review earlier: it
+includes Drafts, and it excludes a PR that carries `merge-ready` from automatic
+review. Open the Draft early, let the review finish there, and apply the label
+only after its threads are settled.
 
 With every requirement already met, GitHub places the PR in the queue at once.
 Do not issue the call while a required result is pending so that the PR lands
@@ -303,10 +511,20 @@ and it parses review bodies
   record in prose without those tokens, with any structured record in a
   Conversation comment.
 - Every agent session posts as the same login, and admission reads the latest
-  review per login. A later refusing review supersedes an earlier admitting one
-  on the same head, so a well-meant follow-up record can break an admissible PR.
-  Post follow-up evidence as a Conversation comment, or post a plain marker
-  review after it.
+  substantive review per login. A later substantive review supersedes an
+  earlier admitting one on the same head even when it is positive-intent
+  narrative such as `FINAL REVIEW: READY TO ENQUEUE` or `Verdict:
+  REVIEW_READY`: neither is an accepted first-line carrier, and the verdict's
+  non-`APPROVE` value is a negative statement rather than neutral prose. Empty or
+  recognized chatter and a malformed-marker body scored neutral add no
+  statement; any other substantive body does, fail-closed. Post follow-up
+  evidence as a Conversation comment, or post a plain marker review after it.
+  When readiness is withdrawn, use the machine-read negative `review-pr` exit
+  truthful to the result: `REPAIR_REQUIRED` for a defect or
+  `REVIEW_INCOMPLETE` for missing evidence. Do not invent markers such as
+  `REVIEW_HELD`; other valid exits, including bare `NOT_ESTABLISHED`, do not
+  veto a description attestation in the installed parser, so confirm withdrawal
+  or refusal rather than relying on them.
 
 `.github/actions/pr-candidate-admission/review_disposition.py` is the authority
 for this, with its cases in
@@ -326,11 +544,34 @@ GH_TOKEN=$(gh auth token) python3 -I "$base_copy" \
 Exit status 0 means a readiness carrier admits. It does not distinguish the
 source-only marker from the final one; read the review itself for that.
 
+A merge of the base branch into an attested head does not need a new marker
+when it leaves the PR's own change unchanged (#18997). When the ordinary read
+refuses head H2, the script walks back at most five merges and admits H2 on an
+earlier head H1's attestation only if every hop holds: H2 has exactly two
+parents, H1 first and an ancestor of the live base branch second; no trusted
+review says anything at H2; H1's attestation is effective under the rules
+above, supersession included; and the per-file diff from the second parent to
+H2 equals H1's diff from its merge base with that parent, context lines
+included and `@@` hunk headers compared separately. Because the compare diff
+shows neither file modes nor where a hunk sits, the tree is checked too: every
+PR file has the same mode at H1 and H2; a file the base did not touch must be
+the same blob at both heads; and in a file the base did touch, the base must
+not change its mode and each PR hunk must sit exactly where the base's own
+change moved those lines, clear of the base's hunks. A conflict resolution, an
+extra edit in the merge, a mode flip, a hunk moved elsewhere, or a base edit
+next to one of the PR's hunks therefore needs a fresh marker. A diff the compare API cannot give in full (300 or more files,
+a file without a patch, or a patch whose `+`/`-` lines disagree with its
+counts) refuses. The log names the carried head, or the hop that refused. The
+merge group still judges the composition with the base on its own `base_sha`.
+Offline checks pass the same facts with `--commit-facts FILE`; the shape is in
+`CommitFacts` and the cases are in
+`tools/repo-policy/tests/review_disposition_admission/main_merge_carry.rs`.
+
 A refused label-request admission is repaired by fixing the review, then
-removing and reapplying `merge-ready` for a fresh PR qualification on the exact
+removing and reapplying `merge-ready` for a fresh PR Result on the exact
 head. A refused queue constituent is different: the entry is ejected, relabelling
 does not start a merge-group run, and the PR is enqueued again after the review
-is repaired and the current PR qualification is confirmed (see
+is repaired and the current PR Result is confirmed (see
 [qualification recovery](agent-context/convergence-runbook.md)).
 
 ### Result refused at the eligibility recheck
@@ -348,7 +589,7 @@ constituent but the error line names the tip PR, so the refusing PR may be an
 earlier constituent. The usual case is a bot reviewer's threads opened after
 the request and still open when Result ran.
 
-Do not diagnose it from the routing summary. `runner_query_http` `401` with
+On historical runs, do not diagnose it from the routing summary. `runner_query_http` `401` with
 `reason=runner_api_failed` records only that the self-hosted runner inventory
 query was refused and routing fell back to the GitHub-hosted leg; the workflow's
 own warning says the PR is not red for that.
@@ -357,14 +598,21 @@ To repair: answer and resolve the threads and confirm the head is unchanged.
 Then start a fresh run by the route that produced the refused one. For a
 `merge-ready` PR run, remove and reapply the label, but not while a current-head
 run is queued or running. For a merge-group run, enqueue the PR again;
-relabelling starts PR qualification, not a new merge group. Re-running the
-failed job cannot pass on either route, because the recheck binds the admitted
-request to the original run attempt (`routed-rust.yml`, `admission_binding`;
-#8858).
+relabelling requests the PR Result; only enqueue creates a new merge group.
 
-To prevent it: after publishing or pushing, give the bot reviewers about five
-minutes, disposition and resolve their threads, and only then apply
-`merge-ready`. `Admit PR Candidate` reads the live threads when its step runs,
+The `admission_binding` recheck compares the admitted request with the current
+run ID and attempt (`routed-rust.yml`, `EXPECTED_REQUEST`; #8858). Re-running
+only Result with admission output from an earlier attempt fails this comparison.
+If admission also runs again, it can emit a binding for the new attempt, so
+attempt binding alone does not make every rerun fail. The current review, head,
+thread and request-succession checks still apply. For normal recovery, use the
+fresh-request procedure above.
+
+To prevent it: after publishing or pushing, wait for the bot reviewers' check
+runs on the head to complete (about five minutes; see the
+[enqueue interface](#enqueue-interface) readbacks), disposition and resolve
+their threads, and only then apply `merge-ready`. `Admit PR Candidate` reads
+the live threads when its step runs,
 shortly after the request, and refuses the run there if any is unresolved,
 naming them; if that read fails it only warns and leaves the decision to the
 recheck. A thread opened after that read is not seen until Result, so resolve
@@ -397,8 +645,8 @@ Sequence the rollout:
 4. Apply/read back queue enforcement through #4838. Demonstrate an actual native
    queue transaction before changing protected PR success to cheap admission.
 5. Retire the remaining duplicate label and child routes coherently. The bounded
-   main-push retirement already keeps full H/G authority, cold recomputation and
-   cheap landed observation. Distinct incident/deep/release obligations remain.
+   main-push retirement keeps current H admission, full G authority, cold
+   recomputation and cheap landed observation. Distinct incident/deep/release obligations remain.
 6. Observe a real operating cohort before declaring economics or adoption accepted.
 
 Rollback restores and verifies full PR qualification before queue-only protection
@@ -569,6 +817,57 @@ ref) to the same identities before it records anything: `G`'s parents must be
 the base tip then `H`, `B` must be in that base tip, `S` must be in `H`, and `S`
 must not already be in that base tip. A moved head, a base that already carries
 `S`, or any unreadable ancestry fails the job.
+
+The continuity witness (`history_sync_live.py`), read at admission and again
+before the terminal result, binds the admitted base, not the live tip. With
+`B0` the base this request carried, the live PR must still name head `H`, base
+`B0` and merge commit `G`; `G`'s parents must be exactly `[B0, H]`; and `B0`
+must be live `main` or an ancestor of it. `main` landing other work during the
+hosted run therefore does not refuse the run, because the tested tree is still
+`B0` merged with `H`. A `main` that no longer contains `B0` (rewritten,
+diverged, or unreadable), a moved head, or a recomposed merge commit refuses.
+What the result then proves is that exact composition: commits that landed on
+`main` after `B0` are not in the hosted-tested tree. The landing step binds the
+qualified `H`. The relaxation covers a clean move only. The Rust gates still
+refuse a moved `main` that conflicts with `H` ("Base moved and now conflicts",
+in `Prepare fresh base merge for goldens` and `Base still merges cleanly`),
+with no history-sync exemption, and GitHub refuses a conflicting merge at
+landing. The goldens gate also runs on `H` merged with the `main` it reads at
+that step. Apart from that, the hosted run does not re-test a clean textual
+merge with later landings.
+
+That gap is bounded before landing, not by the hosted run. With `M` the live
+`main` commit and both commits fetched, the operator runs:
+
+```bash
+python3 .github/actions/pr-candidate-admission/history_sync_landing.py --main <M> --head <H>
+```
+
+It builds the merge `[M, H]` in a scratch worktree, moving no ref, and runs
+`cargo check --workspace --all-targets`, `cargo xtask goldens check` and
+`cargo xtask check-architecture` there. A conflict, an unread commit or any
+failed gate refuses, and nothing may land. A pass names the exact `M` it
+judged. The check takes longer than the interval between landings on a busy
+`main`, so the read made immediately before the merge is the guard:
+
+```bash
+python3 .github/actions/pr-candidate-admission/history_sync_landing.py guard --main <M> --head <H>
+```
+
+It fetches live `main` and passes when that is still `M`, or when `M` is an
+ancestor of it, it is at most 10 commits past `M`, and it still merges with
+`H` without conflict (a local `git merge-tree`, not GitHub's mergeable flag).
+Otherwise it refuses and the check is repeated on the new tip. Up to 10
+commits can therefore land with `H` without having been compiled against it.
+A true-merge landing under a protection exception creates no merge-queue group
+of its own, so that tree gets its first hosted run only when a later
+merge-queue group builds on it, if one does. A gate that runs longer than one
+hour is stopped and counts as failed, and a scratch worktree that cannot be
+removed is not a pass. An interrupted check stops its running gate before it
+removes the worktree. The check runs on Linux or WSL only and refuses on
+native Windows. Both commands are local operator checks that no workflow
+invokes, not hosted proof and not a lease on `main`: a landing in the seconds
+between the guard and the merge is not covered.
 
 A validated subject is admitted as `history_sync_admitted`, past the size caps
 only. Claim identity, competing candidates, the hard-cut packet, unresolved

@@ -1,0 +1,1 @@
+{ "name": "r6", "type": "module", "scripts": { "pretest": "tsc", "test": "mocha" }, "devDependencies": { "mocha": "*", "chai": "*", "typescript": "*" } }

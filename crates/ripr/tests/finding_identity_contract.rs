@@ -512,7 +512,10 @@ fn line_comment_terminators_keep_format_and_comment_only_edits_stable() -> Resul
         );
         fixture.write("src/lib.rs", &source)?;
         let output = fixture.check(&[("src/lib.rs", &before, &source)])?;
-        assert_eq!(current_predicate_id(&output, expression), id);
+        // The index reads a CRLF line ending as LF (#14230), so the probe
+        // expression carries `\n` for both spellings and the id is shared.
+        let read = expression.replace("\r\n", "\n");
+        assert_eq!(current_predicate_id(&output, &read), id);
         let suppression = output.suppression.ok_or("policy outcome missing")?;
         assert_eq!(suppression.suppressed.len(), 1);
         assert!(suppression.warnings.is_empty());

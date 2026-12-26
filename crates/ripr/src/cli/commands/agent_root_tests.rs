@@ -147,6 +147,7 @@ fn first_action_for_receipt(
         serde_json::to_string(receipt).map_err(|error| format!("serialize receipt: {error}"))?;
     let report = crate::output::first_useful_action::build_first_useful_action_report(
         crate::output::first_useful_action::FirstUsefulActionInput {
+            gap_base: None,
             root: root.to_string_lossy().to_string(),
             generated_at: "2026-10-04T00:00:00Z".to_string(),
             pr_guidance_path: None,
@@ -158,6 +159,7 @@ fn first_action_for_receipt(
             gate_decision_path: None,
             coverage_frontier_path: None,
             editor_context_path: None,
+            pr_guidance_sha256: None,
             pr_guidance_json: None,
             assistant_proof_json: None,
             gap_ledger_json: None,

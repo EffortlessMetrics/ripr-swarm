@@ -1,0 +1,8 @@
+diff --git a/src/verlib/version.py b/src/verlib/version.py
+--- a/src/verlib/version.py
++++ b/src/verlib/version.py
+@@ -6,3 +6,3 @@
+     if not all(part.isdigit() for part in parts):
+-        raise ValueError("invalid version")
++        raise InvalidVersion("invalid version")
+     return tuple(int(part) for part in parts)

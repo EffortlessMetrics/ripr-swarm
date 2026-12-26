@@ -1,0 +1,132 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_raises_earlier_guard_weakly_exposed/input",
+  "config_path": "<cwd>/fixtures/python_raises_earlier_guard_weakly_exposed/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:e341553a0edd7ab601b1e12319c094012aedd19abcb4cf574fa880847a7cd75c","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.py:python_preview:8b05c305",
+      "canonical_gap_id": "gap:python:src/lib.py:total:return_value:return_value:scaled=result*3",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:total:return_value:return_value:scaled=result*3",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "total",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "scaled=result*3"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:8b05c305",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/lib.py",
+        "line": 5,
+        "expression": "    scaled = result * 3",
+        "owner": "python:src/lib.py::total"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `total`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python expression can alter preview-classified predicate behavior: `scaled = result * 3`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `smoke_only` (rank 2)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `total`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `scaled = result * 3`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: scaled = result * 3 (line 5)", "related test tests/test_lib.py:10 test_wrong_type uses no oracle", "related test tests/test_lib.py:6 test_ok uses smoke only oracle: assert total(1, 2)"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"scaled = result * 3","line":5}
+      ],
+      "evidence": ["owner: total", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_wrong_type", "suggested_test_node_id: tests/test_lib.py::test_wrong_type", "suggested_verify_command: python -m pytest tests/test_lib.py::test_wrong_type", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_wrong_type)", "test_verify_command: python -m pytest tests/test_lib.py::test_wrong_type (test_wrong_type)", "related_test_relation: syntactic_call (test_wrong_type)", "test_oracle_shape: no_predicate_relevant_assertion (test_wrong_type)", "test_framework: pytest (test_ok)", "test_verify_command: python -m pytest tests/test_lib.py::test_ok (test_ok)", "related_test_relation: syntactic_call (test_ok)", "test_oracle: smoke_only smoke (test_ok)", "test_oracle_shape: broad_smoke_assertion (test_ok)"],
+      "missing": ["Related Python test reaches `total` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the changed boundary."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_wrong_type",
+          "file": "tests/test_lib.py",
+          "line": 10,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
+        },
+        {
+          "name": "test_ok",
+          "file": "tests/test_lib.py",
+          "line": 6,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert total(1, 2)",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_lib.py",
+        "suggested_test_name": "test_wrong_type",
+        "suggested_test_node_id": "tests/test_lib.py::test_wrong_type",
+        "verify_command": "python -m pytest tests/test_lib.py::test_wrong_type",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "smoke_only",
+      "oracle_strength": "smoke",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "scaled, result",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_family_relevant_assertion",
+      "superseded_alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:4a7ab85f0f9cf67f6c5c970e690c03565418a5a3078940fefe49d0e71de5b48b"}]}
+}

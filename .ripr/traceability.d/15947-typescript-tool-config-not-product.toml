@@ -9,5 +9,5 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/tool_config_tests.rs::the_same_object_in_an_ordinary_module_is_still_reported",
   "crates/ripr/src/analysis/language/typescript/tests/tool_config_tests.rs::a_declared_handwritten_tool_config_is_analyzed_again",
   "crates/ripr/src/analysis/language/typescript/repo_tests.rs::tool_config_script_is_disclosed_as_skipped_unless_declared_handwritten",
-  "crates/ripr/src/analysis/pipeline.rs::tests::changed_typescript_line_count_excludes_tool_configs_unless_declared_handwritten",
+  "crates/ripr/src/analysis/pipeline/tests.rs::changed_typescript_line_count_excludes_tool_configs_unless_declared_handwritten",
 ]

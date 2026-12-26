@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 //! RIPR-SPEC-0122 / #8139: Hidden rows share finding-location presentation.
 
 use super::render;
@@ -134,9 +135,8 @@ fn outside_parent_escape_and_unrooted_paths_keep_their_spelling() -> std::io::Re
     output.root = root;
     let rendered = render(&output);
     assert!(
-        rendered.contains(
-            "State: every finding left is on removed code, which is never an edit target"
-        ),
+        rendered
+            .contains("State: every finding left is on removed code, so ripr suggests no new test"),
         "{rendered}"
     );
     for file in files {
@@ -205,7 +205,7 @@ fn location_change_keeps_the_twenty_row_cap_and_continuation() {
         "{rendered}"
     );
     assert!(!rendered.contains("    - ./src/f20.rs:"), "{rendered}");
-    assert!(rendered.contains("    - … and 3 more omitted finding(s): 3 weak; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n"), "{rendered}");
+    assert!(rendered.contains("    - … and 3 more omitted finding(s): 3 weak. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n"), "{rendered}");
 }
 
 /// #9373 items 2 and 3: hidden rows tell the three unknown classes apart and

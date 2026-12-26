@@ -42,7 +42,8 @@ pub(crate) enum PilotLanguageRoutesState {
     /// No TypeScript, JavaScript, Python or Perl files were found.
     NotDetected,
     /// Rust seams exist, so the pilot ranking stands. Other languages are
-    /// listed in `pilot-summary.json` only; the human output is unchanged.
+    /// supplementary scope disclosure: they do not replace the Rust repair
+    /// route, but human output must not omit them or claim whole-repo coverage.
     Supplementary,
     /// Pilot's Rust seam scan produced no seams. An empty ranking says
     /// nothing about these languages, so the human output names each route.
@@ -143,6 +144,13 @@ impl PilotLanguageRoutes {
         discovered: &[(LanguageId, PathBuf)],
     ) -> Self {
         let mut routes = Vec::new();
+        let python_paths: Vec<String> = discovered
+            .iter()
+            .filter(|(found, path)| pilot_route_language(*found, path) == LanguageId::Python)
+            .filter_map(|(_, path)| {
+                crate::output::nested_python_preview::relative_path_under_root(root, path)
+            })
+            .collect();
         for language in ROUTED_LANGUAGE_ORDER {
             // Discovery routes the whole TS/JS family to `TypeScript`; pilot
             // splits the JavaScript-family files back out so a JS-only
@@ -160,6 +168,11 @@ impl PilotLanguageRoutes {
                 file_count,
                 enabled_languages,
                 auto_defaulted,
+                if *language == LanguageId::Python {
+                    Some(python_paths.as_slice())
+                } else {
+                    None
+                },
             ));
         }
         let state = if routes.is_empty() {
@@ -178,6 +191,30 @@ impl PilotLanguageRoutes {
             rust_seams_present,
             no_rust_source: false,
         }
+    }
+
+    /// Rebind the Python `ripr check --root` route to nested packages that
+    /// contain changed files when the current change names Python paths
+    /// (#13761). A route whose adapter is enabled keeps the root (#17537).
+    pub(crate) fn with_python_check_routes_from_change(
+        mut self,
+        root: &Path,
+        changed_relative_paths: &[String],
+    ) -> Self {
+        if changed_relative_paths.is_empty() {
+            return self;
+        }
+        let check_root =
+            crate::output::nested_python_preview::pilot_check_root(root, changed_relative_paths);
+        for route in self.routes.iter_mut().filter(|route| {
+            route.language == LanguageId::Python && !route.enabled && route.command.is_some()
+        }) {
+            route.command = Some(format!(
+                "ripr check --root {}",
+                shell_arg(&root_path_display(&bound_root_path(&check_root)))
+            ));
+        }
+        self
     }
 
     /// Record source in languages no adapter reads
@@ -263,8 +300,18 @@ impl PilotLanguageRoutes {
             .then_some(self.unanalyzed.as_slice())
     }
 
-    /// The routes the human output must show: only when pilot found no Rust
-    /// seams, so Rust users' output is unchanged.
+    /// The routes the human output must show. Detection of unrouted source is
+    /// a scope fact whether or not Rust seams also ranked: a mixed repository
+    /// cannot present the Rust-only ranking as whole-repository coverage
+    /// (#16344).
+    pub(crate) fn disclosure(&self) -> Option<&[PilotLanguageRoute]> {
+        (!self.routes.is_empty()).then_some(self.routes.as_slice())
+    }
+
+    /// The routes required when the Rust inventory has no seams. A nonempty
+    /// inventory can still have no actionable ranking; the human next-step
+    /// consumer then uses supplementary disclosure after existing repair and
+    /// Rust recovery actions, without changing this inventory state.
     pub(crate) fn required(&self) -> Option<&[PilotLanguageRoute]> {
         (self.state == PilotLanguageRoutesState::Required).then_some(self.routes.as_slice())
     }
@@ -318,6 +365,7 @@ fn route_for(
     file_count: usize,
     enabled_languages: &[LanguageId],
     auto_defaulted: bool,
+    python_relative_paths: Option<&[String]>,
 ) -> PilotLanguageRoute {
     use crate::domain::language_availability::availability_report_for_detected_pilot;
 
@@ -368,6 +416,16 @@ fn route_for(
         } else {
             (None, remediation)
         };
+    // With Python enabled here, a check at this root reads every package and
+    // its tests, so only a root that does not analyze Python is narrowed.
+    let check_root = if language == LanguageId::Python && !enabled {
+        crate::output::nested_python_preview::pilot_check_root(
+            root,
+            python_relative_paths.unwrap_or(&[]),
+        )
+    } else {
+        root.to_path_buf()
+    };
     PilotLanguageRoute {
         language,
         file_count,
@@ -377,7 +435,7 @@ fn route_for(
         // directory, so it names the repository pilot analyzed (#4000).
         command: Some(format!(
             "ripr check --root {}",
-            shell_arg(&root_path_display(&bound_root_path(root)))
+            shell_arg(&root_path_display(&bound_root_path(&check_root)))
         )),
         guidance_category,
         guidance,
@@ -427,52 +485,4 @@ fn with_enable_steps(route: &str, remediation: Option<String>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::LanguageId;
-
-    #[test]
-    fn auto_defaulted_python_is_effectively_enabled_for_pilot_routes() {
-        if !LanguageId::Python.is_available() {
-            return;
-        }
-        let files = [(LanguageId::Python, PathBuf::from("src/app.py"))];
-        let auto = PilotLanguageRoutes::from_discovered(
-            Path::new("."),
-            false,
-            &[LanguageId::Rust, LanguageId::Python],
-            true,
-            &files,
-        );
-        let python = auto
-            .routes
-            .iter()
-            .find(|route| route.language == LanguageId::Python);
-        assert!(python.is_some_and(|route| route.enabled));
-    }
-
-    #[test]
-    fn disabled_compiled_language_carries_shared_enable_remediation() {
-        if !LanguageId::Python.is_available() {
-            return;
-        }
-        let files = [(LanguageId::Python, PathBuf::from("src/app.py"))];
-        let routes = PilotLanguageRoutes::from_discovered(
-            Path::new("."),
-            false,
-            &[LanguageId::Rust],
-            false,
-            &files,
-        );
-        let python = &routes.routes[0];
-        assert!(!python.enabled);
-        assert!(
-            python
-                .guidance
-                .as_deref()
-                .is_some_and(|text| text.contains("[languages]")),
-            "{:?}",
-            python.guidance
-        );
-    }
-}
+mod tests;

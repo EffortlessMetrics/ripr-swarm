@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_script_dispatch_verify_command.rs|Command::new|1|typescript-preview|#15624: integration test runs the worktree-built ripr binary against isolated temp JavaScript fixtures to check the verify command for dispatching scripts.test and node:test suites; no shell, network, or user-repository mutation.

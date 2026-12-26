@@ -144,6 +144,8 @@ variant.
 
 ## Test Mapping
 
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::match_arm_sibling_qualifier_does_not_clear_observation_unverified`
+
 ### Real terminal tuple projection (#1728)
 
 The bounded derived-local witness also admits the retained

@@ -1,0 +1,95 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/javascript_chain_identity_shared_boolean/input
+config: <cwd>/fixtures/javascript_chain_identity_shared_boolean/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: javascript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING lib/command.js:4
+  id: probe:lib_command.js:typescript_preview:59c0a6c6
+
+Changed
+  after:      this._showHint = false;
+
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  javascript:lib/command.js::constructor
+
+Language
+  language: javascript
+  status: preview
+  owner kind: method
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: incomplete_repair_packet
+  repair packet ready: false
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  raw evidence: lib/command.js:4 (typescript_preview_probe) source=probe:lib_command.js:typescript_preview:59c0a6c6 owner=constructor
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `constructor`
+  - infection unknown: JavaScript preview adapter does not yet model infection
+  - propagation unknown: JavaScript preview adapter does not yet model propagation
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator weak: JavaScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; the observation is unconfirmed — discriminate unknown
+  - local flow reaches constructed field: this._showHint = false; (line 4)
+  - related test test/command.test.js:5 verbose returns this for chaining uses strong exact value oracle: assert.equal(...); misses: asserts, but not on the changed value
+
+Weakness
+  - propagation_unknown: changed value sinks to the owner return value or constructed object (`false`); all strong assertions observe an unrelated expression, not the changed sink; propagation unknown
+  - missing discriminator this._showHint == false: changed JavaScript field/object value at line 4 lacks a concrete preview discriminator
+
+JavaScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (javascript/preview)
+  owner: constructor
+  owner kind: method
+  changed behavior: field_construction changed at lib/command.js:4: `this._showHint = false;`
+  related test: test/command.test.js:5 verbose returns this for chaining
+  oracle: exact_value (strong)
+  missing discriminator: this._showHint == false
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  verify: node --test test/command.test.js
+  repair packet ready: false
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+JavaScript repair packet (advisory)
+  status: not actionable
+  limitation: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+
+Next step
+  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `this._showHint == false`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/javascript_chain_identity_shared_boolean/input --diff <cwd>/fixtures/javascript_chain_identity_shared_boolean/diff.patch --mode fast probe:lib_command.js:typescript_preview:59c0a6c6
+  ripr context --root <cwd>/fixtures/javascript_chain_identity_shared_boolean/input --diff <cwd>/fixtures/javascript_chain_identity_shared_boolean/diff.patch --mode fast --at probe:lib_command.js:typescript_preview:59c0a6c6
+
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

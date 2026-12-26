@@ -1,0 +1,12 @@
+# Registers the bound wrapped expected value refusal (#19658 item 3) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+code = [
+  "crates/ripr/src/analysis/classify/reveal/bound_wrapped_operand.rs",
+]
+fixtures = [
+  "fixtures/rust_field_collection_wrapped_helper",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_bound_wrapped_expected_value_is_read_in_place",
+]

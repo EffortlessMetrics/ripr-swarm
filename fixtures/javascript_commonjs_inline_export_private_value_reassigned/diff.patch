@@ -1,0 +1,10 @@
+diff --git a/index.js b/index.js
+index 78a12d2..84c045f 100644
+--- a/index.js
++++ b/index.js
+@@ -1,4 +1,4 @@
+-var UNITS = /^(\d+)(kb|mb)$/;
++var UNITS = /^(\d+)(kb|gb)$/;
+ 
+ exports.parse = function parse(s) {
+   var m = UNITS.exec(s);

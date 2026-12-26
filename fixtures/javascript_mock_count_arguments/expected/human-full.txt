@@ -68,6 +68,7 @@ JavaScript preview card (advisory)
   related test: test/notify.test.js:5 notify arguments
   oracle: exact_value (strong)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  verify: node --test test/notify.test.js
   repair packet ready: false
   why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior

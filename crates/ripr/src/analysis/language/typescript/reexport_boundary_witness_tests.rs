@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Predicate boundary witness through a re-export chain (#16470).
 //!
 //! A test that calls the owner under a barrel alias (`import { discount as d }
@@ -96,6 +97,7 @@ fn evaluate_owner(
             pin_facts: None,
             equality_negation: false,
             reexport_index,
+            witness_literals: None,
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };

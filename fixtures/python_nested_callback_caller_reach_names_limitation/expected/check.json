@@ -1,0 +1,114 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_nested_callback_caller_reach_names_limitation/input",
+  "config_path": "<cwd>/fixtures/python_nested_callback_caller_reach_names_limitation/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":1,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:0f31e18100d811d022945fd2e1d5df0f502b5c710dc34ba5970e7b80c2924624","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_render.py:python_preview:83afb61e",
+      "canonical_gap_id": "gap:python:src/render.py:_render.repl:return_value:return_value:%03d%value",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/render.py:_render.repl:return_value:return_value:%03d%value",
+        "language": "python",
+        "file": "src/render.py",
+        "owner": "_render.repl",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "%03d%value"
+
+      },
+      "classification": "no_static_path",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_render.py:python_preview:83afb61e",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/render.py",
+        "line": 7,
+        "expression": "            return \"%03d\" % value",
+        "owner": "python:src/render.py::_render.repl"
+       },
+      "ripr": {
+        "reach": {"state":"no","confidence":"low","summary":"0 related Python test(s) found for owner `repl`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return \"%03d\" % value`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"no","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 0)"},
+        "discriminate": {"state":"no","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"low"},
+        {"stage":"discriminate","state":"no","confidence":"low"}
+      ],
+      "evidence_path": ["reach no: 0 related Python test(s) found for owner `repl`", "infection yes: Changed Python return expression can alter the owner return value: `return \"%03d\" % value`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)", "discriminator no: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches returned value: return \"%03d\" % value (line 7)"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return \"%03d\" % value","line":7}
+      ],
+      "evidence": ["owner: _render.repl", "owner_kind: function", "ripr saw a Python test that reaches the function that defines this nested function; the enclosing function does not call it itself, so it may return it to the test or pass it on as a callback, but the preview adapter does not trace calls through a function value. This is not a coverage assessment — ripr cannot confirm or deny that the change is observed.", "For example, the test `test_render_pads_the_day` (tests/test_render.py:4) calls `render`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `test_render_pads_the_day` (tests/test_render.py:4) -> entry `render`", "limitation_first_unresolved_edge: entry `render` -> owner `repl` through a function value the enclosing function may return or pass on", "limitation_analyzer_route: analysis/python-enclosing-factory-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change"],
+      "missing": ["No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace. Check the tests that reach the enclosing function first. If it returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 0,
+      "related_tests": [
+      ],
+      "stop_reasons": ["transitive_reach_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "static_limit_kind": "python_transitive_reach_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/python-enclosing-factory-reach",
+        "first_unresolved_edge": "entry `render` -> owner `repl` through a function value the enclosing function may return or pass on",
+        "kind": "python_transitive_reach_unresolved",
+        "last_established_edge": "test `test_render_pads_the_day` (tests/test_render.py:4) -> entry `render`",
+        "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
+      },
+      "changed_sink": "03d, value, %03d",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/render.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/render.py","digest":"sha256:7358e62aafb1997a0f8c9d3e4582911fccec912b6e5232b2ce8a12e8fd762a48"}]}
+}

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// One bounded sequential MCP session over the real binary: every request
@@ -165,13 +166,17 @@ impl Drop for Session {
     }
 }
 
+/// Parallel tests share the label and the process id, and a coarse clock can
+/// give two of them one stamp (#20636), so a counter tells them apart.
 fn workspace_name(label: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     std::env::temp_dir().join(format!(
-        "ripr-mcp-workspace-config-{label}-{}-{stamp}",
+        "ripr-mcp-workspace-config-{label}-{}-{stamp}-{sequence}",
         std::process::id()
     ))
 }
@@ -824,7 +829,8 @@ fn refresh_cuts_git_at_the_configured_ripr_git_timeout() -> Result<(), String> {
 /// unchanged integration test file. With unchanged tests indexed (the
 /// default) the boundary is `exposed`; with
 /// `[analysis] include_unchanged_tests = false` the test is out of the index
-/// and the same predicate reads `no_static_path`.
+/// and the same predicate reads `static_unknown` (#5316: a partial index
+/// abstains instead of claiming no static path).
 /// The guard is installed before any fallible setup, so a failed write or
 /// commit still removes the fixture.
 fn write_unchanged_test_workspace() -> Result<(PathBuf, FixtureGuard), String> {
@@ -968,11 +974,14 @@ fn refresh_honors_the_analysis_table_like_ripr_check() -> Result<(), String> {
         "[analysis]\nmode = \"fast\"\ninclude_unchanged_tests = false\n",
     )
     .map_err(|error| error.to_string())?;
+    // The dropped test file is no longer searched, so the boundary reads
+    // `static_unknown` with the partial-index reach limit, not a definite
+    // `no_static_path` (#5316).
     let (configured_classes, profile_mode, desired_mode) = mcp_classes_and_modes(&root)?;
     if configured_classes.is_empty()
         || configured_classes
             .iter()
-            .any(|class| class != "no_static_path")
+            .any(|class| class != "static_unknown")
     {
         return Err(format!(
             "include_unchanged_tests = false must drop the unchanged test's reach over MCP: {configured_classes:?}"
@@ -992,15 +1001,15 @@ fn refresh_honors_the_analysis_table_like_ripr_check() -> Result<(), String> {
 
     // The mode alone must reach the analysis, not only the disclosed label:
     // `instant` indexes changed files only, so with unchanged tests still
-    // included the unchanged test drops out and the boundary reads
-    // `no_static_path` again.
+    // included the unchanged test drops out and the boundary reads the
+    // partial-index `static_unknown` again (#5316).
     std::fs::write(root.join("ripr.toml"), "[analysis]\nmode = \"instant\"\n")
         .map_err(|error| error.to_string())?;
     let (instant_classes, profile_mode, desired_mode) = mcp_classes_and_modes(&root)?;
     if instant_classes.is_empty()
         || instant_classes
             .iter()
-            .any(|class| class != "no_static_path")
+            .any(|class| class != "static_unknown")
     {
         return Err(format!(
             "mode = instant must index changed files only over MCP: {instant_classes:?}"
@@ -1018,4 +1027,11 @@ fn refresh_honors_the_analysis_table_like_ripr_check() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn workspaces_with_one_label_never_share_a_directory() {
+    let names: std::collections::BTreeSet<PathBuf> =
+        (0..10_000).map(|_| workspace_name("rust")).collect();
+    assert_eq!(names.len(), 10_000);
 }

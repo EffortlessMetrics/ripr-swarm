@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::synthetic_test_admission_distinguishes_empty_and_mixed_assertions",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::tests::synthetic_test_admission_follows_recognized_assertions",
+]

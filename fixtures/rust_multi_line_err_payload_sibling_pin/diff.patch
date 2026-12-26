@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -12,7 +12,7 @@ pub fn pay(amount: u32) -> Result<u32, PayError> {
+     }
+     if amount > 1000 {
+         return Err(
+-            PayError::Code(7),
++            PayError::Code(8),
+         );
+     }
+     Ok(amount)

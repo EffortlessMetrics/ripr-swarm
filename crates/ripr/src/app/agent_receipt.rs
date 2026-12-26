@@ -106,6 +106,7 @@ pub(crate) fn canonical_agent_receipt_verify_render(
     if let Err(reason) =
         crate::agent::artifact::validate_comparable_pair(&before_identity, &after_identity)
     {
+        let reason = reason.to_string();
         let kind = if reason.contains("base revisions") {
             "incomparable_base_revision"
         } else {
@@ -245,7 +246,7 @@ fn validate_snapshot_path(root: &Path, path: &Path, flag: &str) -> Result<PathBu
 }
 
 fn read_snapshot(path: &Path, label: &str) -> Result<String, String> {
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "read agent receipt {label} snapshot {} failed: {err}",
             output::outcome::display_path(path)
@@ -258,47 +259,4 @@ fn receipt_verify_input_error(kind: &str, detail: impl std::fmt::Display) -> Str
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn receipt_verify_rejects_unsupported_schema_before_any_io() -> Result<(), String> {
-        // The schema gate fires before path, artifact, or Git work, so an
-        // unsupported document is rejected for one bounded reason even when
-        // nothing else about the input could be read (#2922 PR B).
-        for (case, document) in [
-            ("missing schema_version", r#"{"tool":"ripr"}"#),
-            ("older schema 0.1", r#"{"schema_version":"0.1"}"#),
-            // A 0.2 verify document — canonical in every other way — is not
-            // current evidence after the #3027 vocabulary correction; it is
-            // rejected, never migrated.
-            ("older schema 0.2", r#"{"schema_version":"0.2"}"#),
-            ("newer schema", r#"{"schema_version":"9.9"}"#),
-            ("non-string schema", r#"{"schema_version":2}"#),
-        ] {
-            match validate_agent_receipt_verify_json(Path::new("."), document) {
-                Err(error) if error.contains("[unsupported_schema]") => {}
-                Err(error) => {
-                    return Err(format!(
-                        "{case}: expected [unsupported_schema], got a different rejection: {error}"
-                    ));
-                }
-                Ok(_) => {
-                    return Err(format!(
-                        "{case}: unsupported verify schema must be rejected, not validated"
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn receipt_verify_malformed_json_stays_typed_malformed() -> Result<(), String> {
-        match validate_agent_receipt_verify_json(Path::new("."), "{not json") {
-            Err(error) if error.contains("[malformed]") => Ok(()),
-            Err(error) => Err(format!("expected [malformed], got: {error}")),
-            Ok(_) => Err("malformed verify JSON must be rejected".to_string()),
-        }
-    }
-}
+mod tests;

@@ -1,0 +1,19 @@
+# Registers the module-load reach tests and fixtures (#17558) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_load_reach_tests.rs::a_test_that_requires_the_module_makes_the_value_unknown",
+  "crates/ripr/src/analysis/language/typescript/tests/module_load_reach_tests.rs::a_test_that_mocks_or_skips_the_module_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/typescript/tests/module_load_reach_tests.rs::load_calls_are_read_only_with_one_literal_argument",
+]
+fixtures = [
+  "fixtures/javascript_module_value_loaded_by_require",
+  "fixtures/javascript_module_value_loaded_module_mocked",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_module_value_loaded_by_require",
+  "fixtures/javascript_module_value_loaded_module_mocked",
+]

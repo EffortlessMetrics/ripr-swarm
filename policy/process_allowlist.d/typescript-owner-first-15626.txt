@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_owner_first_related_tests.rs|Command::new|1|cli-tests|#15626: runs the built ripr binary (ripr check --format json --diff) over an isolated temp TypeScript package to read related-test order and the verify target. No shell, network, or user-repository mutation.

@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/related_tests.rs"]
+tests = ["crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs::high_position_cross_package_entry_keeps_the_same_scope_when_recomputed", "crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs::a_verified_importer_in_another_workspace_package_names_the_caller"]

@@ -283,6 +283,13 @@ fn recovery_case(absolute: bool) -> TestResult {
         assert_eq!(value["inputs"]["agent_verify_json"], verify_input);
         assert_eq!(value["provenance"]["verify_artifact"]["path"], verify_input);
         std::fs::remove_file(selected.join(RECEIPT))?;
+        // #18301: an explicit `--root ./` must record `.`, never "".
+        let dotslash = receipt(&selected, Path::new("./"), verify_input, true)?;
+        assert_success(&dotslash);
+        let dotslash_value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(selected.join(RECEIPT))?)?;
+        assert_eq!(dotslash_value["provenance"]["repo_root"], ".");
+        std::fs::remove_file(selected.join(RECEIPT))?;
         std::fs::remove_file(&selected_verify)?;
     }
 

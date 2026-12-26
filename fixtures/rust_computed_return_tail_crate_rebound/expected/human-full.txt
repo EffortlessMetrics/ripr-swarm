@@ -35,7 +35,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: base * 2
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: base * 2 (line 9)
   - related test tests/shipping.rs:8 express_doubles_the_base uses strong exact value oracle: assert_eq!( computed_return_tail_crate_rebound_fixture::shipping_cost(100, 10, true), 800 ); misses: no established call path to the changed code; linked by name only
   - source assertion argument value 800 at line 9

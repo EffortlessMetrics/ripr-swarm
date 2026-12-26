@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust field-collection comparisons again read `exposed` when the expected side is built through an imported, shadowed, branch-only, or literally rewritten twin that does not run the changed owner on the taken path (#19657).

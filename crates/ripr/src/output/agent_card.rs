@@ -143,6 +143,13 @@ pub(crate) fn agent_card_plain_lines(
         }) => {
             lines.push(format!("  Nearby test (left unchanged): {file}:{line}"));
         }
+        // #17030: every Rust test-file target is caged the same way (a pure
+        // insertion of new test functions, #8710), so its anchor is a model
+        // too. Only a non-Rust target (Python strengthens the named test in
+        // place) keeps "Test to extend".
+        Some(RepairCardTarget::Existing { file, line, .. }) if file.ends_with(".rs") => {
+            lines.push(format!("  Nearby test (left unchanged): {file}:{line}"));
+        }
         Some(RepairCardTarget::Existing { file, line, .. }) => {
             lines.push(format!("  Test to extend: {file}:{line}"));
         }
@@ -255,10 +262,12 @@ pub(crate) fn agent_card_plain_lines(
         .collect();
     if !limits.is_empty() {
         // Keep the brief short: two limits inline, the rest behind --verbose.
+        // A limit is a full sentence; its own full stop would sit against
+        // the `; ` that joins the list (#17731).
         let shown = limits
             .iter()
             .take(2)
-            .copied()
+            .map(|limit| limit.trim_end().trim_end_matches('.'))
             .collect::<Vec<_>>()
             .join("; ");
         let more = limits.len().saturating_sub(2);
@@ -318,7 +327,7 @@ fn plain_done_when_line(done: &RepairCardDoneWhen) -> String {
         }
     };
     let gap = match done.static_movement {
-        StaticMovementGoal::ClosedBySelectedRoute => "the gap no longer shows in `ripr check`",
+        StaticMovementGoal::ClosedBySelectedRoute => "`ripr check` reports no test gap for it",
         StaticMovementGoal::ImprovedAccordingToSelectedRoute => {
             "`ripr check` shows the gap improved"
         }

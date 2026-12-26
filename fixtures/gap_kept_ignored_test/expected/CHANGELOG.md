@@ -323,3 +323,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — gap_kept_ignored_test (28)
+
+Reason:
+RIPR-SPEC-0240: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless gap_kept_ignored_test --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — gap_kept_ignored_test (29)
+
+Reason:
+RIPR-SPEC-0197: the repo grip withholds a pin in an #[ignore] test as check does (#19756), so repair no longer reports a check/repair evidence conflict
+
+Command:
+`cargo xtask goldens bless gap_kept_ignored_test --reason "..."`
+
+Updated:
+- `expected/human.txt`

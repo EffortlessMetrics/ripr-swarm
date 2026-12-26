@@ -1,0 +1,19 @@
+# Exact retained package custody for the selected crates transaction; not live authority.
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "xtask/src/publish_rehearsal/roster/tests.rs::real_cargo_roster_keeps_all_publishable_members_and_exact_manifests",
+  "xtask/src/publish_rehearsal/roster/tests.rs::roster_refuses_omitted_origins_cycles_and_unsupported_first_party_edges",
+  "xtask/src/release_crates_io_transaction/prepare/tests.rs::actual_retained_packages_drive_roster_metadata_and_exact_wire_bytes",
+  "xtask/src/release_crates_io_transaction/prepare/tests.rs::retained_directory_missing_extra_and_symlink_inputs_do_not_prepare",
+  "xtask/src/release_crates_io_transaction/prepare/tests.rs::coherent_archive_edits_cannot_replace_manifest_version_edges_or_source",
+  "xtask/src/source_package_contents/retained.rs::retained_crate_closes_members_and_gzip_tar_boundaries",
+  "xtask/src/source_package_contents/retained.rs::retained_crate_limits_and_native_path_aliases_refuse",
+]
+code = [
+  "xtask/src/publish_rehearsal/roster.rs::capture",
+  "xtask/src/release_crates_io_transaction/prepare.rs::prepare_command",
+  "xtask/src/release_crates_io_transaction/custody.rs",
+  "xtask/src/release_crates_io_transaction/metadata.rs",
+  "xtask/src/source_package_contents/retained.rs::read_closed_crate",
+]

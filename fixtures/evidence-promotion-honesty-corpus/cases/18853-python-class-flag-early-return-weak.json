@@ -1,0 +1,25 @@
+{
+  "id": "python_class_flag_early_return_weak_stays_weak",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_class_flag_early_return_weak",
+  "vector": "assertion_after_early_return_taken_on_false_class_flag",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

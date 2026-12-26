@@ -159,7 +159,7 @@ recorded_seconds = 63.613
 test = "ripr::cli_smoke check_json_omitted_base_git_timeout_names_timeout_identity"
 recorded_seconds = 58.119
 
-# Runs warm A/B candidate packets whose stub checks sleep 4 seconds per invocation, including the control-slowdown run.
+# This baseline includes 4-second sleeps in both cold and warm stub checks. The fixture now sleeps only during warm checks.
 [[baseline]]
 test = "xtask::bin/xtask warm_ab::tests::stub::control_slowdown_fails_a_pin_at_1_6x_and_a_clean_run_passes_at_1_0x"
 recorded_seconds = 53.807

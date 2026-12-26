@@ -1,0 +1,6 @@
+[package]
+name = "whole_function_other_branch"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]

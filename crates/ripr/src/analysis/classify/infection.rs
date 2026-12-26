@@ -1,17 +1,30 @@
 use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
 use super::activation::{
-    boundary_constant_operand_name, comparison_operands, has_observed_boundary_equality,
-    is_computed_value_expression, list_or_unknown, owner_input_values, returned_comparison_view,
+    OperatorEditRows, boundary_constant_operand_name, comparison_operands,
+    definite_unread_argument_reason, has_observed_boundary_equality, is_computed_value_expression,
+    list_or_unknown, operator_edit_rows_at_equality, owner_input_values, returned_comparison_view,
 };
 use super::owner_pin::short_circuit::ShortCircuitTail;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::probes::same_connectives;
+use crate::analysis::test_grip_evidence::FoldHelpers;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 #[cfg(test)]
 use crate::value_origins::LocatedValueFact as ValueFact;
 use ra_ap_syntax::{AstNode, ast};
 use std::collections::BTreeMap;
+
+/// The phrase that marks the infection summary of an operator edit whose two
+/// operators agree at equality and that no related input row tells apart
+/// (#18641); [`is_operator_edit_agreeing_at_equality`] reads it back.
+const AGREES_AT_EQUALITY: &str = "agree when their operands are equal, so a test input at that boundary does not reach this edit";
+
+/// Whether an infection stage is the #18641 operator-edit reading, which
+/// the literal-input baseline check may still sharpen to a weak gap.
+pub(in crate::analysis) fn is_operator_edit_agreeing_at_equality(stage: &StageEvidence) -> bool {
+    stage.state == StageState::Unknown && stage.summary.contains(AGREES_AT_EQUALITY)
+}
 
 /// #7970: whether ripr can show that no related test input evaluates the
 /// changed operands of a pure `&&`/`||` predicate. Each run is the literal
@@ -685,16 +698,39 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
         related_tests,
         activation,
         unresolved_boundary,
-        OwnerInputs::default(),
+        OwnerInputs {
+            integer_names_rebound: false,
+            owner: None,
+            literal_length_boundary: None,
+            slice_counter_boundary: None,
+            unary_tail: None,
+            literal_condition: None,
+            owner_file_source: None,
+            receiver_discriminants: None,
+            receiver_constructors: None,
+            fold_helpers: None,
+            index: &crate::analysis::RustIndex::default(),
+        },
         true,
-        false,
+        InputAssertionRebinding::default(),
     )
+}
+
+/// Whether assertion tokens may name a replacement macro. Only readings
+/// that withhold credit follow a macro-use module to its indexed definition.
+#[derive(Clone, Copy, Default)]
+pub(in crate::analysis) struct InputAssertionRebinding {
+    /// A matching site, including an unexamined macro-use declaration.
+    pub(in crate::analysis) possible: bool,
+    /// A matching site remains after examining indexed macro-use modules.
+    pub(in crate::analysis) after_module_resolution: bool,
 }
 
 /// The changed owner and the literal byte-length read of its boundary, which
 /// travel together: both come from the owner's own source.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(in crate::analysis) struct OwnerInputs<'a> {
+    pub(in crate::analysis) integer_names_rebound: bool,
     pub(in crate::analysis) owner: Option<&'a FunctionSummary>,
     pub(in crate::analysis) literal_length_boundary:
         Option<&'a super::literal_length_boundary::LiteralLengthBoundary>,
@@ -706,6 +742,39 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #14816: one `if` condition replaced by a bool literal, with the
     /// base-side owner text the diff establishes.
     pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
+    /// #18353: the helper functions the owner calls that the invisibility
+    /// fold may evaluate; `None` folds no call.
+    pub(in crate::analysis) fold_helpers: Option<&'a FoldHelpers>,
+    /// #17347: where the file holding the owner is indexed, read only for
+    /// the module integer consts its body names, with the new-side lines the
+    /// diff adds or removes in it. `None` when either is not at hand.
+    pub(in crate::analysis) owner_file_source: Option<OwnerFileSource<'a>>,
+    /// #17347: the declared discriminants of the owner's fieldless self
+    /// enum, when the owner casts its receiver and they are established.
+    pub(in crate::analysis) receiver_discriminants:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverDiscriminants>,
+    /// #18865: the constructors of the owner's tuple-struct self type, when
+    /// the owner reads a receiver field and they are established.
+    pub(in crate::analysis) receiver_constructors:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+}
+
+/// #17347: the owner's indexed file, read lazily. The index read is traced
+/// and budgeted per probe (`check_work_budget`), so the module-const reading
+/// fetches the source only once the owner body names a candidate const.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct OwnerFileSource<'a> {
+    pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    pub(in crate::analysis) path: &'a std::path::Path,
+    pub(in crate::analysis) changed_lines: &'a [usize],
+}
+
+impl<'a> OwnerFileSource<'a> {
+    fn source(self) -> Option<&'a str> {
+        let file = self.index.files().get(self.path)?;
+        Some(&*file.data().source)
+    }
 }
 
 const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
@@ -951,7 +1020,7 @@ fn call_arguments(text: &str, owner: &str) -> Vec<String> {
 /// (`owner_has_other_callers`: a wrapper or helper may feed it other inputs),
 /// that reading declines. The truth-table reading (#6488) also declines when
 /// the workspace rebinds `assert`, `assert_eq` or `assert_ne`
-/// (`assertion_macros_rebound`, #10386): it trusts those names to compare, and
+/// (#10386): it trusts those names to compare, and
 /// a shadowing `macro_rules!` compares nothing.
 pub(in crate::analysis) fn infection_evidence_for_owner(
     probe: &Probe,
@@ -960,14 +1029,20 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     unresolved_boundary: Option<&str>,
     owner_inputs: OwnerInputs<'_>,
     owner_has_other_callers: bool,
-    assertion_macros_rebound: bool,
+    assertion_rebinding: InputAssertionRebinding,
 ) -> StageEvidence {
     let OwnerInputs {
+        integer_names_rebound,
         owner,
         literal_length_boundary,
         slice_counter_boundary,
         unary_tail,
         literal_condition,
+        fold_helpers,
+        owner_file_source,
+        receiver_discriminants,
+        receiver_constructors,
+        index,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1004,7 +1079,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             unresolved_boundary,
             owner_inputs,
             owner_has_other_callers,
-            assertion_macros_rebound,
+            assertion_rebinding,
         );
         let directly_calls_owner = owner.is_some_and(|owner| {
             related_tests
@@ -1099,7 +1174,8 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     change,
                     related_tests,
                     owner_has_other_callers,
-                    assertion_macros_rebound,
+                    assertion_rebinding.possible,
+                    index,
                 )
             } else if activation
                 .missing_discriminators
@@ -1138,6 +1214,27 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         probe.expression.trim()
                     ),
                 )
+            } else if let Some(OperatorEditRows::Unseparated) = owner
+                .filter(|_| {
+                    changed_operands.is_none()
+                        && (has_observed_boundary_equality(activation)
+                            || !boundary_input_literals.is_empty())
+                })
+                .and_then(|owner| operator_edit_rows_at_equality(probe, owner, related_tests))
+            {
+                // #18641: `==` to `<=` (or `<` to `!=`, ...) gives the same
+                // result when the operands are equal, so an input at the
+                // boundary does not reach the edit. Only a row on which the
+                // two comparisons differ would; none is read.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "`{}` and `{}` {AGREES_AT_EQUALITY}, and ripr reads no related test input on which they differ; activation/infection is unknown",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
+                )
             } else if changed_operands.is_none() && has_observed_boundary_equality(activation) {
                 StageEvidence::new(
                     StageState::Yes,
@@ -1148,7 +1245,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 && changed_operands.is_none()
                 && unresolved_boundary.is_none()
                 && !owner_has_other_callers
-                && !assertion_macros_rebound
+                && !assertion_rebinding.possible
                 && owner.is_some_and(|owner| {
                     boolean_truth_table_is_exercised(probe, activation, related_tests, owner)
                 })
@@ -1171,7 +1268,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 // A rebound assertion macro may discard the owner call whose
                 // argument is read below (#10386), as the truth-table branch
                 // above also declines.
-                .filter(|()| !owner_has_other_callers && !assertion_macros_rebound)
+                .filter(|()| !owner_has_other_callers && !assertion_rebinding.possible)
                 .and(owner)
                 .and_then(|owner| added_equality_arm_input(probe, activation, owner))
             {
@@ -1326,20 +1423,42 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 .zip(probe.before.as_deref())
                 .filter(|_| {
                     matches!(probe.family, ProbeFamily::ReturnValue)
+                        && !integer_names_rebound
                         && !owner_has_other_callers
-                        && !assertion_macros_rebound
+                        && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_to_every_assertion(
+                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver(
                         owner,
                         before,
                         &probe.expression,
                         related_tests,
+                        crate::analysis::test_grip_evidence::ReceiverReadings {
+                            discriminants: receiver_discriminants,
+                            constructors: receiver_constructors,
+                            helpers: fold_helpers,
+                        },
+                        !integer_names_rebound,
+                        Some(index),
                     )
+                    .or_else(|| {
+                        // #17347: the same reading once the module integer
+                        // consts the owner names are read as their literals.
+                        let file = owner_file_source?;
+                        crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
+                            owner,
+                            (before, &probe.expression),
+                            related_tests,
+                            || file.source(),
+                            file.changed_lines,
+                            !integer_names_rebound,
+                            Some(index),
+                        )
+                    })
                 })
             {
                 // #8659: every related test fails to tell the changed
-                // expression from its baseline. `assertion_macros_rebound`
+                // expression from its baseline. A possible assertion binding
                 // withholds the reading (#10920 review): both reasons read
                 // assertion macros and comparison tokens by name, and a
                 // rebound `assert!` may compare nothing — or check an exact
@@ -1355,6 +1474,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             "Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference",
                         )
                     }
+                    crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput { every_input_zero } => {
+                        crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(every_input_zero)
+                    }
                     crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
                         StageEvidence::new(
                             StageState::Weak,
@@ -1363,6 +1485,45 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         )
                     }
                 }
+            } else if owner.zip(probe.before.as_deref()).is_some_and(|(owner, before)| {
+                matches!(probe.family, ProbeFamily::ReturnValue)
+                    && !integer_names_rebound
+                    && !owner_has_other_callers
+                    && !assertion_rebinding.after_module_resolution
+                    && crate::analysis::test_grip_evidence::every_call_zeroes_a_factor_of_the_product(
+                        owner,
+                        before,
+                        &probe.expression,
+                        related_tests,
+                    )
+            }) {
+                // #19699: a two-factor product is zero at a zero factor on
+                // both versions, whatever the other factor is. The same-value
+                // fold above keeps the credit for an equivalent rewrite
+                // (`unit * qty` to `qty * unit`) because no input separates
+                // the versions; here the missing input is one that shows how
+                // the factors combine at all.
+                StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    "Every related test calls the owner with a literal zero for one factor of the changed product, so the product is zero whatever the other factor is; no test input shows how the factors combine",
+                )
+            } else if let Some(call) = owner
+                .filter(|_| {
+                    matches!(probe.family, ProbeFamily::ReturnValue) && !owner_has_other_callers
+                })
+                .and_then(|owner| super::every_owner_call_casts_an_argument(owner, related_tests))
+            {
+                // #19523: a cast argument's value is not resolved, so no
+                // related call is shown to reach the change; a cast row that
+                // never reaches the boundary must not read as activation.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Every call the related tests make to the owner passes a cast argument ripr does not resolve (for example `{call}`), so activation/infection is unknown"
+                    ),
+                )
             } else if let Some((owner, change)) = owner
                 .zip(unary_tail)
                 .filter(|_| matches!(probe.family, ProbeFamily::ReturnValue))
@@ -1372,7 +1533,8 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     change,
                     related_tests,
                     owner_has_other_callers,
-                    assertion_macros_rebound,
+                    assertion_rebinding.possible,
+                    index,
                 )
             } else if let Some((before, after, kind)) = probe.before.as_deref().and_then(|before| {
                 // A match-arm probe carries only the arm head (`_ =>`) even
@@ -1382,11 +1544,34 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 range_bound_change(before, &after).map(|kind| (before, after, kind))
             }) {
                 range_bound_infection(
-                    owner.filter(|_| !assertion_macros_rebound),
+                    owner.filter(|_| !assertion_rebinding.possible),
                     &aligned_range_texts(before, &after),
                     kind,
                     related_tests,
                     owner_has_other_callers,
+                    index,
+                )
+            } else if let Some(reason) = owner
+                .filter(|_| {
+                    !has_observed_boundary_equality(activation)
+                        && activation.missing_discriminators.is_empty()
+                        && unresolved_boundary.is_none()
+                })
+                .zip(returned_comparison_view(probe))
+                .and_then(|(owner, comparison)| {
+                    definite_unread_argument_reason(owner, &comparison.expression, related_tests)
+                })
+            {
+                // #18858: a returned boundary comparison differs from its
+                // baseline at the boundary value alone, and no input row
+                // settled the boundary either way. A direct owner call whose
+                // compared argument is one definite value ripr does not read
+                // (`over(*q)`, a row name rebound in the loop body) is not
+                // evidence that a test reaches the change.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    unresolved_boundary_summary(&reason),
                 )
             } else {
                 StageEvidence::new(
@@ -1412,6 +1597,7 @@ fn unary_tail_infection(
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
     assertion_macros_rebound: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{
         RangeChangeVisibility, every_owner_call_separates, owner_change_visibility,
@@ -1438,6 +1624,7 @@ fn unary_tail_infection(
         &change.baseline,
         related_tests,
         owner_has_other_callers,
+        Some(index),
     ) {
         RangeChangeVisibility::ExactInputSeparates(call) => StageEvidence::new(
             StageState::Yes,
@@ -1465,6 +1652,7 @@ fn unary_tail_infection(
             &change.baseline,
             related_tests,
             owner_has_other_callers,
+            Some(index),
         ) {
             Some(call) => StageEvidence::new(
                 StageState::Yes,
@@ -1497,6 +1685,7 @@ fn literal_condition_infection(
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
     assertion_macros_rebound: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{
         RangeChangeVisibility, every_owner_call_separates, owner_change_visibility,
@@ -1515,6 +1704,7 @@ fn literal_condition_infection(
         &change.baseline,
         related_tests,
         owner_has_other_callers,
+        Some(index),
     ) {
         RangeChangeVisibility::ExactInputSeparates(call) => StageEvidence::new(
             StageState::Yes,
@@ -1542,6 +1732,7 @@ fn literal_condition_infection(
             &change.baseline,
             related_tests,
             owner_has_other_callers,
+            Some(index),
         ) {
             Some(call) => StageEvidence::new(
                 StageState::Yes,
@@ -1579,10 +1770,18 @@ fn range_bound_infection(
     kind: RangeConsumer,
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{RangeChangeVisibility, range_change_visibility};
     match owner.map(|owner| {
-        range_change_visibility(owner, before, after, related_tests, owner_has_other_callers)
+        range_change_visibility(
+            owner,
+            before,
+            after,
+            related_tests,
+            owner_has_other_callers,
+            Some(index),
+        )
     }) {
         Some(RangeChangeVisibility::ExactInputSeparates(call)) => StageEvidence::new(
             StageState::Yes,
@@ -2331,10 +2530,9 @@ fn equality_arm(arm: &str) -> Option<(String, String, ArmLiteralKind)> {
     let (left, right) = (left.trim(), right.trim());
     let (name, literal, kind) = if let Some(kind) = ArmLiteralKind::of(right) {
         (left, right, kind)
-    } else if let Some(kind) = ArmLiteralKind::of(left) {
-        (right, left, kind)
     } else {
-        return None;
+        let kind = ArmLiteralKind::of(left)?;
+        (right, left, kind)
     };
     is_plain_identifier(name).then(|| (name.to_string(), literal.to_string(), kind))
 }
@@ -2522,20 +2720,82 @@ fn boundary_literals(expression: &str) -> Vec<String> {
     literals
 }
 
+/// #20139: whether `probe` is about a comparison whose boundary input decides
+/// the result. `flag` and `items.is_empty()` compare nothing. A condition
+/// edited only beside its comparisons (`!flag && a > 1` to `flag && a > 1`,
+/// `&&` to `||`) moves no boundary either. An unchanged condition keeps its
+/// predicate reading: what the edit changed is then what it selects. A
+/// returned value needs a comparison that itself changed.
+pub(super) fn probes_a_comparison(probe: &Probe) -> bool {
+    let after = signed_comparisons(&probe.expression);
+    if after.is_empty() {
+        return false;
+    }
+    let before = probe
+        .before_condition
+        .as_deref()
+        .or(probe.before.as_deref());
+    let comparison_changed = before.is_some_and(|before| signed_comparisons(before) != after);
+    match probe.family {
+        ProbeFamily::Predicate => {
+            comparison_changed
+                || before.is_none_or(|before| {
+                    super::activation::condition_without_layout(before)
+                        == super::activation::condition_without_layout(&probe.expression)
+                })
+        }
+        ProbeFamily::ReturnValue => comparison_changed,
+        _ => false,
+    }
+}
+
+/// The comparisons among the top-level conditions of `text`, layout removed,
+/// in a fixed order, each with whether an odd number of `!` applies to it:
+/// `!(a > 1)` and `a > 1` differ, `a > 1 && b` and `b && a > 1` do not.
+fn signed_comparisons(text: &str) -> Vec<(bool, String)> {
+    let condition = super::activation::clean_operand(text);
+    let mut comparisons: Vec<_> = signed_conditions(&condition, false)
+        .into_iter()
+        .filter(|(_, condition)| comparison_operands(condition).is_some())
+        .map(|(negated, condition)| {
+            (
+                negated,
+                super::activation::condition_without_layout(condition),
+            )
+        })
+        .collect();
+    comparisons.sort();
+    comparisons
+}
+
 /// The top-level conditions of a boolean predicate: `a > 1 && (b < 2 ||
 /// c)` -> `a > 1`, `b < 2`, `c`. Enclosing parentheses and a leading `!`
 /// are peeled before cutting; `&&`/`||` inside strings, comments, nested
 /// parentheses, brackets, or braces are not cuts.
 fn boolean_conditions(expression: &str) -> Vec<&str> {
+    signed_conditions(expression, false)
+        .into_iter()
+        .map(|(_, condition)| condition)
+        .collect()
+}
+
+/// [`boolean_conditions`] with whether the peeled `!`s around each condition,
+/// on top of `negated`, leave it negated.
+fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
     let mut condition = expression.trim();
     loop {
-        let unwrapped = condition.trim_start_matches('!').trim();
+        let bare = condition.trim_start_matches('!');
+        let marks = condition.len() - bare.len();
+        let unwrapped = bare.trim();
         match unwrapped
             .strip_prefix('(')
             .and_then(|inner| inner.strip_suffix(')'))
             .filter(|inner| balanced(inner))
         {
-            Some(inner) => condition = inner.trim(),
+            Some(inner) => {
+                condition = inner.trim();
+                negated ^= marks % 2 == 1;
+            }
             None => break,
         }
     }
@@ -2560,10 +2820,12 @@ fn boolean_conditions(expression: &str) -> Vec<&str> {
         idx += 1;
     }
     if cuts.is_empty() {
-        return vec![condition];
+        return vec![(negated, condition)];
     }
     cuts.push(&condition[start..]);
-    cuts.into_iter().flat_map(boolean_conditions).collect()
+    cuts.into_iter()
+        .flat_map(|cut| signed_conditions(cut, negated))
+        .collect()
 }
 
 /// Whether every parenthesis in `text` closes inside it, so `(a) && (b)`

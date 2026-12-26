@@ -1,0 +1,19 @@
+[[extend]]
+id = "RIPR-SPEC-0204"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::broad_is_err_stays_distinct_from_exact_error_variant",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::boundary_equality_pins_alternate_value",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::wrong_owner_nearby_stays_weak_not_direct",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::formatting_only_test_changes_preserve_fingerprint",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::semantic_oracle_change_alters_fingerprint",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::producer_summary_carries_owner_and_sink",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::proximity_only_relation_is_labeled",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::missing_boundary_discriminator_is_retained",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::declared_input_scope_reaches_the_summary",
+  "crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::finding_projection_leaves_an_unresolved_owner_empty_and_named",
+  "crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::exact_assertion_text_omits_synthetic_guarded_match_oracle",
+  "crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::exact_assertion_text_omits_err_return_guard_template_even_for_exact_value_kind",
+  "crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::finding_projection_retains_static_limit_kind_with_stop_reasons",
+  "crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::repo_scoped_finding_does_not_claim_workspace_complete_input",
+  "crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::diff_scoped_finding_matches_repo_seam_subject_set_vocabulary",
+]

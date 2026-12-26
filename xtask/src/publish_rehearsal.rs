@@ -14,7 +14,8 @@
 //!    crate it just packaged.
 //! 3. Compile the packaged `ripr` against the packaged `ripr-contract`
 //!    via a `[patch.crates-io]` path entry, after a fresh
-//!    `cargo generate-lockfile` (the unlocked-install resolution).
+//!    `cargo generate-lockfile` (the unlocked-install resolution), then
+//!    build both packaged crates' documentation as docs.rs will.
 //!
 //! `ripr` is packaged from the publish stage (`publish_stage`, #14198): a
 //! copy of the workspace whose `crates/ripr/src` has its inline
@@ -28,6 +29,8 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+pub(crate) mod roster;
 
 pub(crate) fn run() -> Result<(), String> {
     // A receipt is evidence of a completed rehearsal. Clear any earlier one
@@ -71,7 +74,9 @@ pub(crate) fn run() -> Result<(), String> {
             Path::new(PUBLISH_STAGE_DIR),
             Path::new(PUBLISH_RECEIPT),
             &receipt,
-            |kept| crate::publish_stage::verify_stage_matches(kept, &identity),
+            |kept| {
+                crate::publish_stage::verify_rehearsal_stage(kept, &receipt.stage_commit, &identity)
+            },
         )
     });
     if result.is_ok() {
@@ -155,9 +160,9 @@ fn staged_crates_with_report(
     // them must be absolute; `release-readiness` passes a relative scratch.
     let scratch = workspace.join(scratch);
     let stage = scratch.join("stage");
-    let report = crate::publish_stage::stage_workspace(&workspace, &stage)?;
+    let report = crate::publish_stage::stage_rehearsal_workspace(&workspace, &stage)?;
     println!(
-        "publish stage: HEAD {} checked out; {} inline #[cfg(test)] modules ({} bytes) stripped from {} ripr source files",
+        "publish stage: HEAD {} checked out; {} inline #[cfg(test)] modules stripped and unpublished comments blanked ({} bytes) in {} ripr source files",
         report.commit, report.stripped_modules, report.stripped_bytes, report.stripped_files
     );
     // `cargo package` re-resolves and may rewrite Cargo.lock; restore the
@@ -175,7 +180,7 @@ fn staged_crates_with_report(
     // prove it is still HEAD plus the exact strip the report recorded before
     // anyone consumes them. A count alone would accept a stage whose stripped
     // file was restored to HEAD, because Git stops reporting that path.
-    crate::publish_stage::verify_stage_matches(&stage, &report.identity())?;
+    crate::publish_stage::verify_rehearsal_stage(&stage, &report.commit, &report.identity())?;
     Ok((contract_crate, ripr_crate, report))
 }
 
@@ -293,6 +298,19 @@ fn verify_packaged_pair_with(
     for args in [
         vec!["generate-lockfile"],
         vec!["check", "--target-dir", "check-target"],
+        // docs.rs builds the uploaded crate, and its manifest carries the
+        // `deny` rustdoc lints, so one bad doc link would leave the release
+        // without a documentation page (#20582).
+        vec![
+            "doc",
+            "--no-deps",
+            "-p",
+            "ripr",
+            "-p",
+            "ripr-contract",
+            "--target-dir",
+            "check-target",
+        ],
     ] {
         run(ripr_dir, &args)?;
     }
@@ -312,6 +330,48 @@ fn read_publish_receipt(path: &Path) -> Result<PublishReceipt, String> {
     serde_json::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))
 }
 
+fn read_verified_stage(receipt_path: &Path, stage: &Path) -> Result<PublishReceipt, String> {
+    let receipt = read_publish_receipt(receipt_path)?;
+    if receipt.verification != RehearsalVerification::PackagedCheckPassed {
+        return Err(format!(
+            "receipt verification is {:?}, not packaged-check-passed",
+            receipt.verification
+        ));
+    }
+    if !stage.is_dir() {
+        return Err(format!(
+            "no retained publish stage at {}; run `cargo xtask publish-dry-run` first",
+            stage.display()
+        ));
+    }
+    // The stage must still be the strip the archives were built from, not a
+    // self-consistent one whose stripped file was restored to HEAD.
+    crate::publish_stage::verify_rehearsal_stage(
+        stage,
+        &receipt.stage_commit,
+        &receipt.stage_identity(),
+    )?;
+    Ok(receipt)
+}
+
+fn verified_retained_stage(receipt_path: &Path, stage: &Path) -> Result<PublishReceipt, String> {
+    let receipt = read_verified_stage(receipt_path, stage)?;
+    if receipt.source_dirty || receipt.source_commit != receipt.stage_commit {
+        return Err("rehearsal receipt must name the same clean source and stage commit".into());
+    }
+    Ok(receipt)
+}
+
+pub(crate) fn verify_retained_stage() -> Result<(), String> {
+    let receipt =
+        verified_retained_stage(Path::new(PUBLISH_RECEIPT), Path::new(PUBLISH_STAGE_DIR))?;
+    println!(
+        "retained rehearsal source verified at {}; archives and publication not checked",
+        receipt.stage_commit
+    );
+    Ok(())
+}
+
 /// Fail-closed pre-upload check for the product archive.
 ///
 /// `cargo publish` repacks the stage, so the bytes it uploads are not the
@@ -323,23 +383,8 @@ fn read_publish_receipt(path: &Path) -> Result<PublishReceipt, String> {
 /// `cargo publish -p ripr`; the public readback afterwards confirms the
 /// uploaded bytes are the checked ones.
 pub(crate) fn precheck() -> Result<(), String> {
-    let receipt = read_publish_receipt(Path::new(PUBLISH_RECEIPT))?;
-    if receipt.verification != RehearsalVerification::PackagedCheckPassed {
-        return Err(format!(
-            "receipt verification is {:?}, not packaged-check-passed",
-            receipt.verification
-        ));
-    }
     let stage = Path::new(PUBLISH_STAGE_DIR);
-    if !stage.is_dir() {
-        return Err(format!(
-            "no retained publish stage at {}; run `cargo xtask publish-dry-run` first",
-            stage.display()
-        ));
-    }
-    // The stage must still be the strip the archives were built from, not a
-    // self-consistent one whose stripped file was restored to HEAD.
-    crate::publish_stage::verify_stage_matches(stage, &receipt.stage_identity())?;
+    let receipt = read_verified_stage(Path::new(PUBLISH_RECEIPT), stage)?;
     let target = std::env::current_dir()
         .map_err(|e| format!("cannot read the current directory: {e}"))?
         .join("target")
@@ -794,6 +839,132 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_receipt_check_accepts_both_exact_retained_source_modes() -> Result<(), String> {
+        let io = |err: std::io::Error| err.to_string();
+        let root =
+            std::env::temp_dir().join(format!("ripr-offline-receipt-{}", std::process::id()));
+        println!("offline rehearsal fixture: {}", root.display());
+        for (name, src) in [
+            ("clean", "#[cfg(test)]\nmod tests;\n"),
+            (
+                "stripped",
+                "#[cfg(test)]\nmod tests { #[test] fn works() {} }\n",
+            ),
+        ] {
+            let work = root.join(name).join("workspace");
+            let stage = root.join(name).join("stage");
+            let receipt_path = root.join(name).join("receipt.json");
+            let product = "crates/ripr/src/lib.rs";
+            fs::create_dir_all(work.join("crates/ripr/src")).map_err(io)?;
+            fs::write(work.join(product), src).map_err(io)?;
+            fs::write(
+                work.join("crates/ripr/src/tests.rs"),
+                "#[test] fn works() {}\n",
+            )
+            .map_err(io)?;
+            let git = |args: &[&str]| -> Result<(), String> {
+                let out = Command::new("git")
+                    .args(args)
+                    .current_dir(&work)
+                    .output()
+                    .map_err(io)?;
+                if out.status.success() {
+                    Ok(())
+                } else {
+                    Err(String::from_utf8_lossy(&out.stderr).into_owned())
+                }
+            };
+            git(&["init", "-q"])?;
+            git(&["add", "."])?;
+            git(&[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "receipt fixture",
+            ])?;
+            let staged = crate::publish_stage::stage_rehearsal_workspace(&work, &stage)?;
+            assert_eq!(staged.stripped_files > 0, name == "stripped");
+            let receipt = || {
+                let mut r = sample_receipt();
+                let identity = staged.identity();
+                r.source_commit = staged.commit.clone();
+                r.stage_commit = staged.commit.clone();
+                r.stage_stripped_files = identity.files;
+                r.stage_stripped_modules = identity.modules;
+                r.stage_stripped_bytes = identity.bytes;
+                r.stage_strip_digest = identity.digest;
+                r
+            };
+            write_publish_receipt(&receipt_path, &receipt())?;
+            let verified = verified_retained_stage(&receipt_path, &stage)?;
+            assert_eq!(verified.source_commit, staged.commit);
+
+            let mut bad = receipt();
+            bad.source_commit = "0".repeat(40);
+            write_publish_receipt(&receipt_path, &bad)?;
+            assert!(
+                verified_retained_stage(&receipt_path, &stage)
+                    .err()
+                    .ok_or("expected a refusal")?
+                    .contains("same clean source")
+            );
+
+            let mut bad = receipt();
+            bad.source_dirty = true;
+            write_publish_receipt(&receipt_path, &bad)?;
+            assert!(
+                verified_retained_stage(&receipt_path, &stage)
+                    .err()
+                    .ok_or("expected a refusal")?
+                    .contains("same clean source")
+            );
+
+            let mut bad = receipt();
+            bad.stage_strip_digest.clear();
+            write_publish_receipt(&receipt_path, &bad)?;
+            assert!(
+                verified_retained_stage(&receipt_path, &stage)
+                    .err()
+                    .is_some()
+            );
+
+            let mut bad = receipt();
+            if name == "clean" {
+                bad.stage_stripped_modules = 1;
+            } else {
+                bad.stage_stripped_bytes = 0;
+            }
+            write_publish_receipt(&receipt_path, &bad)?;
+            assert!(
+                verified_retained_stage(&receipt_path, &stage)
+                    .err()
+                    .is_some()
+            );
+
+            write_publish_receipt(&receipt_path, &receipt())?;
+            fs::write(stage.join(product), "pub fn edited() {}\n").map_err(io)?;
+            assert!(
+                verified_retained_stage(&receipt_path, &stage)
+                    .err()
+                    .is_some()
+            );
+            if name == "stripped" {
+                fs::write(stage.join(product), src).map_err(io)?;
+                assert!(
+                    verified_retained_stage(&receipt_path, &stage)
+                        .err()
+                        .is_some()
+                );
+            }
+        }
+        fs::remove_dir_all(root).map_err(io)?;
+        Ok(())
+    }
+
+    #[test]
     fn parses_pkgid_version() -> Result<(), String> {
         assert_eq!(
             parse_pkgid_version(
@@ -886,6 +1057,17 @@ mod tests {
             "a failed verification must leave no receipt for the gate to trust"
         );
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_packaged_crate_whose_docs_do_not_build_is_not_verified() -> Result<(), String> {
+        let dir = Path::new("unused");
+        let outcome = verify_packaged_pair_with(dir, |_, args| match args[0] {
+            "doc" => Err("private_intra_doc_links".to_string()),
+            _ => Ok(()),
+        });
+        assert_eq!(outcome, Err("private_intra_doc_links".to_string()));
         Ok(())
     }
 

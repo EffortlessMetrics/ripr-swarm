@@ -1,0 +1,20 @@
+{
+  "id": "rust_twin_collection_read_cleared_rerun",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_twin_collection_read_cleared_rerun",
+  "vector": "a_compared_twin_cleared_and_rerun_holds_only_the_owner_value_and_cannot_credit_the_comparison",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

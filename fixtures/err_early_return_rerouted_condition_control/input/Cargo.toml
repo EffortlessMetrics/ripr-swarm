@@ -1,0 +1,8 @@
+[package]
+name = "err_early_return_rerouted_condition_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "err_early_return_rerouted_condition_control_fixture"
+path = "src/lib.rs"

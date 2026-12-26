@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::perl"))]
 //! Regression tests for the keyed packet index (quadratic Perl analysis).
 //!
 //! The reference code below is the original linear-scan semantics; the indexed

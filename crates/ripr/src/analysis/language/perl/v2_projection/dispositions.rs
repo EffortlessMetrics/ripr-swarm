@@ -3,7 +3,7 @@
 //! Single mapping authority for Perl packet enums projected into common RIPR
 //! evidence. Every variant is handled explicitly in exhaustive matches.
 
-use super::super::{BehaviorHint, OracleKind, OracleStrength, RelationKind};
+use super::super::{BehaviorHint, OracleFact, OracleKind, OracleStrength, RelationKind};
 use crate::domain::ProbeFamily;
 
 pub(in super::super) fn behavior_hint_to_probe_family(hint: BehaviorHint) -> ProbeFamily {
@@ -53,6 +53,20 @@ pub(in super::super) fn perl_oracle_strength_to_domain(
     }
 }
 
+pub(super) fn displayed_perl_oracle_strength(oracle: &OracleFact) -> crate::domain::OracleStrength {
+    use crate::domain::OracleStrength as DomainOracleStrength;
+    match oracle.effective_strength() {
+        OracleStrength::StrongExact if !oracle.kind.supports_strong_exact() => {
+            if oracle.kind == OracleKind::SmokeOk {
+                DomainOracleStrength::Smoke
+            } else {
+                DomainOracleStrength::Unknown
+            }
+        }
+        strength => perl_oracle_strength_to_domain(strength),
+    }
+}
+
 pub(in super::super) fn perl_relation_to_domain(
     kind: RelationKind,
 ) -> (
@@ -61,11 +75,9 @@ pub(in super::super) fn perl_relation_to_domain(
 ) {
     use crate::domain::{RelationConfidence, RelationReason};
     // Single exhaustive match: maps the Perl relation kind to the domain
-    // (RelationReason, RelationConfidence). Advisory-only signals with no
-    // clean owner-call mapping (`FileProximity`, `FixtureSetup`, `Unknown`)
-    // return (None, None) so they disclose as `relation_reason: null` (legacy
-    // advisory style), matching how the TS adapter treats
-    // SameFileProximity/DescribeName.
+    // (RelationReason, RelationConfidence). A method receiver is not a
+    // direct owner call; return (None, None) for it and advisory-only signals
+    // without a domain mapping.
     match kind {
         RelationKind::DirectOwnerCall => (
             Some(RelationReason::DirectOwnerCall),
@@ -73,10 +85,6 @@ pub(in super::super) fn perl_relation_to_domain(
         ),
         RelationKind::HelperCall => (
             Some(RelationReason::HelperOwnerCall),
-            Some(RelationConfidence::High),
-        ),
-        RelationKind::MethodReceiver => (
-            Some(RelationReason::DirectOwnerCall),
             Some(RelationConfidence::High),
         ),
         RelationKind::PackageReference => (
@@ -87,8 +95,9 @@ pub(in super::super) fn perl_relation_to_domain(
             Some(RelationReason::OwnerNamedTest),
             Some(RelationConfidence::Medium),
         ),
-        RelationKind::FileProximity | RelationKind::FixtureSetup | RelationKind::Unknown => {
-            (None, None)
-        }
+        RelationKind::MethodReceiver
+        | RelationKind::FileProximity
+        | RelationKind::FixtureSetup
+        | RelationKind::Unknown => (None, None),
     }
 }

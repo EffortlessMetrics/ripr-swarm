@@ -43,6 +43,18 @@ fn each_shell_prints_a_script_and_exits_zero() {
             run.stdout.contains("completions"),
             "{shell} omits completions"
         );
+        assert!(
+            run.stdout.contains(if shell == "fish" {
+                "format"
+            } else {
+                "--format"
+            }),
+            "{shell} omits --format flag"
+        );
+        assert!(
+            run.stdout.contains("sarif") && run.stdout.contains("gitlab"),
+            "{shell} omits closed enum values"
+        );
         assert!(run.stderr.is_empty(), "{shell}: {}", run.stderr);
     }
 }
@@ -165,6 +177,19 @@ fn bash_offers_the_second_word_only_in_second_position() {
     }
     if let Some(third) = offer("ripr cache status ''", 3) {
         assert_eq!(third.trim(), "", "{third}");
+    }
+    if let Some(flags) = offer("ripr check --", 2) {
+        assert!(flags.contains("--format"), "{flags}");
+        assert!(flags.contains("--mode"), "{flags}");
+    }
+    if let Some(formats) = offer("ripr check --format ''", 3) {
+        assert!(formats.contains("human"), "{formats}");
+        assert!(formats.contains("json"), "{formats}");
+        assert!(formats.contains("sarif"), "{formats}");
+    }
+    if let Some(ci) = offer("ripr init --ci ''", 3) {
+        assert!(ci.contains("github"), "{ci}");
+        assert!(ci.contains("gitlab"), "{ci}");
     }
     let _ = std::fs::remove_file(&file);
 }
