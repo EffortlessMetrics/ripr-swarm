@@ -5588,14 +5588,29 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
     // A test module that imports nothing from the owner's module may spell a
     // prelude type of the same name, so its call is not the owner's
     // (#21645 review). The group import `super::Till::{self}` alone names it.
-    for (import, copied) in [
-        ("", None),
-        ("    use super::Other;\n", None),
-        ("    use super::Till::{self};\n", Some("4")),
-        ("    use super::Till;\n", Some("4")),
+    // The `{self}` group compiles for an enum; the import is read the same
+    // way for any type. An import inside another test's body, under a
+    // `cfg`, or outside the nested module that holds the call does not
+    // reach the call.
+    for (import, close, copied) in [
+        ("", "", None),
+        ("    use super::Other;\n", "", None),
+        ("    use super::Till::{self};\n", "", Some("4")),
+        ("    use super::Till;\n", "", Some("4")),
+        (
+            "    #[test]\n    fn other() {\n        use super::*;\n    }\n",
+            "",
+            None,
+        ),
+        (
+            "    #[cfg(feature = \"local\")]\n    use super::*;\n",
+            "",
+            None,
+        ),
+        ("    use super::*;\n    mod deep {\n", "    }\n", None),
     ] {
         let source = format!(
-            "{owner}\n#[cfg(test)]\nmod tests {{\n{import}{}}}\n",
+            "{owner}\n#[cfg(test)]\nmod tests {{\n{import}{}{close}}}\n",
             test("        assert_eq!(Till::fee(4, 25), 4);")
         );
         let seam = seam_at(

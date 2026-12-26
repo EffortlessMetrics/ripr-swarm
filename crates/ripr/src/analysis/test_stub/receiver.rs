@@ -435,7 +435,7 @@ pub(super) fn scope_shadows(scope: &StubScope<'_>, base_name: &str) -> bool {
 
 /// Whether the stub scope itself imports the owner's module or `base_name`
 /// from it: `use super::*;`, `use super::Type;` or `use super::Type::{self};`
-/// outside any nested module. Without one, a bare `Type` in an existing test
+/// as a plain item of the module. Without one, a bare `Type` in an existing test
 /// may be a prelude item of the same name (`Vec`, `Option`), which no
 /// shadowing declaration shows.
 pub(super) fn scope_imports_owner(scope: &StubScope<'_>, base_name: &str) -> bool {
@@ -459,12 +459,25 @@ pub(super) fn scope_imports_owner(scope: &StubScope<'_>, base_name: &str) -> boo
         .filter(|node| in_scope(node))
         .filter_map(ast::UseTree::cast)
         .any(|tree| {
+            // Only an import that is an item of the module itself reaches
+            // every test in it: one inside a function body, a block or a
+            // nested module does not, and one under an attribute (`cfg`)
+            // may not be compiled.
             let nested = tree
                 .syntax()
                 .ancestors()
                 .take_while(|ancestor| in_scope(ancestor))
-                .any(|ancestor| ast::Module::can_cast(ancestor.kind()));
-            if nested || tree.rename().is_some() {
+                .any(|ancestor| {
+                    ast::Module::can_cast(ancestor.kind())
+                        || ast::Fn::can_cast(ancestor.kind())
+                        || ast::BlockExpr::can_cast(ancestor.kind())
+                });
+            let attributed = tree
+                .syntax()
+                .ancestors()
+                .find_map(ast::Use::cast)
+                .is_none_or(|item| item.attrs().next().is_some());
+            if nested || attributed || tree.rename().is_some() {
                 return false;
             }
             let path = full_use_path(&tree);

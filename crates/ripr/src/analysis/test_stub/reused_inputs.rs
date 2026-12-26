@@ -346,6 +346,16 @@ pub(super) fn reused_inputs(
             if arguments.len() != bindings.len() || !runs_in_test_body(&node) {
                 return None;
             }
+            // The module's import of the owner's type does not reach a test
+            // in a nested module, where the bare name may be the prelude's.
+            if type_name.is_some()
+                && node
+                    .ancestors()
+                    .take_while(|ancestor| in_scope(ancestor))
+                    .any(|ancestor| ast::Module::can_cast(ancestor.kind()))
+            {
+                return None;
+            }
             let test = proven_test_call(&node, start, end)?;
             let function = node.ancestors().find_map(ast::Fn::cast)?;
             // A `return` or `?` earlier in the test may leave it first.
