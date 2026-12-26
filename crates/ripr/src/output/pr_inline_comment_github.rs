@@ -486,9 +486,10 @@ fn interpolate(value: Option<&Value>) -> String {
 }
 
 /// Folds CR and LF to spaces, so a repository path or key cannot start a
-/// line that GitHub reads as a workflow command.
+/// line that GitHub reads as a workflow command, and spells what the shared
+/// terminal escape does: these lines go to the job log.
 fn fold_lines(text: &str) -> String {
-    text.replace(['\r', '\n'], " ")
+    crate::terminal_text::terminal_safe(text.replace(['\r', '\n'], " "))
 }
 
 #[cfg(test)]
