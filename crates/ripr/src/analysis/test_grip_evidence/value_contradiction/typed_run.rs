@@ -19,6 +19,7 @@
 //! arithmetic leaves its type or anything else panics. The reading only
 //! withholds credit, so no answer keeps the reading of the test as it was.
 
+mod callers;
 mod characters;
 mod closures;
 mod context;
@@ -89,18 +90,38 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     let tests: Vec<&&TestSummary> = tests
         .iter()
         .filter(|test| code_name_tokens(test.body.as_str(), &owner.name) > 0)
+        .filter(|test| !callers::names_only_others(test, owner, index))
         .collect();
     if tests.is_empty() || !tests.iter().all(|test| runs_as_written(test, owner, index)) {
         return None;
     }
     let baseline = current.replacen(after, before, 1);
     let context = Context::of(owner, source, changed_lines)?;
+    // A test may check the conversion through `into`, which is not followed.
+    let mut others = index.tests().into_iter();
+    if context.converts()
+        && let Some(ty) = context.self_type()
+        && others.any(|test| {
+            let used = |name| code_name_tokens(test.body.as_str(), name) > 0;
+            (used("into") || used("Into")) && used(ty)
+        })
+    {
+        return None;
+    }
     let bodies: Vec<&str> = tests.iter().map(|test| test.body.as_str()).collect();
     let current = (current, Program::read(current, &context, &bodies)?);
     let baseline = (
         baseline.as_str(),
         Program::read(&baseline, &context, &bodies)?,
     );
+    // Another file may hold a second `From`, for an argument of another type.
+    let of_a_known_type = |function: &reader::Function| {
+        let mut parameters = function.parameters.iter();
+        parameters.all(|(_, ty)| *ty != Type::Other)
+    };
+    if context.converts() && !current.1.functions.first().is_some_and(of_a_known_type) {
+        return None;
+    }
     let mut called = false;
     let mut asserted = false;
     let mut same_values = true;

@@ -746,3 +746,61 @@ fn an_integer_a_cut_or_a_duration_gives_what_rust_gives() {
         assert!(found.same(&expected), "{body}: {found:?}");
     }
 }
+
+#[test]
+fn a_constant_of_the_body_and_a_let_else_run_as_written() {
+    let int = |value: i128| Data::Int(value, None);
+    for (body, at, expected) in [
+        ("const STEP: i32 = 2; a * STEP", 3, int(6)),
+        ("let b = a * STEP; const STEP: i32 = -1 + 3; b", 3, int(6)),
+        (
+            "const TWO: i32 = 2; const FOUR: i32 = TWO * TWO; a + FOUR",
+            3,
+            int(7),
+        ),
+        // Which `STEP` is meant, and what a local's name says, is not read.
+        (
+            "const STEP: i32 = 2; { const STEP: i32 = 3; a * STEP }",
+            3,
+            Data::Unit,
+        ),
+        ("const STEP: i32 = STEP; a * STEP", 3, Data::Unit),
+        ("{ const STEP: i32 = 2; } a", 3, Data::Unit),
+        ("let Some(b) = Some(a) else { return 0 }; b", 3, int(3)),
+        (
+            "let (a, Some(_)) = (9, None::<i32>) else { return a }; a",
+            3,
+            int(3),
+        ),
+        ("let (a, 1) = (9, a) else { return a }; a", 3, int(3)),
+        ("let (a, 1) = (9, a) else { return a }; a", 1, int(9)),
+        ("let 1..=5 = a else { panic!() }; a", 3, int(3)),
+        ("let 1..=5 = a else { panic!() }; a", 7, Data::Unit),
+        (
+            "let mut n = a; loop { let 1.. = n else { break }; n -= 2; } n",
+            3,
+            int(-1),
+        ),
+    ] {
+        let found = answer(
+            &format!("fn f(a: i32) -> i32 {{ {body} }}"),
+            Data::Int(at, IntType::named("i32")),
+        );
+        assert!(found.same(&expected), "{body} at {at}: {found:?}");
+    }
+}
+
+#[test]
+fn only_a_list_of_lifetimes_leaves_the_name_of_a_type() {
+    use super::context::without_lifetimes;
+    for (spelled, name) in [
+        ("Row<'a>", "Row"),
+        ("Row<'a, '_>", "Row"),
+        ("Row<'a, i32>", "Row<'a, i32>"),
+        ("Row<i32>", "Row<i32>"),
+        ("Row", "Row"),
+        ("&Row<'a>", "&Row"),
+    ] {
+        assert_eq!(without_lifetimes(spelled), name);
+    }
+}

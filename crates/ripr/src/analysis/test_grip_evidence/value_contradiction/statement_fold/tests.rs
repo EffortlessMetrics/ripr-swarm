@@ -16,7 +16,6 @@ fn a_shape_the_text_does_not_decide_gives_no_answer() {
         "fn f(n: i32) -> i32 { let m = LIMIT; m + n }",
         "fn f(n: i32) -> i32 { #[cfg(unix)] return 1; n }",
         "fn f(n: i32) -> i32 { let mut m = n; { #[cfg(unix)] { m += 1; } } m }",
-        "fn f(n: i32) -> i32 { const M: i32 = 1; let m = M; m + n }",
         "fn f(n: i32) -> i32 { let Some(m) = n else { return 0 }; m }",
         "fn f(n: i32) -> i32 { let m = loop { break 4; }; m + n }",
         "fn f(n: i32) -> i32 { 'a: loop { loop { break 'a; } } n }",

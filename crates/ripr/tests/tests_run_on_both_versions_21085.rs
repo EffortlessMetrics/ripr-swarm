@@ -940,3 +940,82 @@ fn a_function_that_asserts_logs_or_cuts_is_evaluated() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21671: a conversion, a lifetime, a constant of the body, `let .. else`.
+const CONVERSIONS: &str = "#[derive(Debug, PartialEq)]
+pub struct Row(pub i32);
+impl From<i32> for Row {
+    fn from(a: i32) -> Self {
+        Row(a + 2)
+    }
+}
+#[derive(Debug, PartialEq)]
+pub struct Cell(pub i32);
+impl From<i32> for Cell {
+    fn from(a: i32) -> Self {
+        Cell(a)
+    }
+}
+";
+
+#[test]
+fn a_conversion_a_borrow_or_a_constant_of_the_body_is_evaluated() -> Result<(), String> {
+    for (lib, change, agrees, separates) in [
+        (
+            CONVERSIONS,
+            ("Row(a * 2)", "Row(a + 2)"),
+            "assert_eq!(Row::from(2), Row(4));\n}\n#[test]\nfn cell() {\n    assert_eq!(Cell::from(3), Cell(3));",
+            "assert_eq!(Row::from(3), Row(5));",
+        ),
+        (
+            "pub struct Row<'a> {\n    pub name: &'a str,\n}\nimpl<'a> Row<'a> {\n    pub fn value(&self) -> &'a str {\n        self.name.trim_start()\n    }\n}\n",
+            ("self.name.trim()", "self.name.trim_start()"),
+            "assert_eq!(Row { name: \"a\" }.value(), \"a\");",
+            "assert_eq!(Row { name: \"a \" }.value(), \"a \");",
+        ),
+        (
+            "pub fn value(a: i32) -> i32 {\n    const STEP: i32 = 2;\n    a + STEP\n}\n",
+            ("a * STEP", "a + STEP"),
+            "assert_eq!(value(2), 4);",
+            "assert_eq!(value(3), 5);",
+        ),
+        (
+            "pub fn value(a: &str) -> std::borrow::Cow<'_, str> {\n    std::borrow::Cow::Owned(a.to_lowercase())\n}\n",
+            ("a.to_uppercase()", "a.to_lowercase()"),
+            "assert_eq!(value(\"1\"), \"1\");",
+            "assert_eq!(value(\"a\"), \"a\");",
+        ),
+    ] {
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+/// `into` calls the owner without its name, and of two conversions the
+/// argument picks one.
+#[test]
+fn a_conversion_that_another_test_may_check_keeps_its_reading() -> Result<(), String> {
+    let change = ("Row(a * 2)", "Row(a + 2)");
+    let agrees = "assert_eq!(Row::from(2), Row(4));
+}
+#[test]
+fn cell() {
+    assert_eq!(Cell::from(3), Cell(3));";
+    let other = "
+}
+#[test]
+fn other() {
+    let row: Row = 3.into();
+    assert_eq!(row, Row(5));";
+    assert!(exposed(CONVERSIONS, change, &format!("{agrees}{other}"))?);
+    let two = "impl From<bool> for Row {
+    fn from(_: bool) -> Self {
+        Row(0)
+    }
+}
+";
+    assert!(exposed(&format!("{CONVERSIONS}{two}"), change, agrees)?);
+    Ok(())
+}

@@ -60,6 +60,7 @@ pub(super) struct Context<'s> {
     file: Option<SourceFile>,
     owner: String,
     self_type: Option<String>,
+    converts: bool,
     module: Option<TextRange>,
     modules: Vec<String>,
     changed_lines: &'s [usize],
@@ -73,6 +74,7 @@ impl<'s> Context<'s> {
             file: None,
             owner: String::new(),
             self_type: None,
+            converts: false,
             module: None,
             modules: Vec::new(),
             changed_lines: &[],
@@ -99,25 +101,41 @@ impl<'s> Context<'s> {
             .ancestors()
             .skip(1)
             .find(|node| !ast::AssocItemList::can_cast(node.kind()))?;
+        let mut converts = false;
         let holds_function = match &self_type {
             // `a + b` calls a method of a foreign trait without its name, and
             // the run reads only the tests that have the name.
+            // `from` has a name in `T::from(..)`; see `converts` for `into`.
             Some(_) => ast::Impl::cast(holder)?.trait_().is_none_or(|held| {
+                let held = held.syntax().text().to_string();
+                converts = held.starts_with("From<");
                 let mut traits = file.syntax().descendants().filter_map(ast::Trait::cast);
-                traits.any(|item| named(&item, &held.syntax().text().to_string()))
+                converts || traits.any(|item| named(&item, &held))
             }),
             None => SourceFile::can_cast(holder.kind()) || ast::ItemList::can_cast(holder.kind()),
         };
         let modules = modules_around(function.syntax())?;
-        holds_function.then(|| Self {
+        let context = holds_function.then(|| Self {
             source,
             module: module_of(function.syntax()),
             modules,
             file: Some(file.clone()),
             owner: owner.name.clone(),
             self_type,
+            converts,
             changed_lines,
-        })
+        })?;
+        // Which of two `impl From` a call means is up to its argument.
+        let mut members = context.members(&owner.name).into_iter();
+        let alone =
+            || members.any(|member| Some(&member.ty) == context.self_type.as_ref() && member.alone);
+        (!converts || { alone }()).then_some(context)
+    }
+
+    /// Whether the owner is the `from` of a `From`, which `into` calls without
+    /// its name.
+    pub(super) fn converts(&self) -> bool {
+        self.converts
     }
 
     pub(super) fn source(&self) -> &str {
@@ -225,9 +243,10 @@ impl<'s> Context<'s> {
         let mut found: Vec<Member> = Vec::new();
         let file = self.file.as_ref().map(|file| file.syntax().descendants());
         for block in file.into_iter().flatten().filter_map(ast::Impl::cast) {
-            let Some(ty) = block.self_ty().map(|ty| ty.syntax().text().to_string()) else {
+            let Some(ty) = block.self_ty() else {
                 continue;
             };
+            let ty = without_lifetimes(&ty.syntax().text().to_string());
             let items = block.assoc_item_list().into_iter();
             for item in items.flat_map(|items| items.assoc_items()) {
                 let ast::AssocItem::Fn(function) = item else {
@@ -342,6 +361,17 @@ impl<'s> Context<'s> {
         self.changed_lines
             .iter()
             .any(|line| line + 1 >= first && *line <= last + 1)
+    }
+}
+
+/// `Row` for `Row<'a>`: how long a reference lives changes no value.
+pub(super) fn without_lifetimes(ty: &str) -> String {
+    let bare = ty.strip_suffix('>').and_then(|ty| ty.split_once('<'));
+    match bare {
+        Some((name, list)) if list.split(',').all(|part| part.trim().starts_with('\'')) => {
+            name.trim_end_matches(':').to_string()
+        }
+        _ => ty.to_string(),
     }
 }
 
@@ -461,9 +491,9 @@ fn plain(function: &ast::Fn) -> bool {
 }
 
 /// The names a run gives the meaning they have in every file.
-const KNOWN_NAMES: [&str; 15] = [
-    "Arc", "Box", "Duration", "Rc", "bool", "char", "f32", "f64", "Err", "None", "Ok", "Option",
-    "Some", "String", "Vec",
+const KNOWN_NAMES: [&str; 16] = [
+    "Arc", "Box", "Cow", "Duration", "Rc", "bool", "char", "f32", "f64", "Err", "None", "Ok",
+    "Option", "Some", "String", "Vec",
 ];
 
 /// Whether the file gives one of the known names, or an integer type's, a

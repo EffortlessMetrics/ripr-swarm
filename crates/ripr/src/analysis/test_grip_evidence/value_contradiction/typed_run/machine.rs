@@ -170,10 +170,16 @@ impl<'p> Machine<'p> {
     fn statements(&mut self, block: &Block) -> Option<Outcome> {
         for statement in &block.statements {
             match statement {
-                Statement::Let(pattern, ty, value) => {
+                Statement::Let(pattern, ty, value, otherwise) => {
                     let value = typed(ty, value_of!(self.expression(value)))?;
+                    let outer = self.locals.len();
                     if !self.binds(pattern, &value)? {
-                        return None;
+                        self.locals.truncate(outer);
+                        // The block of a `let .. else` leaves this one.
+                        return match self.block(otherwise.as_ref()?)? {
+                            Outcome::Value(_) => None,
+                            left => Some(left),
+                        };
                     }
                 }
                 Statement::Expression(expression) => {

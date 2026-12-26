@@ -1,0 +1,6 @@
+# Conversions, borrows and constants of a body in a whole test run (#21671).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_conversion_a_borrow_or_a_constant_of_the_body_is_evaluated",
+]

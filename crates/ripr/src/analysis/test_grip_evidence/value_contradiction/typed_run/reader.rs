@@ -1,10 +1,10 @@
 //! Turns the syntax of a function into what a typed run evaluates, or refuses
 //! it.
 
-use super::context::{Context, Record, function_in};
+use super::context::{Context, Record, function_in, without_lifetimes};
 use super::decimals::{self, FloatType};
 use super::durations;
-use super::imports::{Imports, imported_in_a_block};
+use super::imports::{Imports, declared_name, imported_in_a_block};
 use super::inputs::default_value;
 use super::lists;
 use super::parsing::wanted_type;
@@ -13,8 +13,8 @@ use crate::analysis::syntax::{
     parse_clean_expression, parse_clean_source_file, parse_clean_source_file_memoized,
 };
 use ra_ap_syntax::ast::{
-    self, ArithOp, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasGenericParams, HasLoopBody,
-    HasName, LogicOp, UnaryOp,
+    self, ArithOp, BinaryOp, CmpOp, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams,
+    HasLoopBody, HasName, LogicOp, UnaryOp,
 };
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::rc::Rc;
@@ -89,7 +89,8 @@ pub(super) struct Block {
 }
 
 pub(super) enum Statement {
-    Let(Pattern, Type, Expression),
+    /// And the block of a `let .. else`, which runs when the shape is another.
+    Let(Pattern, Type, Expression, Option<Block>),
     Expression(Expression),
 }
 
@@ -266,6 +267,7 @@ impl Program {
             lent: Vec::new(),
             library: &mut library,
             in_test: true,
+            constants: constants_of(&test.body()?),
             imports,
             invocation: None,
             in_closure: false,
@@ -290,7 +292,7 @@ fn read_function(
 ) -> Option<usize> {
     if function.async_token().is_some()
         || function.gen_token().is_some()
-        || function.generic_param_list().is_some()
+        || !only_lifetimes(function.generic_param_list())
         || library.names.len() == MAX_FUNCTIONS
     {
         return None;
@@ -332,6 +334,7 @@ fn read_function(
         lent,
         library,
         in_test: false,
+        constants: constants_of(&function.body()?),
         imports: None,
         invocation: None,
         in_closure: false,
@@ -371,6 +374,48 @@ fn read_function(
         body,
     });
     Some(place)
+}
+
+/// The constants among the statements of `body`, each of a name that nothing
+/// else in it declares, and of a value that names no local.
+fn constants_of(body: &ast::BlockExpr) -> Vec<ast::Const> {
+    let Some(list) = body.stmt_list() else {
+        return Vec::new();
+    };
+    let declared: Vec<String> = body
+        .syntax()
+        .descendants()
+        .filter_map(ast::Item::cast)
+        .filter_map(|item| declared_name(&item))
+        .collect();
+    let constants = list.statements().filter_map(|statement| {
+        let ast::Stmt::Item(ast::Item::Const(item)) = statement else {
+            return None;
+        };
+        let name = item.name()?.text().to_string();
+        let alone = declared.iter().filter(|other| **other == name).count() == 1;
+        let mut paths = item
+            .body()?
+            .syntax()
+            .descendants()
+            .filter_map(ast::Path::cast);
+        let plain = item.attrs().next().is_none()
+            && !starts_lower(&name)
+            && paths.all(|path| {
+                path.as_single_name_ref()
+                    .is_none_or(|used| !starts_lower(used.text()) && used.text() != name)
+            });
+        (alone && plain).then_some(item)
+    });
+    constants.collect()
+}
+
+/// Whether nothing is generic but how long a reference lives.
+fn only_lifetimes(parameters: Option<ast::GenericParamList>) -> bool {
+    let mut parameters = parameters
+        .into_iter()
+        .flat_map(|list| list.generic_params());
+    parameters.all(|parameter| matches!(parameter, ast::GenericParam::LifetimeParam(_)))
 }
 
 /// The names that `node` binds with `mut`, and every name it binds.
@@ -422,7 +467,14 @@ pub(super) fn declared(
             if let Some(part) = part_of(&path.path()?, "Option") {
                 return Some(Type::Option(Box::new(within(&part))));
             }
-            let name = path.syntax().text().to_string();
+            let name = without_lifetimes(&path.syntax().text().to_string());
+            // Whether it is borrowed or owned is not kept: `==` does not see it.
+            if ["Cow", "std::borrow::Cow"]
+                .iter()
+                .any(|cow| name.starts_with(&format!("{cow}<")))
+            {
+                return name.ends_with(", str>").then_some(Type::Text);
+            }
             match name.as_str() {
                 "bool" => Type::Bool,
                 "char" => Type::Char,
@@ -463,6 +515,7 @@ fn without_the_library(path: &str) -> &str {
     [
         "std::rc::",
         "std::sync::",
+        "std::borrow::",
         "std::boxed::",
         "std::vec::",
         "std::time::",
@@ -505,6 +558,8 @@ struct Reader<'a, 'c> {
     library: &'a mut Library,
     /// Assertions are read in a test, and no function but the owner is.
     in_test: bool,
+    /// The constants that the body itself declares.
+    constants: Vec<ast::Const>,
     /// What the names of constants in a test mean.
     imports: Option<&'a Imports<'a>>,
     /// The macro call whose operands are read. They are parsed by themselves,
@@ -535,15 +590,20 @@ impl Reader<'_, '_> {
         for statement in list.statements() {
             statements.push(match statement {
                 ast::Stmt::LetStmt(statement) => {
-                    if statement.let_else().is_some() || has_attribute(statement.syntax()) {
+                    if has_attribute(statement.syntax()) {
                         return None;
                     }
+                    let otherwise = match statement.let_else() {
+                        Some(otherwise) => Some(self.block(&otherwise.block_expr()?, depth)?),
+                        None => None,
+                    };
                     let declared = match statement.ty() {
                         Some(ty) => self.declared(&ty)?,
                         None => Type::Other,
                     };
                     let value = self.expression(&statement.initializer()?, depth)?;
-                    Statement::Let(self.pattern(&statement.pat()?)?, declared, value)
+                    let pattern = self.pattern(&statement.pat()?)?;
+                    Statement::Let(pattern, declared, value, otherwise)
                 }
                 ast::Stmt::ExprStmt(statement) => {
                     Statement::Expression(self.expression(&statement.expr()?, depth)?)
@@ -553,6 +613,8 @@ impl Reader<'_, '_> {
                 {
                     continue;
                 }
+                // Its value is read where its name is.
+                ast::Stmt::Item(ast::Item::Const(item)) if self.holds_constant(&item) => continue,
                 ast::Stmt::Item(_) => return None,
             });
         }
@@ -561,6 +623,10 @@ impl Reader<'_, '_> {
             None => None,
         };
         Some(Block { statements, tail })
+    }
+
+    fn holds_constant(&self, item: &ast::Const) -> bool {
+        self.constants.iter().any(|held| held == item)
     }
 
     fn boxed(&mut self, expression: Option<ast::Expr>, depth: usize) -> Option<Box<Expression>> {
@@ -740,6 +806,10 @@ impl Reader<'_, '_> {
                 && record.fields().is_empty()
             {
                 return Some(Expression::Record(record.shape(), Vec::new(), None));
+            }
+            let own = |item: &&ast::Const| item.name().is_some_and(|held| held.text() == name);
+            if let Some(item) = self.constants.iter().find(own).cloned() {
+                return self.constant((item.ty()?, item.body()?), depth);
             }
             if self.in_test {
                 if starts_lower(&name) && !imported_in_a_block(&self.node_of(path), &name) {
@@ -985,7 +1055,8 @@ impl Reader<'_, '_> {
                     None,
                 ));
             }
-            if name == "new" && ["Box", "Rc", "Arc"].contains(&pointer) {
+            let borrowed = pointer == "Cow" && matches!(name.as_str(), "Borrowed" | "Owned");
+            if borrowed || name == "new" && ["Box", "Rc", "Arc"].contains(&pointer) {
                 return Some(*argument(&mut arguments)?);
             }
             if arguments.is_empty() && name == "new" {
