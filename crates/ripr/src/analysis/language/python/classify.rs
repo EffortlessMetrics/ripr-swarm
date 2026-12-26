@@ -29,6 +29,7 @@ use super::discriminators::{
 };
 use super::dunder_truthiness;
 use super::effect_alignment;
+use super::except_clause;
 use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::handler_entry;
@@ -182,6 +183,10 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// The changed line lies inside a multi-line `def` header, so any
     /// parameter default on it is the owner's own default.
     pub(super) multi_line_def_header_line: bool,
+    /// The changed line sits directly in a multi-line `def` header's
+    /// parameter list and its paired old line differs only in a type
+    /// annotation (#20545).
+    pub(super) annotation_only_def_header_line: bool,
     /// The file's whole diff is this one added line replacing one removed
     /// line, so the old module is the new source with that line put back
     /// (`module_value.rs`, #9423). A diff with any other changed line cannot
@@ -384,6 +389,14 @@ fn classify_change_full<'a>(
     if no_behavior.structural_def_header_line
         && old_line_text.is_none_or(is_structural_def_header_text)
     {
+        return None;
+    }
+    // The same annotation-only reading for one line of a multi-line header
+    // (#20545): `value: float | str,` -> `value: float | int,` or
+    // `) -> str:` -> `) -> str | None:` leaves the runtime signature as it
+    // was, so a test that reaches the owner has nothing on that line to tell
+    // apart.
+    if no_behavior.annotation_only_def_header_line && !no_behavior.new_line_in_multiline_string {
         return None;
     }
     // Annotation-only `def`-header guard (#1289): Python does not enforce type
@@ -1158,6 +1171,16 @@ fn classify_change_for_owner_inner<'a>(
     ) && owner_source.is_some_and(|source| {
         super::owner_method_result::changed_line_feeds_return(source, owner, line)
     });
+    // #20314: a changed constructor argument that the returned class leaves
+    // out of `==` is invisible to a whole-object comparison.
+    let equality_blind = owner_source.is_some_and(|source| {
+        super::sink_alignment::equality_blind::only_uncompared_arguments_changed(
+            source,
+            owner,
+            line_text,
+            old_line_text,
+        )
+    });
     let result_unread_effect = owner_source.is_some_and(|source| {
         effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
     });
@@ -1175,6 +1198,7 @@ fn classify_change_for_owner_inner<'a>(
             .filter(|store| store.unseen_by(&related_candidates, all_tests, owner))
     });
     let line_facts = ChangedLineFacts {
+        equality_blind,
         guard_entered,
         result_unread_effect,
         changed_local_unread,
@@ -1501,6 +1525,21 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
             )
         })
+        .or_else(|| {
+            // #20580: a module-level edit no test relates to, in a module a
+            // test takes a name from, often through the package.
+            related_candidates
+                .is_empty()
+                .then(|| {
+                    super::static_limits::module_import_use_limit(
+                        owner,
+                        owners,
+                        owner_source,
+                        all_tests,
+                    )
+                })
+                .flatten()
+        })
     };
     // A literal keyword-argument line (`stacklevel=3,`) is read as the call it
     // continues (#16018), so the limits that look for that call see it.
@@ -1703,6 +1742,14 @@ fn classify_change_for_owner_inner<'a>(
         .filter(|_| !mock_pins_changed_call)
         .and_then(|old| {
             super::default_equal_keyword::default_equal_keyword(old, line_text, file, owners)
+        });
+    // `x[0]` and `x[-1]` are one element where `x` is a list of length one,
+    // so no assertion can tell the two lines apart.
+    let sole_element = old_line_text
+        .zip(owner_source)
+        .filter(|_| !no_behavior.new_line_in_multiline_string)
+        .and_then(|(old, source)| {
+            super::sole_element::sole_element_index(old, line_text, line, source)
         });
     // A header edit that only moves the positional-only `/` marker (#16011)
     // changes behavior only for a call that passes a moved parameter by
@@ -2382,14 +2429,27 @@ fn classify_change_for_owner_inner<'a>(
     let class_attr_gap = static_limit
         .is_none()
         .then(|| {
-            class_attr_pin::python_class_attr_pin_gap(
+            // #20389: a changed field default whose only assertions read
+            // another field, or a value the test passed for that field.
+            super::class_field_default::python_class_field_default_gap(
                 line_text,
                 old_line_text,
                 owner,
                 owner_source,
                 line,
                 &related_candidates,
+                all_tests,
             )
+            .or_else(|| {
+                class_attr_pin::python_class_attr_pin_gap(
+                    line_text,
+                    old_line_text,
+                    owner,
+                    owner_source,
+                    line,
+                    &related_candidates,
+                )
+            })
             .or_else(|| {
                 // #16009: the same reading for a non-string class attribute
                 // value, through the class methods that read the name.
@@ -2797,6 +2857,7 @@ fn classify_change_for_owner_inner<'a>(
         && alignment.observes()
         && changed_default_not_overridden
         && default_keyword.is_none()
+        && sole_element.is_none()
         && positional_only_gap.is_none()
         && forwarded_gap.is_none()
         && connective_gap.is_none()
@@ -2872,6 +2933,20 @@ fn classify_change_for_owner_inner<'a>(
             vec![format!(
                 "A strong Python oracle reaches `{}`, but the added argument `{}` equals the declared default of every workspace `{}` the call can reach, so the call binds the same value as before; static evidence does not credit an assertion for an edit with no value change. The calls differ only when unpacked keywords already hold that name.",
                 owner.name, keyword.argument, keyword.callee,
+            )],
+        )
+    } else if strongest_strength >= OracleStrength::Strong.rank()
+        && alignment.observes()
+        && let Some(list) = &sole_element
+    {
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            StageState::Weak,
+            StageState::Weak,
+            vec![format!(
+                "A strong Python oracle reaches `{}`, but `{list}[0]` and `{list}[-1]` read the same element where `len({list}) == 1`, so the line reads the same value as before; static evidence does not credit an assertion for an edit with no value change.",
+                owner.name,
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
@@ -3277,6 +3352,13 @@ fn classify_change_for_owner_inner<'a>(
     };
     if let Some(branch) = &missing_branch {
         missing = vec![branch.reason.clone()];
+    } else if class == ExposureClass::WeaklyExposed
+        && static_limit.is_none()
+        && family == ProbeFamily::ErrorPath
+        && let Some(reason) = old_line_text
+            .and_then(|old| except_clause::changed_types_missing(&owner.name, old, line_text))
+    {
+        missing = vec![reason];
     }
     if let Some(limit) = &static_limit {
         missing.push(limit.missing.clone());
@@ -3424,8 +3506,12 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_caller_chain_cut_limit);
+    let module_import_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::static_limits::is_module_import_use_limit);
     let reach_not_established =
-        unbound_dunder_reach || generated_machine_reach || caller_walk_reach;
+        unbound_dunder_reach || generated_machine_reach || caller_walk_reach || module_import_reach;
     let reach_state = if reach_not_established {
         StageState::Unknown
     } else {
@@ -3441,6 +3527,8 @@ fn classify_change_for_owner_inner<'a>(
             "ripr related no test to `{}` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established.",
             owner.name
         )
+    } else if module_import_reach {
+        "A Python test uses a name of this module, whose import runs the changed line; the preview adapter does not follow the value to the test.".to_string()
     } else if unbound_dunder_reach {
         format!(
             "`{}` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established.",
@@ -3765,8 +3853,10 @@ fn classify_change_for_owner_inner<'a>(
                 })
                 .into_iter()
                 .collect()
-        } else if default_keyword.is_some() && changed_default_override.is_none() {
-            // A restated default has no value for a test input to discriminate.
+        } else if (default_keyword.is_some() || sole_element.is_some())
+            && changed_default_override.is_none()
+        {
+            // Neither edit has a value for a test input to discriminate.
             Vec::new()
         } else if let Some(params) = forwarded_gap
             .as_ref()
