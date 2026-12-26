@@ -40,6 +40,9 @@ pub(crate) struct AgentWorkflowSeam {
     pub(crate) recommended_test_file: Option<String>,
     pub(crate) recommended_test_name: Option<String>,
     pub(crate) related_test_to_imitate: Option<String>,
+    /// The test above was not seen calling the changed function, so only the
+    /// form of its assertion is worth copying (#21103).
+    pub(crate) imitate_form_only: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -465,6 +468,10 @@ fn workflow_seam_from_brief(
         related_test_to_imitate: seam
             .get("nearest_strong_test_to_imitate")
             .and_then(|test| string_field(test, "name")),
+        imitate_form_only: seam
+            .get("nearest_strong_test_to_imitate")
+            .and_then(|test| string_field(test, "relation_reason"))
+            .is_some_and(|reason| crate::output::agent_seam_packets::imitate_form_only(&reason)),
     })
 }
 
