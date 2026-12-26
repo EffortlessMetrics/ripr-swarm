@@ -1,0 +1,7 @@
+# Registers the Rust cfg twin under a shared feature gate (#20729) honesty
+# control under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_cfg_twin_shared_feature_gate_owner_arm_not_exposed",
+]

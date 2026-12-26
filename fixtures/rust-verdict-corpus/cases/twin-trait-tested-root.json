@@ -1,0 +1,44 @@
+{
+  "case_id": "twin-trait-tested-root",
+  "subject_id": "authored-twin-trait",
+  "diff": "cases/twin-trait-tested-root.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 12
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "return_value",
+  "test_shape": "exact_pin_beside_same_named_trait_method",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "String::new()",
+        "outcome": "tests_failed",
+        "failing_test": "tests::shouts_a_word",
+        "equivalence_review": "not equivalent: the edited function returns a different value"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "Control for twin-trait-uncalled-wrapper: the test calls the crate-root shout and pins its result, so the same-named trait method and wrapper take no credit from it. Issue #20729.",
+  "labeling_observation": {
+    "ripr_commit": "d94b24e",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

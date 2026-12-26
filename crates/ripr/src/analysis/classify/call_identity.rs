@@ -49,6 +49,7 @@
 //! residual that reads unsettled or mismatched, never as a new grant.
 
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
+use crate::analysis::executable_tests::without_duplicate_suffix;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
@@ -1419,6 +1420,21 @@ impl OwnerCallIdentity {
             {
                 continue;
             }
+            // A free function at the owner's own module path is its `cfg`
+            // twin. Only a twin the package's features provably compile out,
+            // beside an owner they provably compile in, is no rival. Any
+            // other twin may be the arm a test's build binds (`cfg(test)`, a
+            // target or an enabled feature), and a twin under a gate the
+            // owner shares proves nothing about the owner's own arm; no call
+            // spelling can tell the two apart, so the twin stays a rival and
+            // the call reads unsettled.
+            if function.item.container == FunctionContainer::Free
+                && without_duplicate_suffix(&function.id.0) == without_duplicate_suffix(&owner.id.0)
+                && super::owner_pin::compiled_out_by_features(index, function)
+                && super::owner_pin::compiled_in_by_features(index, owner)
+            {
+                continue;
+            }
             if function.item.container == FunctionContainer::Free
                 && super::related_tests::path_is_absolute_form(&function.file) != owner_absolute
             {
@@ -2679,7 +2695,11 @@ fn module_path_from(
     let prefix = format!("{}::", crate::analysis::stable_path_text(&function.file));
     let rest = function.id.0.strip_prefix(&prefix)?;
     let mut segments: Vec<&str> = rest.split("::").collect();
-    if segments.pop()? != function.name {
+    // A same-named item elsewhere in the file (a trait method, a nested `fn`,
+    // a foreign declaration) suffixes a free function's id (`shout#1`). Its
+    // module path is unchanged; reading it as unplaced let it match every
+    // spelled path, so a call of it could not rule out its twin (#20729).
+    if without_duplicate_suffix(segments.pop()?) != function.name {
         return None;
     }
     if let Some(at) = segments
@@ -4492,17 +4512,19 @@ impl CrateLayout {
 }
 
 /// The first module segment of every module a crate root declares: `mod a;`
-/// gives `a`, and so does `mod a { mod b; }`. `None` when the scan is
-/// incomplete outside function bodies (an item-position macro, a parse
-/// error) or the root `include!`s another file, which may declare more. A
-/// body macro (`log::info!` in `fn main`) can only declare a module local
-/// to its function, never a crate-level one, so it does not count.
+/// gives `a`, and so does `mod a { mod b; }`. `None` when the scan may miss
+/// a top-level one (a top-level item macro, a parse error) or the root
+/// `include!`s another file, which may declare more. A body macro
+/// (`log::info!` in `fn main`) can only declare a module local to its
+/// function, never a crate-level one, so it does not count.
 fn declared_first_segments(source: &str) -> Option<BTreeSet<String>> {
     let scan = rust_module_tree_scan(source);
-    if !scan.items_complete {
+    if !scan.root_modules_complete {
         return None;
     }
-    let mut names = BTreeSet::new();
+    // An item macro inside an inline module may declare file modules under
+    // that module's name, so the root owns the name (#20729).
+    let mut names: BTreeSet<String> = scan.macro_module_roots.into_iter().collect();
     for edge in scan.edges {
         match edge {
             RustModuleTreeEdge::Default { inline, name } => {

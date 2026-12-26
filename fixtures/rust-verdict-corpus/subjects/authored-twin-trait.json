@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-twin-trait",
+  "origin": "authored",
+  "version_label": "authored 2026-12-24 for an un-called wrapper beside a same-named tested function (#20729)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "db9bb00b6c015c91d98ae585be09f560d2f38941a1bf84370417dd06d1ec9dec"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "5fe25743d161de908b865f5832de1e9680d8dca8eafdc85edf36d8039ebf4954"
+    }
+  ]
+}

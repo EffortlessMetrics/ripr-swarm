@@ -62,9 +62,20 @@ fn executable_test_functions(
 /// `disambiguate_duplicate_symbol_ids` adds to same-named twins: the
 /// source-order `#<n>` (#18075), or the older `#L<line>` spelling.
 fn carries_duplicate_suffix(id: &str, name: &str) -> bool {
+    let base = without_duplicate_suffix(id);
+    base.len() < id.len() && base.ends_with(name)
+}
+
+/// `id` (or its last segment) without that duplicate-owner suffix. A raw
+/// identifier (`r#match`) has no digits after its `#` and is unchanged.
+pub(crate) fn without_duplicate_suffix(id: &str) -> &str {
     let Some((base, suffix)) = id.rsplit_once('#') else {
-        return false;
+        return id;
     };
     let digits = suffix.strip_prefix('L').unwrap_or(suffix);
-    base.ends_with(name) && !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    if !base.is_empty() && !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        base
+    } else {
+        id
+    }
 }

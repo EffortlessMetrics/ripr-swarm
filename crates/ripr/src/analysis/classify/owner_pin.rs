@@ -18369,7 +18369,7 @@ fn other_definition_competes(
 /// may enable the feature it requires: the `cfg(feature = "x")` twin of a
 /// `cfg(not(feature = "x"))` owner. It is then no definition a call could
 /// reach. Unread features or source answer false (it still competes).
-fn compiled_out_by_features(index: &RustIndex, function: &FunctionSummary) -> bool {
+pub(super) fn compiled_out_by_features(index: &RustIndex, function: &FunctionSummary) -> bool {
     index.files().get(&function.file).is_some_and(|facts| {
         index
             .member_crates
@@ -18381,6 +18381,26 @@ fn compiled_out_by_features(index: &RustIndex, function: &FunctionSummary) -> bo
                     function.start_line,
                     &enabled,
                     false,
+                )
+            })
+    })
+}
+
+/// Whether every `cfg` on `function` and its enclosing items is provably on
+/// in the package's default test build: the counterpart of
+/// [`compiled_out_by_features`], false whenever the features do not settle it.
+pub(super) fn compiled_in_by_features(index: &RustIndex, function: &FunctionSummary) -> bool {
+    index.files().get(&function.file).is_some_and(|facts| {
+        index
+            .member_crates
+            .features_possibly_enabled(&function.file)
+            .is_some_and(|enabled| {
+                crate::analysis::diff::function_gates_provably(
+                    &facts.source,
+                    &function.name,
+                    function.start_line,
+                    &enabled,
+                    true,
                 )
             })
     })
