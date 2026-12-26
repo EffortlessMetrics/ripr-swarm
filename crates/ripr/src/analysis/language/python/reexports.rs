@@ -71,37 +71,23 @@ impl PackageExporter<'_> {
 /// workspace owners.
 fn package_exporters<'o, 's>(
     owners: &'o [PythonOwner],
-    source_of: &(impl Fn(&Path) -> Option<&'s str> + Sync),
+    source_of: &impl Fn(&Path) -> Option<&'s str>,
     project: Option<&'o ProjectNameIndex>,
 ) -> Vec<PackageExporter<'o>> {
-    let packages: Vec<&PythonOwner> = owners
+    owners
         .iter()
         .filter(|owner| owner.is_module_owner() && is_package_init(&owner.file))
-        .collect();
-    // Every package initializer of the workspace is parsed here, so the parses
-    // run on the workers; the order stays the owners'.
-    let token = crate::analysis::cancellation::current_token();
-    let bodies: Vec<Option<Vec<Stmt>>> = packages
-        .par_iter()
-        .map(|owner| {
-            let source = source_of(&owner.file)?;
-            crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
-                match parse_module_result(&owner.file, source) {
-                    Ok(Mod::Module(module)) => Some(module.body),
-                    _ => None,
-                }
-            })
-        })
-        .collect();
-    packages
-        .into_iter()
-        .zip(bodies)
-        .map(|(owner, body)| PackageExporter {
+        .map(|owner| PackageExporter {
             file: &owner.file,
             module_paths: owner_module_paths(&owner.file),
             imports: &owner.imports,
             project_root: project.and_then(|project| project.project_root_of(&owner.file)),
-            body,
+            body: source_of(&owner.file).and_then(|source| {
+                match parse_module_result(&owner.file, source) {
+                    Ok(Mod::Module(module)) => Some(module.body),
+                    _ => None,
+                }
+            }),
         })
         .collect()
 }
@@ -115,7 +101,7 @@ fn package_exporters<'o, 's>(
 /// source-fact pass computed them.
 pub(super) fn apply_package_reexports<'s>(
     owners: &mut [PythonOwner],
-    source_of: impl Fn(&Path) -> Option<&'s str> + Sync,
+    source_of: impl Fn(&Path) -> Option<&'s str>,
     star_facts_of: &(dyn Fn(&Path) -> Option<&'s PrimedStarFacts> + Sync),
     project: Option<&ProjectNameIndex>,
     known_files: &[PathBuf],
@@ -146,7 +132,7 @@ pub(super) fn apply_package_reexports_from<'s>(
     owners: &mut [PythonOwner],
     init_owners: &[PythonOwner],
     definition_owners: &[PythonOwner],
-    source_of: impl Fn(&Path) -> Option<&'s str> + Sync,
+    source_of: impl Fn(&Path) -> Option<&'s str>,
     project: Option<&ProjectNameIndex>,
     known_files: &[PathBuf],
 ) {
@@ -169,7 +155,7 @@ fn apply_with<'s>(
     owners: &mut [PythonOwner],
     init_owners: &[PythonOwner],
     definitions: &TopLevelDefinitions,
-    source_of: impl Fn(&Path) -> Option<&'s str> + Sync,
+    source_of: impl Fn(&Path) -> Option<&'s str>,
     star_facts_of: &(dyn Fn(&Path) -> Option<&'s PrimedStarFacts> + Sync),
     project: Option<&ProjectNameIndex>,
 ) {
@@ -251,8 +237,6 @@ fn apply_class_reexports<'s>(
                 .0 += 1;
         }
     }
-    // One answer per class, not per method: each reads the whole file.
-    let mut rebound: HashMap<usize, bool> = HashMap::new();
     let assignments: Vec<(usize, Vec<String>)> = owners
         .iter()
         .enumerate()
@@ -272,9 +256,7 @@ fn apply_class_reexports<'s>(
                 && !class.reexport_modules.is_empty()
                 && class.start_line <= owner.start_line
                 && owner.end_line <= class.end_line
-                && !*rebound
-                    .entry(class_index)
-                    .or_insert_with(|| rebound_outside_definition(class, source_of(&class.file))))
+                && !rebound_outside_definition(class, source_of(&class.file)))
             .then(|| (index, class.reexport_modules.clone()))
         })
         .collect();

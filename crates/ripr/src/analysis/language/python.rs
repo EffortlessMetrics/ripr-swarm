@@ -315,7 +315,6 @@ mod call_chain;
 mod call_failure;
 mod caller_rows;
 mod caplog_text;
-mod changed_file_pool;
 mod class_attr_pin;
 mod class_attr_reader;
 mod class_field_default;
@@ -330,6 +329,7 @@ mod deleted_lines;
 mod derived_expectation;
 mod doctest_eval;
 mod doctest_tests;
+mod per_file_pool;
 pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
@@ -2946,17 +2946,8 @@ impl PythonAdapter {
                     old_line_text.filter(|old| old.contains(':') || added.text.contains(':'));
                 let header_around_line = (header_candidate || annotated_pair.is_some())
                     .then(|| {
-                        workspace_read
-                            .sources
-                            .get(&changed.path)
-                            .zip(owner_for_changed_line(
-                                &changed.path,
-                                added.line,
-                                &all_owners,
-                            ))
-                    })
-                    .flatten()
-                    .and_then(|(source, owner)| {
+                        let source = workspace_read.sources.get(&changed.path)?;
+                        let owner = owner_for_changed_line(&changed.path, added.line, &all_owners)?;
                         let (def_line, header_end) =
                             (*header_spans.entry(owner.start_line).or_insert_with(|| {
                                 multi_line_def_header_span(source, owner.start_line)
@@ -2964,7 +2955,8 @@ impl PythonAdapter {
                         (def_line..=header_end)
                             .contains(&added.line)
                             .then_some((source, def_line))
-                    });
+                    })
+                    .flatten();
                 let in_multi_line_def_header = header_candidate && header_around_line.is_some();
                 let annotation_only_def_header_line = header_around_line
                     .zip(annotated_pair)
@@ -3164,8 +3156,7 @@ impl PythonAdapter {
                 limitation: None,
             })
         };
-        let outcomes =
-            changed_file_pool::classify_each(&production_changes, &all_tests, classify_file);
+        let outcomes = per_file_pool::classify_each(&production_changes, &all_tests, classify_file);
         for outcome in outcomes {
             let outcome = outcome?;
             findings.extend(outcome.findings);

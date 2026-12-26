@@ -31,6 +31,21 @@ fn classify(source: &str, line: usize, old_line: &str, tests: &str) -> Result<Fi
     .ok_or_else(|| "the change must produce a finding".to_string())
 }
 
+/// The searched line of every offset is the counted one: 1 plus the line
+/// breaks before it, and 1 for an offset inside a character (#20592).
+#[test]
+fn searched_lines_match_the_counted_lines() {
+    for source in ["", "\n", "a", "a\n", "a\nb = 'é→'\n\n\nc = é", "é\r\nb\n"] {
+        let breaks = LineBreaks::of(source);
+        for offset in 0..=source.len() {
+            let counted = source
+                .get(..offset)
+                .map_or(1, |head| head.matches('\n').count() + 1);
+            assert_eq!(breaks.line_of(offset), counted, "{offset} of {source:?}");
+        }
+    }
+}
+
 #[test]
 fn an_earlier_guard_pin_does_not_credit_a_later_assignment() -> Result<(), String> {
     let finding = classify(TOTAL, 5, "    scaled = result * 2", GUARD_TESTS)?;
@@ -148,19 +163,4 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
     let finding = classify(spread, 5, "    ) = (1,)", tests)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
-}
-
-/// The searched line of every offset is the counted one: 1 plus the line
-/// breaks before it, and 1 for an offset inside a character (#20592).
-#[test]
-fn searched_lines_match_the_counted_lines() {
-    for source in ["", "\n", "a", "a\n", "a\nb = 'é→'\n\n\nc = é", "é\r\nb\n"] {
-        let breaks = LineBreaks::of(source);
-        for offset in 0..=source.len() {
-            let counted = source
-                .get(..offset)
-                .map_or(1, |head| head.matches('\n').count() + 1);
-            assert_eq!(breaks.line_of(offset), counted, "{offset} of {source:?}");
-        }
-    }
 }
