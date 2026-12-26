@@ -4034,3 +4034,5 @@ fn oracle_fact(assertion: &str, kind: OracleKind, strength: OracleStrength) -> O
         ok_value_observed: None,
     }
 }
+
+mod withheld_claims;
