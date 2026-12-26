@@ -170,7 +170,10 @@ pub(in crate::analysis) fn compared_value_text(text: &str) -> Option<String> {
 }
 
 /// The byte range (`::<..>` or `<..>`) of the first type argument list that
-/// only annotates, with the whitespace around it.
+/// only annotates, with the whitespace around it. A turbofish is always one.
+/// A bare `<` may compare (`Kind::Vec < k`), so it counts only where it
+/// touches a type name that no non-std path qualifies. Either way the list
+/// must read as types.
 fn annotation_type_arguments(text: &str) -> Option<(usize, usize)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let mut chars = masked.char_indices().peekable();
@@ -198,12 +201,18 @@ fn annotation_type_arguments(text: &str) -> Option<(usize, usize)> {
             Some(rest) => (rest.trim_start(), true),
             None => (after_name, false),
         };
-        if !(turbofish || is_type) || !arguments.starts_with('<') {
+        let touching_type =
+            is_type && masked[end..].starts_with('<') && std_or_unqualified(&masked[..start]);
+        if !(turbofish || touching_type) || !arguments.starts_with('<') {
             continue;
         }
         let Some(length) = type_argument_length(arguments) else {
             continue;
         };
+        let from = masked.len() - arguments.len();
+        if !reads_as_type_arguments(&text[from..from + length]) {
+            continue;
+        }
         let after = arguments[length..].trim_start();
         // `Result::<T, E>::Err(x)` and `Option::<T>::Some(x)` construct the
         // compared error itself.
@@ -220,6 +229,36 @@ fn annotation_type_arguments(text: &str) -> Option<(usize, usize)> {
         }
     }
     None
+}
+
+/// Whether the path before a name, if any, starts at a standard library
+/// root: `std::result::Result<..>` names the std type, `Kind::Vec` a variant.
+fn std_or_unqualified(before: &str) -> bool {
+    let mut rest = before.trim_end();
+    let mut root = None;
+    while let Some(head) = rest.strip_suffix("::") {
+        let head = head.trim_end();
+        let parent = head.trim_end_matches(continues_identifier);
+        root = Some(&head[parent.len()..]);
+        rest = parent.trim_end();
+    }
+    // An empty root is a leading `::`, or a `<..>::` qualifier.
+    matches!(root, None | Some("std" | "core" | "alloc"))
+}
+
+/// Whether `arguments` (`<..>`) parses as a list of types, with no macro and
+/// no call. `Fn(..)` sugar is the one parenthesis after a name in a type.
+fn reads_as_type_arguments(arguments: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(arguments);
+    let calls = masked.match_indices('(').any(|(open, _)| {
+        let before = masked[..open].trim_end();
+        let name = &before[before.trim_end_matches(continues_identifier).len()..];
+        !matches!(name, "" | "Fn" | "FnMut" | "FnOnce" | "fn" | "dyn" | "impl")
+    });
+    !calls
+        && !masked.contains('!')
+        && crate::analysis::syntax::parse_clean_source_file(&format!("type T = P{arguments};"))
+            .is_some()
 }
 
 /// The byte length of the balanced `<..>` that `text` opens with, or `None`
@@ -255,7 +294,10 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         // After a name or a closing bracket this is a call or an index, not a
         // tuple or array literal. `vec![..]` is the one macro read.
         let before = masked[..open].trim_end();
-        let macro_array = ch == '[' && before.ends_with("vec!");
+        let macro_array = ch == '['
+            && before
+                .strip_suffix("vec!")
+                .is_some_and(|head| !head.ends_with(continues_identifier));
         if !macro_array
             && before.chars().next_back().is_some_and(|c| {
                 continues_identifier(c) || matches!(c, ')' | ']' | '}' | '>' | '!')
@@ -263,15 +305,12 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         {
             continue;
         }
-        let Some((close, elements)) = literal_elements(&masked, open) else {
+        let Some(close) = closing_bracket(&masked, open) else {
             continue;
         };
         let rest = &masked[close + 1..];
         let trimmed = rest.trim_start();
         let (index, used) = if ch == '(' {
-            if elements.len() < 2 {
-                continue;
-            }
             let Some(field) = trimmed.strip_prefix('.') else {
                 continue;
             };
@@ -287,11 +326,10 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
             };
             (inner[..stop].trim(), masked.len() - inner.len() + stop + 1)
         };
-        let Some((from, to)) = index
-            .parse::<usize>()
-            .ok()
-            .and_then(|index| elements.get(index))
-        else {
+        let Ok(index) = index.parse::<usize>() else {
+            continue;
+        };
+        let Some(element) = literal_element(&text[open..=close], index) else {
             continue;
         };
         let start = if macro_array {
@@ -299,43 +337,59 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         } else {
             open
         };
-        return Some((start, used, text[*from..*to].trim().to_string()));
+        return Some((start, used, element));
     }
     None
 }
 
-/// The closing byte of the bracket at `open` and the spans of its top-level
-/// comma-separated elements. `None` when the split is not certain: a closure
-/// head or a `[x; n]` repeat at depth zero.
-fn literal_elements(masked: &str, open: usize) -> Option<(usize, Vec<(usize, usize)>)> {
+/// The byte offset of the bracket that closes the one at `open`.
+fn closing_bracket(masked: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
-    let mut angle = 0usize;
-    let mut from = open + 1;
-    let mut elements = Vec::new();
-    for (offset, ch) in masked[open + 1..].char_indices() {
-        let at = open + 1 + offset;
+    for (at, ch) in masked[open..].char_indices() {
         match ch {
             '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' if depth > 0 => depth -= 1,
-            ')' | ']' => {
-                if !masked[from..at].trim().is_empty() {
-                    elements.push((from, at));
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + at);
                 }
-                return Some((at, elements));
             }
-            // Only a turbofish or a list nested in one opens a generic list;
-            // a bare `<` compares.
-            '<' if angle > 0 || masked[..at].trim_end().ends_with("::") => angle += 1,
-            '>' if angle > 0 && !masked[..at].ends_with('-') => angle -= 1,
-            ',' if depth == 0 && angle == 0 => {
-                elements.push((from, at));
-                from = at + 1;
-            }
-            '|' | ';' if depth == 0 => return None,
             _ => {}
         }
     }
     None
+}
+
+/// Element `index` of the tuple or array `literal`, as the parser splits it,
+/// so a generic comma or a comparison cannot move an element. `None` when the
+/// text does not parse as one, repeats (`[x; n]`) or carries an attribute.
+fn literal_element(literal: &str, index: usize) -> Option<String> {
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+
+    if literal.contains("#[") {
+        return None;
+    }
+    let source = format!("fn f() {{ let _ = {literal}; }}");
+    let parse = crate::analysis::syntax::parse_clean_source_file(&source)?;
+    let value = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?
+        .initializer()?;
+    let element = match value {
+        ast::Expr::TupleExpr(tuple) => tuple.fields().nth(index),
+        ast::Expr::ArrayExpr(array)
+            if !array
+                .syntax()
+                .children_with_tokens()
+                .any(|child| child.kind() == SyntaxKind::SEMICOLON) =>
+        {
+            array.exprs().nth(index)
+        }
+        _ => None,
+    }?;
+    Some(element.syntax().text().to_string())
 }
 
 /// #7063: whether some spelling of the error variant `variant_path`

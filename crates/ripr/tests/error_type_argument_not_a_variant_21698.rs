@@ -122,6 +122,11 @@ fn a_pin_of_the_changed_variant_keeps_its_credit() -> Result<(), String> {
         r#"assert_eq!(level("").unwrap_err(), (0, Error::Empty).1);"#,
         r#"assert_eq!(level("").err(), Option::<Error>::Some(Error::Empty));"#,
         "let want = Error::Empty;\n    assert_eq!(level(\"\"), Err::<u64, Error>(want));",
+        // A qualified path's generic comma does not split a tuple element.
+        "struct W;\n    trait C<A, B> { fn conv() -> u8 { 1 } }\n    impl C<u8, u16> for W {}\n    assert!((<W as C<u8, u16>>::conv(), matches!(level(\"\"), Err(Error::Empty))).1);",
+        // A comparison after a variant named like a std type is no type list.
+        "#[derive(PartialEq, PartialOrd)]\n    enum Kind { Box, Vec, Other }\n    let k = Kind::Other;\n    assert!(Kind::Vec < k && matches!(level(\"\"), Err(Error::Empty)) && k > Kind::Box);",
+        "#[derive(PartialEq, PartialOrd)]\n    enum Kind { Box, Vec, Other }\n    let k = Kind::Other;\n    assert!(Kind::Vec < k && matches!(level(\"\"), Err(e) if e == Error::Empty) && k > Kind::Vec);",
     ] {
         for (family, class) in readings(assertion)? {
             assert_eq!(class, "exposed", "`{assertion}` {family}");
