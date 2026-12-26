@@ -507,6 +507,13 @@ impl<'p> Machine<'p> {
             }
             Expression::Method(name, receiver, arguments, places, stands) => {
                 let mut found = vec![value_of!(self.expression(receiver))];
+                // On an iterator that a local holds it takes parts out of it.
+                if lists::stops_early(name)
+                    && matches!(found.first(), Some(Data::Array(_)))
+                    && !matches!(**receiver, Expression::Method(..))
+                {
+                    return None;
+                }
                 let (closure, arguments) = match arguments.split_last() {
                     Some((closure @ Expression::Closure(..), before)) => (Some(closure), before),
                     _ => (None, arguments.as_slice()),
@@ -542,8 +549,10 @@ impl<'p> Machine<'p> {
                     return None;
                 };
                 let neutral = match (ty, parts.first()) {
+                    // 0.0 or -0.0, by the version of the standard library.
+                    (Type::Float(_), None) if *op != ArithOp::Mul => return None,
                     (Type::Float(_), _) | (_, Some(Data::Float(..))) => {
-                        decimals::literal(if *op == ArithOp::Mul { 1.0 } else { 0.0 }, None)
+                        decimals::literal(if *op == ArithOp::Mul { 1.0 } else { -0.0 }, None)
                     }
                     _ => Data::Int(i128::from(*op == ArithOp::Mul), None),
                 };
@@ -554,11 +563,11 @@ impl<'p> Machine<'p> {
                 total
             }
             Expression::Change(place, method, arguments) => {
+                let path = self.path_to(place)?;
                 let mut found = Vec::new();
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
                 }
-                let path = self.path_to(place)?;
                 lists::change(method, self.at_place(&place.local, &path)?, found)?
             }
             _ => return None,
@@ -844,9 +853,7 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
             let parts = parts.iter().map(|part| typed(ty, part.clone()));
             Some(Data::Array(parts.collect::<Option<_>>()?))
         }
-        (Type::Float(ty), Data::Float(number, known)) => {
-            (known.is_none_or(|known| known == *ty)).then(|| decimals::literal(*number, Some(*ty)))
-        }
+        (Type::Float(ty), Data::Float(number, known)) => decimals::held(*number, *known, Some(*ty)),
         (Type::Tuple(types), Data::Tuple(parts)) if types.len() == parts.len() => {
             let parts = types.iter().zip(parts);
             let parts = parts.map(|(ty, part)| typed(ty, part.clone()));

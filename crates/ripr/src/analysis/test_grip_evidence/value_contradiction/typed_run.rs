@@ -31,6 +31,7 @@ mod inputs;
 mod integers;
 mod lists;
 mod machine;
+mod names;
 mod parsing;
 mod reader;
 mod texts;
@@ -43,6 +44,7 @@ use context::Context;
 use imports::Imports;
 use inputs::versions_differ;
 use machine::Machine;
+use names::Names;
 use reader::{Program, Type};
 use values::Data;
 
@@ -52,6 +54,9 @@ pub(super) struct IntegerFunction(Program);
 
 impl IntegerFunction {
     pub(super) fn read(text: &str) -> Option<Self> {
+        if names::needs_its_file(text) {
+            return None;
+        }
         let program = Program::read(text, &Context::alone(), &[])?;
         let function = program.functions.first()?;
         let (_, integer) = function.parameters.first()?;
@@ -105,6 +110,8 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     {
         return None;
     }
+    let names = Names::of(owner, &context, &tests, index)?;
+    let context = context.beside(names);
     let bodies: Vec<&str> = tests.iter().map(|test| test.body.as_str()).collect();
     let current = (current, Program::read(current, &context, &bodies)?);
     let baseline = (
