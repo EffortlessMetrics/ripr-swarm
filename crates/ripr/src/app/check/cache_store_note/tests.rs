@@ -63,3 +63,23 @@ fn a_preview_store_failure_is_reported_with_or_without_a_reason() {
         "{note}"
     );
 }
+
+#[test]
+fn a_cache_location_that_is_a_file_gets_its_own_sentence() -> Result<(), String> {
+    let base =
+        std::env::temp_dir().join(format!("ripr-cache-store-note-file-{}", std::process::id()));
+    std::fs::write(&base, "x").map_err(|error| error.to_string())?;
+    let unusable = PreviewFactCacheStats {
+        unusable_base: Some("cache base is a file".to_string()),
+        ..Default::default()
+    };
+    let note = cache_store_failure_note(&base, None, &[&unusable]).unwrap_or_default();
+    let removed = std::fs::remove_file(&base);
+    assert!(
+        note.contains("is a file, not a directory, so nothing was cached")
+            && note.ends_with("or unset it to use target/ripr/cache."),
+        "{note}"
+    );
+    assert!(!note.contains("cache base is a file"), "{note}");
+    removed.map_err(|error| error.to_string())
+}

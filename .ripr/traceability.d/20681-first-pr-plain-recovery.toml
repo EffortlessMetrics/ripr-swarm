@@ -1,0 +1,7 @@
+# Registers the first-pr recovery wording checks (#20681).
+[[extend]]
+id = "RIPR-SPEC-0053"
+tests = [
+  "crates/ripr/tests/first_pr_run_chain.rs::default_first_pr_stays_analysis_free_with_an_unchanged_disclosure",
+  "crates/ripr/tests/first_pr_run_chain.rs::run_chain_retains_typescript_unknown_as_advisory_limitation",
+]

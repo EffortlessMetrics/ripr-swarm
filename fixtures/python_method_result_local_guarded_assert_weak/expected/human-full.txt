@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_method_result_local_guarded_assert_weak/input
 config: <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input/ripr.toml
 
-Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -16,7 +16,7 @@ Changed file(s) by language: python = 1
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-WARNING app/view.py:5
+NOTE app/view.py:5
   id: probe:app_view.py:python_preview:e7c8c065
 
 Changed
@@ -27,7 +27,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  python:app/view.py::View.headers_for
-  gap id (for scripts): gap:python:app/view.py:View.headers_for:predicate_boundary:predicate:headers[cache-control]=no-cache
 
 Language
   language: python
@@ -35,30 +34,36 @@ Language
   owner kind: method
 
 Static exposure
-  weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+  static_unknown (note, confidence 0.20)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
 
 Evidence
-  - reach yes: 1 related Python test(s) found for owner `headers_for`
-  - infection yes: Changed Python expression can alter preview-classified predicate behavior: `headers["Cache-Control"] = "no-cache"`
-  - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
-  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
-  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
-  - local flow reaches unknown sink: headers["Cache-Control"] = "no-cache" (line 5) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_view.py:6 test_headers_for uses strong exact value oracle: assert response == {"Content-Type": "text/plain", "Cache-Control": "no-store"}
+  - reach weak: 1 heuristic Python test link(s) found for owner `headers_for`; relation is uncertain
+  - infection unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python propagation claim
+  - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
+  - discriminator unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python discriminator claim
+  - related test tests/test_view.py:6 test_headers_for uses no oracle
 
 Weakness
-  - A strong Python oracle reaches `headers_for`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - Analysis limit (a skip mark or collection setting on the test): every assertion of related test `test_headers_for` is behind `if sys.platform == "plan9":` (line 8), which may not hold. Nothing in the test sets that condition, so static evidence does not establish that an assertion runs. Add an independent test without the guard, or inspect when the condition holds
 
-Repair placement
-  suggested file: tests/test_view.py
-  suggested test: test_headers_for
-  pytest node: tests/test_view.py::test_headers_for
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input && python -m pytest tests/test_view.py::test_headers_for)
-  verify confidence: high
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
+
+Static limitation
+  test_activation_unresolved — Test activation not established: a skip or xfail mark, a collection ignore entry, a command-line selection or a collection hook controls whether the related test runs, so ripr cannot confirm that its assertions run. ripr does not claim a gap; this is a named limitation, not a coverage claim.
+  Next: Add an independent test with no skip mark or collection control that asserts on the changed behavior, or check the activation condition so the related test runs where verification runs.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input --diff <cwd>/fixtures/python_method_result_local_guarded_assert_weak/diff.patch --mode fast probe:app_view.py:python_preview:e7c8c065
   ripr context --root <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input --diff <cwd>/fixtures/python_method_result_local_guarded_assert_weak/diff.patch --mode fast --at probe:app_view.py:python_preview:e7c8c065
+
+Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed expression(s) and 1 statically linked
+  related test(s). This is not a coverage assessment. A test may already exercise these changes
+  through macros, helper-call chains, or integration tests that ripr's static model does not yet
+  trace; if none does, add co-located tests that observe the changed behavior.
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

@@ -99,9 +99,7 @@ Future forecast effects of labels documented in `docs/CI.md` (labels section):
 
 - `full-ci` expects release-band forecast; the guard suppresses the
   warning.
-- `release-check` uses the release-band mapping and runs the release-surface
-  lanes that are currently wired. Today, that is the legacy Rust package list
-  and publish dry-run proof.
+- `release-check` uses the release-band mapping; the label starts no lane.
 - `ci-budget-ack` records that the author acknowledges an over-budget forecast
   at the `large` band (no budget effect).
 
