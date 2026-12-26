@@ -149,7 +149,8 @@ pub(crate) struct CreditFacts<'a> {
     /// never touched still cannot witness the change.
     pub(crate) changed_fields: &'a [TypeScriptChangedField],
     pub(crate) unchanged_shorthand: Option<&'a str>,
-    /// #17980: the old and new literal of a changed `return <literal>;`.
+    /// #17980: the old and new literal of a changed `return <literal>;`, or
+    /// (#21734) of the changed fields of a returned object literal.
     pub(crate) changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     /// #18007: a key-level edit of a one-line returned literal (a key added,
     /// removed or renamed, or a spread member changed) and the fields it
@@ -11903,7 +11904,16 @@ fn classify_resolved_owner_once(
     // (an earlier `return` the same edit removes) can be what the test read.
     let changed_return = context
         .single_line_replacement
-        .then(|| ts_changed_return_literal(owner, old_line_text, line_text))
+        .then(|| {
+            ts_changed_return_literal(owner, old_line_text, line_text).or_else(|| {
+                ts_changed_return_field(
+                    owner,
+                    line.checked_sub(owner.source_start_line()),
+                    old_line_text,
+                    line_text,
+                )
+            })
+        })
         .flatten();
     let key_change = ts_object_key_change(old_line_text, line_text);
     let changed_field = changed_fields

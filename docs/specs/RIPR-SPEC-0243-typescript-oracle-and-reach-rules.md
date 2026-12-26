@@ -4171,6 +4171,20 @@ nested function or class, a method, `async` or generator owner, a `finally`,
 any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
 bound to the owner call, and a subject that is not exactly one owner call.
 
+The same computation reads one field of a returned object literal (#21734).
+When the owner passes the conditions above and its `return` is the whole
+literal (on one line or one field per line), a changed field whose old and new
+values are plain literals as above is projected from the subject
+`<one owner call>.<field>`: `make().label.length` reads 3 for `'yes'` and for
+`'yep'`, so it does not confirm the observation (`weakly_exposed` for a
+field change). Any other strong assertion that observes the change, such as
+`make().label` or `make()`, still confirms, and so does a projection that
+differs. The rule reads nothing when a member is a shorthand, spread, computed
+or quoted key, method or accessor, when a key repeats or is `__proto__`, when
+the two versions list different keys, when the literal holds a comment or has
+anything chained onto it, or when the subject reaches the field through `?.`,
+`!`, a cast, brackets or a local.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,
