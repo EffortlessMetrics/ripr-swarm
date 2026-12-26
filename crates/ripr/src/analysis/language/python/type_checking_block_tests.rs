@@ -74,6 +74,8 @@ fn analyze_with(
         test_harnesses: Vec::new(),
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let mut added_lines = Vec::new();
     for number in added {

@@ -65,14 +65,16 @@ mutants, and it does not prove that a test would fail.
 
 Try it in a Rust, Python or TypeScript repository on a branch with committed
 changes. This installs the checksummed prebuilt 0.10.0 CLI (no Rust toolchain
-needed; Linux x86-64 shown) and runs ripr on your change:
+needed; Linux x86-64 shown) and runs ripr on your change. It leaves `ripr-bin/`
+and two downloaded files in the current directory; delete the downloads
+afterwards:
 
 ```bash
 v=0.10.0; t=x86_64-unknown-linux-gnu; f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
 curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
-  && mkdir ripr-bin && tar xzf $f -C ripr-bin \
+  && mkdir -p ripr-bin && tar xzf $f -C ripr-bin \
   && export PATH="$PWD/ripr-bin:$PATH" \
   && ./ripr-bin/ripr check
 ```
@@ -96,7 +98,7 @@ TypeScript on the published builds, above). `ripr check` is
 advisory: it exits 0 whether or not it finds a gap, and exit 2 means the
 analysis could not complete. A result with no findings or limited evidence is not a
 clean bill of health. If a check cannot complete, run `ripr doctor` (standalone;
-it exits 3 when a check fails).
+it exits non-zero when a check fails: 2 in 0.10.0, 3 in the development build).
 
 No change of your own to try it on? The [starter examples](examples/README.md)
 are three small projects (Rust, Python and TypeScript) with a known gap and the
@@ -128,6 +130,10 @@ published-versus-development split and build times.
 
 ## What you get
 
+Several repair and agent features here are not in the 0.10.0 release. The 0.11
+alpha packages add `agent repair` and `mcp`; `ripr repair`, `continue`,
+`status` and `init --agents` need the development build.
+
 | Task | Use ripr to | Start here |
 | --- | --- | --- |
 | Review a change | Inspect possible assertion gaps and the evidence behind them. | [CLI quickstart](docs/QUICKSTART.md#cli-first-hour) |
@@ -148,13 +154,15 @@ complete paths, including the read-only [MCP analysis session](docs/interop/mcp.
 
 Using a coding agent? `ripr init --agents claude|codex|cursor|all` adds a short
 find-gap, write-test, verify loop with an explicit done and stop rule to your
-agent's instruction file, and creates a `ripr.toml` when none exists (see the
+agent's instruction file. On its own it does not create `ripr.toml`; plain
+`ripr init` does that (see the
 [agent quickstart](docs/AGENT_QUICKSTART.md)).
 Or run `ripr check`, then run the follow-up commands it
 prints exactly as printed; their IDs belong to that run. When an eligible
 repair exists, `ripr check` prints the `ripr repair` command.
-Add `--format json` for machine-readable results. Repair-attempt file rules,
-card handoff and exit codes are in the
+Add `--format json` for machine-readable results, or `--format json-terse` for
+the same findings in a shorter form. The shorter form leaves out the `ripr repair`
+command; take it from the default output or `json`. Repair-attempt file rules, card handoff and exit codes are in the
 [agent repair details](docs/QUICKSTART.md#agent-repair-details),
 [exit codes](docs/EXIT_CODES.md) and the
 [LLM operator guide](docs/LLM_OPERATOR_GUIDE.md).
@@ -192,7 +200,7 @@ a promise that every surface is available from the published package.
 
 With no `ripr.toml`, or one without a `[languages] enabled` list, ripr analyzes
 Rust, enables Python preview when it finds
-a Python project marker or a regular (not symlinked, not generated) Python source file at the root or under `src/` or `tests/`, and enables
+a Python project marker or a regular (not symlinked, not generated) Python source file at the root or under `src/`, `tests/` or `test/`, and enables
 the TypeScript/JavaScript preview when it finds a root `tsconfig.json`,
 `jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or
 `tests/`, or a root `package.json` with JavaScript or TypeScript source. Once

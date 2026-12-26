@@ -2960,6 +2960,55 @@ fn given_a_cache_layer_linked_outside_when_stores_run_then_nothing_is_written_th
     real_store
 }
 
+/// Opening the publication lock creates it, so a link at its name is refused
+/// before the open.
+#[cfg(unix)]
+#[test]
+fn given_a_publication_lock_linked_outside_when_a_store_runs_then_nothing_is_created_there()
+-> Result<(), String> {
+    let root = isolated_dir("lock-link-root");
+    let outside = isolated_dir("lock-link-outside");
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).map_err(|err| format!("mkdir outside: {err}"))?;
+    let base = cache_base_dir(&root);
+    let cache = RepoSeamFactCache::at_base(
+        &base,
+        ClassifiedCacheFamily::SeamFacts,
+        CACHE_SCHEMA_VERSION,
+    );
+    let key = empty_state().cache_key();
+    let seams = vec![sample_classified()];
+    let store = || {
+        cache.store_classified_seams_with_limit(
+            &key,
+            &seams,
+            None,
+            CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
+        )
+    };
+    let real = store();
+    let lock = cache
+        .sharded_dir
+        .join(key.filename().replace(".json", ".lock"));
+    std::fs::remove_file(&lock).map_err(|err| format!("the store must take its lock: {err}"))?;
+    let target = outside.join("created");
+    std::os::unix::fs::symlink(&target, &lock).map_err(|err| format!("symlink: {err}"))?;
+    let linked = store();
+    let created = target.exists();
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    real?;
+    assert!(
+        linked
+            .as_ref()
+            .is_err_and(|err| err.contains("cannot be resolved")),
+        "{linked:?}"
+    );
+    assert!(!created, "the store created a file through the link");
+    Ok(())
+}
+
 #[test]
 fn given_cache_entries_tracked_by_git_when_classified_load_runs_then_none_is_admitted()
 -> Result<(), String> {
@@ -5416,6 +5465,9 @@ fn fingerprint_cache_lookup_ignores_corrupt_entry() -> Result<(), String> {
 
 #[test]
 fn fingerprint_rebuilt_key_is_byte_identical_to_freshly_computed_key() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = crate::analysis::seam_inventory::hold_seam_limit_mutators();
     let dir = isolated_dir("fingerprint-key-parity");
     ignore_remove_dir_all(&dir);
     let a = write_corpus_file(&dir, "src/a.rs", "pub fn a() -> i32 { 1 }\n")?;

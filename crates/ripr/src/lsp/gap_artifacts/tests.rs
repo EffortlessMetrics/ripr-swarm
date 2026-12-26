@@ -1978,6 +1978,26 @@ fn command_payload_accepts_the_producers_anchored_verify_redirect() -> Result<()
     Ok(())
 }
 
+/// A pasted command carries its control and invisible characters into the
+/// terminal, quoted or not.
+#[test]
+fn command_payload_refuses_control_and_invisible_characters() {
+    let workspace = root();
+    for character in [
+        '\u{1b}', '\u{7}', '\u{7f}', '\u{9b}', '\u{202e}', '\u{200b}',
+    ] {
+        for command in [
+            format!("ripr agent verify --root . --gap-id 'gap{character}a' --json"),
+            format!("ripr agent verify --root . --json {character}"),
+        ] {
+            assert!(
+                !command_payload_is_safe(&workspace, &command),
+                "accepted {command:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn command_payload_accepts_python_test_verify_commands() {
     let workspace = root();
@@ -2052,6 +2072,25 @@ fn command_payload_accepts_only_django_manage_py_test_labels() {
         "python /opt/manage.py test app.tests",
     ] {
         assert!(!command_payload_is_safe(&workspace, refused), "{refused}");
+    }
+}
+
+#[test]
+fn command_payload_accepts_windows_quoted_typescript_verify_paths() {
+    let workspace = root();
+
+    // The Windows-host spelling of the TypeScript file argument (#20657).
+    for file in [
+        "src/routes/+page.test.ts",
+        "app/(auth)/login.test.ts",
+        "packages/@scope/x.test.ts",
+        "src/my tests/a.test.ts",
+    ] {
+        let command = format!("npx --no-install vitest run \"{file}\"");
+        assert!(
+            command_payload_is_safe_for(&workspace, &command, true),
+            "{command}"
+        );
     }
 }
 

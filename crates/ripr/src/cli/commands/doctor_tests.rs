@@ -6184,6 +6184,10 @@ fn doctor_progress_sink_honors_quiet_flag() {
     );
 }
 
+/// A manifest with something to install: a package that declares no
+/// dependency has nothing to install and reads as passing (#20301).
+const DECLARED_DEV_DEPENDENCY: &str = r#"{"devDependencies":{"vitest":"^2.0.0"}}"#;
+
 /// A TypeScript package root without installed dependencies cannot run the
 /// printed `npx --no-install <runner>` verify command, so doctor names the
 /// missing node_modules with the lockfile's install command, on the compact
@@ -6200,7 +6204,7 @@ fn node_modules_probe_names_missing_dependencies_with_the_install_command() -> R
         // Its own repository top, so a node_modules in the checkout that
         // holds the test directory is never inherited.
         std::fs::create_dir_all(root.join(".git")).map_err(|err| format!("create root: {err}"))?;
-        std::fs::write(root.join("package.json"), "{}")
+        std::fs::write(root.join("package.json"), DECLARED_DEV_DEPENDENCY)
             .map_err(|err| format!("write pkg: {err}"))?;
         if let Some(lockfile) = lockfile {
             std::fs::write(root.join(lockfile), "").map_err(|err| format!("write lock: {err}"))?;
@@ -6266,7 +6270,8 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     let member = repo.join("packages/app");
     std::fs::create_dir_all(&member).map_err(|err| format!("create member: {err}"))?;
     std::fs::create_dir_all(repo.join(".git")).map_err(|err| format!("create .git: {err}"))?;
-    std::fs::write(member.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    std::fs::write(member.join("package.json"), DECLARED_DEV_DEPENDENCY)
+        .map_err(|err| format!("write: {err}"))?;
     // Above the repository top: never counts.
     std::fs::create_dir_all(outer.join("node_modules"))
         .map_err(|err| format!("create outer node_modules: {err}"))?;
@@ -6281,7 +6286,8 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     // The repository top itself has no parent to inherit from.
     std::fs::remove_dir_all(repo.join("node_modules"))
         .map_err(|err| format!("remove hoisted node_modules: {err}"))?;
-    std::fs::write(repo.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    std::fs::write(repo.join("package.json"), DECLARED_DEV_DEPENDENCY)
+        .map_err(|err| format!("write: {err}"))?;
     let (status, _) = node_modules_runtime_probe(&repo);
     assert_eq!(status, output::doctor::DoctorStatus::Fail);
 
@@ -6291,5 +6297,53 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     assert!(evidence.contains("Plug'n'Play"), "{evidence}");
 
     std::fs::remove_dir_all(&outer).map_err(|err| format!("remove: {err}"))?;
+    Ok(())
+}
+
+/// The writability probe creates a file, so a linked cache folder is reported
+/// before it: the producers refuse that link too.
+#[cfg(unix)]
+#[test]
+fn a_cache_folder_linked_out_of_the_repository_is_reported_unprobed() -> Result<(), String> {
+    let base = std::env::temp_dir().join(format!("ripr-doctor-cache-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("repo");
+    let outside = base.join("outside");
+    let cache = root.join("target/ripr/cache");
+    std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let clean = default_cache_link_reason(&root, false);
+    let (layer, _) = analysis::seam_cache::production_entry_dirs(&cache).remove(0);
+    let parent = layer.parent().ok_or("the layer needs a parent")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(&outside, &layer).map_err(|e| e.to_string())?;
+    let linked = default_cache_link_reason(&root, false);
+    let relocated = default_cache_link_reason(&root, true);
+    // One level down: a sharded store writes in every per-key folder.
+    let (sharded, _) = analysis::seam_cache::production_entry_dirs(&cache)
+        .into_iter()
+        .find(|(dir, makes_subdirs)| *makes_subdirs && !dir.starts_with(&layer))
+        .ok_or("a sharded store is expected")?;
+    std::fs::remove_file(&layer).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(sharded.join("real-key")).map_err(|e| e.to_string())?;
+    let real_key = default_cache_link_reason(&root, false);
+    std::os::unix::fs::symlink(&outside, sharded.join("key")).map_err(|e| e.to_string())?;
+    let linked_key = default_cache_link_reason(&root, false);
+    std::fs::remove_dir_all(&base).map_err(|e| e.to_string())?;
+    assert_eq!(clean, None);
+    assert!(
+        linked
+            .as_deref()
+            .is_some_and(|reason| reason.contains("outside")),
+        "{linked:?}"
+    );
+    assert_eq!(relocated, None);
+    assert_eq!(real_key, None);
+    assert!(
+        linked_key
+            .as_deref()
+            .is_some_and(|reason| reason.contains("outside")),
+        "{linked_key:?}"
+    );
     Ok(())
 }

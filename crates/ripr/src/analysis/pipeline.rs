@@ -554,10 +554,12 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     // analysis keeps the cores; on a loaded host the worker loses that
     // race and the join extends every refresh by the probes' full wall
     // time (measured: four git children, ~2.2s of the didOpen →
-    // first-publish window). The disclosure fields stay empty here, which
-    // is honest because this consumer renders neither field; the check
-    // output surfaces (CLI, MCP) keep `Run` and their disclosures.
-    if disclosure_probes == super::DisclosureProbes::Skip {
+    // first-publish window). The revisions field stays empty here, which
+    // is honest because this consumer never renders it; the check output
+    // surfaces (CLI, MCP) keep `Run` and their disclosures. The untracked
+    // naming is filled inline only for an empty scope (#20388), the one
+    // case this consumer renders it.
+    if disclosure_probes != super::DisclosureProbes::Run {
         let mut result = run_pipeline_for_diff_text_with_language_config(
             options,
             oracle_policy,
@@ -567,6 +569,9 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
             intake,
             &loaded.text,
         )?;
+        if disclosure_probes == super::DisclosureProbes::UntrackedOnEmptyScope {
+            name_untracked_paths_of_empty_scope(&mut result, options, language_config);
+        }
         bind_effective_base(&mut result, loaded.effective_base)?;
         return Ok(result);
     }
@@ -660,6 +665,32 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     })
 }
 
+/// #20388: an empty analysis scope on a working-tree read names the untracked
+/// routed files, the input the tracked-only diff cannot contain. Runs inline
+/// after the analysis, only for an empty-scope outcome, so a run that did
+/// real analysis work pays nothing. A status read that fails leaves the list
+/// empty: the consumer then keeps its generic not-all-clear sentence, which
+/// makes no claim about untracked files either way.
+fn name_untracked_paths_of_empty_scope(
+    result: &mut AnalysisResult,
+    options: &AnalysisOptions,
+    language_config: &crate::config::LanguagesConfig,
+) {
+    let empty_scope = result
+        .analysis_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.kind.is_empty_scope());
+    if !empty_scope {
+        return;
+    }
+    if let Ok((untracked, _ignored)) =
+        committed_source::untracked_and_ignored_routed_paths(&options.root, options.git_timeout)
+    {
+        result.untracked_source_paths = untracked;
+        drop_never_analyzed_untracked_paths(result, language_config);
+    }
+}
+
 /// #7292/#7716 test seam, invocation-scoped: the probe-worker observer the
 /// driving test installs on its own thread. The worktree pipeline captures
 /// the observer from the invoking thread before spawning the worker, so a
@@ -667,7 +698,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
 /// ordinary parallel `Run` test registers nothing, and its worker can never
 /// satisfy (or be waited on by) another test's seam. This replaces the
 /// earlier process-global flag pair, whose unconditional worker-body store
-/// let sibling `Run` invocations flip a `Skip` test's "never started"
+/// let sibling `Run` invocations flip a no-worker test's "never started"
 /// assertion (P1 review on #7757, reproduction in #7799).
 #[cfg(test)]
 #[derive(Default)]
@@ -719,6 +750,23 @@ thread_local! {
     /// them only if it keeps the result (#15330).
     static DEFERRED_DISCLOSURES: std::cell::RefCell<Option<Vec<String>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    /// The `<base>...<head>` range behind the diff file of the current run, when
+    /// ripr itself wrote that file from Git (`ripr diff`, `ripr pr-evidence`).
+    /// The caller never passed `--diff`, so disclosures must not name it.
+    static GIT_RANGE_INPUT: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `work` with its diff file described as the Git range `base...head`.
+pub(crate) fn with_git_range_input<T>(base: &str, head: &str, work: impl FnOnce() -> T) -> T {
+    let range = format!("{base}...{head}");
+    let previous = GIT_RANGE_INPUT.with(|slot| slot.borrow_mut().replace(range));
+    let result = work();
+    GIT_RANGE_INPUT.with(|slot| *slot.borrow_mut() = previous);
+    result
 }
 
 /// Print one analysis disclosure on stderr, or buffer it under
@@ -1735,6 +1783,19 @@ fn run_pipeline_for_diff_text_with_language_config(
             languages,
         )?;
     limitations.extend(generator_header_skip);
+    // #18826: whether the adapter sees every section of the diff. A section
+    // the scope, the artifact or LFS partitions, the generator-header skip or
+    // the parser set aside is not in `changed_files`, so the adapter cannot
+    // tell that file was edited; a credit that reads an unseen file as
+    // unchanged must refuse. Any limitation or non-text section also clears it.
+    let diff_is_whole = limitations.is_empty()
+        && deleted_file_count == 0
+        && binary_paths.is_empty()
+        && submodule_file_count == 0
+        && symlink_file_count == 0
+        && truncated_file_sections == 0
+        && out_of_scope.count == 0
+        && own_artifact_files.is_empty();
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -1780,6 +1841,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
+                diff_is_whole,
                 languages,
                 rust_config,
                 language_config,
@@ -2339,23 +2401,27 @@ fn run_pipeline_for_diff_text_with_language_config(
         let (recovery_kind, recovery) = match skip_class {
             PreviewSkipClass::ExcludedDirectory => (
                 AnalysisRecoveryKind::DeclareHandwrittenFiles,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. It skips \
-                     {skipped_kinds}; if one of these is hand-written, declare its exact \
-                     repository-relative path in `[{config_section}] handwritten_files` \
-                     and re-run the analysis.",
-                    skipped_kinds = excluded_path_skip_kinds(language),
-                ),
+                limitation_text_with_listing(&skipped, |listed| {
+                    format!(
+                        "Not analyzed by the {name} preview adapter: {listed}. It skips \
+                         {skipped_kinds}; if one of these is hand-written, declare its exact \
+                         repository-relative path in `[{config_section}] handwritten_files` \
+                         and re-run the analysis.",
+                        skipped_kinds = excluded_path_skip_kinds(language),
+                    )
+                }),
             ),
             PreviewSkipClass::GeneratedName => (
                 AnalysisRecoveryKind::RenameGeneratedMarkedSource,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. Its file name \
-                     marks it as generated, and generated-name skips have no configuration \
-                     override — declaring the path in `[{config_section}] handwritten_files` \
-                     cannot admit it; if it is actually hand-written, rename it so the name \
-                     no longer marks it generated and re-run the analysis."
-                ),
+                limitation_text_with_listing(&skipped, |listed| {
+                    format!(
+                        "Not analyzed by the {name} preview adapter: {listed}. Its file name \
+                         marks it as generated, and generated-name skips have no configuration \
+                         override — declaring the path in `[{config_section}] handwritten_files` \
+                         cannot admit it; if it is actually hand-written, rename it so the name \
+                         no longer marks it generated and re-run the analysis."
+                    )
+                }),
             ),
             PreviewSkipClass::ConfiguredPattern => (
                 AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
@@ -2498,10 +2564,11 @@ fn run_pipeline_for_diff_text_with_language_config(
         && diff_text.trim().is_empty()
         && let Some(diff_file) = options.diff_file.as_deref()
     {
-        disclose!(
-            "{}",
-            empty_diff_input_disclosure(diff_file == std::path::Path::new("-"))
-        );
+        let from_stdin = diff_file == std::path::Path::new("-");
+        match GIT_RANGE_INPUT.with(|slot| slot.borrow().clone()) {
+            Some(range) => disclose!("{}", empty_git_range_disclosure(&range)),
+            None => disclose!("{}", empty_diff_input_disclosure(from_stdin)),
+        }
     }
 
     // Disclose a truncated diff stream (#4375): at least one file section
@@ -3585,13 +3652,38 @@ pub(crate) fn bounded_path_listing(paths: &[String]) -> String {
     } else {
         shown
     };
-    if listed.chars().count() > 160 {
-        let kept = listed.chars().take(159).collect::<String>();
-        // A cut must not leave half of a `\n` escape behind.
-        format!("{}…", kept.trim_end_matches('\\'))
-    } else {
-        listed
+    shortened_listing(listed, 160)
+}
+
+/// `listed` cut to at most `max` characters, ending in `…` when cut.
+fn shortened_listing(listed: String, max: usize) -> String {
+    if listed.chars().count() <= max {
+        return listed;
     }
+    let kept = listed
+        .chars()
+        .take(max.saturating_sub(1))
+        .collect::<String>();
+    // A cut must not leave half of a `\n` escape behind.
+    format!("{}…", kept.trim_end_matches('\\'))
+}
+
+/// A limitation text around the listing of `paths`, never longer than a
+/// limitation accepts (#20741). Long names shorten the listing, so the
+/// instruction around it stays whole and the run keeps its findings.
+fn limitation_text_with_listing(paths: &[String], text: impl Fn(&str) -> String) -> String {
+    const MAX: usize = crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS;
+    let listed = bounded_path_listing(paths);
+    let whole = text(&listed);
+    let excess = whole.chars().count().saturating_sub(MAX);
+    if excess == 0 {
+        return whole;
+    }
+    let room = listed.chars().count().saturating_sub(excess);
+    text(&shortened_listing(listed, room))
+        .chars()
+        .take(MAX)
+        .collect()
 }
 
 /// The stderr line naming the ripr-artifact files the intake dropped from
@@ -4278,6 +4370,16 @@ fn empty_diff_input_disclosure(from_stdin: bool) -> &'static str {
          This empty result says nothing about whether changed behavior is tested; \
          check that the --diff path points to the diff you meant."
     }
+}
+
+/// Stderr note for an empty Git range that ripr loaded itself (#20513).
+fn empty_git_range_disclosure(range: &str) -> String {
+    format!(
+        "ripr: the {range} range has no changes, so nothing was analyzed. \
+         This empty result says nothing about whether changed behavior is tested; \
+         this command does not read uncommitted edits, so commit them and rerun, \
+         or run `ripr check`, which reads edits to tracked files."
+    )
 }
 
 /// Stderr note for a non-empty diff that parsed to zero changed files.

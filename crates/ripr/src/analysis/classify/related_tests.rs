@@ -66,7 +66,8 @@ pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
 pub(in crate::analysis) use fmt_dispatch::{
-    assertion_pins_display_string, changes_only_string_literals, is_display_fmt_owner,
+    assertion_pins_display_string, changes_only_string_literals, display_dispatch_is_unambiguous,
+    is_display_fmt_owner,
 };
 
 /// #18342: the one production function that formats the self type of a
@@ -114,6 +115,9 @@ pub(in crate::analysis) struct DependencyEdgeContext<'a> {
         std::sync::OnceLock<std::collections::HashMap<&'a str, Vec<&'a FunctionSummary>>>,
     /// The scan root, for reading a manifest's package and library name.
     pub(in crate::analysis) root: &'a std::path::Path,
+    /// Admitted SCIP reference bindings when the caller supplied a matching
+    /// index and manifest (#8116).
+    pub(in crate::analysis) scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
 }
 
 /// #6617: the nearest-manifest identity of every package that has an
@@ -271,6 +275,9 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
+    /// #18826: every changed file's added and removed line counts; `None`
+    /// (not computed) credits no rendering.
+    changed_line_counts: Option<super::ChangedLineCounts>,
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
@@ -455,6 +462,20 @@ impl RelatedTestCandidateIndex {
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {
         &self.diff_touched
+    }
+
+    /// Record every changed file's line counts (#18826); `None` when the diff
+    /// the adapter saw is not the whole diff.
+    pub(in crate::analysis) fn with_changed_line_counts(
+        mut self,
+        counts: Option<super::ChangedLineCounts>,
+    ) -> Self {
+        self.changed_line_counts = counts;
+        self
+    }
+
+    pub(in crate::analysis) fn changed_line_counts(&self) -> Option<&super::ChangedLineCounts> {
+        self.changed_line_counts.as_ref()
     }
 
     /// Record the diff's changed constants for the value-flow check.
@@ -2017,6 +2038,10 @@ fn find_related_tests_with_candidates<'a>(
                         )
                     })
                 }))
+            && !(calls_owner
+                && owner_fn.is_some_and(|owner| {
+                    scip_reference_admits_owner_call(dependency_edges, owner, test, &owner.name)
+                }))
             && !typed_receiver_crosses_edge()
         {
             continue;
@@ -2487,6 +2512,66 @@ struct SameNameDefinitions<'s> {
     unattributed: bool,
     /// The definitions themselves, owner included.
     definitions: &'s [&'s FunctionSummary],
+}
+
+fn same_line_same_name_call_count(test: &TestSummary, callee: &str, line: usize) -> usize {
+    test.calls
+        .iter()
+        .filter(|call| call.name == callee && call.line == line)
+        .count()
+}
+
+fn scip_reference_admits_owner_call(
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    callee: &str,
+) -> bool {
+    let Some(context) = dependency_edges else {
+        return false;
+    };
+    let Some(bindings) = context.scip_bindings else {
+        return false;
+    };
+    let Some(owner_range) = context
+        .index
+        .files()
+        .get(&owner.file)
+        .and_then(|facts| owner.body.range_in(&facts.data().source))
+    else {
+        return false;
+    };
+    // #8116: a test is related through SCIP only when every call it makes to
+    // this name resolves to the owner. One call that binds a local function
+    // (beside a discarded owner call) leaves the assertion's own callee
+    // unestablished, so the whole test keeps the conservative relation.
+    if !test.calls.iter().any(|call| call.name == callee) {
+        return false;
+    }
+    test.calls
+        .iter()
+        .filter(|call| call.name == callee)
+        .all(|call| {
+            // CallFact.text is trimmed or synthesized deny-only text, not a source span.
+            let Some(source_line) = context.index.files().get(&test.file).and_then(|facts| {
+                call.line
+                    .checked_sub(1)
+                    .and_then(|line| facts.data().source.lines().nth(line))
+            }) else {
+                return false;
+            };
+            bindings.call_resolves_to_owner(
+                context.root,
+                &test.file,
+                call.line,
+                source_line,
+                callee,
+                &owner.file,
+                &owner.name,
+                owner_range.clone(),
+                same_line_same_name_call_count(test, callee, call.line),
+            )
+        })
 }
 
 /// #2972: whether one captured, callable path-dependency declaration lets
@@ -12295,6 +12380,23 @@ pub(in crate::analysis) fn call_text_may_call_free_function(text: &str, name: &s
     free_function_call_start_in(&mask_comments_and_strings(text), name).is_some()
 }
 
+/// #6929: whether an assertion's text calls `name` only through spellings
+/// that cannot reach a free function of that name (`Other::parse(..)`,
+/// `value.parse(..)`). Such an assertion is about a namesake, so its refusal
+/// says nothing about the changed free function: it must neither supply the
+/// refused-context reason nor the "Not credited" note. Text that calls no
+/// `name` at all is not a namesake call and keeps its refusal.
+pub(in crate::analysis) fn assertion_calls_only_a_free_function_namesake(
+    text: &str,
+    name: &str,
+    owner_is_free_function: bool,
+) -> bool {
+    owner_is_free_function
+        && !name.is_empty()
+        && body_contains_owner_call(text, name)
+        && !call_text_may_call_free_function(text, name)
+}
+
 /// The suffix of a captured call's raw source text that starts at its first
 /// free-function call of `name`, so an argument reader cannot take the
 /// arguments of a same-line `Type::name(..)` instead (#6713). Masking keeps
@@ -12333,6 +12435,26 @@ pub(in crate::analysis) fn call_text_spells_bare_free_call(text: &str, name: &st
             let qualifier = qualifier.strip_suffix("r#").unwrap_or(qualifier);
             !qualifier.trim_end().ends_with("::")
         })
+}
+
+/// Whether every call of `name` in one captured call's raw source text is
+/// spelled as a free-function call: bare (`name(..)`) or through a module
+/// path (`crate::name(..)`). Such a line cannot call an associated function
+/// or method of that name, which needs a type path or a receiver (#20678).
+pub(in crate::analysis) fn call_text_only_calls_free_function(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let masked = mask_comments_and_strings(text);
+    let mut calls = masked
+        .match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            let after = at + name.len();
+            ident_boundary(&masked, at, after) && call_paren_follows(&masked, after)
+        })
+        .peekable();
+    calls.peek().is_some() && calls.all(|at| is_free_function_call_at(&masked, at, name))
 }
 
 /// The text a captured call named like `owner` contributes as an owner

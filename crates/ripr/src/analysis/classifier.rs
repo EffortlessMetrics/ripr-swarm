@@ -17,9 +17,10 @@ use super::classify::{
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
     TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
     associated_const_binding, binding_return_assertion_runs, confidence_score,
-    evaluate_binding_return_flow, evaluate_const_flow, find_related_tests_with_candidate_index,
-    is_assertion_shaped_owner, relation_establishes_reach, same_file_binding_helpers,
-    same_file_const_readers, same_file_functions_named, shares_module_scope,
+    evaluate_binding_return_flow, evaluate_const_flow, evaluate_display_text_flow,
+    find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
+    same_file_binding_helpers, same_file_const_readers, same_file_functions_named,
+    shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
@@ -93,6 +94,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins(
         transitive_reach,
         propagation_origin,
         value_origins,
+        dependency_edges.and_then(|edges| edges.scip_bindings),
+        dependency_edges
+            .map(|edges| edges.root)
+            .unwrap_or_else(|| std::path::Path::new(".")),
         None,
         None,
     )
@@ -112,6 +117,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    scip_bindings: Option<&crate::analysis::scip::ScipReferenceBindings>,
+    workspace_root: &std::path::Path,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> (Finding, Option<bool>) {
@@ -136,6 +143,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             transitive_reach,
             propagation_origin,
             value_origins,
+            scip_bindings,
+            workspace_root,
             // The generated probe is synthesized from the invocation edit, not
             // a parser-paired arm of a whole-function line.
             None,
@@ -155,6 +164,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         transitive_reach,
         propagation_origin,
         value_origins,
+        scip_bindings,
+        workspace_root,
         whole_function_arm,
         changed_file,
     )
@@ -221,6 +232,8 @@ fn classify_with_owner(
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    scip_bindings: Option<&crate::analysis::scip::ScipReferenceBindings>,
+    workspace_root: &std::path::Path,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> (Finding, Option<bool>) {
@@ -291,6 +304,24 @@ fn classify_with_owner(
         related: mut related_tests,
         chain: helper_chain,
     } = polled;
+    // #20220: a removed line of a function the diff removed has no owner in
+    // the current tree, but it was function-bodied. An assertion that names
+    // one of its tokens is how a module-level item is observed, not a path
+    // to that function, so the affinity relation is dropped.
+    if owner_fn.is_none()
+        && related_tests
+            .iter()
+            .any(|(_, reason)| *reason == RelationReason::AssertionTargetAffinity)
+    {
+        let old_source = changed_file.and_then(|changed| {
+            crate::analysis::rust_index::find_file_facts(index, &changed.path).and_then(|facts| {
+                crate::analysis::diff::reconstruct_old_source(&facts.source, changed)
+            })
+        });
+        if self::owner::removed_function_body_line(probe, changed_file, old_source.as_deref()) {
+            related_tests.retain(|(_, reason)| *reason != RelationReason::AssertionTargetAffinity);
+        }
+    }
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
@@ -478,6 +509,28 @@ fn classify_with_owner(
             },
         );
     }
+    // #5334: a test that pins the whole text of a function's error reaches the
+    // `Display` line that writes it, though it names neither.
+    let display_text_flow = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
+        let (flow, tests) = evaluate_display_text_flow(
+            probe,
+            owner,
+            changed,
+            index,
+            candidate_index.owner_pin_syntax(),
+            candidate_index.module_declarations(),
+            workspace_complete,
+        )?;
+        related_tests
+            .retain(|(existing, _)| !tests.iter().any(|test| std::ptr::eq(*test, *existing)));
+        related_tests.splice(
+            0..0,
+            tests
+                .into_iter()
+                .map(|test| (test, RelationReason::HelperOwnerCall)),
+        );
+        Some(flow)
+    });
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
     // full index is available; the context carries the verdict so guidance can
     // be reframed. The exposure class is never changed by this flag.
@@ -491,6 +544,7 @@ fn classify_with_owner(
         index,
         workspace_complete,
     )
+    .with_scip_authority(workspace_root, scip_bindings)
     .with_helper_chain(helper_chain)
     .with_file_use_statements(candidate_index.file_use_statements())
     .with_owner_pin_syntax(candidate_index.owner_pin_syntax())
@@ -498,13 +552,15 @@ fn classify_with_owner(
     .with_unseen_reach_names(candidate_index.unseen_reach_names())
     .with_test_value_facts(candidate_index.test_value_facts())
     .with_owner_caller_names(candidate_index.owner_caller_names())
-    .with_diff_touched(candidate_index.diff_touched());
+    .with_diff_touched(candidate_index.diff_touched())
+    .with_changed_line_counts(candidate_index.changed_line_counts());
     context.propagation_origin = propagation_origin;
     context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;
+    context.display_text_flow = display_text_flow;
     // #14852: a returned constant replaced by a different constant, read
     // from the owner's base-side body in the diff (never `probe.before`).
     context.constant_tail_change = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
@@ -803,6 +859,10 @@ fn classify_with_owner(
         .tier_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_tier_flow(flow));
+    let class = context
+        .display_text_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_display_text_flow(flow));
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence

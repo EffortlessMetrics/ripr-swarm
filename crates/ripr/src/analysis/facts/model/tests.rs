@@ -137,6 +137,10 @@ fn source_text_shares_exact_spans_and_owns_the_rest() {
     // Exact substring at the sliced offset shares the allocation.
     let shared = SourceText::shared_or_owned(&source, 10, "fn b(x: i32) {}");
     assert_eq!(shared.as_str(), "fn b(x: i32) {}");
+    assert_eq!(shared.range_in(&source), Some(10..25));
+    let equal_but_unmatched: Arc<str> = Arc::from(source.as_ref());
+    assert_eq!(shared.range_in(&equal_but_unmatched), None);
+    assert_eq!(SourceText::owned("fn b(x: i32) {}").range_in(&source), None);
     assert!(
         shared
             .shared_source()
@@ -239,6 +243,15 @@ fn file_facts_wire_roundtrip_links_spans_to_one_allocation() -> Result<(), serde
     // Decode links every child to the single source allocation.
     let decoded: FileFacts = serde_json::from_value(wire)?;
     assert_eq!(decoded.functions[0].body.as_str(), "fn a() {}");
+    assert_eq!(
+        decoded.functions[0].body.range_in(&decoded.source),
+        Some(0..9)
+    );
+    assert_eq!(
+        decoded.functions[0].body.range_in(&source),
+        None,
+        "cached spans belong to the newly linked parent allocation"
+    );
     assert_eq!(decoded.probe_shapes[0].text.as_str(), "assert!(true)");
     assert_eq!(decoded.probe_shapes[0].end_byte, 40);
     for child in [
@@ -947,11 +960,26 @@ fn pass_terminal_generation_rejects_mid_pass_manifest_insert()
     let source = Path::new("pkg/src/lib.rs");
     let digest = source_digest(sources[1].1.as_bytes());
     assert!(authority.validates_target_digest_with_pass(test, source, &digest, Some(&pass)));
+    // #20747: entries the pass never read, beside a source and at the root,
+    // move directory timestamps but change no input.
+    std::fs::write(root.join("pkg/tests/scratch.txt"), "x")?;
+    std::fs::write(root.join("out.json"), "{}")?;
+    assert_eq!(pass.verify_terminal_generation(&authority), Ok(()));
     std::fs::write(
         root.join("pkg/tests/Cargo.toml"),
         "[package]\nname = \"nested-tests\"\n",
     )?;
-    assert!(!pass.terminal_generation_matches(&authority));
+    assert_eq!(
+        pass.verify_terminal_generation(&authority),
+        Err(Some(test.to_path_buf()))
+    );
+    std::fs::remove_file(root.join("pkg/tests/Cargo.toml"))?;
+    assert_eq!(pass.verify_terminal_generation(&authority), Ok(()));
+    std::fs::write(root.join(source), "pub fn source() -> i32 { 22 }\n")?;
+    assert_eq!(
+        pass.verify_terminal_generation(&authority),
+        Err(Some(source.to_path_buf()))
+    );
     Ok(())
 }
 

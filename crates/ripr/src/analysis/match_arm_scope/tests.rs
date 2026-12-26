@@ -31,6 +31,8 @@ fn receipt_requires_complete_matching_sources_and_live_authority() -> Result<(),
     std::fs::write(fixture.0.join("src/lib.rs"), owner).map_err(|e| e.to_string())?;
     std::fs::write(fixture.0.join("tests/t.rs"), test).map_err(|e| e.to_string())?;
     let options = AnalysisOptions {
+        scip_index_path: None,
+        scip_manifest_path: None,
         root: fixture.0.clone(),
         base: None,
         diff_file: None,

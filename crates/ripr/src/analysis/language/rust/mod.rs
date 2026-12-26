@@ -739,145 +739,200 @@ fn owning_manifest_dir(
     })
 }
 
+/// Below this many loaded files the mention reads run in line: a handful of
+/// small scans is cheaper than waking the pool.
+const MENTION_FAN_OUT_MIN_FILES: usize = 32;
+
+/// What one loaded file mentions, read from its path and bytes alone: the
+/// names its `mod` items declare, the file stems it spells before `.rs` in
+/// a string, and the files its module-tree edges resolve to. Each is in
+/// source order and may repeat; the merge keeps sets.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FileMentions {
+    declared: Vec<String>,
+    path_stems: Vec<String>,
+    targets: Vec<PathBuf>,
+}
+
+/// Reads one file's [`FileMentions`]. A pure function of `path` and `bytes`
+/// (no file system, no run state), so the files of one run can be read on
+/// any thread in any order.
+fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut declared = Vec::new();
+    let mut path_stems = Vec::new();
+    // Text inside comments and literals cannot declare a module. Keep
+    // path hints on the original bytes below so real #[path]/include!
+    // literals still spare their targets the suspect walk.
+    let code = crate::analysis::extract::mask_comments_and_strings(&String::from_utf8_lossy(bytes));
+    let code = code.as_bytes();
+    for (at, _) in code.windows(3).enumerate().filter(|(_, w)| *w == b"mod") {
+        if at > 0 && is_ident(code[at - 1]) {
+            continue;
+        }
+        // A `mod` behind a `#[cfg]` no build satisfies (`any()`,
+        // `not(all())`) is stripped before rustc loads its file, so it
+        // mentions nothing and the file it names stays a suspect
+        // (#15877).
+        if outer_attributes_before(code, at).iter().any(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_disables_every_build(attr)
+        }) {
+            continue;
+        }
+        let rest = &code[at + 3..];
+        let skipped = rest
+            .iter()
+            .take_while(|byte| byte.is_ascii_whitespace())
+            .count();
+        if skipped == 0 {
+            continue;
+        }
+        let ident = &rest[skipped..];
+        let ident = ident.strip_prefix(b"r#").unwrap_or(ident);
+        let name = ident
+            .iter()
+            .take_while(|byte| is_ident(**byte))
+            .copied()
+            .collect::<Vec<_>>();
+        if !name.is_empty() {
+            declared.push(String::from_utf8_lossy(&name).into_owned());
+        }
+    }
+    for (at, _) in bytes.windows(4).enumerate().filter(|(_, w)| *w == b".rs\"") {
+        let start = bytes[..at]
+            .iter()
+            .rposition(|byte| matches!(byte, b'/' | b'\\' | b'"'))
+            .map_or(0, |position| position + 1);
+        path_stems.push(String::from_utf8_lossy(&bytes[start..at]).into_owned());
+    }
+    // The exact files this file's module edges resolve to (#19984), so
+    // the spare above can compare resolved targets instead of names.
+    let directory = path.parent().unwrap_or_else(|| Path::new(""));
+    let edges = crate::analysis::syntax::rust_module_tree_edges(&String::from_utf8_lossy(bytes));
+    // The directory this file's modules resolve below: its own
+    // directory, plus its stem when it is not a root or `mod.rs`
+    // (#19984; the landed scan carries the inline prefix on the edge,
+    // so the stem is the declaring file's contribution here).
+    let module_dir = match path.file_stem() {
+        Some(stem)
+            if path
+                .file_name()
+                .is_some_and(|name| name != "mod.rs" && name != "lib.rs" && name != "main.rs") =>
+        {
+            directory.join(stem)
+        }
+        _ => directory.to_path_buf(),
+    };
+    let mut targets: Vec<PathBuf> = Vec::new();
+    for edge in &edges {
+        use crate::analysis::syntax::RustModuleTreeEdge;
+        match edge {
+            RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::Include(target) => {
+                targets.push(normalized_join(directory, target));
+            }
+            RustModuleTreeEdge::BlockPath {
+                inline,
+                path: target,
+            }
+            | RustModuleTreeEdge::InlinePath {
+                inline,
+                path: target,
+            } => {
+                let mut base = module_dir.clone();
+                for part in inline {
+                    base.push(part);
+                }
+                targets.push(normalized_join(&base, target));
+            }
+            RustModuleTreeEdge::Default { inline, name } => {
+                let stem_dir = match path.file_stem() {
+                    Some(stem) if path.file_name().is_some_and(|n| n != "mod.rs") => {
+                        directory.join(stem)
+                    }
+                    _ => directory.to_path_buf(),
+                };
+                for base in [directory.to_path_buf(), stem_dir] {
+                    let mut dir = base;
+                    for part in inline {
+                        dir.push(part);
+                    }
+                    targets.push(dir.join(format!("{name}.rs")));
+                    targets.push(dir.join(name).join("mod.rs"));
+                }
+            }
+            RustModuleTreeEdge::UnresolvedPath {
+                inline,
+                name,
+                candidates,
+                default_applies,
+                ..
+            } => {
+                for candidate in candidates {
+                    targets.push(normalized_join(directory, candidate));
+                }
+                if *default_applies {
+                    let mut dir = directory.to_path_buf();
+                    for part in inline {
+                        dir.push(part);
+                    }
+                    targets.push(dir.join(format!("{name}.rs")));
+                    targets.push(dir.join(name).join("mod.rs"));
+                }
+            }
+        }
+    }
+    FileMentions {
+        declared,
+        path_stems,
+        targets,
+    }
+}
+
+/// Every loaded file's [`FileMentions`], in input order. The module-tree
+/// scan parses each file that may spell an edge, and the suspect check asks
+/// about every loaded file of the diff scope, so on a large workspace the
+/// reads were the longest single-threaded stretch of a warm `check`
+/// (#13738). `parallel` maps them over the rayon pool; the result is the
+/// same vector either way.
+fn read_file_mentions(files: &[&(PathBuf, Vec<u8>)], parallel: bool) -> Vec<FileMentions> {
+    if parallel {
+        files
+            .par_iter()
+            .map(|(path, bytes)| file_mentions(path, bytes))
+            .collect()
+    } else {
+        files
+            .iter()
+            .map(|(path, bytes)| file_mentions(path, bytes))
+            .collect()
+    }
+}
+
 fn mentioned_module_names<'a>(
     root: &Path,
     loaded_files: impl IntoIterator<Item = &'a (PathBuf, Vec<u8>)>,
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> MentionedModules {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let files: Vec<&(PathBuf, Vec<u8>)> = loaded_files.into_iter().collect();
+    // A caller already on a pool worker reads in line: it runs beside its
+    // siblings, and a nested fan-out would steal their work onto its stack.
+    let parallel =
+        files.len() >= MENTION_FAN_OUT_MIN_FILES && rayon::current_thread_index().is_none();
+    let parts = read_file_mentions(&files, parallel);
     let mut mentioned = MentionedModules::default();
-    for (path, bytes) in loaded_files {
+    for ((path, _), part) in files.iter().zip(parts) {
         let package = owning_manifest_dir(root, path, manifests);
-        // Text inside comments and literals cannot declare a module. Keep
-        // path hints on the original bytes below so real #[path]/include!
-        // literals still spare their targets the suspect walk.
-        let code =
-            crate::analysis::extract::mask_comments_and_strings(&String::from_utf8_lossy(bytes));
-        let code = code.as_bytes();
-        for (at, _) in code.windows(3).enumerate().filter(|(_, w)| *w == b"mod") {
-            if at > 0 && is_ident(code[at - 1]) {
-                continue;
-            }
-            // A `mod` behind a `#[cfg]` no build satisfies (`any()`,
-            // `not(all())`) is stripped before rustc loads its file, so it
-            // mentions nothing and the file it names stays a suspect
-            // (#15877).
-            if outer_attributes_before(code, at).iter().any(|attr| {
-                crate::analysis::facts::cfg_predicates::attribute_disables_every_build(attr)
-            }) {
-                continue;
-            }
-            let rest = &code[at + 3..];
-            let skipped = rest
-                .iter()
-                .take_while(|byte| byte.is_ascii_whitespace())
-                .count();
-            if skipped == 0 {
-                continue;
-            }
-            let ident = &rest[skipped..];
-            let ident = ident.strip_prefix(b"r#").unwrap_or(ident);
-            let name = ident
-                .iter()
-                .take_while(|byte| is_ident(**byte))
-                .copied()
-                .collect::<Vec<_>>();
-            if !name.is_empty() {
-                mentioned
-                    .declared
-                    .entry(package.clone())
-                    .or_default()
-                    .entry(String::from_utf8_lossy(&name).into_owned())
-                    .or_default()
-                    .insert(path.clone());
-            }
-        }
-        for (at, _) in bytes.windows(4).enumerate().filter(|(_, w)| *w == b".rs\"") {
-            let start = bytes[..at]
-                .iter()
-                .rposition(|byte| matches!(byte, b'/' | b'\\' | b'"'))
-                .map_or(0, |position| position + 1);
+        for name in part.declared {
             mentioned
-                .path_stems
-                .insert(String::from_utf8_lossy(&bytes[start..at]).into_owned());
+                .declared
+                .entry(package.clone())
+                .or_default()
+                .entry(name)
+                .or_default()
+                .insert(path.clone());
         }
-        // The exact files this file's module edges resolve to (#19984), so
-        // the spare above can compare resolved targets instead of names.
-        let directory = path.parent().unwrap_or_else(|| Path::new(""));
-        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
-        // The directory this file's modules resolve below: its own
-        // directory, plus its stem when it is not a root or `mod.rs`
-        // (#19984; the landed scan carries the inline prefix on the edge,
-        // so the stem is the declaring file's contribution here).
-        let module_dir = match path.file_stem() {
-            Some(stem)
-                if path.file_name().is_some_and(|name| {
-                    name != "mod.rs" && name != "lib.rs" && name != "main.rs"
-                }) =>
-            {
-                directory.join(stem)
-            }
-            _ => directory.to_path_buf(),
-        };
-        let mut targets: Vec<PathBuf> = Vec::new();
-        for edge in &scan.edges {
-            use crate::analysis::syntax::RustModuleTreeEdge;
-            match edge {
-                RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::Include(target) => {
-                    targets.push(normalized_join(directory, target));
-                }
-                RustModuleTreeEdge::BlockPath {
-                    inline,
-                    path: target,
-                }
-                | RustModuleTreeEdge::InlinePath {
-                    inline,
-                    path: target,
-                } => {
-                    let mut base = module_dir.clone();
-                    for part in inline {
-                        base.push(part);
-                    }
-                    targets.push(normalized_join(&base, target));
-                }
-                RustModuleTreeEdge::Default { inline, name } => {
-                    let stem_dir = match path.file_stem() {
-                        Some(stem) if path.file_name().is_some_and(|n| n != "mod.rs") => {
-                            directory.join(stem)
-                        }
-                        _ => directory.to_path_buf(),
-                    };
-                    for base in [directory.to_path_buf(), stem_dir] {
-                        let mut dir = base;
-                        for part in inline {
-                            dir.push(part);
-                        }
-                        targets.push(dir.join(format!("{name}.rs")));
-                        targets.push(dir.join(name).join("mod.rs"));
-                    }
-                }
-                RustModuleTreeEdge::UnresolvedPath {
-                    inline,
-                    name,
-                    candidates,
-                    default_applies,
-                    ..
-                } => {
-                    for candidate in candidates {
-                        targets.push(normalized_join(directory, candidate));
-                    }
-                    if *default_applies {
-                        let mut dir = directory.to_path_buf();
-                        for part in inline {
-                            dir.push(part);
-                        }
-                        targets.push(dir.join(format!("{name}.rs")));
-                        targets.push(dir.join(name).join("mod.rs"));
-                    }
-                }
-            }
-        }
-        for target in targets {
+        mentioned.path_stems.extend(part.path_stems);
+        for target in part.targets {
             mentioned
                 .path_targets
                 .entry(PathBuf::from(workspace::normalize_path(&target)))
@@ -2302,11 +2357,6 @@ fn owner_name_from_id(
     }
 }
 
-fn push_retained_finding(findings: &mut Vec<Finding>, finding: Finding) {
-    crate::analysis::witness::retain_finding_projection(&finding);
-    findings.push(finding);
-}
-
 /// Shared post-classify application of the extracted probe and oracle owners.
 /// `apply_rust_no_static_path_limit` stays at each pipeline because it is
 /// mixed reach/index work owned by later RA slices.
@@ -2786,19 +2836,20 @@ fn apply_rust_transitive_reach_limit(
         ));
     // #18998: a test in the owner's own file can call the owner directly,
     // whatever its visibility. A derive witness names no such test call.
+    // A doc example is its own crate and cannot call a private owner.
     if witness.via_derive.is_none()
-        && finding
+        && let Some(neighbour) = finding
             .probe
             .owner
             .as_ref()
             .and_then(|owner| transitive_reach.owner_file(owner, owner_name))
-            .is_some_and(|file| file == witness.test_file.as_path())
+            .and_then(|file| transitive_reach.test_beside_owner(file, witness))
     {
         finding.evidence.push(format!(
             "{}`{owner_name}` is declared in {}, where the test `{}` already lives",
             crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX,
             witness.test_file.display().to_string().replace('\\', "/"),
-            witness.test_name
+            neighbour
         ));
     }
     if let Some(boundary) = finding.probe.owner.as_ref().and_then(|owner| {
@@ -3230,6 +3281,9 @@ impl RustAdapter {
             oracle_policy,
             changed_files,
             false,
+            // #18826: this entry cannot tell whether `changed_files` is the
+            // whole diff, so it does not claim so (no rendering credit).
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3249,6 +3303,7 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         single_file_patch: bool,
+        diff_is_whole: bool,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -3836,6 +3891,28 @@ impl RustAdapter {
                 &index_files,
             )
         };
+        let scip_bindings = match (&options.scip_index_path, &options.scip_manifest_path) {
+            (Some(index_path), Some(manifest_path)) => Some(std::sync::Arc::new(
+                crate::analysis::scip::ScipReferenceBindings::from_admitted_index(
+                    &options.root,
+                    index_path,
+                    manifest_path,
+                    &rust_consumed_sources,
+                    index
+                        .files()
+                        .iter()
+                        .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+                )
+                .map_err(|error| format!("scip reference bindings: {}", error.reason()))?,
+            )),
+            (None, None) => None,
+            _ => {
+                return Err(
+                    "scip index and manifest must be supplied together for semantic references; pass both paths or neither"
+                        .into(),
+                );
+            }
+        };
         let dependency_edges =
             dependency_adjacency
                 .as_ref()
@@ -3847,6 +3924,7 @@ impl RustAdapter {
                     index: &index,
                     unindexed_manifests: &unindexed_manifests,
                     root: &options.root,
+                    scip_bindings: scip_bindings.as_deref(),
                 });
 
         // #4722: a changed file the reference parser refused was indexed
@@ -4043,6 +4121,14 @@ impl RustAdapter {
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_diff_touched(diff_touched.clone())
+                // #18826: every changed file, for the Display rendering gate.
+                // `None` when the pipeline set a section aside before this
+                // adapter ran: its per-file counts would read that file as
+                // unchanged.
+                .with_changed_line_counts(
+                    diff_is_whole
+                        .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
+                )
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))
@@ -4118,6 +4204,8 @@ impl RustAdapter {
                                             &transitive_reach,
                                             seeded.propagation_origin.as_ref(),
                                             Some(&value_origins),
+                                            scip_bindings.as_deref(),
+                                            &options.root,
                                             seeded.whole_function_arm,
                                             Some(changed),
                                         )
@@ -4269,7 +4357,7 @@ impl RustAdapter {
                             twins,
                         );
                         panicked_files.insert(changed.path.clone());
-                        push_retained_finding(&mut findings, finding);
+                        findings.push(finding);
                         continue;
                     }
                 };
@@ -4556,9 +4644,11 @@ impl RustAdapter {
                     finding.recommended_next_step =
                         Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
                 }
-                push_retained_finding(&mut findings, finding);
+                findings.push(finding);
             }
         }
+
+        crate::analysis::witness::retain_finding_projections(&findings);
 
         // #11116: a file whose probe classification panicked is incomplete
         // even though its stand-in finding is retained.
