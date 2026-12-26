@@ -620,3 +620,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_variant_wrapper_wrong_receiver_pin (49)
+
+Reason:
+RIPR-SPEC-0122: the wrapper-error limit names the error conversion without claiming boxing (#20280)
+
+Command:
+`cargo xtask goldens bless error_variant_wrapper_wrong_receiver_pin --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

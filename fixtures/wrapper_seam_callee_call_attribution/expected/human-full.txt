@@ -46,7 +46,7 @@ Weakness
   - Typed static limitation (wrapper_error_binding_unresolved): the wrapper error conversion's variant binding is not statically established
 
 Static limitation
-  wrapper_error_binding_unresolved — The changed line converts a callee's error through a boxed wrapper (`map_err(Into::into)`), so whether the wrapper faithfully carries the callee's error variant is not statically established; ripr cannot credit a downcast witness to this conversion.
+  wrapper_error_binding_unresolved — The changed line converts a callee's error into another error (for example `map_err(Into::into)` or a `map_err` closure), so which error variant the converted error carries is not statically established; ripr cannot credit a downcast witness to this conversion.
   Next: Assert the specific error variant the callee returns (`matches!` or a `match` arm), not only that an error occurred.
 
 Limitation detail
@@ -56,7 +56,7 @@ Limitation detail
   non-claim: named analyzer limitation only; ripr does not confirm coverage or prescribe a repair test
 
 Next step
-  Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling
+  Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish which error variant this error conversion carries, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/wrapper_seam_callee_call_attribution/input --diff <cwd>/fixtures/wrapper_seam_callee_call_attribution/diff.patch --mode fast probe:src_lib.rs:error_path:463e8297
@@ -96,7 +96,7 @@ Weakness
   - Typed static limitation (wrapper_error_binding_unresolved): the wrapper error conversion's variant binding is not statically established
 
 Static limitation
-  wrapper_error_binding_unresolved — The changed line converts a callee's error through a boxed wrapper (`map_err(Into::into)`), so whether the wrapper faithfully carries the callee's error variant is not statically established; ripr cannot credit a downcast witness to this conversion.
+  wrapper_error_binding_unresolved — The changed line converts a callee's error into another error (for example `map_err(Into::into)` or a `map_err` closure), so which error variant the converted error carries is not statically established; ripr cannot credit a downcast witness to this conversion.
   Next: Assert the specific error variant the callee returns (`matches!` or a `match` arm), not only that an error occurred.
 
 Limitation detail
@@ -106,7 +106,7 @@ Limitation detail
   non-claim: named analyzer limitation only; ripr does not confirm coverage or prescribe a repair test
 
 Next step
-  Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling
+  Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish which error variant this error conversion carries, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/wrapper_seam_callee_call_attribution/input --diff <cwd>/fixtures/wrapper_seam_callee_call_attribution/diff.patch --mode fast probe:src_lib.rs:return_value:7ef92e0f

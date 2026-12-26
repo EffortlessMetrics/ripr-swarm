@@ -655,3 +655,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — wrapper_seam_callee_call_attribution (51)
+
+Reason:
+RIPR-SPEC-0122: the wrapper-error limit names the error conversion without claiming boxing (#20280)
+
+Command:
+`cargo xtask goldens bless wrapper_seam_callee_call_attribution --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
