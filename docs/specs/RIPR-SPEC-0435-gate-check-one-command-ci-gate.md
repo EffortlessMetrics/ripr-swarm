@@ -27,8 +27,15 @@ guidance document behind, and the second step then evaluates stale evidence.
    guard, plus a check that a relative guidance path's existing directory
    resolves inside the invoking directory), then removes any file at the guidance path (`--guidance-out`,
    default `target/ripr/review/comments.json`) and its `.md` companion;
-2. runs the existing `review-comments` producer for `--base..--head` (head
-   defaults to `HEAD`), writing that guidance path;
+2. runs the producer steps of the generated CI packet
+   (`ripr reports ci-packet`) for `--base..--head` (head defaults to `HEAD`),
+   writing that guidance path (#21568): `ripr check --committed --format json`
+   with the findings byte budget off, then `review-comments --check-output`
+   with that report, then, when the change touches preview-language files and
+   no Rust production file, the gap-ledger route (`reports gap-ledger`,
+   `review-comments --gap-ledger`). The check report and ledger are written
+   beside the guidance as `<guidance>.check.json` and
+   `<guidance>.gap-ledger.{json,md}`;
 3. runs the existing `gate evaluate` path over that guidance with
    `--mode acknowledgeable` unless `--mode` is given, writing the usual
    `gate-decision.json` and `.md` reports.
@@ -51,6 +58,17 @@ wrote a document before it failed: gate check removes that document again
 before evaluating, because an errored run never feeds the gate. A guidance document that discloses an
 incomplete, partial, bounded or refused producer run is a config_error through
 the gate's existing checks.
+
+Gate check and the CI packet must reach the same answer for the same committed
+change (#21568). An incomplete analysis (`partial_with_limitations` or
+`unsupported_input`: for example a changed file that does not parse, or one in a
+language that is not enabled or has no adapter) is therefore not a pass in any
+mode, including `visible-only`. The message names the incomplete outcome, says
+it is not a gate configuration mistake, and names up to three limitations with
+their recovery steps. The status stays `config_error` (exit `2`): the gate
+could not complete its evaluation. As `ripr check` reads the checked-out
+`HEAD`, a `--head` whose committed diff differs from `HEAD`'s is a
+config_error that says to check that revision out.
 
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct
@@ -81,10 +99,16 @@ same as for `gate evaluate`. `--timeout-ms` and `--suppression-policy` (#13895) 
   boundary-discriminating test passes.
 - A plan test pins that `--suppression-policy` goes only to the
   review-comments argv and that a bare flag is a usage error (#13895).
+- Binary tests compare gate check with the CI packet's guidance and gate steps
+  for a language that is not enabled, a Rust parse failure, a preview-only
+  change and a complete control (#21568).
 - Command metadata binds `cmd:gate.check` to the gate exit contract.
 
 ## Known Limits
 
+- `--timeout-ms` bounds the review-comments step only; the `ripr check` step
+  keeps its own default timeout.
+- The gap-ledger route takes no `--suppression-policy`, as in the CI packet.
 - `--labels-json` and other gate inputs resolve against `--root`, as for
   `gate evaluate`.
 - Gate check removes the file at `--guidance-out` before each run. Point it
@@ -111,6 +135,7 @@ See `.ripr/traceability.d/13772-gate-check.toml`.
 ## Implementation Mapping
 
 - `crates/ripr/src/cli/commands/gate.rs`
+- `crates/ripr/src/cli/commands/gate/producer.rs`
 - `crates/ripr/src/cli/command_metadata.rs`
 - `crates/ripr/src/cli/command_catalog.rs`
 - `crates/ripr/src/cli/help/policy.rs`

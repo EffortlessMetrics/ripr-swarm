@@ -1203,15 +1203,19 @@ fn gate_check_with_a_named_root_writes_default_reports_under_it() -> Result<(), 
     fixture_git_ok(&root, &["commit", "-q", "-am", "change"])?;
 
     let root_arg = root.display().to_string();
-    let result = gate(&args(&[
-        "check",
-        "--root",
-        &root_arg,
-        "--base",
-        "HEAD~1",
-        "--mode",
-        "visible-only",
-    ]));
+    // The review-comments step only: the `ripr check` step needs the ripr
+    // binary, which the integration tests drive (tests/gate_check_matches_ci.rs).
+    let result = gate_check_with_producer(
+        &args(&[
+            "--root",
+            &root_arg,
+            "--base",
+            "HEAD~1",
+            "--mode",
+            "visible-only",
+        ]),
+        super::super::review_comments,
+    );
     assert_eq!(result, Ok(()), "visible-only never blocks on findings");
     for report in [
         "target/ripr/review/comments.json",
@@ -1265,7 +1269,6 @@ fn gate_check_blocks_a_weak_boundary_test_and_passes_waived_or_fixed() -> Result
     std::fs::create_dir_all(root.join("out")).map_err(|err| format!("create out: {err}"))?;
     let run = |extra: &[&str]| {
         let mut argv = vec![
-            "check",
             "--root",
             &root_arg,
             "--base",
@@ -1276,7 +1279,7 @@ fn gate_check_blocks_a_weak_boundary_test_and_passes_waived_or_fixed() -> Result
             &out_arg,
         ];
         argv.extend_from_slice(extra);
-        gate(&args(&argv))
+        gate_check_with_producer(&args(&argv), super::super::review_comments)
     };
 
     let weak = run(&[]);
@@ -1294,17 +1297,19 @@ fn gate_check_blocks_a_weak_boundary_test_and_passes_waived_or_fixed() -> Result
         "pub fn is_large(n: u32) -> bool {\n    n >= 10\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn large() {\n        assert!(is_large(50));\n        assert!(is_large(10));\n        assert!(!is_large(9));\n    }\n}\n",
     )?;
     fixture_git_ok(&root, &["commit", "-q", "-am", "boundary"])?;
-    let fixed = gate(&args(&[
-        "check",
-        "--root",
-        &root_arg,
-        "--base",
-        "HEAD~2",
-        "--guidance-out",
-        &guidance_arg,
-        "--out",
-        &out_arg,
-    ]));
+    let fixed = gate_check_with_producer(
+        &args(&[
+            "--root",
+            &root_arg,
+            "--base",
+            "HEAD~2",
+            "--guidance-out",
+            &guidance_arg,
+            "--out",
+            &out_arg,
+        ]),
+        super::super::review_comments,
+    );
     assert_eq!(fixed, Ok(()), "a boundary-discriminating test must pass");
     remove_fixture_tree(&root)
 }

@@ -21,9 +21,10 @@ analysis did not complete, not that it disapproved of your diff. The blocking
 decision belongs to `ripr gate evaluate`, which exits `3` when the gate blocks
 after writing its report. Bare `ripr gate` prints help and exits `0`. With
 evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
-the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
-and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
+the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `check` and
+`review-comments` as the generated CI packet does, then the same evaluation,
+with the same exit codes. If `review-comments`
+cannot complete, gate check exits `2` (config_error); it never passes. An incomplete analysis, such as a changed file that does not parse or one in a language that is not enabled, is a `config_error` (exit `2`) in every mode (#21568). When `gate evaluate` reads guidance written without `review-comments --check-output`, which carries no analysis outcome, a changed file the parser could not read or one missing from the working tree blocks (exit `3`) in `calibrated-gate` mode and is an `advisory` warning in the other modes (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 ## Why codes 2 and 3?

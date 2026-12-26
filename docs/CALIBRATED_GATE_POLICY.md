@@ -55,8 +55,9 @@ either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
 `--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
 `--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
-`review-comments` and `gate evaluate` in one command and defaults to
-`acknowledgeable`. Other inputs refine the decision when available:
+`check`, `review-comments` and `gate evaluate` in one command, as the
+generated CI does, and defaults to `acknowledgeable`. An incomplete analysis is
+a `config_error` in every mode. Other inputs refine the decision when available:
 
 | Input | Effect |
 | --- | --- |

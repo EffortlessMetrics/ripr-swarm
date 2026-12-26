@@ -912,6 +912,8 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             return Err(diagnose("check", &check));
         }
         let check: Value = serde_json::from_slice(&check.stdout).map_err(|err| err.to_string())?;
+        // #21568: `gate check` runs `ripr check` first, as the CI packet
+        // does, so a range with an unanalyzed language is not a pass there.
         let gate = run_ripr(
             root,
             &[
@@ -925,8 +927,27 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
                 "acknowledgeable",
             ],
         )?;
-        if !gate.status.success() {
+        let expected = if expect_go { Some(2) } else { Some(0) };
+        if gate.status.code() != expected {
             return Err(diagnose("gate check", &gate));
+        }
+        // The scope disclosure itself is pinned on the guidance producer and
+        // the evaluator over its document, without a check run.
+        for args in [
+            vec!["review-comments", "--base", base, "--head", "HEAD"],
+            vec![
+                "gate",
+                "evaluate",
+                "--pr-guidance",
+                COMMENTS_JSON,
+                "--mode",
+                "acknowledgeable",
+            ],
+        ] {
+            let output = run_ripr(root, &args)?;
+            if !output.status.success() {
+                return Err(diagnose(&args.join(" "), &output));
+            }
         }
         let guidance = read_json(&root.join(COMMENTS_JSON))?;
         let markdown = std::fs::read_to_string(root.join(COMMENTS_JSON).with_extension("md"))
@@ -1123,19 +1144,29 @@ fn ripr_zero_after_gate(root: &Path, base: &str, ledger: Option<&str>) -> Result
     )
     .map_err(|e| e.to_string())?;
     let mut steps = vec![
+        // Guidance without a check run: a `gate check` over an unanalyzed
+        // language is a config_error (#21568) and records no decisions.
         (
-            "gate check",
+            "review comments",
             vec![
-                "gate",
-                "check",
+                "review-comments",
                 "--base",
                 base,
                 "--head",
                 "HEAD",
+                "--out",
+                GUIDANCE,
+            ],
+        ),
+        (
+            "gate evaluate",
+            vec![
+                "gate",
+                "evaluate",
+                "--pr-guidance",
+                GUIDANCE,
                 "--mode",
                 "acknowledgeable",
-                "--guidance-out",
-                GUIDANCE,
                 "--out",
                 DECISION,
             ],
@@ -1174,7 +1205,7 @@ fn ripr_zero_after_gate(root: &Path, base: &str, ledger: Option<&str>) -> Result
     if let Some(ledger) = ledger {
         // Evaluate the same diff guidance alongside a separately supplied ledger.
         steps.insert(
-            1,
+            2,
             (
                 "gate evaluate with a ledger",
                 vec![

@@ -1,7 +1,7 @@
 //! Arg-parsing and dispatch for `ripr gate evaluate` and `ripr gate check`.
 //!
-//! `gate check` is a composition, not a second policy: it runs the existing
-//! `review-comments` producer and hands its guidance document to the same
+//! `gate check` is a composition, not a second policy: it runs the CI packet's
+//! producer steps (`producer`) and hands its guidance document to the same
 //! `gate evaluate` path (RIPR-SPEC-0435). This is the CLI adapter layer only. Gate evaluation and report rendering
 //! live in `crate::output::gate`. This module owns argv parsing, output
 //! destination selection, and exit mapping for the gate command family.
@@ -14,6 +14,9 @@ use crate::cli::suggest::{unknown_argument, unknown_value};
 use crate::output;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+
+#[path = "gate/producer.rs"]
+mod producer;
 
 use super::{non_empty_path_arg, non_empty_string_arg, write_text_file};
 use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR};
@@ -338,7 +341,7 @@ struct GateCheckPlan {
 /// that writes an incomplete or refused document is likewise a
 /// `config_error`. No decision is derived here; `evaluate_and_write` owns it.
 fn gate_check(args: &[String]) -> Result<(), CommandError> {
-    gate_check_with_producer(args, super::review_comments)
+    gate_check_with_producer(args, producer::produce)
 }
 
 /// `gate check` over an injectable producer, so tests can prove the
@@ -411,7 +414,14 @@ fn refuse_overlapping_outputs(guidance_out: &Path, gate: &GateOptions) -> Result
     }
     let out = absolute(&gate.out, "--out")?;
     let out_md = absolute(&gate.out_md, "--out-md")?;
-    for produced in [&guidance, &guidance_md] {
+    let side = producer::side_paths(&guidance);
+    for produced in [
+        &guidance,
+        &guidance_md,
+        &side.check,
+        &side.gap_ledger,
+        &side.gap_ledger_md,
+    ] {
         for report in [&out, &out_md] {
             if output::path::same_output_leaf(produced, report) {
                 return Err(format!(

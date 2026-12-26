@@ -1978,13 +1978,57 @@ fn partial_scope_input_error(value: &Value, path: &Path) -> Option<String> {
         Some(format!(
             "gate input {} discloses an incomplete analysis outcome ({kind}); \
              an incomplete or unsupported denominator is never a gate, baseline, \
-             badge, or RIPR Zero input — follow the producer recovery limitation \
-             before gating",
+             badge, or RIPR Zero input — this is not a gate configuration mistake: \
+             the analysis could not judge every change. {}",
             display_path(path),
+            incomplete_analysis_next_step(value),
         ))
     } else {
         None
     }
+}
+
+/// What the producer's own `limitations[]` say was left unjudged, with each
+/// recovery step (#21568). The first three are named; a document without
+/// readable limitations still gets a next step.
+fn incomplete_analysis_next_step(value: &Value) -> String {
+    const NAMED: usize = 3;
+    let limitations = value
+        .pointer("/analysis_outcome/outcome/limitations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|limitation| {
+            let detail = limitation.get("bounded_detail")?.as_str()?.trim();
+            let recovery = limitation.pointer("/recovery/detail")?.as_str()?.trim();
+            Some(format!(
+                "{} Next step: {recovery}",
+                crate::terminal_text::prose_path_text(&if detail.ends_with('.') {
+                    detail.to_string()
+                } else {
+                    format!("{detail}.")
+                })
+            ))
+        })
+        .collect::<Vec<_>>();
+    if limitations.is_empty() {
+        return "Run `ripr check` for the same base to see why, follow its recovery step, \
+                then gate again."
+            .to_string();
+    }
+    let mut named = limitations
+        .iter()
+        .take(NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if limitations.len() > NAMED {
+        named.push_str(&format!(
+            " And {} more limitation(s); `ripr check` for the same base lists them.",
+            limitations.len() - NAMED
+        ));
+    }
+    named
 }
 
 /// The named producer refusal a check document discloses (#11161): the
