@@ -21,9 +21,8 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
     parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_collection_compared_whole_with_getter,
-    pushed_literal_path, reach_evidence_with_diff, removed_exit_guard,
-    returned_array_construction_plain, returned_boundary_probe, returned_comparison_view,
+    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
+    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
     returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
     setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
@@ -40,6 +39,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+// History-sync join: names only the import uses, apart from the lists main edits.
+use crate::analysis::classify::{
+    pushed_collection_compared_whole_with_getter, returned_boundary_probe,
+};
 
 /// Evidence line for a finding kept out of `reachable_unrevealed` because its
 /// related tests are proximity guesses and a production caller chain leads to
@@ -3137,26 +3141,30 @@ impl ClassifiedProbeEvidence {
                         .is_some_and(|guard| guard.enters_on_every_call(test))
                 },
                 captured_log_exact_membership_confirms: &|test, assertion| {
+                    let Some(owner_id) = context.probe.owner.as_ref() else {
+                        return false;
+                    };
+                    let free_fn_owner = context.index.functions().iter().any(|function| {
+                        function.id == *owner_id
+                            && function.impl_context
+                                == crate::analysis::facts::FunctionImplContext::Free
+                    });
+                    if !free_fn_owner {
+                        return false;
+                    }
+                    let Some(owner) = owner_id
+                        .0
+                        .rsplit("::")
+                        .next()
+                        .filter(|name| !name.is_empty())
+                    else {
+                        return false;
+                    };
                     crate::analysis::classify::assertion_confirms_captured_log_exact_membership(
                         &context.probe.expression,
                         test,
                         assertion,
-                        || {
-                            let owner_id = context.probe.owner.as_ref()?;
-                            let free_fn_owner = context.index.functions().iter().any(|function| {
-                                function.id == *owner_id
-                                    && function.impl_context
-                                        == crate::analysis::facts::FunctionImplContext::Free
-                            });
-                            if !free_fn_owner {
-                                return None;
-                            }
-                            owner_id
-                                .0
-                                .rsplit("::")
-                                .next()
-                                .filter(|name| !name.is_empty())
-                        },
+                        || Some(owner),
                         context.index,
                     )
                 },

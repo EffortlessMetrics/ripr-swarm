@@ -1463,6 +1463,7 @@ pub(super) fn sort_related_tests_for_seam<'a>(
         related.iter().map(|(_, reason)| *reason),
         owner_fn.is_some(),
     );
+    let refuse = refuse || super::refuses_lent_error_variant(seam);
     let claims_pin = super::claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
         owner_fn,

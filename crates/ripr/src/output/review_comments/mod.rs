@@ -25,10 +25,6 @@ mod render;
 mod scope;
 mod suppression;
 
-pub(crate) use crate::review_input::{
-    ReviewFindingProjectionV1 as ReviewFindingProjection,
-    ReviewRelatedTestProjectionV1 as ReviewRelatedTestProjection,
-};
 pub(crate) use scope::ReviewCommentsAnalysisScope;
 use scope::ReviewPlacement;
 pub(crate) use suppression::{
@@ -36,6 +32,10 @@ pub(crate) use suppression::{
     check_output_suppressed_findings,
 };
 
+pub(crate) use crate::review_input::{
+    ReviewFindingProjectionV1 as ReviewFindingProjection,
+    ReviewRelatedTestProjectionV1 as ReviewRelatedTestProjection,
+};
 pub(crate) use placement::{
     displaced_seam_location, displaced_seam_prefix, normalize_path_text, placement_for,
     placement_json,

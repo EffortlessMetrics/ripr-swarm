@@ -54,7 +54,6 @@ impl ReviewCommentsReceiptRun {
         root: &Path,
         base: &str,
         head: &str,
-        mode: &crate::app::Mode,
         timeout_ms: u64,
         expected_artifacts: &[String],
         revision_budget: Option<Duration>,
@@ -105,7 +104,7 @@ impl ReviewCommentsReceiptRun {
                 root_identity,
                 base_sha,
                 head_sha,
-                requested_mode: mode.as_str().to_string(),
+                requested_mode: crate::app::Mode::Fast.as_str().to_string(),
                 analysis_identity: None,
                 phase_evidence: Vec::new(),
                 primary_failure: None,
@@ -200,6 +199,28 @@ impl ReviewCommentsReceiptRun {
         self.receipt.canonical_analysis_evaluated_seams = None;
         self.receipt.completed_artifacts = artifacts.to_vec();
         self.receipt.missing_artifacts.clear();
+    }
+
+    /// [`Self::new`] for the mode the caller asked for; `new` alone says `fast`.
+    pub(crate) fn new_in_mode(
+        mode: &crate::app::Mode,
+        root: &Path,
+        base: &str,
+        head: &str,
+        timeout_ms: u64,
+        expected_artifacts: &[String],
+        revision_budget: Option<Duration>,
+    ) -> Self {
+        let mut run = Self::new(
+            root,
+            base,
+            head,
+            timeout_ms,
+            expected_artifacts,
+            revision_budget,
+        );
+        run.receipt.requested_mode = mode.as_str().to_string();
+        run
     }
 
     fn finish_phase(

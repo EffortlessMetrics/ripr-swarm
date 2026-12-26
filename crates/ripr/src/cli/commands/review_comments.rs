@@ -639,11 +639,11 @@ fn review_comments_with_admission(
     // `started` is observed immediately before admission, making the run's
     // full budget the remaining budget at this point.
     let revision_budget = Some(Duration::from_millis(options.timeout_ms));
-    let mut receipt = ReviewCommentsReceiptRun::new(
+    let mut receipt = ReviewCommentsReceiptRun::new_in_mode(
+        &input.mode,
         &input.root,
         &options.base,
         &options.head,
-        &input.mode,
         options.timeout_ms,
         &artifacts,
         revision_budget,

@@ -4,7 +4,6 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { RiprConfig } from '../../src/config';
-import { ManagedServerInstallation } from '../../src/managedServerInstall';
 import { currentRiprPlatform } from '../../src/platform';
 import {
   configuredWindowsBareCommand,
@@ -22,6 +21,7 @@ import {
   windowsBatchShimCommandLine
 } from '../../src/serverResolver';
 import { compatibleLspEvidence } from './testCompatibility';
+import { ManagedServerInstallation } from '../../src/managedServerInstall';
 
 suite('Server resolver compatibility fallback', () => {
   test('renders the exact managed manifest placement into user-visible server detail', () => {

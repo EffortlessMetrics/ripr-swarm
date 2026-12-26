@@ -291,7 +291,7 @@ fn judged_for_owner(
             continue;
         }
         #[cfg(test)]
-        tests::JUDGED_BODY_READS.with(|reads| reads.set(reads.get() + 1));
+        JUDGED_BODY_READS.with(|reads| reads.set(reads.get() + 1));
         let code = mask_comments_and_strings(&test.body);
         if value_candidate && names_owner_as_value(&code, owner, test, index) {
             judged.push((label(test), Form::FunctionValue));
@@ -1355,6 +1355,13 @@ fn call_end(code: &str, open: usize) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test bodies judged on this thread; here, not in the gated test module,
+    /// so a partial lib-test build still compiles (#17707).
+    static JUDGED_BODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

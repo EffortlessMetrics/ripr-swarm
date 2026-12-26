@@ -1,7 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::indirect_owner"))]
-thread_local! {
-    pub(super) static JUDGED_BODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+use super::JUDGED_BODY_READS;
 
 fn admission_fixture(is_async: bool) -> Result<(RustIndex, Finding), String> {
     use crate::analysis::rust_index::summarize_file;

@@ -1339,9 +1339,7 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 /// (#12060 match arms, #12434 predicate boundaries, #12600/#12671 returned
 /// values). All three kinds read a value another indexed function also
 /// produces, so an assertion on that function says nothing about the owner's
-/// branch. Inline ErrorVariant pins of free owners use the same refusal
-/// for every relation: a discarded owner call grants reach, not custody of
-/// another call's asserted error. Authenticated read-local helpers are retained.
+/// branch.
 ///
 /// A predicate boundary or returned value refuses only when some related test
 /// is tied to the owner by a relation that establishes reach. With no such
@@ -1357,12 +1355,20 @@ fn refuses_other_function_oracle(
     owner_is_function: bool,
 ) -> bool {
     match seam.kind() {
-        SeamKind::MatchArm | SeamKind::ErrorVariant => true,
+        SeamKind::MatchArm => true,
         SeamKind::PredicateBoundary | SeamKind::ReturnValue => relations
             .into_iter()
             .any(|reason| reason.establishes_reach(owner_is_function)),
         _ => false,
     }
+}
+
+/// Inline ErrorVariant pins of free owners refuse an oracle lent by another
+/// function for every relation: a discarded owner call grants reach, not
+/// custody of another call's asserted error. Authenticated read-local helpers
+/// are retained.
+fn refuses_lent_error_variant(seam: &RepoSeam) -> bool {
+    seam.kind() == SeamKind::ErrorVariant
 }
 
 /// #12060: the related tests as the stage evidence should read them. A match
@@ -1654,6 +1660,7 @@ fn evidence_for_seam_with_context<'a>(
         related_reasons.iter().map(|(_, reason)| *reason),
         owner_fn.is_some(),
     );
+    let refuse = refuse || refuses_lent_error_variant(seam);
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
         owner_fn,
@@ -3548,6 +3555,7 @@ pub(crate) fn compact_evidence_for_seam(
         related_reasons.iter().map(|(_, reason)| *reason),
         owner_fn.is_some(),
     );
+    let refuse = refuse || refuses_lent_error_variant(seam);
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
         owner_fn,
