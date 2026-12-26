@@ -25,7 +25,7 @@ fn existing_consumer_shape_and_wire_order() {
         Some(LanguageId::Rust)
     );
     assert!(LanguageId::from_wire("go").is_none());
-    assert!(serde_json::from_str::<LanguageId>(r#""go""#).is_err());
+    assert_eq!(serde_json::from_str::<LanguageId>(r#""go""#).ok(), None);
 }
 
 #[cfg(feature = "go-identity-preview")]
@@ -38,7 +38,11 @@ fn preview_token_round_trips_and_rejects_other_spellings() -> Result<(), serde_j
     assert_eq!(serde_json::to_string(&go)?, r#""go""#);
     assert_eq!(serde_json::from_str::<PreviewLanguageId>(r#""go""#)?, go);
     for other in ["Go", "GO", "golang", "rust", "unknown", " go"] {
-        assert!(serde_json::from_value::<PreviewLanguageId>(other.into()).is_err());
+        assert_eq!(
+            serde_json::from_value::<PreviewLanguageId>(other.into()).ok(),
+            None,
+            "{other}"
+        );
     }
     Ok(())
 }
@@ -56,8 +60,9 @@ fn preview_rejects_non_string_json() {
         "1",
         "true",
     ] {
-        assert!(
-            serde_json::from_str::<PreviewLanguageId>(input).is_err(),
+        assert_eq!(
+            serde_json::from_str::<PreviewLanguageId>(input).ok(),
+            None,
             "{input}"
         );
     }
