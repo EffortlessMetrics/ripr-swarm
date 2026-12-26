@@ -283,10 +283,11 @@ pub(crate) fn a_comparison_is_on_its_boundary(
 }
 
 /// Whether `Math` can only be the built-in object in `source`, with its
-/// functions as they are: every mention outside comments and strings reads a
-/// member (`Math.floor(x)`), and nothing names the global object, `eval` or
-/// `with`. `vi.spyOn(Math, "floor")` and `Math.floor = ..` refuse, and so
-/// does a module imported only for its side effects.
+/// functions as they are: every mention outside comments and strings calls a
+/// member or reads a constant (`Math.floor(x)`, `Math.PI`), and nothing names
+/// the global object, `stubGlobal`, `eval` or `with`. `Math.floor = ..` and
+/// `vi.spyOn(Math, "floor")` refuse, and so does a module imported only for
+/// its side effects.
 pub(crate) fn math_is_untouched(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
@@ -301,19 +302,22 @@ pub(crate) fn math_is_untouched(source: &str) -> bool {
         let after = tail[end..].trim_start();
         match &tail[..end] {
             "globalThis" | "global" | "window" | "self" | "eval" | "with" | "Function"
-            | "Reflect" => return false,
+            | "Reflect" | "stubGlobal" => return false,
             // A module loaded only for what it does (`import "./patch"`).
             "import" if after.starts_with(['"', '\'']) => return false,
             "Math" if before != Some('.') => {
                 let Some(member) = after.strip_prefix('.').map(str::trim_start) else {
                     return false;
                 };
-                let next = member.trim_start_matches(is_word).trim_start();
-                let written = next.starts_with('=') && !next.starts_with("==")
-                    || ["+=", "-=", "*=", "/=", "++", "--"]
-                        .iter()
-                        .any(|write| next.starts_with(write));
-                if written || next.len() == member.len() {
+                let next = member.trim_start_matches(is_word);
+                let name = &member[..member.len() - next.len()];
+                // A call reads the function, and a constant (`Math.PI`) cannot
+                // be written. Any other use may store one: `Math.floor &&= ..`,
+                // `[Math.floor] = [..]`.
+                let constant = name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                if name.is_empty() || !(constant || next.trim_start().starts_with('(')) {
                     return false;
                 }
             }

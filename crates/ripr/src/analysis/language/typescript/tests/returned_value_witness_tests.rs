@@ -357,6 +357,9 @@ fn a_replaced_math_function_witnesses_nothing() -> Result<(), String> {
         ("own Math", "const Math = { floor: (_: number) => 3 };\n"),
         ("imported Math", "import { Math } from './maths';\n"),
         ("assigned", "Math.floor = () => 3;\n"),
+        ("assigned if set", "Math.floor &&= () => 3;\n"),
+        ("assigned if missing", "Math.floor ??= () => 3;\n"),
+        ("assigned by a pattern", "[Math.floor] = [() => 3];\n"),
         (
             "through the global",
             "globalThis.Math = { floor: () => 3 } as any;\n",
@@ -367,6 +370,8 @@ fn a_replaced_math_function_witnesses_nothing() -> Result<(), String> {
     }
     let spied = format!("  vi.spyOn(Math, 'floor').mockReturnValue(3);\n{plain}");
     assert!(!boundary("spied", "", floor, &spied)?);
+    let stubbed = format!("  vi.stubGlobal('Math', replacement);\n{plain}");
+    assert!(!boundary("stubbed", "", floor, &stubbed)?);
     // Another use of the built-in object changes nothing.
     let head = "// Math is not replaced here\nconst half = Math.round(Math.PI) / 2;\n";
     assert!(boundary("read", head, floor, plain)?);

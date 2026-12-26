@@ -3160,8 +3160,8 @@ result, a promise modifier anywhere in the test (whitespace after the dot
 included), a shadowed owner name, a lookup-table change, a `return` that
 mentions `String` or `JSON` (a module binding can rebind the global the
 evaluator folds), one that mentions `Math` when the owner's or the test's file
-does more with `Math` than read its members, names the global object or loads
-a module only for its side effects, or an expression the evaluator cannot read on the
+does more with `Math` than call its functions and read its constants, names
+the global object or `stubGlobal`, or loads a module only for its side effects, or an expression the evaluator cannot read on the
 asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
 versions, stay `weakly_exposed`.
 
