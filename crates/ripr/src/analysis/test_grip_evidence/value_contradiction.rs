@@ -951,6 +951,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         Some(_) => None,
         None => CompositeTail::read(&current_value, &baseline_value, &helpers),
     };
+    let plain_drop = std::cell::OnceCell::new();
     let (current_fold, baseline_fold) = (
         current_fold
             .with_operand_range(bool_operand_range)
@@ -1245,8 +1246,26 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             };
             runs.iter().all(|call_arguments| {
                 if let Some(composite) = &composite {
+                    // A wrapper peeled off the owner's own tail
+                    // (`rev([0, a + b])`) may move the parts as well, so a
+                    // projected part is not that part of the literal.
+                    if peeled_payload && !held.projection.is_empty() {
+                        return false;
+                    }
                     let agrees =
                         composite.agrees_at(&held.projection, receiver.as_ref(), call_arguments);
+                    // A part the assertion does not read still reaches the
+                    // value's destructor, which may fail on one version only.
+                    // An unreadable workspace keeps the earlier reading.
+                    if agrees == Some(true)
+                        && !*plain_drop.get_or_init(|| {
+                            index.is_some_and(|index| {
+                                !super::names_non_plain_drop_type(owner, after, index)
+                            })
+                        })
+                    {
+                        return false;
+                    }
                     // Values that differ outside the asserted part take the
                     // assertion-outcome wording, not the equal-value one.
                     relational_seen |= agrees == Some(true);

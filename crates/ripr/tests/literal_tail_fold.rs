@@ -48,7 +48,10 @@ impl Drop for TempRepo {
 const ROW: &str = "#[derive(Debug, PartialEq)]\npub struct Row { pub total: i32, pub id: i32 }\n\
 #[derive(Debug, PartialEq)]\npub enum E { Debit { total: i32 }, Credit { total: i32 } }\n\
 #[derive(Debug, PartialEq)]\npub struct W { pub e: E }\n\
-pub fn rev(t: [Row; 2]) -> [Row; 2] { let [x, y] = t; [y, x] }\n";
+pub fn rev(t: [Row; 2]) -> [Row; 2] { let [x, y] = t; [y, x] }\n\
+pub struct Guarded { pub total: i32, pub id: i32 }\n\
+impl Drop for Guarded { fn drop(&mut self) { if self.total < 0 { std::process::abort(); } } }\n\
+pub struct Narrow { pub t: u8, pub id: i32 }\n";
 
 #[derive(Clone, Copy)]
 struct Owner<'a> {
@@ -209,6 +212,51 @@ fn a_test_that_reads_only_parts_equal_on_both_versions_is_not_exposed() -> Resul
             .any(|(_, class)| *class == ExposureClass::Exposed)
         {
             return Err(format!("{test}: expected no exposed, found {found:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Readings the leaf fold cannot stand behind keep the earlier class. Each
+/// test fails on the baseline owner and passes on the changed one.
+#[test]
+fn a_leaf_reading_the_fold_cannot_stand_behind_stays_exposed() -> Result<(), String> {
+    for (returns, tail, baseline, test, family) in [
+        // A wrapper in the owner's own tail may move the parts.
+        (
+            "[Row; 2]",
+            "rev([Row { total: 0, id: 1 }, Row { total: a + b, id: 2 }])",
+            "rev([Row { total: 0, id: 1 }, Row { total: a - b, id: 2 }])",
+            "assert_eq!(f(11, 22)[0].total, 33);",
+            "return_value",
+        ),
+        // The destructor reads the field the first assertion does not: the
+        // baseline aborts when the first value is dropped.
+        (
+            "Guarded",
+            "Guarded { total: a + b, id: 7 }",
+            "Guarded { total: a - b, id: 7 }",
+            "let v = f(11, 22); assert_eq!(v.id, 7); assert_eq!(f(11, 0).total, 11);",
+            "field_construction",
+        ),
+        // The field is a `u8`, so the baseline's `255 + 1` overflows; the
+        // parameters' `i32` width says nothing about it.
+        (
+            "Narrow",
+            "Narrow { t: if a + b == 0 { 0 } else { 1 }, id: 7 }",
+            "Narrow { t: ((if a + b == 0 { 255 } else { 1 }) + 1) * 0, id: 7 }",
+            "assert_eq!(f(0, 0).t, 0);",
+            "field_construction",
+        ),
+    ] {
+        let found = classes_against(Owner { returns, tail }, baseline, test)?;
+        if !found
+            .iter()
+            .any(|(name, class)| name == family && *class == ExposureClass::Exposed)
+        {
+            return Err(format!(
+                "{test}: expected an exposed {family}, found {found:?}"
+            ));
         }
     }
     Ok(())

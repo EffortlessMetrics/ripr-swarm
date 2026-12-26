@@ -5858,7 +5858,20 @@ way. All of these keep the previous reading:
   (`rev(f(11, 22))[0].total`): the wrapper may move the parts, so the part
   read is not known to be that part of the owner's literal. An unprojected
   wrapped call keeps the wrapper reading, since equal whole values stay equal
-  through it.
+  through it;
+- a field or index is read off an owner whose own tail wraps the literal in a
+  call (`rev([Row { total: 0 }, Row { total: a + b }])`), for the same
+  reason;
+- a leaf holds arithmetic that is not built only of parameters, integer
+  literals, parentheses, negation, `+ - * / %` and comparisons, or that names
+  no parameter. Such a leaf's arithmetic may run at the field's own type,
+  which the owner text does not name: `((if a == 0 { 255 } else { 1 }) + 1)
+  * 0` in a `u8` field overflows whatever width `a` has;
+- the assertion reads a part that agrees while another part differs, and the
+  owner's signature or the changed text may name a type with a `Drop` impl
+  that is not plain (the same reading as the repair-start rule): the
+  destructor still sees the part the assertion does not read. A workspace
+  that cannot be read keeps the earlier reading too.
 
 #### A two-factor product pinned only at a zero factor (#19699)
 

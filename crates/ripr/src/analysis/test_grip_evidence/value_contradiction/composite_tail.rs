@@ -178,6 +178,20 @@ fn literal_tail(text: &str) -> Option<LiteralTail> {
     {
         return None;
     }
+    let parameters: Vec<String> = function
+        .param_list()?
+        .params()
+        .filter_map(|param| match param.pat()? {
+            ast::Pat::IdentPat(name) => Some(name.name()?.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    if leaves
+        .iter()
+        .any(|(_, leaf)| !leaf_arithmetic_has_the_parameter_type(leaf, &parameters))
+    {
+        return None;
+    }
     let mut frame = Vec::new();
     let tokens = |node: &SyntaxNode| {
         node.descendants_with_tokens()
@@ -225,6 +239,59 @@ fn literal_tail(text: &str) -> Option<LiteralTail> {
         width,
         leaves,
     })
+}
+
+/// Whether the parameters' width is the width of `leaf`'s arithmetic. The
+/// leaf's own type (a `u8` field, an element of `[u8; 2]`) is not in the
+/// function text, and Rust infers a literal's type from it:
+/// `((if a == 0 { 255 } else { 1 }) + 1) * 0` overflows as a `u8` whatever
+/// width `a` has. A leaf with no arithmetic is read as before. One with
+/// arithmetic must be built only of parameters, integer literals, parentheses,
+/// negation, `+ - * / %` and comparisons, and name a parameter: every operand
+/// of such a tree has one type, the parameter's. A cast, shift, call, block,
+/// `if` or logical operator may hold arithmetic of another type.
+fn leaf_arithmetic_has_the_parameter_type(leaf: &ast::Expr, parameters: &[String]) -> bool {
+    use ast::{ArithOp, BinaryOp};
+    let arithmetic = |node: &SyntaxNode| {
+        ast::BinExpr::cast(node.clone())
+            .and_then(|binary| binary.op_kind())
+            .is_some_and(|op| matches!(op, BinaryOp::ArithOp(_) | BinaryOp::Assignment { .. }))
+            || ast::PrefixExpr::cast(node.clone())
+                .is_some_and(|prefix| prefix.op_kind() == Some(ast::UnaryOp::Neg))
+    };
+    if !leaf.syntax().descendants().any(|node| arithmetic(&node)) {
+        return true;
+    }
+    let mut names_parameter = false;
+    for node in leaf.syntax().descendants() {
+        let Some(expression) = ast::Expr::cast(node) else {
+            continue;
+        };
+        let plain = match expression {
+            ast::Expr::Literal(literal) => matches!(literal.kind(), ast::LiteralKind::IntNumber(_)),
+            ast::Expr::ParenExpr(_) => true,
+            ast::Expr::PrefixExpr(prefix) => prefix.op_kind() == Some(ast::UnaryOp::Neg),
+            ast::Expr::BinExpr(binary) => matches!(
+                binary.op_kind(),
+                Some(
+                    BinaryOp::ArithOp(
+                        ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div | ArithOp::Rem
+                    ) | BinaryOp::CmpOp(_)
+                )
+            ),
+            ast::Expr::PathExpr(path) => {
+                let name = path.syntax().text().to_string();
+                let parameter = parameters.contains(&name);
+                names_parameter |= parameter;
+                parameter
+            }
+            _ => false,
+        };
+        if !plain {
+            return false;
+        }
+    }
+    names_parameter
 }
 
 /// The leaf expressions of `expression` with their paths; `aggregate` is set
