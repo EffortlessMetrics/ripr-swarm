@@ -14,7 +14,12 @@
 //! - an item or attribute of a parameter (`d["a"]`, `d.a`, `d["a"]["b"]`);
 //! - an item or attribute of a module-level object, or a name the owner
 //!   declares `global`;
-//! - a plain local that nothing after the store mentions.
+//! - a plain local that nothing after the store mentions, except a
+//!   `print(...)` whose text no result can carry (`stream_write`).
+//!
+//! A parameter the owner first gives an empty default (`d = d or {}`, `if d is
+//! None: d = {}`) still counts as the parameter: an object the owner builds
+//! itself is one no test holds.
 //!
 //! Neither value may run code, and the edit may not make the statement raise
 //! on one version only: an operator that only one version applies needs
@@ -78,6 +83,11 @@ pub(super) struct UnreadStore {
     /// The rest of the owner's body runs no code and names only its own
     /// parameters and locals, so no other route leads back to the object.
     isolated: bool,
+    /// The owner gives the parameter an empty default before the store.
+    defaulted: bool,
+    /// The local is read only by `print(...)` statements, so a test that
+    /// reads the output may see it.
+    printed: bool,
     /// The owner reads the object before storing into it, so a second call
     /// on the same object returns what the first one stored.
     read_before: bool,
@@ -206,13 +216,15 @@ impl UnreadStore {
             return None;
         }
         let declared_global = globals.contains(&name);
+        let default = default_statement(&body, &name, changed)
+            .filter(|_| bound.iter().filter(|other| **other == name).count() == 1);
         let root = if steps.is_empty() {
             if declared_global {
                 Root::Module
             } else {
                 Root::Local
             }
-        } else if is_parameter(&name) && !is_bound(&name) {
+        } else if is_parameter(&name) && (default.is_some() || !is_bound(&name)) {
             Root::Parameter
         } else if !is_parameter(&name) && !is_bound(&name) {
             Root::Module
@@ -244,7 +256,33 @@ impl UnreadStore {
             }
             Root::Local | Root::Parameter => {}
         }
+        let printed = if root == Root::Local {
+            printing_statements(&body, &name, changed)
+                .into_iter()
+                .filter(|statement| {
+                    let line = line_of(usize::from(statement.start()));
+                    super::stream_write::prints_unread(source, owner, |from, to| {
+                        from == line && to == line
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // Printing a value runs its `__str__`, so where the versions print
+        // different values each name in them has to hold a number.
+        if !printed.is_empty() && shape(&old_store.value, false) != shape(&new_store.value, false) {
+            names_in(&old_store.value, &mut numeric);
+            names_in(&new_store.value, &mut numeric);
+            if numeric
+                .iter()
+                .any(|name| !is_parameter(name) || is_bound(name))
+            {
+                return None;
+            }
+        }
         let rest = Rest {
+            set_aside: printed.iter().copied().chain(default).collect(),
             body: &body,
             changed,
             name: &name,
@@ -269,6 +307,8 @@ impl UnreadStore {
             nested: steps.len() > 1,
             numeric,
             isolated,
+            defaulted: default.is_some(),
+            printed: !printed.is_empty(),
             read_before,
             callers: callers_of(source, owner),
             classes: module_classes(source),
@@ -279,6 +319,10 @@ impl UnreadStore {
     /// leaves unchanged.
     pub(super) fn missing_summary(&self, owner: &str) -> String {
         match self.root {
+            Root::Local if self.printed => format!(
+                "A strong Python oracle reaches `{owner}`, but `{owner}` only prints the changed value of `{}`, so no assertion on its result can tell the two versions apart. Add an assertion on the captured output (`capsys.readouterr().out`).",
+                self.target
+            ),
             Root::Local => format!(
                 "A strong Python oracle reaches `{owner}`, but `{owner}` never reads the changed value of `{}`, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
                 self.target
@@ -298,7 +342,13 @@ impl UnreadStore {
         related: &[PythonRelatedCandidate<'_>],
         tests: &[PythonTest],
         owner: &PythonOwner,
+        source: &str,
     ) -> bool {
+        if self.printed
+            && !super::print_readers::no_test_reads_output(source, owner, related, tests, true)
+        {
+            return false;
+        }
         let mentions = super::module_constants::mentions_identifier;
         // In the test's own body or in a same-file helper it calls.
         let names = |test: &PythonTest, name: &str| {
@@ -379,16 +429,7 @@ impl UnreadStore {
                     super::effect_alignment::NON_CAPTURING_FIXTURES.contains(&fixture.as_str())
                         || test.takes_parametrize_value(fixture)
                 });
-                // Setup code outside the test may read the module. A star
-                // import of the owner's own module counts as setup only for
-                // the fixtures it might bring.
-                let setup_may_read = test.constant_rebinding.setup_reach
-                    && !test.imports.iter().any(|import| {
-                        import.imported == "*"
-                            && super::related_tests::import_source_module_matches_owner(
-                                import, owner, &test.file,
-                            )
-                    });
+                let setup_may_read = setup_may_read(test, owner);
                 (runs_inert_fixtures
                     && !setup_may_read
                     && !super::module_constants::mentions_identifier(&test.body_text, &self.name)
@@ -407,8 +448,17 @@ impl UnreadStore {
     /// Whether the object `call` hands over for the stored-into parameter is
     /// read by nothing else in the test.
     fn argument_unread(&self, call: &OwnerCall, view: &TestView<'_>, owner: &PythonOwner) -> bool {
-        let Some(Argument::Given(argument)) = call.argument(&self.name) else {
-            return false;
+        let is_none = |value: &Expr| matches!(value, Expr::Constant(constant) if matches!(constant.value, Constant::None));
+        // The owner builds the object itself, and an empty one holds no
+        // number to add to.
+        let fresh = self.defaulted && self.added_to.is_none();
+        let argument = match call.argument(&self.name) {
+            Some(Argument::Given(argument)) if fresh && is_none(argument) => return true,
+            Some(Argument::Given(argument)) => argument,
+            Some(Argument::Default) => {
+                return fresh && default_of(owner, &self.name).is_some_and(|value| is_none(&value));
+            }
+            None => return false,
         };
         if let Some(steps) = &self.added_to {
             let handed_over = match argument {
@@ -604,6 +654,18 @@ impl UnreadStore {
     }
 }
 
+/// Whether code outside the test may run around it. A star import of the
+/// owner's own module counts as setup only for the fixtures it might bring.
+pub(super) fn setup_may_read(test: &PythonTest, owner: &PythonOwner) -> bool {
+    test.constant_rebinding.setup_reach
+        && !test.imports.iter().any(|import| {
+            import.imported == "*"
+                && super::related_tests::import_source_module_matches_owner(
+                    import, owner, &test.file,
+                )
+        })
+}
+
 /// One step from the stored-into name to the stored slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
@@ -718,6 +780,9 @@ fn owner_body(wrapped: &str) -> Option<Vec<Stmt>> {
 struct Rest<'a> {
     body: &'a [Stmt],
     changed: TextRange,
+    /// Statements whose reads of the name reach no result: a print, or the
+    /// empty default given to the parameter.
+    set_aside: Vec<TextRange>,
     name: &'a str,
     /// The store replaces one item of the object itself.
     single_item: bool,
@@ -809,9 +874,22 @@ impl Rest<'_> {
         });
         (!opaque
             && mentions.iter().all(|mention| {
-                harmless.contains(mention) || (root == Root::Local && earlier(*mention))
+                harmless.contains(mention)
+                    || self
+                        .set_aside
+                        .iter()
+                        .any(|statement| statement.contains_range(*mention))
+                    || (root == Root::Local && earlier(*mention))
             }))
-        .then(|| mentions.iter().any(|mention| earlier(*mention)))
+        .then(|| {
+            mentions.iter().any(|mention| {
+                earlier(*mention)
+                    && !self
+                        .set_aside
+                        .iter()
+                        .any(|statement| statement.contains_range(*mention))
+            })
+        })
     }
 
     /// Whether the rest of the body runs no code of anyone else and names
@@ -859,9 +937,80 @@ impl Rest<'_> {
     }
 }
 
+/// The statement of the owner's own body, before the store, that gives the
+/// parameter an empty default: `d = d or {}`, or `if d is None: d = {}`.
+fn default_statement(body: &[Stmt], name: &str, changed: TextRange) -> Option<TextRange> {
+    let is_name = |expr: &Expr| matches!(expr, Expr::Name(other) if other.id.as_str() == name);
+    let is_empty = |expr: &Expr| match expr {
+        Expr::Dict(dict) => dict.keys.is_empty(),
+        Expr::List(list) => list.elts.is_empty(),
+        _ => false,
+    };
+    let assigned = |statement: &Stmt| match statement {
+        Stmt::Assign(assign) => match &assign.targets[..] {
+            [target] if is_name(target) => Some(assign.value.as_ref().clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    body.iter()
+        .take_while(|statement| statement.range().end() <= changed.start())
+        .find(|statement| match statement {
+            Stmt::If(branch) => {
+                matches!(branch.test.as_ref(), Expr::Compare(compare)
+                    if is_name(&compare.left)
+                        && matches!(compare.ops[..], [ast::CmpOp::Is])
+                        && matches!(&compare.comparators[..], [Expr::Constant(none)]
+                            if matches!(none.value, Constant::None)))
+                    && branch.orelse.is_empty()
+                    && matches!(&branch.body[..], [only]
+                        if assigned(only).is_some_and(|value| is_empty(&value)))
+            }
+            statement => assigned(statement).is_some_and(|value| {
+                matches!(&value, Expr::BoolOp(either)
+                    if either.op == ast::BoolOp::Or
+                        && matches!(&either.values[..], [given, fallback]
+                            if is_name(given) && is_empty(fallback)))
+            }),
+        })
+        .map(Ranged::range)
+}
+
+/// The `print(...)` statements after the store that name the local and
+/// evaluate nothing that could run code or raise for one value only.
+fn printing_statements(body: &[Stmt], name: &str, changed: TextRange) -> Vec<TextRange> {
+    let mut statements = Vec::new();
+    visit_statements(body, &mut |statement| {
+        if let Stmt::Expr(expression) = statement
+            && statement.range().start() >= changed.end()
+            && let Expr::Call(call) = expression.value.as_ref()
+            && matches!(call.func.as_ref(), Expr::Name(callee) if callee.id.as_str() == "print")
+            && call.keywords.is_empty()
+            && call.args.iter().all(|argument| match argument {
+                Expr::Name(_) | Expr::Constant(_) => true,
+                // Fields that are plain names, with no format spec.
+                Expr::JoinedStr(joined) => joined.values.iter().all(|part| match part {
+                    Expr::FormattedValue(field) => {
+                        field.format_spec.is_none() && matches!(*field.value, Expr::Name(_))
+                    }
+                    part => matches!(part, Expr::Constant(_)),
+                }),
+                _ => false,
+            })
+        {
+            let mut names = Vec::new();
+            names_in(&expression.value, &mut names);
+            if names.iter().any(|other| other == name) {
+                statements.push(statement.range());
+            }
+        }
+    });
+    statements
+}
+
 /// Every function and method of the module that names the owner, or names
 /// another such function.
-fn callers_of(source: &str, owner: &PythonOwner) -> Vec<String> {
+pub(super) fn callers_of(source: &str, owner: &PythonOwner) -> Vec<String> {
     let Ok(module) = super::module_parse::parse_module_shared(Path::new("<module>"), source) else {
         return Vec::new();
     };
@@ -1364,7 +1513,7 @@ fn reads_only_its_arguments(callee: &Expr) -> bool {
 }
 
 /// `a.b.c` of plain names; `None` when a call or index is part of it.
-fn dotted(expr: &Expr) -> Option<String> {
+pub(super) fn dotted(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Name(name) => Some(name.id.to_string()),
         Expr::Attribute(attribute) => {
@@ -1531,7 +1680,7 @@ fn is_zero(number: &Constant) -> bool {
 /// raise (`n * 3` and `n * 4` share one shape, `n / 2` and `n / 0` do not),
 /// or, when `exact`, with its literals kept. `None` when evaluating it may
 /// run code: a call, a walrus, `await`, a comprehension.
-fn shape(expr: &Expr, exact: bool) -> Option<String> {
+pub(super) fn shape(expr: &Expr, exact: bool) -> Option<String> {
     let all = |parts: &[Expr]| -> Option<String> {
         Some(
             parts

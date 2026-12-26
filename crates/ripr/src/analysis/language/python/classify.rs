@@ -1213,7 +1213,30 @@ fn classify_change_for_owner_inner<'a>(
         )
     });
     let result_unread_effect = owner_source.is_some_and(|source| {
-        effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
+        let unread_by = |strict: bool| {
+            super::print_readers::no_test_reads_output(
+                source,
+                owner,
+                &related_candidates,
+                all_tests,
+                strict,
+            )
+        };
+        if effect_alignment::result_cannot_read_effect(
+            owner,
+            source,
+            line,
+            line_text,
+            old_line_text,
+        ) {
+            return !effect_alignment::writes_to_stream(line_text) || unread_by(false);
+        }
+        old_line_text.is_some_and(|old| {
+            effect_alignment::prints_to_one_stream(line_text.trim(), old.trim())
+                && super::stream_write::result_cannot_read_print(
+                    source, owner, line, line_text, old,
+                )
+        }) && unread_by(true)
     });
     let changed_local_unread = owner_source.is_some_and(|source| {
         super::dead_local_store::changed_local_rebound_unread(
@@ -1226,7 +1249,7 @@ fn classify_change_for_owner_inner<'a>(
     });
     let unread_store = owner_source.and_then(|source| {
         super::result_unread_store::UnreadStore::of(source, owner, line, line_text, old_line_text)
-            .filter(|store| store.unseen_by(&related_candidates, all_tests, owner))
+            .filter(|store| store.unseen_by(&related_candidates, all_tests, owner, source))
     });
     let line_facts = ChangedLineFacts {
         equality_blind,
