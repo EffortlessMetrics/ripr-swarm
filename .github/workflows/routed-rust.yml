@@ -1289,6 +1289,22 @@ jobs:
           shared-key: ripr-swarm-rust-small-${{ runner.os }}
           # A queue ref's cache cannot warm the next merge group.
           save-if: ${{ github.event_name != 'merge_group' }}
+      # The covered_by build in precommit and the `ripr` test builds after it
+      # compile the whole `ripr` crate on a 16 GB hosted runner. On 2026-12-25
+      # and 2026-12-26 three docs-only queue entries lost their runner in the
+      # later one (runs 51807890697, 51816689799 and 51935752709). This is
+      # the same swap step the lint and test-shard jobs run (#15935). It only
+      # adds memory: a setup failure is logged and the builds still run.
+      - name: Add swap headroom for the ripr test builds
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the ripr test builds run without extra headroom (#15935)"
+          fi
+          free -m
       - name: Prepare locked workspace and fixture dependencies
         run: |
           cargo fetch --locked --manifest-path Cargo.toml
