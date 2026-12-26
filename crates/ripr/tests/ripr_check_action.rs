@@ -1407,67 +1407,6 @@ fn a_full_checkout_is_not_deepened() -> TestResult {
     Ok(())
 }
 
-fn check_with_files(work: &Path, bin: &Path) -> TestResult<(Run, String, String)> {
-    check_with_format(work, bin, "human")
-}
-
-fn check_with_format(work: &Path, bin: &Path, format: &str) -> TestResult<(Run, String, String)> {
-    let summary = work.join("step-summary.md");
-    let output = work.join("step-output.txt");
-    let summary_env = summary.to_str().ok_or("path")?.to_string();
-    let output_env = output.to_str().ok_or("path")?.to_string();
-    let run = check_steps(
-        work,
-        bin,
-        &[
-            ("RIPR_INPUT_BASE", "origin/feature~1"),
-            ("RIPR_INPUT_MODE", "draft"),
-            ("RIPR_INPUT_FORMAT", format),
-            ("GITHUB_STEP_SUMMARY", &summary_env),
-            ("GITHUB_OUTPUT", &output_env),
-        ],
-    )?;
-    let summary = fs::read_to_string(&summary).unwrap_or_default();
-    let output = fs::read_to_string(&output).unwrap_or_default();
-    Ok((run, summary, output))
-}
-
-#[test]
-fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
-    let root = scratch("summary")?;
-    let bin = tool_dir(&root)?;
-    stand_in(
-        &bin,
-        "ripr",
-        "echo 'Start here: src/lib.rs:3 weakly_exposed'",
-    )?;
-    let work = single_branch_clone(&root)?;
-    let (run, summary, output) = check_with_files(&work, &bin)?;
-    assert!(run.ok(), "{}", run.text());
-    assert!(
-        run.text().contains("Start here: src/lib.rs:3"),
-        "{}",
-        run.text()
-    );
-    assert!(summary.contains("### ripr check"), "{summary}");
-    assert!(summary.contains("never fail this step"), "{summary}");
-    assert!(
-        summary.contains("Start here: src/lib.rs:3 weakly_exposed"),
-        "{summary}"
-    );
-    assert!(output.contains("exit-code=0\n"), "{output}");
-    let report = output
-        .lines()
-        .find_map(|line| line.strip_prefix("report="))
-        .ok_or("no report output")?;
-    assert!(
-        fs::read_to_string(report)?.contains("weakly_exposed"),
-        "report file {report}"
-    );
-    assert!(!run.text().contains("::error"), "{}", run.text());
-    Ok(())
-}
-
 /// Runs the check in a machine format with a stand-in `ripr` that prints
 /// `report`, and returns the run and the job summary (#20396).
 fn machine_summary(label: &str, format: &str, report: &str) -> TestResult<(Run, String)> {
@@ -1673,6 +1612,67 @@ fn a_report_without_the_outcome_fields_adds_no_outcome_line() -> TestResult {
     let (run, summary) = outcome_step(&work, &bin, "human", &output)?;
     assert!(!summary.contains("Analysis incomplete"), "{summary}");
     assert!(!run.text().contains("::warning"), "{}", run.text());
+    Ok(())
+}
+
+fn check_with_files(work: &Path, bin: &Path) -> TestResult<(Run, String, String)> {
+    check_with_format(work, bin, "human")
+}
+
+fn check_with_format(work: &Path, bin: &Path, format: &str) -> TestResult<(Run, String, String)> {
+    let summary = work.join("step-summary.md");
+    let output = work.join("step-output.txt");
+    let summary_env = summary.to_str().ok_or("path")?.to_string();
+    let output_env = output.to_str().ok_or("path")?.to_string();
+    let run = check_steps(
+        work,
+        bin,
+        &[
+            ("RIPR_INPUT_BASE", "origin/feature~1"),
+            ("RIPR_INPUT_MODE", "draft"),
+            ("RIPR_INPUT_FORMAT", format),
+            ("GITHUB_STEP_SUMMARY", &summary_env),
+            ("GITHUB_OUTPUT", &output_env),
+        ],
+    )?;
+    let summary = fs::read_to_string(&summary).unwrap_or_default();
+    let output = fs::read_to_string(&output).unwrap_or_default();
+    Ok((run, summary, output))
+}
+
+#[test]
+fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
+    let root = scratch("summary")?;
+    let bin = tool_dir(&root)?;
+    stand_in(
+        &bin,
+        "ripr",
+        "echo 'Start here: src/lib.rs:3 weakly_exposed'",
+    )?;
+    let work = single_branch_clone(&root)?;
+    let (run, summary, output) = check_with_files(&work, &bin)?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        run.text().contains("Start here: src/lib.rs:3"),
+        "{}",
+        run.text()
+    );
+    assert!(summary.contains("### ripr check"), "{summary}");
+    assert!(summary.contains("never fail this step"), "{summary}");
+    assert!(
+        summary.contains("Start here: src/lib.rs:3 weakly_exposed"),
+        "{summary}"
+    );
+    assert!(output.contains("exit-code=0\n"), "{output}");
+    let report = output
+        .lines()
+        .find_map(|line| line.strip_prefix("report="))
+        .ok_or("no report output")?;
+    assert!(
+        fs::read_to_string(report)?.contains("weakly_exposed"),
+        "report file {report}"
+    );
+    assert!(!run.text().contains("::error"), "{}", run.text());
     Ok(())
 }
 
