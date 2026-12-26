@@ -660,6 +660,102 @@ fn preloaded_code_can_replace_the_assertion_before_registration() -> Result<(), 
 }
 
 #[test]
+fn the_declared_node_script_must_run_the_callback_file() -> Result<(), Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    node_files(root, CAPTURE, "{}")?;
+    let other = "const { test } = require('node:test')\ntest('other', () => {})\n";
+    fs::write(root.join("test/other.test.js"), other)?;
+    fs::write(root.join("test/index.js"), other)?;
+    let script = |scripts: Value, expected: bool| -> Result<(), Box<dyn Error>> {
+        let package = serde_json::json!({"scripts": scripts}).to_string();
+        fs::write(root.join("package.json"), &package)?;
+        let row = node_predicate(root, PICK)?;
+        assert_eq!(row["classification"] == "exposed", expected, "{package}");
+        assert_eq!(
+            row["preview_actionability"]["repair_packet_ready"], false,
+            "{package}"
+        );
+        assert_eq!(
+            row["typescript_preview_card"]["repair_packet_ready"], false,
+            "{package}"
+        );
+        assert_eq!(
+            row["missing_discriminators"],
+            serde_json::json!([]),
+            "{package}"
+        );
+        if !expected {
+            // Withholding the packet alone leaves the manual footer
+            // asking the reader to strengthen a check that already exists.
+            assert_eq!(row["classification"], "static_unknown", "{package}");
+            assert_eq!(row["ripr"]["observe"]["state"], "unknown");
+            assert_eq!(row["ripr"]["discriminate"]["state"], "unknown");
+            assert_eq!(
+                row["stop_reasons"],
+                serde_json::json!(["gap_evidence_unresolved"])
+            );
+            assert_eq!(
+                row["preview_actionability"]["repair_route"],
+                row["recommended_next_step"]
+            );
+            assert!(
+                row["recommended_next_step"]
+                    .as_str()
+                    .is_some_and(|step| step.contains("test command")),
+                "{row}"
+            );
+        }
+        Ok(())
+    };
+    script(
+        serde_json::json!({"test":"node --test test/../test/other.test.js"}),
+        false,
+    )?;
+    script(serde_json::json!({"test":"node --test test"}), false)?;
+    let excluded = "node --test test/other.test.js";
+    script(
+        serde_json::json!({"test":excluded,"test:other":excluded}),
+        false,
+    )?;
+    // A quoted path need not mean that the selected test loads this one.
+    fs::write(
+        root.join("test/other.test.js"),
+        format!("{other}const x = './s.test.js'\n"),
+    )?;
+    script(serde_json::json!({"test":excluded}), false)?;
+    script(serde_json::json!({"test":"node --test"}), true)?;
+    fs::write(root.join("test/other.test.js"), other)?;
+    fs::write(
+        root.join("test/package.json"),
+        r#"{"scripts":{"test":"node --test s.test.js"}}"#,
+    )?;
+    script(serde_json::json!({"test":excluded}), false)?;
+    script(
+        serde_json::json!({"test":"node --test test/other.test.js ./test/s.test.js"}),
+        true,
+    )?;
+    // The package opts in to this spec file only by naming it explicitly.
+    fs::create_dir(root.join("spec"))?;
+    fs::rename(root.join("test/s.test.js"), root.join("spec/s.spec.js"))?;
+    script(serde_json::json!({}), false)?;
+    script(
+        serde_json::json!({"test":"node --test spec/s.spec.js"}),
+        true,
+    )?;
+    fs::write(
+        root.join("spec/package.json"),
+        r#"{"scripts":{"test":"node --test s.spec.js"}}"#,
+    )?;
+    script(serde_json::json!({"test":"node --test"}), false)?;
+    script(
+        serde_json::json!({"test":"node --test spec/s.spec.js"}),
+        true,
+    )?;
+    Ok(())
+}
+
+#[test]
 fn node_rejects_a_hashbang_after_a_byte_order_mark() -> Result<(), Box<dyn Error>> {
     let prefix = "\u{feff}#!/usr/bin/env node\n";
     for row in [

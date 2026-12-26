@@ -11,5 +11,6 @@ tests = [
   "crates/ripr/tests/typescript_argument_boundary.rs::a_package_error_is_not_a_boundary_failure",
   "crates/ripr/tests/typescript_argument_boundary.rs::callback_uses_the_matching_registration_in_a_shared_file",
   "crates/ripr/tests/typescript_argument_boundary.rs::preloaded_code_can_replace_the_assertion_before_registration",
+  "crates/ripr/tests/typescript_argument_boundary.rs::the_declared_node_script_must_run_the_callback_file",
   "crates/ripr/tests/typescript_argument_boundary.rs::node_rejects_a_hashbang_after_a_byte_order_mark",
 ]

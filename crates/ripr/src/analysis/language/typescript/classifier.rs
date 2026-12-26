@@ -12483,6 +12483,7 @@ fn classify_resolved_owner_once(
         None
     };
     let mut alias_gap_ladder_arm = false;
+    let mut callback_runner_unknown = false;
     // #19531: the generic "strong oracle, cannot tie it" limitation, kept only
     // when no change-specific limitation named a concrete reason.
     let mut generic_boundary_limitation: Option<String> = None;
@@ -12708,6 +12709,20 @@ fn classify_resolved_owner_once(
                 owner.name,
                 crate::domain::indefinite_article(strongest_kind.as_str()),
                 strongest_kind.as_str()
+            )],
+        )
+    } else if argument_witnesses.callback_runner_unconfirmed && static_limit.is_none() {
+        // #21728: a matching capture already checks this input. Its
+        // execution is uncertain, just as for a conditional registration.
+        callback_runner_unknown = true;
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Yes,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![format!(
+                "A test checks the callback value from `{}` at the changed boundary, but RIPR cannot confirm that the test command runs that assertion.",
+                owner.name
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank() {
@@ -13487,7 +13502,7 @@ fn classify_resolved_owner_once(
         expected_sinks,
         required_oracles,
     };
-    let actionability = match &context.unrecognized_runner {
+    let mut actionability = match &context.unrecognized_runner {
         Some(runner) if unrecognized_runner_unknown => {
             TypeScriptActionability::for_unrecognized_runner(runner)
         }
@@ -13500,6 +13515,14 @@ fn classify_resolved_owner_once(
             private_member_unknown,
         ),
     };
+    if callback_runner_unknown && class == ExposureClass::StaticUnknown && static_limit.is_none() {
+        actionability.why_not_actionable =
+            "the existing callback assertion might not run under the package's test command"
+                .to_string();
+        actionability.repair_route =
+            "Check that the test command selects the existing callback test and that setup code leaves its assertion intact.".to_string();
+        actionability.evidence_needed = "a test command that runs the existing callback assertion";
+    }
     missing.push(actionability.missing_summary());
 
     // #5495: the row-local miss is assigned last, from the final class, and
@@ -13735,6 +13758,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if unrecognized_runner_unknown {
         "TypeScript preview adapter: this package declares a test runner ripr does not recognise, so no related test was linked and reach is not established either way; discriminate unknown (RIPR-SPEC-0243).".to_string()
+    } else if callback_runner_unknown {
+        "The callback assertion targets the changed boundary. Whether the test command runs it is unknown.".to_string()
     } else if conditional_registration_unknown {
         "TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if unresolved_default_object {
@@ -13910,6 +13935,7 @@ fn classify_resolved_owner_once(
         ExposureClass::StaticUnknown if unrecognized_runner_unknown => {
             "TypeScript preview advisory: this package declares a test runner ripr does not recognise, so no related test was linked and reach is not established; that evidence cannot show whether a new assertion is needed, so check the suite by hand. No repair packet is emitted.".to_string()
         }
+        ExposureClass::StaticUnknown if callback_runner_unknown => actionability.repair_route.clone(),
         ExposureClass::StaticUnknown if conditional_registration_unknown => {
             "TypeScript preview advisory: every related test is registered under a condition or loop static analysis cannot evaluate, so whether it runs is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }

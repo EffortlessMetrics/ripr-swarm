@@ -687,16 +687,25 @@ A JavaScript test can also observe the boundary through a callback argument
 function. The relative `require` must load that file. A directory request,
 a bare module shadow on disk or at HEAD, or an ambiguous package
 manifest earns no credit. An import without an extension in a Git checkout
-requires a successful lookup of the exact name at HEAD.
+requires a successful lookup of the exact name at HEAD. An empty
+`.git` directory without HEAD does not establish a checkout. The lookup
+still applies if a parent directory is a checkout.
 
 The nearest package manifest sets the file format. Each manifest up to the
 analysis root must be a readable JSON object with unique string `name`
 and `type` fields when present. The check
 also excludes reserved bindings, possible numeric escapes and hashbangs.
 Any of these can prevent startup, for example when a byte order mark
-precedes the hashbang. The test script, if present, must be a plain
-`node --test` command with optional literal paths. A preload can replace
-the assertion before any tests run.
+precedes the hashbang. Each declared `scripts.test` on the test's path
+must select that file from its own package directory. With no script,
+or a plain `node --test`, Node's default file patterns apply. With literal
+relative paths, one path must name the file itself. A directory argument
+or a quoted reference in another file cannot establish selection. A preload
+can replace the assertion before any tests run and also precludes credit.
+
+If the capture matches but test selection is uncertain, the preview
+reports `static_unknown` and withholds the repair packet. It directs the
+reader to check how the test command runs the existing assertion.
 
 The function's only statement changes the upper bound in
 `if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must

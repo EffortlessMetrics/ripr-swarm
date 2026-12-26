@@ -192,7 +192,7 @@ fn opinion(selection: &Selection, in_package: &str) -> Option<Opinion> {
 
 /// Node's default `--test` patterns, for any JavaScript or TypeScript
 /// extension (TypeScript files join them when type stripping is on).
-fn default_selects(in_package: &str) -> bool {
+pub(super) fn default_selects(in_package: &str) -> bool {
     let mut segments: Vec<&str> = in_package.split('/').collect();
     let Some(file_name) = segments.pop() else {
         return false;

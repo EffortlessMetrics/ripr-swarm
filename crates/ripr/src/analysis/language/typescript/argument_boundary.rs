@@ -22,6 +22,7 @@ const MAX_CALLBACK_CANDIDATES: usize = 16;
 pub(super) struct Witnesses {
     pub(super) rows: Vec<bool>,
     pub(super) callback_observer: Option<usize>,
+    pub(super) callback_runner_unconfirmed: bool,
 }
 
 /// Test indices are local to this finding. Unrelated predicates avoid
@@ -71,6 +72,7 @@ pub(super) fn witnesses(
     } else {
         return Witnesses::default();
     };
+    let mut callback_runner_unconfirmed = false;
     let rows: Vec<_> = candidates
         .iter()
         .map(|candidate| {
@@ -100,8 +102,17 @@ pub(super) fn witnesses(
                 return false;
             }
             if let Some((effect, sources, root)) = &capture {
-                return assertion.matcher == "strictEqual"
-                    && effect.observed_by(test, assertion, owner, sources, root) == Some(true);
+                if assertion.matcher != "strictEqual" {
+                    return false;
+                }
+                return match effect.observed_by(test, assertion, owner, sources, root) {
+                    Some(callback::Observation::Selected) => true,
+                    Some(callback::Observation::RunnerUnconfirmed) => {
+                        callback_runner_unconfirmed = true;
+                        false
+                    }
+                    None => false,
+                };
             }
             if !matches!(assertion.matcher.as_str(), "toEqual" | "toStrictEqual")
                 || test
@@ -135,6 +146,7 @@ pub(super) fn witnesses(
     Witnesses {
         rows,
         callback_observer,
+        callback_runner_unconfirmed: callback_runner_unconfirmed && callback_observer.is_none(),
     }
 }
 

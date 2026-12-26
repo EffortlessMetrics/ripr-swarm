@@ -40,29 +40,41 @@ struct Scripts {
     test: Option<String>,
 }
 
-impl Scripts {
-    // A preload can replace strictEqual or the module itself. Accept only
-    // plain node --test invocations with optional literal file names.
-    fn plain(&self) -> bool {
-        self.test.as_deref().is_none_or(|script| {
-            let mut words = script.split_ascii_whitespace();
-            !script.contains(['\r', '\n'])
-                && words.next() == Some("node")
-                && words.next() == Some("--test")
-                && words.all(|path| {
-                    !path.starts_with('-')
-                        && path
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
-                })
-        })
+// #17986 withdraws credit only on proven exclusion. For new callback
+// credit, a declared script must actually select this file. A preload
+// can replace strictEqual, and a directory can run only its index.js.
+fn selects(script: &str, relative: &str) -> bool {
+    let mut words = script
+        .split([' ', '\t'])
+        .filter(|word| !word.is_empty())
+        .peekable();
+    if words.next() != Some("node") || words.next() != Some("--test") {
+        return false;
     }
+    if words.peek().is_none() {
+        return node_test_selection::default_selects(relative);
+    }
+    let mut selected = false;
+    for path in words {
+        if path.starts_with(['-', '/'])
+            || path.split('/').any(|part| part == "..")
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+        {
+            return false;
+        }
+        selected |= path.strip_prefix("./").unwrap_or(path) == relative;
+    }
+    selected
 }
 
 /// A `.js` file in a module package has no CommonJS require/exports.
-/// Respect the nearest manifest in the same snapshot as the analyzed code.
-fn commonjs(root: &Path, file: &Path) -> Option<bool> {
+/// Reject an unknown format. For a loadable module, report whether
+/// the package's test command is known to select the matching test.
+fn commonjs_selection(root: &Path, file: &Path, test: &Path) -> Option<bool> {
     let mut commonjs_format = None;
+    let mut selected = None;
     for dir in file.parent()?.ancestors() {
         let manifest = dir.join("package.json");
         // Ascend only past proven absence. A closer symlink, unsupported
@@ -76,15 +88,24 @@ fn commonjs(root: &Path, file: &Path) -> Option<bool> {
             let package: NodePackage = serde_json::from_str(&text).ok()?;
             // A root script may select files inside nested packages. Only
             // the nearest manifest sets the format of a particular file.
-            if !package.scripts.plain() {
-                return None;
+            if let Some(script) = package.scripts.test {
+                let matches = test
+                    .strip_prefix(dir)
+                    .is_ok_and(|relative| selects(&script, &normalized_path(relative)));
+                selected = Some(selected.unwrap_or(true) && matches);
             }
             commonjs_format.get_or_insert(
                 file.extension()? == "cjs" || matches!(package.kind.as_str(), "" | "commonjs"),
             );
         }
     }
-    Some(commonjs_format.unwrap_or(true))
+    if !commonjs_format.unwrap_or(true) {
+        return None;
+    }
+    // Without a test script, use default discovery at the analysis root.
+    Some(selected.unwrap_or_else(|| {
+        file != test || node_test_selection::default_selects(&normalized_path(test))
+    }))
 }
 
 // The syntax parser alone accepts strict-mode reserved bindings.
@@ -241,9 +262,17 @@ fn absent_at_head(root: &Path, base: &Path) -> Option<bool> {
     // An explicit --root . can be inside a larger checkout.
     let absolute = root.canonicalize().ok()?;
     for dir in absolute.ancestors() {
-        if dir.join(".git").try_exists().ok()? {
-            checkout = true;
-            break;
+        let marker = dir.join(".git");
+        match marker.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+            // An empty .git directory cannot contain a checkout. Keep
+            // walking for an outer one. A linked worktree has a gitfile.
+            Ok(meta) if meta.is_dir() && marker.read_dir().ok()?.next().is_none() => continue,
+            Ok(_) => {
+                checkout = true;
+                break;
+            }
         }
     }
     if !checkout {
@@ -267,6 +296,11 @@ fn absent_at_head(root: &Path, base: &Path) -> Option<bool> {
     Some(output.status.success() && output.stdout.is_empty())
 }
 
+pub(super) enum Observation {
+    Selected,
+    RunnerUnconfirmed,
+}
+
 impl Capture {
     pub(super) fn observed_by(
         &self,
@@ -275,7 +309,7 @@ impl Capture {
         owner: &TypeScriptOwner,
         sources: &Sources,
         root: &Path,
-    ) -> Option<bool> {
+    ) -> Option<Observation> {
         let source = javascript(sources, &test.file)?;
         let import = test.imports_in_file.iter().find(|i| {
             i.local == owner.name && i.imported.as_deref() == Some(owner.name.as_str())
@@ -357,15 +391,23 @@ impl Capture {
             Some(matched)
         })
         .ok()??;
-        Some(
-            matches
-                && commonjs(root, &owner.file)?
-                && commonjs(root, &test.file)?
-                && (base == owner.file
-                    || *self
-                        .no_shadow
-                        .get_or_init(|| absent_at_head(root, &base) == Some(true))),
-        )
+        if !matches {
+            return None;
+        }
+        let owner_selected = commonjs_selection(root, &owner.file, &test.file)?;
+        let test_selected = commonjs_selection(root, &test.file, &test.file)?;
+        if base != owner.file
+            && !*self
+                .no_shadow
+                .get_or_init(|| absent_at_head(root, &base) == Some(true))
+        {
+            return None;
+        }
+        Some(if owner_selected && test_selected {
+            Observation::Selected
+        } else {
+            Observation::RunnerUnconfirmed
+        })
     }
 }
 
