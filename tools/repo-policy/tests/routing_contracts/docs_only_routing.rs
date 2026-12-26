@@ -1116,6 +1116,7 @@ fn routed_result_with_vscode(
         // The absent protected-base capability keeps the bootstrap H and all
         // merge groups on the existing full-qualification verdict matrix.
         ("PROOF_PHASE", "qualification"),
+        ("REQUEST_BASE_REF", "main"),
         ("PLAN_RESULT", "success"),
         ("EXPECTED_FORMATTING_RECEIPT", formatting),
         (
