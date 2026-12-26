@@ -107,6 +107,7 @@ Routes that materialize nothing are the default:
 ```bash
 gh pr view <n> --json headRefOid,baseRefName,body,files
 gh pr diff <n>
+# REST-only: gh api repos/EffortlessMetrics/ripr-swarm/pulls/<n> (and /files)
 git fetch origin pull/<n>/head          # writes FETCH_HEAD only
 git show <sha>:<path>
 git diff <base>...<sha> -- <path>

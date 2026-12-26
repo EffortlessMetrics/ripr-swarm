@@ -1169,24 +1169,41 @@ fn unsafe_obligation_requires_static_unknown_family_and_label() {
     )));
 }
 
+/// #20534: a related-test body is marked fixture-opaque only through a
+/// whole `fixture`, `builder` or `arb_` name segment, never through a
+/// longer word that merely contains one.
 #[test]
-fn assert_kind_matches_exactly_the_former_body_predicate() {
-    fn legacy_test_body(body: &str) -> bool {
-        body.contains("fixture") || body.contains("builder") || body.contains("arb_")
-    }
-    let bodies = [
+fn test_body_signals_match_whole_name_segments() {
+    for body in [
         "let input = load_fixture();",
+        "let rows = fixtures::orders();",
+        "#[pytest.fixture]\ndef client(): ...",
         "Request::builder().build()",
+        "let b = OrderBuilders::builder_for(1);",
         "let n = arb_u32();",
+        "let n = small_arb_value();",
+        "fixture_builder_arb_",
+        "// uses the shared fixture",
+    ] {
+        assert!(
+            super::AssertKind::matches_in_test_body(body),
+            "should mark: {body}"
+        );
+    }
+    for body in [
         "plain test",
         "async fn helper() {}",
-        "fixture_builder_arb_",
-    ];
-    for body in bodies {
-        assert_eq!(
-            super::AssertKind::matches_in_test_body(body),
-            legacy_test_body(body),
-            "body: {body}"
+        "let p = prefixture(1);",
+        "let r = rebuilder.run();",
+        "let grams = carb_count(meal);",
+        "let x = garb_;",
+        "let f = Fixture::new();",
+        "let b = loadBuilder();",
+        "let n = arb;",
+    ] {
+        assert!(
+            !super::AssertKind::matches_in_test_body(body),
+            "should not mark: {body}"
         );
     }
 }
