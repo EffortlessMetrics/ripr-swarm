@@ -65,7 +65,9 @@ link is established from syntax:
    `Debug`), or `.to_string()` is called for `Display` when no indexed
    `to_string` belongs to an impl of the type.
 4. The placeholders account for every positional argument and every named
-   argument exactly; width/precision arguments (`$`, `*`) refuse.
+   argument exactly; width/precision arguments (`$`, `*`) refuse. On the
+   helper-value route below, a character followed by an alignment marker is
+   read as the fill, not an argument (`{:*^20}`).
 5. The argument is built as the type by a struct literal, tuple struct, enum
    variant, the bare type name, or a `let` initialized that way or annotated
    with the type. Associated consts and factory functions are not typed,
@@ -88,6 +90,76 @@ link is established from syntax:
 
 Existing shadow checks for the owner's type and trait still apply. Derived
 `Debug` has no indexed `fmt` owner and is out of scope.
+
+### A value built by a test-side helper (#5334)
+
+`let version = version("1.2"); format!("{}", version)` types its value through
+a helper of the test crate (`tests/util/mod.rs`, `fn version(text: &str) ->
+Version`). An expression, or an unannotated `let` initializer, that is exactly
+one bare call `helper(..)` is the owner's self type only when all of these hold:
+
+- The call means that `fn` by the module-helper reading: a top-level, visible,
+  `cfg`-free free function of the one module file the integration-test root
+  mounts with `mod m;` and imports with its only glob `use crate::m::*;`,
+  called directly by the test, with no other function of the name in the
+  workspace. No pattern, closure, nested item or import of the test binds the
+  name anywhere a call of it is in scope; `let version = version(..)` binds
+  after its own call.
+- The helper takes no generic parameters or `where` clause, is not `async`,
+  `const`, `unsafe` or `extern`, and declares exactly `T` or `krate::T` as its
+  return type.
+- A bare `T` is bound by the one import of the name in the helper's file, a
+  top-level, attribute-free, unrenamed `use krate::T;`. The helper's file holds
+  no glob, no item named `T`, nothing that rebinds `krate`, no macro definition
+  or item-position macro call and no `extern crate`.
+- `krate` is the name the test imports the library of the owner's package by,
+  that manifest leaves it unambiguous (no `[lib] name` apart from the package
+  name, no dependency key equal to it), the test is in the owner's package, and
+  that package's `src/lib.rs` declares `T` at top level without `cfg`, or
+  re-exports it by one unrenamed `pub use` of the module that declares it.
+
+A `let` initialized by such a call keeps the binding typed when the only extra
+occurrence of its name is that callee (`let version = version("1.2");`). The
+other guards of this spec are unchanged.
+
+This route applies only **below** `fmt`: the changed owner is a function
+`fmt` calls, directly or through further direct calls, and is not itself a
+`Display`/`Debug` `fmt`. It adds reach only. The pinned-output route below
+never reads a helper-built receiver, and the production-caller hop does not
+either.
+
+**The closed rule.** A helper-built value only turns a reading with no related
+test into at most a weak reading; any finding the other rules already relate
+reads exactly as before. ripr decides it where the finding is assembled, not
+route by route: when the helper typing related any test for a probe, the probe
+is first classified with the helper typing off. If that reading relates any
+test (a `weak_token_substring` one included), it is the finding, unchanged, and
+the helper value adds no row, reach, oracle or confirmation to it. Only when it
+relates no test does the finding with the helper value apply, and that finding
+is never `exposed`.
+
+In that case the test is related as `helper_owner_call` and is reach evidence
+only. `fmt` may take a branch that never calls the changed function, and ripr
+does not read which, so none of its assertions confirms observation (no shared
+token or literal, effect observer, field or argument read, or pin) and none
+counts above a weak oracle for the change. The observe stage reads `unknown`,
+and a row whose assertions matched nothing reads `observation_unconfirmed`.
+
+A change inside `fmt` itself is **not** related through a helper value and
+reads as if the helper were unknown. The typing shows that `fmt` runs, not
+which of its branches do (a `width()` branch a test never takes), so it is no
+evidence for a changed line of that body.
+
+Named limits (each leaves the test unrelated): a change inside `fmt` itself;
+a helper declared in the test file itself; a helper returning a wrapper the
+test unwraps, or a call followed by anything (`?`, `.unwrap()`, a field or
+method); a path-qualified or turbofish call; a `use krate::module::T;` or
+renamed import; a type declared in an inline module, a custom `[lib] path`
+root, or a root with a glob `pub use` beside a module declaration; a test in
+another package than the owner; the production-caller hop (#18342). In a
+virtual workspace with more than one member, a private function under `fmt`
+is related to no formatting test, whether the value is helper-built or a
+struct literal.
 
 ### Pinned Display output (#9608)
 
@@ -336,6 +408,14 @@ removes reach; it never raises a class.
   inside its acceptable set).
 - `fixtures/rust-verdict-corpus` case `idiom-display-string-pin` (runtime
   truth `discriminated`, verdict `credited`).
+- `crates/ripr/tests/fmt_helper_binding_reach.rs`: public-API controls for the
+  helper-built value (let binding, `to_string()`, format argument), its
+  refusals, the change inside `fmt` that stays unrelated, the absent
+  display-string pin, the reach-only rule below `fmt` (effect observer,
+  shared literal on a deleted or modified write, false `contains`, names the
+  test only spells, two changed owners), and the closed rule (a finding with a
+  struct-literal test, a direct call or a same-file unit test reads as without
+  the helper test).
 
 ## Implementation Mapping
 
@@ -366,6 +446,11 @@ removes reach; it never raises a class.
   witness.
 - `crates/ripr/src/analysis/classify/reveal.rs`: a `fmt` owner skips the
   same-name import defeat.
+- `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/helper_value.rs`:
+  the declared return type and import identity of a test-side helper, over
+  `related_tests/module_helper.rs` for which `fn` a bare call means.
+- `crates/ripr/src/analysis/classifier.rs`: the closed rule, comparing the
+  reading with the helper typing off before any finding takes it.
 
 ## Metrics
 

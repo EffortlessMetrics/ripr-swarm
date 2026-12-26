@@ -15,6 +15,7 @@ pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
+pub(crate) use classify::HELPER_VALUE_REACH_ONLY;
 pub(crate) use classify::compares_value_with_its_own_copy;
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;

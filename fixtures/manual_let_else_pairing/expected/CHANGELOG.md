@@ -214,3 +214,27 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — manual_let_else_pairing (20)
+
+Reason:
+A helper-built formatted value now relates test_align to pad below Display::fmt (RIPR-SPEC-0297, #5334); the reading stays capped weak and no repair start is offered.
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (21)
+
+Reason:
+RIPR-SPEC-0297: helper-value-only findings read observation unknown (not yes), and a helper-value-only row that matched no assertion reads observation_unconfirmed, not assertion_not_observing
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

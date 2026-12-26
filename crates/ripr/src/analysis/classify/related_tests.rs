@@ -1100,6 +1100,45 @@ pub(in crate::analysis) fn find_related_tests_with_candidate_index<'a>(
     )
 }
 
+/// [`find_related_tests_with_candidate_index`] that also names the tests only
+/// a helper-built value connects to the change (#5334).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the related-test finder's explicit inputs and the route switch"
+)]
+pub(in crate::analysis) fn find_related_tests_marking_helper_values<'a>(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &'a RustIndex,
+    workspace_complete: bool,
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+    helper_values: bool,
+) -> RelatedWithHelperValues<'a> {
+    let mut helper_value_only = Vec::new();
+    let related = collect_related_tests(
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        helper_chain,
+        dependency_edges,
+        RelatedTestCandidates::Indexed(candidate_index),
+        helper_values.then_some(&mut helper_value_only),
+    );
+    RelatedWithHelperValues {
+        related,
+        helper_value_only,
+    }
+}
+
+/// Related tests, and which of them are related only by a helper-built value.
+pub(in crate::analysis) struct RelatedWithHelperValues<'a> {
+    pub(in crate::analysis) related: Vec<(&'a TestSummary, RelationReason)>,
+    pub(in crate::analysis) helper_value_only: Vec<&'a TestSummary>,
+}
+
 /// A helper-chain hop whose caller is a `Display`/`Debug` `fmt` owner (#8999):
 /// the caller, the indexed functions named like it (the exactly-one-impl gate)
 /// and its memoized dispatch context.
@@ -1164,6 +1203,33 @@ fn find_related_tests_with_candidates<'a>(
     dependency_edges: Option<&DependencyEdgeContext<'_>>,
     candidates: RelatedTestCandidates<'_>,
 ) -> Vec<(&'a TestSummary, RelationReason)> {
+    collect_related_tests(
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        helper_chain,
+        dependency_edges,
+        candidates,
+        None,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the related-test finder's explicit inputs and its one mark list"
+)]
+fn collect_related_tests<'a>(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &'a RustIndex,
+    workspace_complete: bool,
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidates: RelatedTestCandidates<'_>,
+    mut helper_value_only: Option<&mut Vec<&'a TestSummary>>,
+) -> Vec<(&'a TestSummary, RelationReason)> {
+    let reads_helper_values = helper_value_only.is_some();
     let mut related: Vec<(&TestSummary, RelationReason)> = Vec::new();
     let owner_name = owner_fn.map(|f| f.name.as_str()).unwrap_or("");
     // A language keyword (`return`, `while`) names no behavior: relating a
@@ -2180,6 +2246,40 @@ fn find_related_tests_with_candidates<'a>(
                         index,
                     )
             });
+        // #5334: the same entry read with test-side helper values typed too.
+        // Asked only where the rules above give no relation or only a
+        // `weak_token_substring` one. It counts only below `fmt`: a changed
+        // `fmt` (called by another `fmt`) is not related through a helper
+        // value. The classifier keeps what it adds out of every finding these
+        // rules relate to some test without it; callers that pass no mark list
+        // never read it.
+        let formats_a_helper_value = || {
+            reads_helper_values
+                && !calls_helper_entry
+                && !property_only_owner_call
+                && test_in_owner_package
+                && !owner_fn.is_some_and(fmt_dispatch::is_fmt_dispatch_owner)
+                && fmt_entry_hops.iter().any(|entry| {
+                    Option::as_ref(&entry.context).is_some_and(|context| {
+                        fmt_dispatch::test_dispatches_to_fmt_with_helpers(
+                            test,
+                            entry.caller,
+                            &entry.same_name_ids,
+                            context,
+                            index,
+                        )
+                    }) && !impl_identity_is_shadowed(
+                        test,
+                        entry.caller,
+                        &entry.self_type,
+                        index
+                            .files()
+                            .get(&test.file)
+                            .map(|facts| facts.data().source.as_ref()),
+                        index,
+                    )
+                })
+        };
         // #8999: a plain inherent method entry is judged separately too, on
         // the same in-package terms. The receiver must be bound to the impl's
         // self type by the established receiver rules, and the test must not
@@ -2312,6 +2412,13 @@ fn find_related_tests_with_candidates<'a>(
             && !helper_chain_reaches
             && !calls_seam_callee
         {
+            if formats_a_helper_value()
+                && let Some(marks) = helper_value_only.as_deref_mut()
+            {
+                marks.push(test);
+                related.push((test, RelationReason::HelperOwnerCall));
+                continue;
+            }
             let substring_named = (!file_name.is_empty()
                 && normalize_path(&test.file).contains(&file_name))
                 || probe_tokens
@@ -2401,6 +2508,15 @@ fn find_related_tests_with_candidates<'a>(
             // precise match branch. `same_file_or_named` guarantees that one
             // of those weak signals is present here.
             RelationReason::WeakTokenSubstring
+        };
+        let reason = match helper_value_only.as_deref_mut() {
+            Some(marks)
+                if reason == RelationReason::WeakTokenSubstring && formats_a_helper_value() =>
+            {
+                marks.push(test);
+                RelationReason::HelperOwnerCall
+            }
+            _ => reason,
         };
 
         related.push((test, reason));
@@ -3676,15 +3792,24 @@ fn library_root_names_owner_type(
     let Some(root) = index.files().get(&lib_root) else {
         return false;
     };
-    if !owner_impl_is_top_level_item(index, owner) {
-        return false;
-    }
-    let root_count = super::owner_pin::source_type_declaration_count(&root.source, name);
-    if owner.file == lib_root {
+    owner_impl_is_top_level_item(index, owner)
+        && library_root_names_type_of_file(index, &root.source, &owner.file, package, name)
+}
+
+/// [`library_root_names_owner_type`] for the type `name` of the library file
+/// `file`, which the caller knows holds it at top level.
+fn library_root_names_type_of_file(
+    index: &RustIndex,
+    root_source: &str,
+    file: &Path,
+    package: &Path,
+    name: &str,
+) -> bool {
+    let root_count = super::owner_pin::source_type_declaration_count(root_source, name);
+    if file == package.join("src/lib.rs") {
         return root_count == 1;
     }
-    let Some(module) = owner
-        .file
+    let Some(module) = file
         .strip_prefix(package)
         .ok()
         .and_then(|relative| indexed_library_module_path(index, relative))
@@ -3692,11 +3817,11 @@ fn library_root_names_owner_type(
     else {
         return false;
     };
-    let Some(owner_facts) = index.files().get(&owner.file) else {
+    let Some(owner_facts) = index.files().get(file) else {
         return false;
     };
     let target = format!("{}::{name}", module.join("::"));
-    let reexports = super::reveal::flattened_pub_use_paths(&root.source)
+    let reexports = super::reveal::flattened_pub_use_paths(root_source)
         .into_iter()
         .filter(|item| {
             item.alias

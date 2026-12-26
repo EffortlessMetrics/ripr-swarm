@@ -2022,6 +2022,9 @@ fn partial_path_hint(ripr: &RiprEvidence) -> &'static str {
     }
 }
 
+/// Hint for a finding reached only by formatting a test-helper-built value
+/// (#5334, RIPR-SPEC-0297): reach evidence only, so it names no weak oracle.
+const HELPER_VALUE_REACH_ONLY_HINT: &str = "a related test formats a helper-built value, but ripr cannot tell whether its assertion observes this change";
 /// Hint for a callee-only finding (#7003): its reach evidence disclaims
 /// owner invocation, so the hint must not claim a reaching test. It agrees
 /// with the reach line printed beneath it (F5-10) the way the
@@ -2120,7 +2123,11 @@ fn classification_hint(
     }
     match class {
         ExposureClass::WeaklyExposed => {
-            if reveal.discriminate.state == StageState::Weak {
+            if reveal.discriminate.summary == crate::analysis::HELPER_VALUE_REACH_ONLY {
+                // #5334: the assertion may well observe the change, so do
+                // not say that it does not.
+                Some(HELPER_VALUE_REACH_ONLY_HINT.to_string())
+            } else if reveal.discriminate.state == StageState::Weak {
                 // #4381: the shared missing-discriminator sentence lives in
                 // output::gap_vocabulary; quote the constant, never re-type it.
                 Some(crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE.to_string())

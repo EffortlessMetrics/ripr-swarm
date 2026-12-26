@@ -24,6 +24,7 @@
 //! - the test calls the helper's name as a bare direct call that no local
 //!   binding or import shadows.
 
+use crate::analysis::facts::CallFact;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode,
@@ -35,7 +36,38 @@ pub(super) fn test_calls_module_helper(
     helper: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    use crate::analysis::classify::{call_identity, helper_transfer};
+    use crate::analysis::classify::helper_transfer;
+    module_helper_is_in_scope(test, helper, index)
+        && direct_calls(test, helper).any(|call| {
+            !helper_transfer::test_call_is_shadowed_for_entry(index, test, helper, call.line)
+        })
+}
+
+/// The test's bare direct calls of the helper's name.
+pub(super) fn direct_calls<'t>(
+    test: &'t TestSummary,
+    helper: &'t FunctionSummary,
+) -> impl Iterator<Item = &'t CallFact> {
+    use crate::analysis::classify::helper_transfer;
+    test.calls.iter().filter(|call| {
+        call.name == helper.name
+            && (test.start_line..=test.end_line).contains(&call.line)
+            && helper_transfer::is_direct_call_site(
+                &crate::analysis::language::mask_rust_comments_and_strings(&call.text),
+                &helper.name,
+            )
+    })
+}
+
+/// Every file-level link between a test and a helper of its sibling module:
+/// all of [`test_calls_module_helper`] except the reading of the calls and of
+/// local bindings, which the caller still owes.
+pub(super) fn module_helper_is_in_scope(
+    test: &TestSummary,
+    helper: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    use crate::analysis::classify::call_identity;
     if !call_identity::is_plain_integration_test(index, test)
         || !call_identity::is_plain_integration_test_file(index, &helper.file)
         || helper.item.container != crate::analysis::facts::FunctionContainer::Free
@@ -53,7 +85,7 @@ pub(super) fn test_calls_module_helper(
         return false;
     };
     let source = &facts.source;
-    if !call_identity::file_attributes_preserve_items(index, &test.file)
+    let refused = !call_identity::file_attributes_preserve_items(index, &test.file)
         || !call_identity::file_attributes_preserve_items(index, &helper.file)
         || call_identity::source_may_splice_items(source, true)
         || call_identity::source_may_splice_items(&helper_facts.source, true)
@@ -64,19 +96,8 @@ pub(super) fn test_calls_module_helper(
         || !root_mounts_module_once(source, &module)
         || !only_glob_is_the_module(source, &module)
         || file_imports_name(source, &helper.name)
-        || !helper_is_the_visible_top_level_fn(index, helper)
-    {
-        return false;
-    }
-    test.calls.iter().any(|call| {
-        call.name == helper.name
-            && (test.start_line..=test.end_line).contains(&call.line)
-            && helper_transfer::is_direct_call_site(
-                &crate::analysis::language::mask_rust_comments_and_strings(&call.text),
-                &helper.name,
-            )
-            && !helper_transfer::test_call_is_shadowed_for_entry(index, test, helper, call.line)
-    })
+        || !helper_is_the_visible_top_level_fn(index, helper);
+    !refused
 }
 
 /// Whether the file holds an `extern crate` item at any depth, or cannot be

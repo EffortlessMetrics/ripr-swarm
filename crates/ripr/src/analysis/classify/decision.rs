@@ -151,11 +151,18 @@ pub(in crate::analysis) fn missing_evidence(
     {
         missing.push("No detected boundary input for the changed predicate".to_string());
     }
-    if observe.state != StageState::Yes && !refused_context {
+    // #5334: a helper-value-only route names its own gap below; its oracle
+    // was found, so "no oracle was detected" would be false.
+    if observe.state != StageState::Yes
+        && !refused_context
+        && observe.summary != super::reveal::HELPER_VALUE_REACH_ONLY_OBSERVE
+    {
         missing.push("No relevant oracle was detected".to_string());
     }
     if discriminate.state != StageState::Yes {
-        if matches!(
+        if discriminate.summary == super::reveal::HELPER_VALUE_REACH_ONLY {
+            missing.push(super::reveal::HELPER_VALUE_REACH_ONLY_MISSING.to_string());
+        } else if matches!(
             probe.family,
             ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
         ) && wrapper_error_seam_expression(&[probe.expression.as_str()])
