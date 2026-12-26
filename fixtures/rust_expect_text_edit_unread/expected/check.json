@@ -39,7 +39,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: values.pop().expect(\"empty stack\")"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: the edit changes only the text of a panic (panic_text_unread), and no related test reads that text; an assertion on the returned value passes with any text"}
+        "discriminate": {"state":"weak","confidence":"medium","summary":"No related test reads the text of the panic, which is all the edit changes (panic_text_unread); an assertion on the returned value passes with any text"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
@@ -48,12 +48,12 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach take: an_empty_stack_panics, takes_the_last_value", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: values.pop().expect(\"empty stack\")", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the edit changes only the text of a panic (panic_text_unread), and no related test reads that text; an assertion on the returned value passes with any text", "local flow reaches returned value: values.pop().expect(\"empty stack\") (line 3)", "related test src/lib.rs:17 an_empty_stack_panics uses no oracle", "related test src/lib.rs:11 takes_the_last_value uses strong exact value oracle: assert_eq!(take(&mut vec![1, 5]), 5);", "source assertion argument value 5 at line 12", "source function argument value values = 1 at line 12", "source function argument value values = 5 at line 12"],
+      "evidence_path": ["reach yes: Related tests appear to reach take: an_empty_stack_panics, takes_the_last_value", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: values.pop().expect(\"empty stack\")", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: No related test reads the text of the panic, which is all the edit changes (panic_text_unread); an assertion on the returned value passes with any text", "local flow reaches returned value: values.pop().expect(\"empty stack\") (line 3)", "related test src/lib.rs:17 an_empty_stack_panics uses no oracle", "related test src/lib.rs:11 takes_the_last_value uses strong exact value oracle: assert_eq!(take(&mut vec![1, 5]), 5);", "source assertion argument value 5 at line 12", "source function argument value values = 1 at line 12", "source function argument value values = 5 at line 12"],
       "flow_sinks": [
         {"kind":"return_value","text":"values.pop().expect(\"empty stack\")","line":3}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: values.pop().expect(\"empty stack\")", "Discriminator unconfirmed: the edit changes only the text of a panic (panic_text_unread), and no related test reads that text; an assertion on the returned value passes with any text", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach take: an_empty_stack_panics, takes_the_last_value"],
-      "missing": ["Discriminator unconfirmed: the edit changes only the text of a panic (panic_text_unread), and no related test reads that text; an assertion on the returned value passes with any text"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: values.pop().expect(\"empty stack\")", "No related test reads the text of the panic, which is all the edit changes (panic_text_unread); an assertion on the returned value passes with any text", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach take: an_empty_stack_panics, takes_the_last_value"],
+      "missing": ["No related test reads the text of the panic, which is all the edit changes (panic_text_unread); an assertion on the returned value passes with any text"],
       "assertion_texts": {
         "12": "assert_eq!(take(&mut vec![1, 5]), 5);"
       },

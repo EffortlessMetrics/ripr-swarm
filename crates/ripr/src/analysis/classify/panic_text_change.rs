@@ -42,7 +42,7 @@ pub(in crate::analysis) struct PanicTextChange {
 impl PanicTextChange {
     pub(in crate::analysis) fn summary() -> String {
         format!(
-            "Discriminator unconfirmed: the edit changes only the text of a panic ({PANIC_TEXT_UNREAD}), and no related test reads that text; an assertion on the returned value passes with any text"
+            "No related test reads the text of the panic, which is all the edit changes ({PANIC_TEXT_UNREAD}); an assertion on the returned value passes with any text"
         )
     }
 

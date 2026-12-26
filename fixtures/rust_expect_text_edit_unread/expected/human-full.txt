@@ -35,7 +35,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: values.pop().expect("empty stack")
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Discriminator unconfirmed: the edit changes only the text of a panic (panic_text_unread), and no related test reads that text; an assertion on the returned value passes with any text
+  - discriminator weak: No related test reads the text of the panic, which is all the edit changes (panic_text_unread); an assertion on the returned value passes with any text
   - local flow reaches returned value: values.pop().expect("empty stack") (line 3)
   - related test src/lib.rs:17 an_empty_stack_panics uses no oracle; misses: has no assertion
   - related test src/lib.rs:11 takes_the_last_value uses strong exact value oracle: assert_eq!(take(&mut vec![1, 5]), 5);
@@ -44,7 +44,7 @@ Evidence
   - source function argument value values = 5 at line 12
 
 Weakness
-  - Discriminator unconfirmed: the edit changes only the text of a panic (panic_text_unread), and no related test reads that text; an assertion on the returned value passes with any text
+  - No related test reads the text of the panic, which is all the edit changes (panic_text_unread); an assertion on the returned value passes with any text
 
 Next step
   Only the text of a panic changed, and no related test reads it. If the text matters, add a `#[should_panic(expected = "..")]` test with an input that panics; otherwise no test is needed
