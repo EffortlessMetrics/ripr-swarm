@@ -130,6 +130,12 @@ fn an_arm_that_changes_the_owner_by_being_there_is_not_read() -> Result<(), Stri
         let source = format!("def f(val):\n    y = 1\n    if not val:\n{arm}    return y\n");
         assert_eq!(body(&source, 3, &[3, 4], &[])?, Some(4), "{arm}");
     }
+    // Two new arms that set one name do not vouch for each other.
+    let twice = "def f(val):\n    if not val:\n        t = 2\n    if val == 9:\n        t = 3\n    return len(val) + t\n";
+    assert_eq!(body(twice, 2, &[2, 3, 4, 5], &[])?, None);
+    assert_eq!(body(twice, 4, &[2, 3, 4, 5], &[])?, None);
+    // An arm that was there before does.
+    assert_eq!(body(twice, 2, &[2, 3], &[])?, Some(3));
     // The same holds in a method, and when the arm is all its block holds.
     let method = "class C:\n    def f(self, val):\n        y = 1\n        if not val:\n            y = 2\n        return y\n";
     assert_eq!(body(method, 4, &[4, 5], &[])?, Some(5));

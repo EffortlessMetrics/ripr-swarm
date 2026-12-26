@@ -82,16 +82,22 @@ pub(super) fn inserted_arm_body(
     }
     // The owner without the arm. A `pass` stands in for an `if`, which may be
     // all its block holds; an `elif` follows a block that stays.
-    let mut outside: Vec<String> = Vec::new();
+    // Its other inserted lines stay out of `earlier` too: a second new arm
+    // that sets the same name does not show that the name was local before.
+    let (mut outside, mut earlier) = (Vec::new(), Vec::new());
     for index in owner.start_line - 1..owner.end_line.min(lines.len()) {
         if index + 1 == header.line && opens_chain {
-            outside.push(format!("{}pass", " ".repeat(indent)));
+            earlier.push(format!("{}pass", " ".repeat(indent)));
         }
         if !(header.line - 1..end).contains(&index) {
-            outside.push(lines.line(index)?.to_string());
+            let text = lines.line(index)?;
+            outside.push(text);
+            if !inserted(index + 1, text) {
+                earlier.push(text.to_string());
+            }
         }
     }
-    if changes_owner_scope(owner, &arm, &outside) {
+    if changes_owner_scope(owner, &arm, &outside, &earlier) {
         return None;
     }
     first
@@ -100,8 +106,14 @@ pub(super) fn inserted_arm_body(
 /// Whether an arm changes the owner for inputs that never enter it: a `yield`
 /// makes the owner a generator, and a name bound only in the arm is local
 /// everywhere, so another line that reads it no longer finds the global. An
-/// arm this cannot read counts as one that does.
-fn changes_owner_scope(owner: &PythonOwner, arm: &[&str], outside: &[String]) -> bool {
+/// arm this cannot read counts as one that does. `outside` holds the owner's
+/// other lines, `earlier` those of them the edit did not insert.
+fn changes_owner_scope(
+    owner: &PythonOwner,
+    arm: &[&str],
+    outside: &[&str],
+    earlier: &[String],
+) -> bool {
     let Some((header, body)) = arm.split_first() else {
         return true;
     };
@@ -138,7 +150,7 @@ fn changes_owner_scope(owner: &PythonOwner, arm: &[&str], outside: &[String]) ->
     }
     // A keyword argument, a slice bound or a nested function's own local
     // looks like a binding in the text, so the owner's locals are parsed.
-    owner_locals(outside).is_none_or(|locals| !names.is_subset(&locals))
+    owner_locals(earlier).is_none_or(|locals| !names.is_subset(&locals))
 }
 
 /// The names the statements of the function spelled by `lines` bind.
