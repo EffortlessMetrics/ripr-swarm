@@ -120,16 +120,16 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// stands for its single immutable initializer (#12056).
     pub(in crate::analysis) assertion_pins_other_function:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
-    /// #17875: whether every call of the owner's name in this assertion (and
-    /// in the single initializer of each local it reads) is a method call on
-    /// a value of another workspace type with its own method of that name
-    /// (`OwnerReach::assertion_reads_other_receiver_method`). The assertion
-    /// then reads that method's result, not the owner's.
     /// #5334: whether the assertion's test reaches the owner only by
     /// `.parse::<T>()` and the assertion does not compare that result. No
     /// owner call is spelled for the name-based readings to bind, so such an
     /// assertion neither confirms the change nor counts above weak.
     pub(in crate::analysis) parse_result_unobserved: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #17875: whether every call of the owner's name in this assertion (and
+    /// in the single initializer of each local it reads) is a method call on
+    /// a value of another workspace type with its own method of that name
+    /// (`OwnerReach::assertion_reads_other_receiver_method`). The assertion
+    /// then reads that method's result, not the owner's.
     pub(in crate::analysis) assertion_reads_other_receiver_method:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #15476: whether the spelled function path, called in this assertion, is
