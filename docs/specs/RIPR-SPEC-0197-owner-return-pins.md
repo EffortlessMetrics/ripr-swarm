@@ -6107,7 +6107,8 @@ read only when it derives `PartialEq`, and `clone()` only when it derives
 The run reads `let`, assignments to a local or a part of it, `if`, `if let`,
 `match`, `while`, `loop`, `for` over a range or list, unlabelled `break` and
 `continue`, `return`, `?` except on an error, integer casts and `from`,
-the operators, shared references, and a short list of standard methods. It
+the operators, shared references, a short list of standard methods, and for a
+text the methods that search, cut, split or recase it (#21639). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct
