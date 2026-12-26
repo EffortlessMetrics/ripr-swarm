@@ -274,7 +274,7 @@ jobs:
         with:
           ref: ${{ steps.trusted.outputs.sha }}
           path: .admission-trusted
-          sparse-checkout: .github/actions/pr-candidate-admission
+          sparse-checkout: .github/actions
           persist-credentials: false
       - name: Verify trusted admission bundle
         shell: bash

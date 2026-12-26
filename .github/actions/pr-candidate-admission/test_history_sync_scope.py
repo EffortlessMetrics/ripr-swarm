@@ -816,6 +816,13 @@ cargo() {
             self.assertNotIn('continue-on-error:', block)
             self.assertNotIn('working-directory:', block)
         self.assertIn('          toolchain: 1.100.0\n          components: rustfmt\n', admission)
+        marker = '      - name: Check out trusted admission bundle\n'
+        self.assertEqual(admission.count(marker), 1)
+        checkout = admission.split(marker, 1)[1].split('\n      - ', 1)[0]
+        self.assertLess(admission.index(marker), admission.index('      - name: Verify formatting toolchain\n'))
+        self.assertIn('          ref: ${{ steps.trusted.outputs.sha }}\n', checkout)
+        self.assertIn('          path: .admission-trusted\n          sparse-checkout: .github/actions\n', checkout)
+        self.assertIn('          persist-credentials: false', checkout)
         self.assertIn('uses: ./.admission-trusted/.github/actions/verify-hosted-rustup', admission)
         self.assertIn('          EXPECTED_FORMATTING_SHA: ${{ github.sha }}', admission)
         self.assertIn('      formatting_receipt: ${{ steps.formatting.outputs.receipt }}', admission)
@@ -832,6 +839,8 @@ cargo() {
             ('EXPECTED_FORMATTING_SHA: ${{ github.sha }}',
              'EXPECTED_FORMATTING_SHA: ${{ steps.entry.outputs.head }}'),
             ('components: rustfmt', 'components: clippy'),
+            ('sparse-checkout: .github/actions\n', 'sparse-checkout: .github/actions/pr-candidate-admission\n'),
+            ('./.admission-trusted/.github/actions/verify-hosted-rustup', './.github/actions/verify-hosted-rustup'),
             ('needs.admission.outputs.formatting_receipt', "'invented'"),
         ):
             with self.assertRaises(AssertionError):
