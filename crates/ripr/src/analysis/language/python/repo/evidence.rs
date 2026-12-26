@@ -397,6 +397,14 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     super::super::fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
         crate::analysis::disk_spelling::exists_exactly(&root.join(path))
     });
+    // #20397 review: a module-level route client is kept only after the
+    // fixture pass rules out a fixture that patches it. This pipeline attaches
+    // no fixture definitions, so it reads no module-level client.
+    for test in &mut all_tests {
+        if !test.constant_rebinding.module_route_clients.is_empty() {
+            test.constant_rebinding.module_route_clients = Default::default();
+        }
+    }
     super::super::module_constants::apply_foreign_module_attribute_writes(
         &mut all_tests,
         &module_attribute_writes,

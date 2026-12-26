@@ -875,6 +875,11 @@ pub(super) struct PythonTestRebinding {
     /// module-scope `match`), so any imported name may have been replaced.
     #[serde(default)]
     pub(super) unenumerable_bindings: bool,
+    /// The module's own `NAME = TestClient(app)` clients that nothing in the
+    /// module replaces and no fixture that runs in this test can patch
+    /// (#20397). Empty until read, which identifies no application.
+    #[serde(default)]
+    pub(super) module_route_clients: Arc<Vec<super::route_client::ModuleRouteClient>>,
 }
 
 impl PythonTestRebinding {
@@ -901,6 +906,14 @@ impl PythonTestRebinding {
                 .foreign_attributes
                 .iter()
                 .any(|written| written == name)
+    }
+
+    /// Whether another workspace file imports this test's module, and so can
+    /// reach its module-level objects (#20397 review).
+    pub(super) fn imported_by_another_file(&self) -> bool {
+        self.foreign_attributes
+            .iter()
+            .any(|attribute| attribute == IMPORTED_BY_ANOTHER_FILE)
     }
 
     /// Whether the test file may assign attribute `name` on another module,
@@ -961,6 +974,7 @@ pub(super) fn python_test_rebinding(
         helpers_wired: false,
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
+        module_route_clients: Arc::default(),
     }
 }
 
@@ -1128,6 +1142,9 @@ pub(super) fn apply_foreign_module_attribute_writes(
     }
 }
 
+/// Stands in a foreign attribute list for "another file imports this module".
+pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
+
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
 pub(super) fn module_attribute_writes(
@@ -1141,6 +1158,79 @@ pub(super) fn module_attribute_writes(
             collect_setattr_write(call, imports, &mut writes);
         }
     });
+    // #20397 review: a file that imports a module can reach every object in
+    // it (`from test_main import client` then `client.__init__(fake)`), which
+    // no attribute write shows. Record the import under a marker no
+    // identifier can equal; only readers that ask for it see it.
+    let mut modules: Vec<String> = Vec::new();
+    for import in imports {
+        modules.push(imported_module_path(import));
+        modules.push(import.source_module.clone());
+    }
+    // An import inside a function, an `if`, a `try` or a `with` reaches the
+    // module the same way, and the top-level import list does not hold it.
+    visit_statements(statements, &mut |stmt| match stmt {
+        Stmt::Import(import) => {
+            modules.extend(import.names.iter().map(|alias| alias.name.to_string()));
+        }
+        Stmt::ImportFrom(import) => {
+            let source = import
+                .module
+                .as_ref()
+                .map(|module| module.to_string())
+                .unwrap_or_default();
+            // A star import names its source module only: `*` as a module
+            // would stand for every module and withhold every test's client.
+            for alias in import
+                .names
+                .iter()
+                .filter(|alias| alias.name.as_str() != "*")
+            {
+                modules.push(alias.name.to_string());
+                modules.push(format!("{source}.{}", alias.name));
+            }
+            modules.push(source);
+        }
+        _ => {}
+    });
+    // `import_module("tests.test_app")` and `__import__(..)` import by text;
+    // a name that is not a literal may be any module.
+    visit_exprs_in_statements(statements, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let Some(func) = expr_full_name(call.func.as_ref()) else {
+            return;
+        };
+        let dynamic = ["import_module", "__import__"]
+            .iter()
+            .any(|name| func == *name || func.ends_with(&format!(".{name}")));
+        if dynamic {
+            modules.push(
+                call.args
+                    .first()
+                    .and_then(string_constant)
+                    .unwrap_or_else(|| "*".to_string()),
+            );
+        }
+    });
+    let last_segments: Vec<String> = modules
+        .iter()
+        .filter_map(|module| module.rsplit('.').next())
+        .map(str::to_string)
+        .collect();
+    modules.extend(last_segments);
+    modules.sort();
+    modules.dedup();
+    for module in modules {
+        let module = module.trim_start_matches('.').to_string();
+        if !module.is_empty() {
+            writes.push(PythonModuleAttributeWrite {
+                module,
+                attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
+            });
+        }
+    }
     writes.sort_by(|left, right| {
         left.module
             .cmp(&right.module)
