@@ -1,0 +1,23 @@
+{
+  "id": "typescript_mounted_component_barrel",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_mounted_component_barrel",
+  "vector": "mounted_component_through_a_barrel_is_related_and_not_credited",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
