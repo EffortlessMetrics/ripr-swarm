@@ -31,7 +31,7 @@ use super::*;
 
 /// Matchers that compare a primitive by `Object.is` semantics, so two
 /// different primitives can never both equal one literal.
-fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
+pub(super) fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
     matches!(
         assertion.matcher.as_str(),
         "toBe" | "toEqual" | "toStrictEqual"
