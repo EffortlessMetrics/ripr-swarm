@@ -1360,6 +1360,79 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
              ({renamed} item(s) renamed): {one:#}"
         ));
     }
+
+    // Guidance built from the ledger itself restates the record the ledger
+    // declines as a suppressed row carrying only its gap id. That row cannot
+    // block and has no seam or canonical identity, so it must not replace
+    // the record: the ledger's decision keeps the identities a baseline diff
+    // matches on, and nothing is reported as judged from the guidance.
+    let rebuilt = run_ripr(
+        root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--repo-exposure",
+            "target/ripr/pilot/repo-exposure.json",
+            "--root",
+            ".",
+            "--out",
+            LEDGER,
+        ],
+    )?;
+    if !rebuilt.status.success() {
+        return Err(diagnose("rebuild the recorded ledger", &rebuilt));
+    }
+    let restated = run_ripr(
+        root,
+        &[
+            "review-comments",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--gap-ledger",
+            LEDGER,
+            "--out",
+            COMMENTS_JSON,
+        ],
+    )?;
+    if !restated.status.success() {
+        return Err(diagnose("review-comments from the ledger", &restated));
+    }
+    let restated = read_json(&root.join(COMMENTS_JSON))?;
+    let row = &restated["suppressed"][0];
+    if restated["comments"].as_array().map(Vec::len) != Some(0)
+        || restated["suppressed"].as_array().map(Vec::len) != Some(1)
+        || row["reason"] != "not_pr_comment_eligible"
+        || !row["gap_id"].is_string()
+        || row.get("seam_id").is_some()
+    {
+        return Err(format!(
+            "fixture: ledger-built guidance must restate the declined record as one \
+             suppressed row with only a gap id: {restated:#}"
+        ));
+    }
+    for mode in ["acknowledgeable", "baseline-check", "calibrated-gate"] {
+        let (exit, kept) = gate(mode, true)?;
+        let decision = &kept["decisions"][0];
+        if exit != Some(0)
+            || kept["decisions"].as_array().map(Vec::len) != Some(1)
+            || decision["source"] != "gap_decision_ledger"
+            || decision["decision"] != "not_applicable"
+            || !decision["canonical_gap_id"].is_string()
+            || !decision["seam_id"].is_string()
+            || decision["id"] == "ripr-gate-unknown"
+            || decisions_from_guidance(&kept) != Some(0)
+            || kept["warnings"].as_array().is_some_and(|w| !w.is_empty())
+        {
+            return Err(format!(
+                "{mode}: a suppressed row restating a ledger record must leave the record as \
+                 the one identified decision (exit {exit:?}): {kept:#}"
+            ));
+        }
+    }
     Ok(())
 }
 

@@ -208,7 +208,12 @@ A policy-eligible candidate must satisfy all of these conditions:
    judged from the guidance, with the labels, baseline and acknowledgements
    given to the gate; the unjudged records naming it are dropped rather than
    shown as a second `not_applicable` decision, and the warning names the
-   first record's reason. A record the ledger suppresses or configures off
+   first record's reason. A suppressed guidance row that names its gap only
+   by gap id, such as the `not_pr_comment_eligible` row that
+   `ripr review-comments --gap-ledger` writes for a record it declines, is
+   the record restated: it cannot block and has no seam or canonical
+   identity, so the ledger keeps its record, with its identities, and the
+   row is not judged in its place. A record the ledger suppresses or configures off
    is the ledger's decision: it stays the finding's one visible `suppressed`
    decision and the guidance finding is not judged beside it. A supplied
    ledger therefore never leaves a guidance finding less judged than the

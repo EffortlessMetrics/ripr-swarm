@@ -860,6 +860,17 @@ fn guidance_candidates_outside_ledger(
             if records.iter().any(|(_, record)| ledger_decides(record)) {
                 continue;
             }
+            // A suppressed row that names its gap only by gap id is the
+            // ledger's own record restated, for example the
+            // `not_pr_comment_eligible` row `ripr review-comments
+            // --gap-ledger` writes for a record it declines. It cannot block
+            // and carries no seam or canonical identity, so judging it in
+            // the record's place would trade an identified decision for an
+            // anonymous one that a baseline diff reads as a resolved gap.
+            // The ledger keeps its record.
+            if suppressed && candidate.seam_id.is_none() && candidate.canonical_gap_id.is_none() {
+                continue;
+            }
             if outside.declined_reason.is_none() {
                 outside.declined_reason = Some(ledger_record_unjudged_reason(first));
             }
