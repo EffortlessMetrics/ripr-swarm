@@ -5679,6 +5679,20 @@ impl Vec {
             "    #[test]\n    fn std_vec() {\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
             false,
         ),
+        // An import in the calling test's own body reaches the call.
+        (
+            "    #[test]\n    fn local_vec() {\n        use super::Vec;\n        let v = Vec::with_capacity(777);\n        assert!(!v.full(1));\n    }\n",
+            true,
+        ),
+        // One in another test's body, or in a nested block, does not.
+        (
+            "    #[test]\n    fn imports() {\n        use super::*;\n        assert!(!Vec::with_capacity(1).full(0));\n    }\n    #[test]\n    fn std_vec() {\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
+        (
+            "    #[test]\n    fn std_vec() {\n        {\n            use super::*;\n        }\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
         // A `#[test]` inside another function never runs.
         (
             "    use super::*;\n    fn outer() {\n        #[test]\n        fn inner() {\n            let v = Vec::with_capacity(777);\n            assert!(!v.full(1));\n        }\n    }\n",
