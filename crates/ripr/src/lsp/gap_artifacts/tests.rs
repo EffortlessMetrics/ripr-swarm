@@ -925,7 +925,7 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
     let artifact = actionable_gaps_report();
     let validated = validate_gap_artifact(&artifact, &context(&[LanguageId::Rust]))
         .map_err(|error| format!("producer specs were rejected: {error:?}"))?;
-    let projected = command_specs_for_projection(&validated)
+    let projected = command_specs_for_projection(Path::new("/workspace"), &validated)
         .ok_or_else(|| "producer specs were omitted".to_string())?;
     if projected["verify"]["command_id"] != "ripr:agent:verify"
         || projected["receipt"]["command_id"] != "ripr:agent:receipt"
@@ -952,7 +952,7 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
         .receipt_command_specs_mut()
         .ok_or_else(|| "validated artifact omitted receipt command specs".to_string())?
         .push(receipt_spec);
-    let projected_multiple = command_specs_for_projection(&multiple)
+    let projected_multiple = command_specs_for_projection(Path::new("/workspace"), &multiple)
         .ok_or_else(|| "multiple producer specs were omitted".to_string())?;
     if !projected_multiple["verify"].is_array() || !projected_multiple["receipt"].is_array() {
         return Err(format!(
@@ -969,7 +969,7 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
         .receipt_command_specs_mut()
         .ok_or_else(|| "validated artifact omitted receipt command specs".to_string())?
         .clear();
-    if command_specs_for_projection(&empty).is_some() {
+    if command_specs_for_projection(Path::new("/workspace"), &empty).is_some() {
         return Err("empty producer specs were projected".to_string());
     }
 
@@ -981,7 +981,7 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
         .ok_or_else(|| "validated artifact omitted verify command spec".to_string())?
         .program
         .clear();
-    if command_specs_for_projection(&invalid).is_some() {
+    if command_specs_for_projection(Path::new("/workspace"), &invalid).is_some() {
         return Err("invalid producer spec was projected".to_string());
     }
 
@@ -992,8 +992,53 @@ fn producer_command_specs_are_safe_for_action_projection() -> Result<(), String>
         .first_mut()
         .ok_or_else(|| "validated artifact omitted receipt command spec".to_string())?
         .role = crate::domain::CommandRole::Verify;
-    if command_specs_for_projection(&mismatched).is_some() {
+    if command_specs_for_projection(Path::new("/workspace"), &mismatched).is_some() {
         return Err("role-mismatched producer spec was projected".to_string());
+    }
+    Ok(())
+}
+
+/// #4001: a typed route offered by the editor shows the selected workspace
+/// root and keeps its portable argv. A display the editor cannot bind drops
+/// the typed routes instead of showing one of them.
+#[test]
+fn projected_command_specs_bind_their_display_and_keep_the_route() -> Result<(), String> {
+    let validated = validate_gap_artifact(&actionable_gaps_report(), &context(&[LanguageId::Rust]))
+        .map_err(|error| format!("producer specs were rejected: {error:?}"))?;
+    let root = Path::new("/work space");
+    let projected = command_specs_for_projection(root, &validated)
+        .ok_or_else(|| "producer specs were omitted".to_string())?;
+    let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+        &root.to_string_lossy(),
+    ));
+    for (role, recorded) in [
+        ("verify", validated.verify_command_specs()),
+        ("receipt", validated.receipt_command_specs()),
+    ] {
+        let spec: CommandSpec = serde_json::from_value(projected[role].clone())
+            .map_err(|error| format!("projected {role} spec does not parse: {error}"))?;
+        assert_eq!(
+            spec.display,
+            format!("ripr agent {role} --root {bound} --json")
+        );
+        assert!(spec.same_route(&recorded[0]), "{spec:?}");
+    }
+
+    for refused in [
+        "ripr agent receipt --root /elsewhere --json",
+        "ripr agent receipt --root . --json; echo injected",
+    ] {
+        let mut unbindable = validated.clone();
+        unbindable
+            .receipt_command_specs_mut()
+            .and_then(|specs| specs.first_mut())
+            .ok_or_else(|| "validated artifact omitted receipt command spec".to_string())?
+            .display = refused.to_string();
+        assert_eq!(
+            command_specs_for_projection(root, &unbindable),
+            None,
+            "{refused}"
+        );
     }
     Ok(())
 }

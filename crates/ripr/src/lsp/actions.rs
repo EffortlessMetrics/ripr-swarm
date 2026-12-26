@@ -1802,7 +1802,7 @@ fn gap_repair_packet_target(
     if let Some(command) = first_safe_receipt_command(snapshot.root.as_path(), data) {
         object.insert("receipt_command".to_string(), Value::String(command));
     }
-    if let Some(command_specs) = command_specs_for_projection(artifact) {
+    if let Some(command_specs) = command_specs_for_projection(snapshot.root.as_path(), artifact) {
         object.insert("command_specs".to_string(), command_specs);
     }
     copy_optional_value(object, data, "receipt");
@@ -1907,7 +1907,7 @@ fn first_repair_packet_target(
         "receipt_command".to_string(),
         Value::String(receipt_command),
     );
-    if let Some(command_specs) = command_specs_for_projection(artifact) {
+    if let Some(command_specs) = command_specs_for_projection(snapshot.root.as_path(), artifact) {
         target.insert("command_specs".to_string(), command_specs);
     }
     Some(Value::Object(target))
