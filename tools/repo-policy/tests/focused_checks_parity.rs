@@ -138,9 +138,16 @@ fn touched_legs_read_only_their_own_selection_and_run_every_invocation() -> Resu
     // that edits only such a file must not get a red result.
     assert!(legs.contains("          NEXTEST_NO_TESTS: warn\n          LEG: ${{ matrix.leg }}\n"));
     assert!(legs.contains(
-        "            cargo nextest run --locked --profile ci --no-fail-fast \"${args[@]}\" || failed=1\n"
+        "            cargo nextest run --locked --profile ci --no-fail-fast \"${args[@]}\" -E \"$HOST_FILTER\" || failed=1\n"
     ));
     assert!(legs.contains("          exit \"$failed\"\n"));
+    // Both routes leave out the tests that need a real directory deny on a
+    // Windows host, where Git for Windows bash bypasses it.
+    assert_eq!(
+        legs.matches("not test(/denies_creation|denying_subdirectories|real_unreadable_subtree/)")
+            .count(),
+        2
+    );
     // The selection and its run are the `touched` route; the filterset step is
     // every other route. Exactly one of the two run steps applies.
     assert_eq!(

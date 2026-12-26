@@ -250,6 +250,9 @@ jobs:
           # Each leg reads its own list only; an empty `lib` list must not fall
           # through to the `other` list.
           RUNS: ${{ matrix.leg == 'lib' && steps.touched.outputs.lib || matrix.leg == 'other' && steps.touched.outputs.other || '' }}
+          # Git for Windows bash bypasses a real directory deny, so the tests
+          # that need one fail closed there (#10621), as in the route below.
+          HOST_FILTER: ${{ runner.os == 'Windows' && 'not test(/denies_creation|denying_subdirectories|real_unreadable_subtree/)' || 'all()' }}
         run: |
           { echo "### Focused tests, $LEG targets the branch touches (not qualification)"; echo "commit: $(git rev-parse HEAD)"; echo "selection: \`${RUNS:-none}\`"; } >> "$GITHUB_STEP_SUMMARY"
           [ -n "$RUNS" ] || { echo "::notice::the branch changes nothing the $LEG leg tests"; exit 0; }
@@ -257,7 +260,7 @@ jobs:
           failed=0
           for run in "${runs[@]}"; do
             read -ra args <<< "$run"
-            cargo nextest run --locked --profile ci --no-fail-fast "${args[@]}" || failed=1
+            cargo nextest run --locked --profile ci --no-fail-fast "${args[@]}" -E "$HOST_FILTER" || failed=1
           done
           exit "$failed"
 
