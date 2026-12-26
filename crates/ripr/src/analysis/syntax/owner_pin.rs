@@ -23,6 +23,8 @@ pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_
 pub(crate) use slice_table::{
     constant_table_call_column, direct_literal_call_column, owner_reference_count,
 };
+mod process_readings;
+pub(crate) use process_readings::enable_process_assertion_readings;
 
 use super::parse_clean_source_file;
 use super::ra::{
@@ -4986,7 +4988,18 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    let read = || {
+        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    };
+    // #13754: a long-lived server reads each unchanged file once.
+    process_readings::reading_through(
+        process_readings::process_readings(),
+        source,
+        trusted,
+        matches_context,
+        default_features,
+        read,
+    )
 }
 
 fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -> bool {
