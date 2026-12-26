@@ -25,7 +25,9 @@
 //! the module table (`require.cache[key] = ...`) does the same for an owner
 //! whose module `key` may name (#21706): only a key read as a relative or
 //! bare string whose last segment differs from the owner's module name is
-//! ruled out, because the table is keyed by absolute resolved file names.
+//! ruled out, because the table is keyed by absolute resolved file names, and
+//! only when the file reaches the table by no other means and names no loader
+//! hook.
 //!
 //! Not modeled: a replacement made by a helper in another file, and a
 //! restore that returns the real function before a sibling test calls it
@@ -383,9 +385,12 @@ fn object_literal_keys(argument: &str) -> Option<Vec<&str>> {
 /// Record each assignment to an entry of the CommonJS module table
 /// (`require.cache[key] = ...`) as a [`TABLE_WRITE`] entry, and a replaced
 /// loader (`Module.prototype.require = ...`) as
-/// [`FUNCTION_REPLACEMENT_ANY`]. A `delete require.cache[key]` only forces a
-/// fresh load of the real module and is not a write. Text inside a string,
-/// template or comment is not code and is not read.
+/// [`FUNCTION_REPLACEMENT_ANY`]. The key is read (#21706) only when every
+/// mention of the table is a subscript write or a `delete`; with any other
+/// mention, or a resolver or loader hook, each write may name any module.
+/// A `delete require.cache[key]` alone only forces a fresh load of the real
+/// module and is not a write. Text inside a string, template or comment is
+/// not code and is not read for writes.
 fn record_module_table_and_loader_writes(
     source: &str,
     string_consts: &BTreeMap<String, String>,
@@ -401,44 +406,177 @@ fn record_module_table_and_loader_writes(
     } else {
         source
     };
-    // A replaced resolver can turn any request into any key, so no key then
-    // says which module it replaces.
-    let resolver_replaced = ["_resolveFilename", "_findPath", "registerHooks"]
-        .iter()
-        .any(|hook| code.contains(hook));
-    const TABLE: &str = "require.cache[";
-    for (idx, _) in code.match_indices(TABLE) {
-        if in_comment_line(code, idx) {
-            continue;
-        }
-        let start = idx + TABLE.len();
-        let mut depth = 1usize;
-        for (offset, ch) in code[start..].char_indices() {
-            match ch {
-                '[' => depth += 1,
-                ']' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        if assignment_follows(&code[start + offset + 1..]) {
-                            // The key is read from the unmasked text.
-                            let key = source
-                                .get(start..start + offset)
-                                .filter(|_| !resolver_replaced)
-                                .and_then(|key| table_key_segment(key.trim(), string_consts));
-                            names.insert(format!("{TABLE_WRITE}{}", key.as_deref().unwrap_or("*")));
-                        }
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
+    let writes_table = code.match_indices("require.cache[").any(|(idx, table)| {
+        !in_comment_line(code, idx)
+            && subscript_end(&code[idx + table.len()..])
+                .is_some_and(|end| assignment_follows(&code[idx + table.len() + end + 1..]))
+    });
+    if writes_table {
+        record_table_keys(source, code, string_consts, names);
     }
     const LOADER: &str = ".prototype.require";
     if code.match_indices(LOADER).any(|(idx, _)| {
         !in_comment_line(code, idx) && assignment_follows(&code[idx + LOADER.len()..])
     }) {
         names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
+    }
+}
+
+/// Names that can redirect what a later `require` loads, so no key then says
+/// which module a table write replaces.
+const LOADER_HOOKS: [&str; 7] = [
+    "_resolveFilename",
+    "_findPath",
+    "_load",
+    "_extensions",
+    "_pathCache",
+    "registerHooks",
+    "extensions",
+];
+
+/// `true` when the file names a resolver or loader hook. The unmasked text is
+/// read, because a hook is often named by a string
+/// (`sinon.stub(Module, '_resolveFilename')`); a comment or an unrelated
+/// string that spells one only withholds.
+fn names_loader_hook(source: &str) -> bool {
+    // `extensions` alone is an ordinary word: only `require.extensions` and
+    // `Module.extensions` count.
+    let hook = LOADER_HOOKS.iter().any(|hook| {
+        word_offsets(source, hook).any(|at| {
+            *hook != "extensions"
+                || source[..at].ends_with("require.")
+                || source[..at].ends_with("Module.")
+        })
+    });
+    // `register` from `node:module` installs resolve and load hooks.
+    hook || (["node:module", "'module'", "\"module\""]
+        .iter()
+        .any(|specifier| source.contains(specifier))
+        && word_offsets(source, "register").next().is_some())
+}
+
+/// Offsets of `word` in `text` where no identifier character adjoins it.
+fn word_offsets<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word).filter_map(move |(at, _)| {
+        let joined = text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(is_javascript_identifier_char)
+            || text[at + word.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_javascript_identifier_char);
+        (!joined).then_some(at)
+    })
+}
+
+/// The offset of the `]` closing a subscript whose text starts `after` its `[`.
+fn subscript_end(after: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (offset, ch) in after.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Record the entries of a file that writes `require.cache`: one per
+/// subscript write of `require.cache` or `Module._cache`, carrying its key,
+/// and an any-module entry when the table is reached any other way (a
+/// property write on an entry, an alias, `Object.assign`, a reassignment, a
+/// read, `require` held as a value).
+fn record_table_keys(
+    source: &str,
+    code: &str,
+    string_consts: &BTreeMap<String, String>,
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    let any = format!("{TABLE_WRITE}*");
+    let hooked = names_loader_hook(source);
+    // `createRequire(...)` builds a `require` under any name.
+    let created = word_offsets(code, "createRequire").next().is_some();
+    // `require` passed or bound as a value can reach `.cache` under a name
+    // this scan does not follow (`const r = require`, `require['cache']`).
+    let require_escapes = word_offsets(code, "require").any(|at| {
+        let before = code[..at].trim_end();
+        let after = code[at + "require".len()..].trim_start();
+        let declared = ["const", "let", "var", "typeof"]
+            .iter()
+            .any(|keyword| before.ends_with(keyword));
+        !in_comment_line(code, at)
+            && !before.ends_with('.')
+            && !declared
+            && !after.starts_with(['(', '.', '?'])
+    });
+    if require_escapes {
+        names.insert(any.clone());
+    }
+    for word in ["cache", "_cache"] {
+        for at in word_offsets(code, word) {
+            if in_comment_line(code, at) {
+                continue;
+            }
+            let before = code[..at].trim_end();
+            // `_cache` is the loader's table on any receiver; `cache` only as
+            // a member of `require`.
+            if word == "cache" {
+                let Some(receiver) = before.strip_suffix('.') else {
+                    continue;
+                };
+                let receiver = receiver.trim_end().trim_end_matches('?').trim_end();
+                let of_require = word_offsets(receiver, "require")
+                    .last()
+                    .is_some_and(|start| start + "require".len() == receiver.len());
+                if !of_require && !(created && receiver.ends_with(')')) {
+                    continue;
+                }
+            }
+            let Some(inner) = code[at + word.len()..].trim_start().strip_prefix('[') else {
+                names.insert(any.clone());
+                continue;
+            };
+            let Some(end) = subscript_end(inner) else {
+                names.insert(any.clone());
+                continue;
+            };
+            let after = inner[end + 1..].trim_start();
+            if assignment_follows(after) {
+                // The key is read from the unmasked text.
+                let start = code.len() - inner.len();
+                let key = source
+                    .get(start..start + end)
+                    .filter(|_| !hooked)
+                    .and_then(|key| table_key_segment(key.trim(), string_consts));
+                names.insert(format!("{TABLE_WRITE}{}", key.as_deref().unwrap_or("*")));
+                continue;
+            }
+            // A `delete` of the whole entry only forces a fresh load.
+            let mut head = before;
+            while let Some(receiver) = head.strip_suffix('.') {
+                head = receiver
+                    .trim_end()
+                    .trim_end_matches('?')
+                    .trim_end_matches(is_javascript_identifier_char)
+                    .trim_end();
+            }
+            let deletes = head.strip_suffix("delete").is_some_and(|rest| {
+                !rest
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_javascript_identifier_char)
+            });
+            if !deletes || after.starts_with(['.', '[', '(', '?']) {
+                names.insert(any.clone());
+            }
+        }
     }
 }
 
@@ -452,11 +590,17 @@ fn table_key_segment(key: &str, string_consts: &BTreeMap<String, String>) -> Opt
         return None;
     }
     let segment = value.split('/').rfind(|part| !part.is_empty())?;
+    const EXTENSIONS: [&str; 10] = [
+        "js", "cjs", "mjs", "jsx", "ts", "cts", "mts", "tsx", "json", "node",
+    ];
     let stem = match segment.rsplit_once('.') {
-        Some((
-            stem,
-            "js" | "cjs" | "mjs" | "jsx" | "ts" | "cts" | "mts" | "tsx" | "json" | "node",
-        )) => stem,
+        Some((stem, extension))
+            if EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known)) =>
+        {
+            stem
+        }
         _ => segment,
     };
     // `.`, `..` and `*` name no file of their own.

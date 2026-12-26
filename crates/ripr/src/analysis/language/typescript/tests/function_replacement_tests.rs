@@ -87,6 +87,7 @@ fn module_table_entries_carry_the_readable_key() {
         ["!table:a,test"]
     );
     assert_eq!(names("require.cache[fake] = stub;"), ["!table:plugin-name"]);
+    assert_eq!(names("require.cache['./Calc.JS'] = stub;"), ["!table:Calc"]);
     for source in [
         "require.cache[other] = stub;",
         "require.cache['/abs/x.js'] = stub;",
@@ -95,6 +96,10 @@ fn module_table_entries_carry_the_readable_key() {
         "require.cache[`${a}`] = stub;",
         "require.cache[keys[0]] = stub;",
         "Module._findPath = f; require.cache['x'] = stub;",
+        "Module.registerHooks(h); require.cache['x'] = stub;",
+        r"require.cache['lib\\calc'] = stub;",
+        r"require.cache['\\\\server\\share\\calc'] = stub;",
+        "require.cache['x'] = stub; require.cache[require.resolve('../lib/calc')] = stub;",
     ] {
         assert!(names(source).contains(&"!table:*".to_string()), "{source}");
     }

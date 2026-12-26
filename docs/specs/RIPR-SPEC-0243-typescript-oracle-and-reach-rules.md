@@ -2255,11 +2255,22 @@ string is read from a plain literal, or from a `const` whose name the file
 binds exactly once, initialised with a literal or a template without
 substitutions. Every other key may name the owner's module: `require.resolve`,
 `__dirname`, `path.join`, an interpolated template, any other expression or
-name, an absolute path (it could name a module that re-exports the owner),
-and any key in a file that mentions `_resolveFilename`, `_findPath` or
-`registerHooks`. The limitation then says that the file writes the module
-cache, not that it replaces the owner. `delete require.cache[key]` only
-forces a fresh load and still relates. Not read: a
+name, or an absolute or backslashed path (it could name a module that
+re-exports the owner). No key is read in a file that mentions, in code, a
+string or a comment, `_resolveFilename`, `_findPath`, `_load`, `_extensions`,
+`_pathCache`, `registerHooks`, `require.extensions` or `Module.extensions`,
+or `register` together with `node:module` or `'module'`. Nor is a key read
+when the file reaches the table other than by a subscript write or a `delete`
+of a whole entry: any other use of `require.cache` or `._cache` (a property
+write on an entry, a read, an alias, `Object.assign`, a reassignment, even one
+that only saves and restores it), or `require` held as a value (`const r =
+require`, `require['cache']`). In a file that calls `createRequire`, `.cache`
+on a call result counts as `require.cache`. Each `Module._cache[key]` write is
+judged by its key like a `require.cache[key]` write. These conditions apply
+only to a file that writes `require.cache[key]`; a file with no such write
+records no module-table write. The limitation then says that the file writes
+the module cache, not that it replaces the owner. `delete
+require.cache[key]` only forces a fresh load and still relates. Not read: a
 replacement made by a helper in another file, and a restore before a sibling
 test's call (that sibling loses its relation). The fact is text-level and can
 only withhold.
