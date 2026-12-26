@@ -135,7 +135,39 @@ fn a_function_that_tested_code_leads_to_names_the_test() -> Result<(), String> {
                 ),
             ],
             "tests/test_app.py",
-            "app_fixture",
+            "app",
+        ),
+        (
+            "a module the test only hands on",
+            &[
+                ("app/__init__.py", ""),
+                (
+                    "app/show.py",
+                    "def emit(value):\n    return value + \"NEW\"\n\n\ndef configure(manager):\n    manager.add(emit)\n",
+                ),
+                (
+                    "tests/test_app.py",
+                    "from app import show as plugin\n\n\ndef test_show(manager):\n    manager.register(plugin)\n    assert manager.run(\"a\") == \"a.\"\n",
+                ),
+            ],
+            "tests/test_app.py",
+            "app.show",
+        ),
+        (
+            "a function read off the module",
+            &[
+                ("app/__init__.py", ""),
+                (
+                    "app/show.py",
+                    "def emit(value):\n    return value + \"NEW\"\n\n\nTABLE = {\"emit\": emit}\n",
+                ),
+                (
+                    "tests/test_app.py",
+                    "from app import show\n\n\ndef test_show(manager):\n    manager.register(show)\n    assert show.TABLE[\"emit\"](\"a\") == \"a.\"\n",
+                ),
+            ],
+            "tests/test_app.py",
+            "TABLE",
         ),
         (
             "a method that `__call__` runs for a subclass",

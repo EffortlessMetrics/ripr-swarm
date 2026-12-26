@@ -213,9 +213,9 @@ impl<'a> CallerReachIndex<'a> {
                 match next {
                     // A test that names the owner itself is the related-test
                     // graph's to read.
-                    User::Test(file) => {
+                    User::Test(file, named) => {
                         if !place.owner && !self.replaces(&file, &place, &seen) {
-                            tests.push(file);
+                            tests.push((file, named));
                         }
                     }
                     User::Place(next) => {
@@ -231,17 +231,17 @@ impl<'a> CallerReachIndex<'a> {
             }
             // The suite whose path shares the most words with the owner's says
             // the most; the first one by name where several do.
-            let nearest = tests.iter().min_by_key(|file| {
+            let nearest = tests.into_iter().min_by_key(|(file, named)| {
                 let shared = path_words(file).intersection(&words).count();
-                (std::cmp::Reverse(shared), *file)
+                (std::cmp::Reverse(shared), file.clone(), named.clone())
             });
-            if let Some(test_file) = nearest {
+            if let Some((test_file, named)) = nearest {
                 return Some(CallerReach {
-                    caller: match &place.member {
+                    caller: named.unwrap_or_else(|| match &place.member {
                         Some(member) => format!("{}.{member}", place.name),
                         None => place.name.clone(),
-                    },
-                    test_file: test_file.clone(),
+                    }),
+                    test_file,
                 });
             }
         }
@@ -342,7 +342,7 @@ impl<'a> CallerReachIndex<'a> {
                 }
             };
             if whole {
-                self.holding(&module, file, &import.local, place, users);
+                self.holding(&module, file, &import.local, (dotted, place), users);
                 continue;
             }
             if import.module != dotted {
@@ -370,21 +370,23 @@ impl<'a> CallerReachIndex<'a> {
         module: &ModuleNames,
         file: &Path,
         local: &str,
-        place: &Place,
+        (dotted, place): (&str, &Place),
         users: &mut Vec<User>,
     ) {
         // `import a.b` binds `a`.
         let bound = local.split('.').next().unwrap_or(local);
-        let reads = |uses: &Uses| {
+        let spells = |uses: &Uses| {
             uses.names.contains(bound)
-                && (uses.attributes.contains(&place.name)
-                    && place
-                        .member
-                        .as_ref()
-                        .is_none_or(|member| uses.attributes.contains(member))
-                    || local == bound && uses.bare.contains(bound))
+                && uses.attributes.contains(&place.name)
+                && place
+                    .member
+                    .as_ref()
+                    .is_none_or(|member| uses.attributes.contains(member))
         };
-        self.each_using(module, file, &reads, &|_| false, users);
+        let hands_on = |uses: &Uses| !spells(uses) && local == bound && uses.bare.contains(bound);
+        self.each_using(module, file, &spells, &|_| false, None, users);
+        // A test file that only hands the module on does not name `place`.
+        self.each_using(module, file, &hands_on, &|_| false, Some(dotted), users);
     }
 
     /// Definitions of `file` that use one of its names.
@@ -418,15 +420,17 @@ impl<'a> CallerReachIndex<'a> {
         let replaced = |defined: &Defined| {
             defined.extends.iter().any(|base| base == name.local) && name.replaced_by(defined)
         };
-        self.each_using(module, file, &reads, &replaced, users);
+        self.each_using(module, file, &reads, &replaced, None, users);
     }
 
+    /// `named` is what a test file uses where that is not the place itself.
     fn each_using(
         &self,
         module: &ModuleNames,
         file: &Path,
         reads: &dyn Fn(&Uses) -> bool,
         skipped: &dyn Fn(&Defined) -> bool,
+        named: Option<&str>,
         users: &mut Vec<User>,
     ) {
         let mut used = reads(&module.loose);
@@ -443,7 +447,7 @@ impl<'a> CallerReachIndex<'a> {
             }
         }
         if used && is_test_file(file) && self.asserting.contains_key(file) {
-            users.push(User::Test(file.to_path_buf()));
+            users.push(User::Test(file.to_path_buf(), named.map(str::to_string)));
         }
     }
 
@@ -460,7 +464,7 @@ impl<'a> CallerReachIndex<'a> {
             self.asserting
                 .iter()
                 .filter(|(file, taken)| taken.contains(name) && visible(file))
-                .map(|(file, _)| User::Test(file.clone())),
+                .map(|(file, _)| User::Test(file.clone(), Some(name.to_string()))),
         );
         for file in self.fixture_files.iter().filter(|file| visible(file)) {
             for defined in &self.module(file)?.definitions {
@@ -487,7 +491,9 @@ impl Name<'_> {
 }
 
 enum User {
-    Test(PathBuf),
+    /// A test file, and what it uses when that is not the place itself: a
+    /// module it hands on, or a fixture under its `name=`.
+    Test(PathBuf, Option<String>),
     Place(Place),
 }
 
