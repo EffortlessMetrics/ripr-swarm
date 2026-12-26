@@ -14,11 +14,18 @@
 //! the guard, both sides are one `if` without `else` whose arm is a `throw` (bare or in a
 //! one-statement block), the text before the `throw` is byte-identical, and
 //! the `if` is alone on its line in a statement list of the owner. An
-//! `exposed` reading of the view is kept only with [`entry_is_witnessed`].
+//! `exposed` reading of the view is kept only with [`entry_is_witnessed`],
+//! which is stricter than the braced rules: see [`guard_runs_first`] and
+//! [`literal_throw`].
 
+use super::error_payload_guard::{ErrorChangeFacts, error_payload_credits};
 use super::*;
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BlockStatement, FunctionBody, IfStatement};
+use oxc_ast::ast::{
+    BinaryOperator, BindingPattern, BlockStatement, Expression, FormalParameters, FunctionBody,
+    IfStatement, ObjectPropertyKind, PropertyKind, UnaryOperator, VariableDeclaration,
+    VariableDeclarationKind,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 
@@ -95,10 +102,19 @@ pub(crate) fn braced_guard_throw(
     })
 }
 
-/// Whether some related error assertion calls the owner with literals that
-/// provably reach the changed `throw`: every guard holds and no earlier exit
-/// is taken. The guard-entry rule only withdraws credit it can disprove, so
-/// the braced view may read `exposed` only with this proof.
+/// Whether some related error assertion proves that the changed `throw` runs,
+/// escapes, and is told apart from the old one. All of these must hold:
+///
+/// - both throws are `throw [new] X(<string literal>)` and the decoded
+///   message or the class differs ([`literal_throw`]);
+/// - the guard runs before anything that could throw or catch
+///   ([`guard_runs_first`]);
+/// - that assertion calls the owner with literals under which every guard
+///   holds and no earlier exit is taken;
+/// - that assertion's own payload tells the two throws apart.
+///
+/// The guard-entry rule only withdraws credit it can disprove, so the braced
+/// view may read `exposed` only with this proof.
 pub(crate) fn entry_is_witnessed(
     view: &BracedGuardThrow,
     original: &TypeScriptOwner,
@@ -112,6 +128,19 @@ pub(crate) fn entry_is_witnessed(
         CallInputs, call_enters_arm, call_excludes_arm, early_exits_before, enclosing_conditions,
         parameter_defaults, parameter_shapes,
     };
+    let (Some(old), Some(new)) = (
+        literal_throw(&original.file, &view.old_statement),
+        literal_throw(&original.file, &view.statement),
+    ) else {
+        return false;
+    };
+    let runs_first = original.source_text.as_deref().is_some_and(|source| {
+        line.checked_sub(original.source_start_line())
+            .is_some_and(|offset| guard_runs_first(&original.file, source, offset))
+    });
+    if !runs_first {
+        return false;
+    }
     let owner = &view.owner;
     let Some(source) = owner.source_text.as_deref() else {
         return false;
@@ -138,6 +167,30 @@ pub(crate) fn entry_is_witnessed(
     let Some((params, defaults, options)) = shapes else {
         return false;
     };
+    // The facts the witnessing payload must separate. A changed message is
+    // judged as a message-only edit, so a pin of the class alone or of text
+    // both messages hold does not count; a class-only edit must swap
+    // built-in classes.
+    let facts = if old.message_value != new.message_value {
+        let statement = |literal: &str| format!("throw new {}({literal});", new.class);
+        ErrorChangeFacts::read(
+            Some(&statement(&old.message_source)),
+            &statement(&new.message_source),
+        )
+    } else {
+        ErrorChangeFacts::read(Some(&view.old_statement), &view.statement)
+    };
+    if old.message_value == new.message_value && (old.class == new.class || !facts.builtin_class_only)
+    {
+        return false;
+    }
+    let facts = facts.with_owner_source(
+        Some(source),
+        &params,
+        &view.statement,
+        Some(line),
+        Some(owner.source_start_line()),
+    );
     candidates.iter().any(|candidate| {
         if !matches!(
             candidate.relation,
@@ -156,6 +209,10 @@ pub(crate) fn entry_is_witnessed(
             .filter(|assertion| {
                 assertion.oracle_kind == OracleKind::ExactErrorVariant
                     && assertion.oracle_strength == OracleStrength::Strong
+                    && assertion
+                        .error_payload
+                        .as_ref()
+                        .is_some_and(|payload| error_payload_credits(payload, &facts))
             })
             .filter_map(|assertion| assertion.observed_expression.as_deref())
             .any(|observed| {
@@ -168,13 +225,278 @@ pub(crate) fn entry_is_witnessed(
                                 defaults: &defaults,
                                 options: &options,
                                 arguments: &arguments,
+                                test_file: &test.file,
                             };
-                            call_enters_arm(&inputs, &conditions)
+                            arguments
+                                .iter()
+                                .all(|argument| is_literal_argument(&original.file, argument))
+                                && call_enters_arm(&inputs, &conditions)
                                 && exits.iter().all(|exit| call_excludes_arm(&inputs, exit))
                         })
                 })
             })
     })
+}
+
+/// `throw [new] X(<one string literal>)`, the only throw whose whole
+/// observable change a message or class pin can be checked against.
+struct LiteralThrow {
+    class: String,
+    message_value: String,
+    message_source: String,
+}
+
+fn literal_throw(file: &Path, statement: &str) -> Option<LiteralThrow> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, statement, source_type_for(file)).parse();
+    if !parsed.errors.is_empty() || parsed.panicked {
+        return None;
+    }
+    let [Statement::ThrowStatement(throw)] = parsed.program.body.as_slice() else {
+        return None;
+    };
+    let (callee, arguments) = match &throw.argument {
+        Expression::NewExpression(new) if new.type_arguments.is_none() => {
+            (&new.callee, &new.arguments)
+        }
+        Expression::CallExpression(call) if call.type_arguments.is_none() && !call.optional => {
+            (&call.callee, &call.arguments)
+        }
+        _ => return None,
+    };
+    let Expression::Identifier(class) = callee else {
+        return None;
+    };
+    let [argument] = arguments.as_slice() else {
+        return None;
+    };
+    let Some(Expression::StringLiteral(message)) = argument.as_expression() else {
+        return None;
+    };
+    Some(LiteralThrow {
+        class: class.name.to_string(),
+        message_value: message.value.to_string(),
+        message_source: statement
+            .get(message.span.start as usize..message.span.end as usize)?
+            .to_string(),
+    })
+}
+
+/// What an expression may read without running any code.
+#[derive(Clone, Copy)]
+enum Inert<'n> {
+    /// Literals only: a test's argument.
+    Literal,
+    /// Literals and reads of these bindings: a `const` / `let` initializer.
+    Reads(&'n [String]),
+    /// Also one-level member reads and operators: a guard condition.
+    Condition(&'n [String]),
+}
+
+/// Whether evaluating `expression` can run no call, `new`, tag, `await`,
+/// `yield` or assignment. A whitelist: any other expression is not inert.
+fn is_inert(expression: &Expression<'_>, scope: Inert<'_>) -> bool {
+    let inner = |expression: &Expression<'_>| is_inert(expression, scope);
+    match expression {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::RegExpLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::Identifier(identifier) => {
+            let name = identifier.name.as_str();
+            matches!(name, "undefined" | "NaN" | "Infinity")
+                || match scope {
+                    Inert::Literal => false,
+                    Inert::Reads(names) | Inert::Condition(names) => {
+                        names.iter().any(|known| known == name)
+                    }
+                }
+        }
+        Expression::ArrayExpression(array) => array
+            .elements
+            .iter()
+            .all(|element| element.as_expression().is_some_and(inner)),
+        Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
+            matches!(
+                property,
+                ObjectPropertyKind::ObjectProperty(property)
+                    if property.kind == PropertyKind::Init
+                        && !property.computed
+                        && !property.method
+                        && !property.shorthand
+                        && inner(&property.value)
+            )
+        }),
+        Expression::UnaryExpression(unary) => match unary.operator {
+            UnaryOperator::UnaryNegation => {
+                matches!(unary.argument, Expression::NumericLiteral(_))
+            }
+            UnaryOperator::LogicalNot | UnaryOperator::Typeof => {
+                matches!(scope, Inert::Condition(_)) && inner(&unary.argument)
+            }
+            _ => false,
+        },
+        Expression::BinaryExpression(binary) => {
+            matches!(scope, Inert::Condition(_))
+                && !matches!(
+                    binary.operator,
+                    BinaryOperator::In | BinaryOperator::Instanceof
+                )
+                && inner(&binary.left)
+                && inner(&binary.right)
+        }
+        Expression::LogicalExpression(logical) => {
+            matches!(scope, Inert::Condition(_)) && inner(&logical.left) && inner(&logical.right)
+        }
+        Expression::ParenthesizedExpression(parens) => inner(&parens.expression),
+        Expression::StaticMemberExpression(member) => {
+            matches!(scope, Inert::Condition(_))
+                && !member.optional
+                && matches!(member.object, Expression::Identifier(_))
+                && inner(&member.object)
+        }
+        _ => false,
+    }
+}
+
+fn is_literal_argument(file: &Path, argument: &str) -> bool {
+    let allocator = Allocator::default();
+    Parser::new(&allocator, argument, source_type_for(file))
+        .parse_expression()
+        .is_ok_and(|expression| is_inert(&expression, Inert::Literal))
+}
+
+/// Whether the `if` on line `offset` of the owner is a direct statement of its
+/// body that nothing runs before except inert declarations and `if` exits with
+/// an inert condition. The owner must be a plain function or a `const` bound
+/// to one, not `async` and not a generator: a helper that throws first, a
+/// `try` around the guard, or a generator that never starts would each let a
+/// pinned error pass or fail on both versions.
+fn guard_runs_first(file: &Path, source: &str, offset: usize) -> bool {
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !parsed.errors.is_empty() || parsed.panicked {
+            return false;
+        }
+        let Some((params, body)) = parsed.program.body.first().and_then(plain_function) else {
+            return false;
+        };
+        let mut names = Vec::new();
+        if !inert_parameters(params, &mut names) {
+            return false;
+        }
+        for statement in &body.statements {
+            let start = statement.span().start as usize;
+            let line = source
+                .get(..start)
+                .map(|before| before.matches('\n').count());
+            match statement {
+                Statement::IfStatement(branch) => {
+                    if branch.alternate.is_some()
+                        || !is_inert(&branch.test, Inert::Condition(&names))
+                    {
+                        return false;
+                    }
+                    if line == Some(offset) {
+                        return true;
+                    }
+                    if !exits_at_once(&branch.consequent) {
+                        return false;
+                    }
+                }
+                Statement::EmptyStatement(_) => {}
+                Statement::VariableDeclaration(declaration) => {
+                    if !inert_declaration(declaration, &mut names) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
+    })
+    .unwrap_or(false)
+}
+
+/// The parameters and body of the owner's one plain function.
+fn plain_function<'p, 'a>(
+    statement: &'p Statement<'a>,
+) -> Option<(&'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
+    let function = |function: &'p oxc_ast::ast::Function<'a>| {
+        (!function.r#async && !function.generator)
+            .then(|| Some((&*function.params, &**function.body.as_ref()?)))
+            .flatten()
+    };
+    // The owner source of a `const` arrow is the arrow expression alone; a
+    // declared function's is the declaration without its `export`.
+    match statement {
+        Statement::FunctionDeclaration(declared) => function(declared),
+        Statement::ExpressionStatement(expression) => match &expression.expression {
+            Expression::ArrowFunctionExpression(arrow) => {
+                (!arrow.r#async && !arrow.expression).then_some((&*arrow.params, &*arrow.body))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether binding the parameters runs no code, collecting their names.
+fn inert_parameters(params: &FormalParameters<'_>, names: &mut Vec<String>) -> bool {
+    struct Bindings<'n> {
+        names: &'n mut Vec<String>,
+        runs_code: bool,
+    }
+    impl<'a> Visit<'a> for Bindings<'_> {
+        fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.names.push(identifier.name.to_string());
+        }
+
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            self.runs_code |= !is_inert(expression, Inert::Literal);
+        }
+    }
+    let mut bindings = Bindings {
+        names,
+        runs_code: false,
+    };
+    bindings.visit_formal_parameters(params);
+    !bindings.runs_code
+}
+
+fn inert_declaration(declaration: &VariableDeclaration<'_>, names: &mut Vec<String>) -> bool {
+    if !matches!(
+        declaration.kind,
+        VariableDeclarationKind::Const | VariableDeclarationKind::Let
+    ) {
+        return false;
+    }
+    declaration.declarations.iter().all(|declarator| {
+        let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+            return false;
+        };
+        let inert = declarator
+            .init
+            .as_ref()
+            .is_none_or(|init| is_inert(init, Inert::Reads(names)));
+        names.push(id.name.to_string());
+        inert
+    })
+}
+
+/// Whether an arm is one `return` or `throw`, bare or in a block.
+fn exits_at_once(arm: &Statement<'_>) -> bool {
+    match arm {
+        Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => true,
+        Statement::BlockStatement(block) => matches!(
+            block.body.as_slice(),
+            [Statement::ReturnStatement(_) | Statement::ThrowStatement(_)]
+        ),
+        _ => false,
+    }
 }
 
 /// The arguments of `observed` when it is nothing but one call of the owner,

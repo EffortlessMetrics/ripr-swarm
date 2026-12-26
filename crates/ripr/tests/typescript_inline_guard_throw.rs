@@ -48,6 +48,10 @@ fn findings_importing(
     assert_eq!(before.lines().count(), after.lines().count());
     fs::write(root.join("src/m.ts"), &after)?;
     fs::write(
+        root.join("src/deny.ts"),
+        "export function deny(): never { throw new Error(\"no\"); }\n",
+    )?;
+    fs::write(
         root.join("src/m.test.ts"),
         format!(
             "import {{ test, expect }} from 'vitest';\nimport * as assert from 'node:assert/strict';\nimport {{ {imported} }} from './m';\ntest('t', () => {{ {assertion} }});\n"
@@ -126,7 +130,6 @@ fn inline_guarded_throw_reads_as_the_braced_throw() -> Result<(), Box<dyn Error>
         "export const guard = (id: string): string => {\n  @G\n  return id;\n};\n",
         "export function guard(id: string): string {\n  const a = id\n  @G\n  return a;\n}\n",
         "export function guard(id: string): string {\n  const a = {}; // {\n  @G\n  return id;\n}\n",
-        "export function guard(id: string): string {\n  if (id) {\n  @G\n  }\n  return id;\n}\n",
     ];
     for template in templates {
         let [one, block] = both(template, CONDITION, (OLD, NEW), PIN)?;
@@ -332,5 +335,148 @@ fn a_comment_naming_the_owner_does_not_hide_an_unentered_guard() -> Result<(), B
     let [one, block] = both(template, CONDITION, (OLD, NEW), PIN)?;
     assert_eq!(one.0, "exposed");
     assert_eq!(block.0, "exposed");
+    Ok(())
+}
+
+const DENY: &str = "function deny(): never { throw new Error(\"no\"); }\n";
+
+fn owner(header: &str, body: &str) -> String {
+    format!("{header}\n{body}\n}}\n")
+}
+
+/// The classification of replacing the one-line guard's `old` with `new`,
+/// after asserting that the issue's own edit still reads `exposed`.
+fn one_line(
+    template: &str,
+    condition: &str,
+    statements: (&str, &str),
+    assertion: &str,
+) -> Result<String, Box<dyn Error>> {
+    let row = single(
+        template,
+        &inline(condition, statements.0),
+        &inline(condition, statements.1),
+        assertion,
+    )?;
+    Ok(row["classification"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Each owner can throw, catch or skip around the guard, so the pinned error
+/// passes (or fails) on both versions.
+#[test]
+fn inline_guarded_throw_needs_the_guard_to_run_first_and_escape() -> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        one_line(FUNCTION, CONDITION, (OLD, NEW), PIN)?,
+        "exposed",
+        "the issue's repro"
+    );
+    let header = "export function guard(id: string): string {";
+    let guarded = "  @G\n  return id;";
+    let templates = [
+        format!("{DENY}{}", owner(header, "  deny();\n  @G\n  return id;")),
+        format!(
+            "import {{ deny }} from './deny';\n{}",
+            owner(header, "  deny();\n  @G\n  return id;")
+        ),
+        format!("{DENY}{}", owner(&format!("{header} deny();"), guarded)),
+        format!(
+            "{DENY}{}",
+            owner(header, "  const x = deny();\n  @G\n  return x;")
+        ),
+        format!(
+            "{DENY}{}",
+            owner(header, "  try {\n  @G\n  } catch (e) {}\n  return deny();")
+        ),
+        owner(header, "  try {\n  @G\n  } finally {\n    return id;\n  }"),
+        owner("export function* guard(id: string) {", guarded),
+        owner(
+            "export async function guard(id: string): Promise<string> {",
+            guarded,
+        ),
+        owner(header, "  if (id) {\n  @G\n  }\n  return id;"),
+        owner(header, "  [\"a\"].forEach((id) => {\n  @G\n  });\n  return id;"),
+        format!(
+            "{DENY}{}",
+            owner(
+                "export function guard(id: string, x = deny()): string {",
+                guarded
+            )
+        ),
+        format!("{DENY}{}", owner(header, "  deny``;\n  @G\n  return id;")),
+        format!("{DENY}{}", owner(header, "  id = deny();\n  @G\n  return id;")),
+    ];
+    for template in &templates {
+        let class = one_line(template, CONDITION, (OLD, NEW), PIN)?;
+        assert_ne!(class, "exposed", "{template}");
+    }
+    let calling = r#"deny() || id === "constructor""#;
+    let class = one_line(&format!("{DENY}{FUNCTION}"), calling, (OLD, NEW), PIN)?;
+    assert_ne!(class, "exposed", "{calling}");
+    // A test argument that throws the pinned message itself.
+    let class = one_line(
+        &format!(
+            "{DENY}{}",
+            owner("export function guard(id: string, x?: string): string {", guarded)
+        ),
+        CONDITION,
+        (OLD, NEW),
+        r#"const deny = () => { throw new Error("no"); }; assert.throws(() => guard("constructor", deny()), { message: "no" });"#,
+    )?;
+    assert_ne!(class, "exposed");
+    Ok(())
+}
+
+/// An edit the pinned message and class cannot observe, or one that reads the
+/// same at run time.
+#[test]
+fn inline_guarded_throw_needs_an_observable_message_or_class_edit() -> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        one_line(FUNCTION, CONDITION, (OLD, NEW), PIN)?,
+        "exposed",
+        "the issue's repro"
+    );
+    let regex = r#"expect(() => guard("constructor")).toThrow(/^no$/);"#;
+    let cause = (
+        r#"throw new Error("no", { cause: 1 });"#,
+        r#"throw new Error("no", { cause: 2 });"#,
+    );
+    for assertion in [PIN, regex] {
+        for statements in [
+            cause,
+            (OLD, r#"throw new Error('no');"#),
+            (OLD, r#"throw new Error("no")"#),
+            (OLD, r#"throw new Error( "no" );"#),
+            (OLD, r#"throw (new Error("no"));"#),
+            (OLD, r#"throw new Error("n" + "o");"#),
+            (OLD, r#"throw new Error("n\u006f");"#),
+            (r#"throw Error("no");"#, OLD),
+            (
+                r#"throw new AError("no");"#,
+                r#"throw new BError("no");"#,
+            ),
+        ] {
+            let class = one_line(FUNCTION, CONDITION, statements, assertion)?;
+            assert_ne!(class, "exposed", "{statements:?} {assertion}");
+        }
+    }
+    // A class-only edit under a pin of the message alone.
+    let typed = (OLD, r#"throw new TypeError("no");"#);
+    for assertion in [
+        r#"assert.throws(() => guard("constructor"), { message: "no" });"#,
+        r#"expect(() => guard("constructor")).toThrow("no");"#,
+        regex,
+    ] {
+        let class = one_line(FUNCTION, CONDITION, typed, assertion)?;
+        assert_ne!(class, "exposed", "{assertion}");
+    }
+    assert_eq!(one_line(FUNCTION, CONDITION, typed, PIN)?, "exposed");
+    // The assertion that enters the guard must be the one that tells the two
+    // throws apart.
+    let split = r#"assert.throws(() => guard("constructor"), { name: "Error" }); assert.throws(() => { guard("a"); throw new Error("no"); }, { message: "no" });"#;
+    let class = one_line(FUNCTION, CONDITION, (OLD, NEW), split)?;
+    assert_ne!(class, "exposed");
     Ok(())
 }

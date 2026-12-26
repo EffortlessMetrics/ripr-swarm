@@ -798,21 +798,37 @@ boundary without changing the guards (#4104 E):
   it runs (bare, or alone in a one-statement block), the line is classified as
   the braced spelling of the same owner: family `error_path`, the same oracle,
   payload, other-throw-site and guard-entry rules, and the finding names the
-  `throw` statement. Credit is never given by a rule of its own. The `if` must
-  be alone on its line in a function body or block of the owner, the diff must
-  replace that one line of the file, and the guard-entry rule must be able to
-  read the guard (it does not read non-ASCII owner source). An `else` on
-  either line, a brace-less parent, a `case` list, template or comment text, a
-  changed condition and a one-line `Promise.reject` arm keep their previous
-  reading. `crates/ripr/tests/typescript_inline_guard_throw.rs` compares both
-  spellings.
-  The braced reading keeps `exposed` only when a related test's exact error
-  assertion calls the owner, and nothing else, with literals that provably make
-  every needed condition hold and take no earlier exit. A receiver call, a
-  variable argument, a condition that calls a function and a defaulted
-  parameter the condition needs are not read; the line then keeps its previous
-  reading. A comment naming the owner does not count as a second use in the
-  guard-entry rule, for either spelling.
+  `throw` statement. The `if` must be alone on its line in a function body or
+  block of the owner, the diff must replace that one line of the file, and the
+  guard-entry rule must be able to read the guard (it does not read non-ASCII
+  owner source). An `else` on either line, a brace-less parent, a `case` list,
+  template or comment text, a changed condition and a one-line
+  `Promise.reject` arm keep their previous reading.
+  The one-line form is stricter than the braced form: it keeps `exposed` only
+  when all of these hold, and otherwise the line keeps its previous reading.
+  - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
+    string literal and no other argument. The decoded messages differ, or the
+    messages are equal and the classes are two different built-in error
+    classes. A quote, semicolon, spacing, parenthesis, escape or `new`-only
+    respelling and a `cause` or other argument edit give no credit.
+  - The owner is a declared function or an arrow function, neither `async`
+    nor a generator, and the `if` is a direct statement of its body. Before it
+    there are only `const` / `let` declarations of plain names initialized
+    from literals, parameters or earlier such names, and `else`-less `if`
+    statements that return or throw. Every such condition, and the changed
+    one, is built from literals, those names, one-level member reads and
+    operators other than `in` and `instanceof`: no call, `new`, tagged
+    template, `await`, `yield` or assignment. Parameter defaults are literals.
+  - One related exact error assertion calls the owner, and nothing else, with
+    literal arguments that provably make every needed condition hold and take
+    no earlier exit, and that same assertion's payload tells the two throws
+    apart (a changed message by the message, a changed class only by a payload
+    that observes the class).
+
+  Receiver calls, methods, `const` function expressions and variable arguments
+  are not read. A comment naming the owner does not count as a second use in
+  the guard-entry rule, for either spelling.
+  `crates/ripr/tests/typescript_inline_guard_throw.rs` checks these rules.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a
