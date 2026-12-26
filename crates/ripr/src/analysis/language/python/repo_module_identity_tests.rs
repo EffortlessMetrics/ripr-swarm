@@ -95,6 +95,14 @@ fn given_import_from_module_named_like_a_test_when_repo_mode_then_no_relation_el
             "from pkg.b import quote as real\n\n\ndef quote(total):\n    return real(total)\n",
         ),
         (
+            "forwarded-local-name",
+            "def quote(total):\n    from pkg.b import quote as real\n    return real(total)\n",
+        ),
+        (
+            "forwarded-local-lines",
+            "def quote(total):\n    from pkg.b import (\n        quote as real,\n    )\n    return real(total)\n",
+        ),
+        (
             "forwarded-attribute",
             "import pkg.b\n\n\ndef quote(total):\n    return pkg.b.quote(total)\n",
         ),

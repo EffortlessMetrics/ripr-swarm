@@ -2837,14 +2837,12 @@ impl RivalDefinitionIndex {
 
 /// Whether a free function of a file named like a test (`pkg/ends_in_test.py`,
 /// `tests/helpers.py`) is a definition of its own (#20405). A file that also
-/// imports the name, reads it as an attribute or star-imports may hand the
-/// call on to the owner, so its function rules nothing out.
+/// imports the name (at the top or inside a function), reads it as an attribute
+/// or star-imports may hand the call on to the owner, so its function rules
+/// nothing out.
 pub(super) fn defined_here(owner: &PythonOwner, source: &str) -> bool {
     is_free_function(owner)
-        && !owner
-            .imports
-            .iter()
-            .any(|import| import.imported == owner.name || import.imported == "*")
+        && !super::workspace_reach::an_import_may_bring(source, &owner.name)
         && super::route_client::attribute_word_count(source, &owner.name) == 0
 }
 
