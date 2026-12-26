@@ -107,6 +107,8 @@ pub(super) enum Expression {
     Cast(Type, Box<Expression>),
     /// `f64::from(..)`.
     Convert(Type, Box<Expression>),
+    /// `u8::try_from(..)`.
+    Fit(IntType, Box<Expression>),
     /// `text.parse()`, and the type it makes.
     Parse(Type, Box<Expression>),
     Negate(Box<Expression>),
@@ -305,13 +307,15 @@ fn read_function(
     });
     library.functions.push(None);
     let list = function.param_list()?;
-    let (mutable, names) = bound_names(function.syntax());
+    let (mut mutable, names) = bound_names(function.syntax());
     let mut lent = Vec::new();
     let mut writes = Vec::new();
     if let Some(receiver) = list.self_param() {
         let by_reference = receiver.amp_token().is_some() && receiver.mut_token().is_some();
         if by_reference {
             lent.push("self".to_string());
+        } else if receiver.mut_token().is_some() {
+            mutable.push("self".to_string());
         }
         writes.push(by_reference);
     }
@@ -832,6 +836,15 @@ impl Reader<'_, '_> {
         // `i32::MAX`.
         let qualifier = path.qualifier()?.syntax().text().to_string();
         let name = path.segment()?.name_ref()?.text().to_string();
+        let holder = match (qualifier.as_str(), self.self_type) {
+            ("Self", Some(ty)) => ty,
+            _ => qualifier.as_str(),
+        };
+        if !self.in_test
+            && let Some(found) = self.context.associated_constant(holder, &name)
+        {
+            return self.constant(found, depth);
+        }
         if name == "ZERO" && without_the_library(&qualifier) == "Duration" {
             return Some(Expression::Constant(Data::Duration(Duration::ZERO)));
         }
@@ -1020,6 +1033,11 @@ impl Reader<'_, '_> {
                 let argument = arguments.pop()?;
                 arguments.is_empty().then(|| Box::new(argument))
             };
+            if name == "try_from"
+                && let Some(ty) = IntType::named(qualifier)
+            {
+                return Some(Expression::Fit(ty, argument(&mut arguments)?));
+            }
             if name == "from" {
                 if let Some(ty) = IntType::named(qualifier) {
                     let argument = argument(&mut arguments)?;

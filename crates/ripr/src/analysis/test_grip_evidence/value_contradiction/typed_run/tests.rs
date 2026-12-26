@@ -804,3 +804,38 @@ fn only_a_list_of_lifetimes_leaves_the_name_of_a_type() {
         assert_eq!(without_lifetimes(spelled), name);
     }
 }
+
+#[test]
+fn a_conversion_that_may_fail_and_a_flat_list_give_what_rust_gives() {
+    for value in [-1i64, 0, 127, 255, 256, i64::MAX] {
+        let at = || Data::Int(value.into(), IntType::named("i64"));
+        for (body, expected) in [
+            ("u8::try_from(a).is_ok()", Some(u8::try_from(value).is_ok())),
+            (
+                "i8::try_from(a) == Ok(127)",
+                Some(i8::try_from(value) == Ok(127)),
+            ),
+            (
+                "u8::try_from(a).ok() == None",
+                Some(u8::try_from(value).is_err()),
+            ),
+            // Past 32 bits it depends on the target.
+            (
+                "usize::try_from(a).is_err()",
+                (value != i64::MAX).then_some(value < 0),
+            ),
+        ] {
+            let found = answer(&format!("fn f(a: i64) -> bool {{ {body} }}"), at());
+            let expected = expected.map_or(Data::Unit, Data::Bool);
+            assert!(found.same(&expected), "{body} at {value}: {found:?}");
+        }
+    }
+    for (body, expected) in [
+        ("[Some(a), None, Some(3)].iter().flatten().sum()", 5),
+        ("vec![vec![a, 1], vec![4]].into_iter().flatten().sum()", 7),
+    ] {
+        let at = Data::Int(2, IntType::named("i32"));
+        let found = answer(&format!("fn f(a: i32) -> i32 {{ {body} }}"), at);
+        assert!(found.same(&Data::Int(expected, None)), "{body}: {found:?}");
+    }
+}

@@ -99,7 +99,7 @@ impl Data {
 /// The texts tried to find a call that tells two versions apart: empty and
 /// plain ones, one with blanks and capitals, or numbers for a version that
 /// parses, and for each text that a version spells a longer one that holds it
-/// twice, itself, and its other case.
+/// twice, itself, its other case, and one that starts and ends with it.
 pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
     let most = match inputs {
         0 | 1 => 24,
@@ -113,6 +113,7 @@ pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
     }
     let spelled: Vec<String> = versions.into_iter().flat_map(spelled_texts).collect();
     let within = spelled.iter().map(|text| format!("a{text}b{text}c"));
+    let around = spelled.iter().map(|text| format!("{text}b{text}"));
     let alone = spelled.iter().cloned();
     let cased = spelled.iter().map(|text| {
         let upper = text.to_uppercase();
@@ -122,7 +123,9 @@ pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
             upper
         }
     });
-    for text in within.chain(alone).chain(cased) {
+    // Its first and its last character are not the same.
+    let uneven = std::iter::once("ab".to_string());
+    for text in within.chain(alone).chain(cased).chain(around).chain(uneven) {
         if texts.len() == most {
             break;
         }

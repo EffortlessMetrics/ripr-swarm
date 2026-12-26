@@ -238,6 +238,34 @@ impl<'s> Context<'s> {
             })
     }
 
+    /// The constant `name` that one `impl` block of the type `ty` holds. One
+    /// of a trait may be the constant of another type.
+    pub(super) fn associated_constant(
+        &self,
+        ty: &str,
+        name: &str,
+    ) -> Option<(ast::Type, ast::Expr)> {
+        let blocks = self.file.as_ref()?.syntax().descendants();
+        let mut found = blocks.filter_map(ast::Impl::cast).filter_map(|block| {
+            let held = block.self_ty()?.syntax().text().to_string();
+            let mut items = block.assoc_item_list()?.assoc_items();
+            let item = items.find_map(|item| match item {
+                ast::AssocItem::Const(item) if named(&item, name) => Some(item),
+                _ => None,
+            })?;
+            (without_lifetimes(&held) == ty).then_some((block, item))
+        });
+        let (block, item) = found.next()?;
+        let settled = found.next().is_none()
+            && self.has_type(ty)
+            && block.trait_().is_none()
+            && block.attrs().next().is_none()
+            && item.attrs().next().is_none()
+            && module_of(block.syntax()) == self.module
+            && !self.touched(item.syntax());
+        settled.then_some((item.ty()?, item.body()?))
+    }
+
     /// What the `impl` blocks of the file hold under `name`, type by type.
     pub(super) fn members(&self, name: &str) -> Vec<Member> {
         let mut found: Vec<Member> = Vec::new();

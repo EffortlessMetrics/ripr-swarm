@@ -5,7 +5,7 @@ use super::reader::{
     Arm, Block, Expression, Function, Pattern, Place, Program, Statement, Step, Test, Type,
 };
 use super::values::{self, Data};
-use super::{decimals, durations, parsing};
+use super::{decimals, durations, integers, parsing};
 use ra_ap_syntax::ast::ArithOp;
 
 /// Expressions and statements one run may evaluate. A longer run gives no
@@ -247,6 +247,9 @@ impl<'p> Machine<'p> {
             Expression::Cast(ty, inner) => decimals::cast(&value_of!(self.expression(inner)), ty)?,
             Expression::Convert(ty, inner) => {
                 decimals::convert(&value_of!(self.expression(inner)), ty)?
+            }
+            Expression::Fit(ty, inner) => {
+                integers::fitted(&value_of!(self.expression(inner)), *ty)?
             }
             Expression::Parse(ty, inner) => parsing::parse(&value_of!(self.expression(inner)), ty)?,
             Expression::Negate(inner) => {

@@ -33,6 +33,18 @@ pub(super) fn method(name: &str, parts: &[Data], arguments: &[Data]) -> Option<D
                     numbered.map(|(at, part)| Some(Data::Tuple(vec![length(at)?, part.clone()])));
                 list(numbered.collect::<Option<_>>()?)
             }
+            "flatten" => {
+                let mut held = Vec::new();
+                for part in parts {
+                    match part {
+                        Data::Array(parts) => held.extend(parts.iter().cloned()),
+                        Data::Variant("Some" | "Ok", Some(part)) => held.push((**part).clone()),
+                        Data::Variant("None" | "Err", _) => {}
+                        _ => return None,
+                    }
+                }
+                list(held)
+            }
             "concat" => gathered_text(parts).map(Data::Text),
             "collect" => Some(Data::Gathered(parts.to_vec())),
             _ => None,

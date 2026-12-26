@@ -1019,3 +1019,82 @@ fn other() {
     assert!(exposed(&format!("{CONVERSIONS}{two}"), change, agrees)?);
     Ok(())
 }
+
+// #21675: `mut self`, a constant of the `impl` and an `into()` in a variant.
+#[test]
+fn a_method_with_its_own_constant_or_object_is_evaluated() -> Result<(), String> {
+    for (signature, before, change, after, agrees, separates) in [
+        (
+            "(mut self, x: i32) -> Self",
+            "",
+            ("self.a = x;", "self.a = x.max(0);"),
+            "self",
+            "assert_eq!(Row { a: 1 }.change(5).a, 5);",
+            "assert_eq!(Row { a: 1 }.change(-5).a, 0);",
+        ),
+        (
+            "(&self, x: i32) -> i32",
+            "",
+            ("x * Self::STEP", "x + Self::STEP"),
+            "",
+            "assert_eq!(Row { a: 1 }.change(2), 4);",
+            "assert_eq!(Row { a: 1 }.change(3), 5);",
+        ),
+        (
+            "(&self, x: i32) -> Result<i32, String>",
+            "if x > 9 { return Err(\"big\".into()); }",
+            ("Ok(x * 2)", "Ok(x + 2)"),
+            "",
+            "assert_eq!(Row { a: 1 }.change(2), Ok(4));\n    assert_eq!(Row { a: 1 }.change(10), Err(\"big\".to_string()));",
+            "assert_eq!(Row { a: 1 }.change(3), Ok(5));",
+        ),
+    ] {
+        let lib = format!(
+            "pub struct Row {{ pub a: i32 }}\nimpl Row {{\n    const STEP: i32 = 2;\n    pub fn change{signature} {{\n        {before}\n        {}\n        {after}\n    }}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conversion_that_may_fail_or_an_uneven_text_is_evaluated() -> Result<(), String> {
+    for (signature, change, agrees, separates) in [
+        (
+            "(a: i64) -> Option<u8>",
+            ("u8::try_from(a).ok()", "Some(a as u8)"),
+            "assert_eq!(value(3), Some(3));",
+            "assert_eq!(value(256), Some(0));",
+        ),
+        (
+            "(a: &[Option<i32>]) -> i32",
+            (
+                "a.iter().flatten().sum()",
+                "a.iter().flatten().count() as i32",
+            ),
+            "assert_eq!(value(&[Some(1)]), 1);",
+            "assert_eq!(value(&[Some(5)]), 1);",
+        ),
+        (
+            "(a: &str) -> &str",
+            ("a.trim_matches('-')", "a.trim_start_matches('-')"),
+            "assert_eq!(value(\"-a\"), \"a\");",
+            "assert_eq!(value(\"a-\"), \"a-\");",
+        ),
+        (
+            "(a: &str) -> Option<char>",
+            ("a.chars().next()", "a.chars().last()"),
+            "assert_eq!(value(\"a\"), Some('a'));",
+            "assert_eq!(value(\"ab\"), Some('b'));",
+        ),
+    ] {
+        let lib = format!("pub fn value{signature} {{\n    {}\n}}\n", change.1);
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}

@@ -3,6 +3,25 @@
 
 use super::values::{Data, IntType};
 
+/// `ty::try_from(value)`. Every refusal is the same value.
+pub(super) fn fitted(value: &Data, ty: IntType) -> Option<Data> {
+    // The type of a literal, which decides what converts, is not known.
+    let Data::Int(value, Some(_)) = value else {
+        return None;
+    };
+    let fits = ty.holds(*value);
+    // The target decides on a number past 32 bits.
+    if !fits && ty.pointer_sized() && (ty.signed() || *value >= 0) {
+        return None;
+    }
+    let (variant, held) = if fits {
+        ("Ok", Data::Int(*value, Some(ty)))
+    } else {
+        ("Err", Data::Refusal("out of range".to_string()))
+    };
+    Some(Data::Variant(variant, Some(Box::new(held))))
+}
+
 pub(super) fn method(name: &str, value: i128, ty: IntType, arguments: &[Data]) -> Option<Data> {
     let own = |value: i128| ty.holds(value).then_some(Data::Int(value, Some(ty)));
     match arguments {

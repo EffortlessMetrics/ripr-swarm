@@ -97,12 +97,14 @@ pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
     } else {
         Held::Alone
     };
+    // `Err(text.into())`: the variant, and the place of its type.
+    let mut variant: Option<(&str, usize)> = None;
     let mut node: SyntaxNode = call.syntax().clone();
     let declared = loop {
         let parent = node.parent()?;
         if let Some(next) = ast::MethodCallExpr::cast(parent.clone()) {
             // Else the value is an argument.
-            if next.receiver()?.syntax() != &node {
+            if next.receiver()?.syntax() != &node || variant.is_some() {
                 return None;
             }
             held = match (held, next.name_ref()?.text().to_string().as_str()) {
@@ -120,6 +122,21 @@ pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
                 return None;
             }
             held = Held::Alone;
+        } else if ast::ArgList::can_cast(parent.kind()) {
+            let ast::Expr::PathExpr(made) = ast::CallExpr::cast(parent.parent()?)?.expr()? else {
+                return None;
+            };
+            let place = match made.syntax().text().to_string().as_str() {
+                "Some" => ("Option", 0),
+                "Ok" => ("Result", 0),
+                "Err" => ("Result", 1),
+                _ => return None,
+            };
+            if !matches!(held, Held::Alone) || variant.replace(place).is_some() {
+                return None;
+            }
+            node = parent.parent()?;
+            continue;
         } else if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
             break statement.ty()?;
         } else if ast::ReturnExpr::can_cast(parent.kind()) {
@@ -137,11 +154,16 @@ pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
         }
         node = parent;
     };
-    let wrapper = match held {
-        Held::Alone => return Some(declared),
-        Held::Option => "Option",
-        Held::Result => "Result",
-    };
+    match (held, variant) {
+        (Held::Alone, None) => Some(declared),
+        (Held::Alone, Some((wrapper, place))) => part(declared, wrapper, place),
+        (Held::Option, _) => part(declared, "Option", 0),
+        (Held::Result, _) => part(declared, "Result", 0),
+    }
+}
+
+/// The type at `place` of `Result<T, E>`, for `Result` as the `wrapper`.
+fn part(declared: ast::Type, wrapper: &str, place: usize) -> Option<ast::Type> {
     let ast::Type::PathType(path) = declared else {
         return None;
     };
@@ -149,7 +171,7 @@ pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
     if segment.name_ref()?.text() != wrapper {
         return None;
     }
-    match segment.generic_arg_list()?.generic_args().next()? {
+    match segment.generic_arg_list()?.generic_args().nth(place)? {
         ast::GenericArg::TypeArg(part) => part.ty(),
         _ => None,
     }
