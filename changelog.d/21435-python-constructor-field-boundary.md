@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a method that compares a field its constructor stores (`self.balance >= amount`) now credits a test that builds the object on the boundary, such as `Account(100).can_withdraw(100)`. A test that calls `can_withdraw(50)` still reads weak, and a receiver from a fixture, a second build, a class whose other methods write the field, or a class changed after its block (`Account.__init__ = ...`, also from a conftest) keeps the earlier reading (#21435).

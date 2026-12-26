@@ -1607,6 +1607,37 @@ factory call, a rebound local, an annotated or `with ... as` binding) are not
 judged by this rule. When the remaining owner calls
 place no input at the changed boundary, the finding is `weakly_exposed`.
 
+A method owner's comparison that reads a field through `self`
+(`self.balance >= amount`) takes the field's value from the test's build of
+the receiver when the constructor decides it (#21435). The owner is a plain
+method of a top-level class whose `__init__` stores the parameter unchanged,
+as the constructor rows (#17850) read it; no other method stores the field or
+lets `self` escape, no function or class nested in a method or in `__init__`
+stores it, the class scope does not bind the name, no statement of
+the module assigns, augments or deletes an attribute reached through the
+class name (`Account.__init__ = _init`, `Account.balance = property(..)`),
+hands the class on as a value (`A = Account`, `patch(Account)`) or binds its
+name again (`Account = Low`), and the module names no `setattr`, `__dict__` or
+`vars(`. The test runs under
+no fixture, hook, conftest or module code that substitutes an imported name
+(`fixture_substitution`), and its file writes no dunder or same-named
+attribute. A conftest that changes the class under another name
+(`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
+the owner's module, builds it exactly once with arguments the constructor
+rows read whole, and calls the method only on that object: inline
+(`Account(100).can_withdraw(100)`) or through one local bound once to the
+build and used for nothing else. A test with a nested function, lambda or
+class, a receiver from a fixture or setup hook, a second build, or a test
+that writes the field or hands the object on lends no field value, and the
+call keeps the earlier reading. So does a comparison the call may not reach:
+one in an `and`/`or` chain, a comprehension or a lambda, or on one line of a
+longer statement, one inside a loop, `try` or `with`, one the method holds twice, and one under or after an
+`if` that the call's own arguments do not decide the needed way. When the edit
+does more than move the boundary of one comparison (`self.balance == amount`
+to `self.limit == amount`, `>` to `<`, another operand), equal operands can
+give both versions the same result. The call then gets the field values only
+when they read the old and the new comparison and give two different results.
+
 A boundary input that a test passes as a plain name resolves like a literal
 when the name is bound once in the test body, by a top-level single-target
 assignment of a literal before the call (#10707). The test is parsed; the name
