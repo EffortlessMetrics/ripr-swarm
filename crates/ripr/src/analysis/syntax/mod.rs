@@ -75,7 +75,7 @@ pub(crate) use owner_pin::{
     qualified_drop_in_root,
 };
 pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
-pub(crate) use owner_pin::{asserts_the_other_variant, payload_initializer};
+pub(crate) use owner_pin::{holds_the_other_variant, payload_initializer};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};

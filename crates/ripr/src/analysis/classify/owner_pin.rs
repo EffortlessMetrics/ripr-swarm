@@ -119,7 +119,9 @@ use crate::analysis::syntax::{
     source_binds_value_name, source_declares_value_name, source_imported_claims_macros,
     trusted_macro_binding_site_sets, trusted_macro_binding_sites,
 };
-use crate::analysis::syntax::{parse_clean_source_file_memoized, payload_initializer};
+use crate::analysis::syntax::{
+    holds_the_other_variant, parse_clean_source_file_memoized, payload_initializer,
+};
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
@@ -1194,7 +1196,7 @@ impl OwnerPinSyntax {
     ) -> bool {
         self.admits_assertion_family(probe.family.clone(), owner, test, assertion, index)
             && self
-                .matches_expected_panic_refusal(probe, test, assertion, index)
+                .refusal_for_the_change(probe, test, assertion, index)
                 .is_none()
     }
 
@@ -1210,13 +1212,20 @@ impl OwnerPinSyntax {
             && self.admits_assertion_family(ProbeFamily::ReturnValue, None, test, assertion, index)
     }
 
-    fn matches_expected_panic_refusal(
+    fn refusal_for_the_change(
         &self,
         probe: &Probe,
         test: &TestSummary,
         assertion: &OracleFact,
         index: &RustIndex,
     ) -> Option<AssertionRefusal> {
+        // #21781: `Ok(v) => assert_eq!(v, 12)` beside a changed `Err(..)`.
+        if let Some(holder) =
+            holds_the_other_variant(&test.body, &assertion.text, &probe.expression)
+        {
+            let refusal = AssertionContextRefusal::ConditionalPath(holder);
+            return Some(AssertionRefusal::Syntax(refusal));
+        }
         if !matches_return_assertion(&probe.family, assertion)
             || !test.attrs.iter().any(|attr| {
                 parse_clean_source_file(&format!("{attr}\nfn t() {{}}")).is_some_and(|parse| {
@@ -1621,7 +1630,7 @@ impl OwnerPinSyntax {
                 index,
                 matches_context,
             )
-            .or_else(|| self.matches_expected_panic_refusal(probe, test, assertion, index))
+            .or_else(|| self.refusal_for_the_change(probe, test, assertion, index))
             .unwrap_or(AssertionRefusal::Syntax(
                 AssertionContextRefusal::UnidentifiedTest,
             ));

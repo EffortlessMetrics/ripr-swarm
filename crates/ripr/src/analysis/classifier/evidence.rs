@@ -1627,12 +1627,6 @@ impl ClassifiedProbeEvidence {
                 context.index,
             ) && (!field_oracle_needs_admission
                 || pin_syntax.admits(test, assertion, context.index))
-                // #21781: `Ok(v) => assert_eq!(v, 12)` beside a changed `Err(..)`.
-                && !crate::analysis::syntax::asserts_the_other_variant(
-                    &test.body,
-                    &assertion.text,
-                    &context.probe.expression,
-                )
         };
         // RIPR-SPEC-0094 Part D: the state a deleted `self.callee(..)` writes,
         // established once per probe; `None` keeps the Part C reading.

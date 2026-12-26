@@ -104,40 +104,39 @@ pub(crate) fn payload_initializer(
     Some((variant, value.syntax().text().to_string()))
 }
 
-/// Whether the `assertion` of the function `test` runs only where the owner
+/// What keeps the `assertion` of the function `test` to runs where the owner
 /// returned `Ok(..)` or `Some(..)`, while `changed` returns the other variant,
 /// which it then never sees.
-pub(crate) fn asserts_the_other_variant(test: &str, assertion: &str, changed: &str) -> bool {
+pub(crate) fn holds_the_other_variant(
+    test: &str,
+    assertion: &str,
+    changed: &str,
+) -> Option<&'static str> {
     let changed = changed.trim();
     let changed = changed.strip_prefix("return ").unwrap_or(changed);
     let seen = match changed.trim_end_matches(';').trim() {
         "None" => "Some",
         value if value.starts_with("Err(") => "Ok",
-        _ => return false,
+        _ => return None,
     };
-    let Some(parse) = parse_clean_source_file_memoized(test) else {
-        return false;
-    };
+    let parse = parse_clean_source_file_memoized(test)?;
     let squeezed = |text: &str| text.split_whitespace().collect::<String>();
     let assertion = squeezed(assertion.trim().trim_end_matches(';'));
     let calls = parse.tree().syntax().descendants();
     let mut calls = calls
         .filter_map(ast::MacroCall::cast)
         .filter(|call| squeezed(&call.syntax().text().to_string()).starts_with(&assertion));
-    calls.any(|call| {
-        call.syntax().ancestors().any(|node| {
-            let pattern = ast::MatchArm::cast(node.clone())
-                .and_then(|arm| arm.pat())
-                .or_else(|| {
-                    let ast::Expr::LetExpr(condition) = ast::IfExpr::cast(node)?.condition()?
-                    else {
-                        return None;
-                    };
-                    condition.pat()
-                });
-            pattern.is_some_and(|pattern| {
-                payload(&pattern).is_some_and(|(variant, _)| variant == seen)
-            })
+    calls.find_map(|call| {
+        call.syntax().ancestors().find_map(|node| {
+            let (pattern, holder) = if let Some(arm) = ast::MatchArm::cast(node.clone()) {
+                (arm.pat()?, "a `match` arm")
+            } else {
+                let ast::Expr::LetExpr(condition) = ast::IfExpr::cast(node)?.condition()? else {
+                    return None;
+                };
+                (condition.pat()?, "an `if` branch")
+            };
+            (payload(&pattern)?.0 == seen).then_some(holder)
         })
     })
 }
