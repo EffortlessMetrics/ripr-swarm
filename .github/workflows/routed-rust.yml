@@ -1244,16 +1244,17 @@ jobs:
       # The steps below build `ripr` test targets. Since #19436 the scope spans
       # every queue entry between protected main and this group, so one entry
       # that edits docs/CI.md makes this job compile the `ripr` library unit
-      # tests for the CI-settings contract. The 16 GB runner was shut down in
-      # the middle of that compile five times on 2026-12-25 (exit 143, "runner
-      # has received a shutdown signal", in runs 51765134394, 51790079762,
-      # 51807882665, 51807890697 and 51816689799), which ejected docs-only
-      # entries with no source failure. No log records memory use, so running
-      # out of memory is an inference: the same compile needs 13-14 GB at its
-      # peak and lost test-shard runners the same way before they got this
-      # swap (#12719). Same headroom and same path as the test shards; a setup
-      # failure is logged and the build still runs. `free -m` leaves a reading
-      # in the log for the next incident.
+      # tests for the CI-settings contract. Five merge-group runs lost their
+      # 16 GB runner in that step on 2026-12-25, which ejected docs-only
+      # entries with no source failure: 51765134394, 51790079762, 51807882665
+      # and 51807890697 logged `Compiling ripr`, then "runner has received a
+      # shutdown signal" and exit 143; 51816689799 reported "lost
+      # communication with the server" and kept no log. No log records memory
+      # use, so running out of memory is an inference: this compile was
+      # measured at 13-14 GB in the test shards, which lost runners the same
+      # two ways before they got this swap (#12719). Same headroom and same
+      # path as the test shards; a setup failure is logged and the build still
+      # runs. `free -m` leaves a reading in the log for the next incident.
       - name: Add swap headroom for the docs test builds
         run: |
           swapfile=/mnt/ci-swapfile-8g
