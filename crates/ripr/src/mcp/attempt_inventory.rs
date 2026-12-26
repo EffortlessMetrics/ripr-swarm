@@ -118,7 +118,9 @@ pub(super) fn list_document(
             "restart the server with `ripr mcp --stdio --root <repository>` and retry",
         )
     })?;
-    if !root.is_dir() {
+    // The shared rule: only an absent or replaced root needs a restart. A
+    // permission failure falls through to the store read and keeps its cause.
+    if super::workspace::root_is_gone(root) {
         return Err(AttemptFailure::new(
             "workspace_unavailable",
             "the workspace root no longer exists; the durable attempt store cannot be read",

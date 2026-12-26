@@ -288,9 +288,8 @@ fn unborn_repository_recovery_names_steps_that_work() -> Result<(), String> {
         &refresh(&mut session, call.clone())?,
         "git add, then the call",
     )?;
-    // Route two: commit once, then retry.
     commit_fixture(&root, "first")?;
-    require_completed(&refresh(&mut session, json!({}))?, "commit, then retry")?;
+    require_completed(&refresh(&mut session, json!({}))?, "after a first commit")?;
     // Control: with a commit, a bad base keeps the other-base route.
     let bad = refresh(&mut session, json!({"base": "nope", "source": "committed"}))?;
     let recovery = failure_text(&bad, "recovery")?;
@@ -314,7 +313,36 @@ fn unborn_repository_recovery_names_steps_that_work() -> Result<(), String> {
     let [call] = printed.as_slice() else {
         return Err(format!("expected one call: {recovery}"));
     };
-    require_completed(&refresh(&mut session, call.clone())?, "the orphan's call")
+    require_completed(&refresh(&mut session, call.clone())?, "the orphan's call")?;
+
+    // The same orphan where the default base resolves (`main` exists): the
+    // failure is not a base failure, and a plain retry would repeat it.
+    let (beside, _beside_guard) = scratch("orphan-beside-main")?;
+    init_crate(&beside)?;
+    commit_fixture(&beside, "base")?;
+    fixture_git_ok(&beside, &["checkout", "-q", "--orphan", "new"])?;
+    let mut session = self::session(&beside)?;
+    let mut recovery = String::new();
+    for arguments in [
+        json!({}),
+        json!({"base": "main", "source": "committed"}),
+        json!({"source": "worktree"}),
+    ] {
+        recovery = failure_text(&refresh(&mut session, arguments.clone())?, "recovery")?;
+        if !recovery.contains("no commit yet") || !recovery.contains("check out a branch") {
+            return Err(format!(
+                "wrong recovery beside main for {arguments}: {recovery}"
+            ));
+        }
+    }
+    let printed = printed_arguments(&recovery);
+    let [call] = printed.as_slice() else {
+        return Err(format!("expected one call: {recovery}"));
+    };
+    require_completed(
+        &refresh(&mut session, call.clone())?,
+        "the call beside main",
+    )
 }
 
 #[cfg(unix)]

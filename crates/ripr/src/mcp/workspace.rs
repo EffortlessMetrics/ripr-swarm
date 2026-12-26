@@ -498,7 +498,7 @@ pub(crate) const RESTART_ROOT_GONE_RECOVERY: &str = "the repository root no long
 /// a root that is absent, or no longer a directory, needs a restart: a
 /// permission or other I/O failure can clear while this session runs, so it
 /// keeps the retry and the real cause.
-fn root_is_gone(root: &Path) -> bool {
+pub(super) fn root_is_gone(root: &Path) -> bool {
     stat_says_gone(std::fs::metadata(root).map(|metadata| metadata.is_dir()))
 }
 
@@ -1056,8 +1056,9 @@ fn conflict_recovery(
         RefreshSource::Worktree => "",
     };
     Some(format!(
-        "{detail} Find the marker lines with `{find}`{place}, remove them{commit}, then retry ripr_refresh with {retry}. If none is left, the markers read are in lines the diff removes: commit the removal, then call ripr_refresh with {}",
-        refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree)
+        "{detail} Find the marker lines with `{find}`{place}, remove them{commit}, then retry ripr_refresh with {retry}. If none is left, the markers read are in lines the diff removes: commit the removal, then call ripr_refresh with {} for the edits made since; when the removal was already committed, pass a `base` at or after that commit instead, for example {}",
+        refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
+        refresh_retry_arguments(Some("<commit>"), source)
     ))
 }
 
@@ -1066,7 +1067,14 @@ fn conflict_recovery(
 fn has_unmerged_entries(root: &Path) -> bool {
     crate::git::run_git_output_with_deadline(
         root,
-        &["diff", "--name-only", "--no-ext-diff", "--diff-filter=U"],
+        // `--relative`: the analysis reads this root's own subtree.
+        &[
+            "diff",
+            "--name-only",
+            "--no-ext-diff",
+            "--relative",
+            "--diff-filter=U",
+        ],
         mcp_git_timeout().ok().flatten(),
     )
     .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
@@ -3453,20 +3461,7 @@ fn check_failure(
         // With no commit there is no branch, tag or commit to name as `base`
         // (#20434). The shared HEAD probe decides; `HEAD` with the worktree
         // source is the first-commit route the detail prints for the CLI.
-        ("base_unresolvable", _) if head_is_unborn(root) => {
-            let (git, place) = git_at(root);
-            // A first commit on an orphan branch shares no history with the
-            // other branches, so it is offered only where none exist.
-            let commit_first = if repository_has_no_commit(root) {
-                "; or commit once first, then retry ripr_refresh"
-            } else {
-                ""
-            };
-            format!(
-                "the current branch has no commit yet, so it has no committed history to compare: stage the files to analyze with `{git} add <path>`{place}, then call ripr_refresh with {}{commit_first}",
-                refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
-            )
-        }
+        ("base_unresolvable", _) if head_is_unborn(root) => unborn_head_recovery(root),
         ("base_unresolvable", None) => format!(
             "retry ripr_refresh with the `base` argument set to a branch, tag or commit this repository has (the detail names candidates), for example {}",
             retry(Some("<ref>"))
@@ -3509,9 +3504,32 @@ fn check_failure(
                 retry(base)
             )
         }
+        // The default base can resolve while `HEAD` does not (an orphan
+        // branch beside `main`): that failure is untyped, and the same call
+        // reproduces it, so the shared HEAD probe routes it too.
+        (crate::core_error::ANALYSIS_FAILED_IDENTITY, _) if head_is_unborn(root) => {
+            unborn_head_recovery(root)
+        }
         _ => check_retry_recovery(root, base, source),
     };
     AttemptFailure::new(CODE_ANALYSIS_FAILED, detail, recovery)
+}
+
+/// The route for a branch with no commit (#20434): the staged files against
+/// `HEAD` is the first-commit read the detail prints for the CLI. A first
+/// commit is not offered as the step: that branch is then the only one, or
+/// shares no history with the others, and the default retry can still fail.
+fn unborn_head_recovery(root: &Path) -> String {
+    let (git, place) = git_at(root);
+    let switch = if repository_has_no_commit(root) {
+        ""
+    } else {
+        "; or check out a branch that has commits, then retry ripr_refresh"
+    };
+    format!(
+        "the current branch has no commit yet, so it has no committed history to compare: stage the files to analyze with `{git} add <path>`{place}, then call ripr_refresh with {}{switch}",
+        refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
+    )
 }
 
 fn overflow_reason_as_str(reason: DiagnosticOverflowReason) -> &'static str {
