@@ -1429,7 +1429,8 @@ fn populate_docs_tip_topic_fixture(root: &Path) -> Result<(), String> {
 }
 
 /// The card line only a changed-line witness adds (its limits).
-const WITNESS_LIMITS_LINE: &str = "Limits: The producer did not provide an exact assertion";
+const WITNESS_LIMITS_LINE: &str =
+    "Limits: ripr does not know which line the related test's assertion is on";
 
 /// #17681 review: the handoff card compares against the base `ripr repair`
 /// was given, never silently against the default base. With `--base HEAD~1`
