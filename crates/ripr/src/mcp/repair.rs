@@ -1511,7 +1511,7 @@ fn held_target_next(file: &str) -> Value {
     json!({
         "kind": "commit_then_refresh",
         "reason": super::repair_admission::SEAM_GATE_REFUSED,
-        "detail": format!("the repair start is held because `{file}` has uncommitted changes; commit or stash `{file}`, then run ripr_refresh again. Re-running ripr_refresh on the unchanged tree returns the same refusal"),
+        "detail": format!("the repair start is held because `{file}` has uncommitted changes; commit or stash `{file}`, then run ripr_refresh again. Re-running ripr_refresh on the unchanged tree returns the same refusal. A test written by hand from `finding_guidance` needs no commit"),
         "mcp": { "tool": "ripr_refresh", "arguments": {} },
         "after_editing_tests": Value::Null,
     })
