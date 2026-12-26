@@ -717,6 +717,10 @@ pub(super) fn admit_dependents(
     let mut composition = ComposedTargets::default();
     composition.note_all(root, &admitted)?;
     let drop_ins = crate::analysis::facts::drop_in::DropInManifests::new(root);
+    // #11613: a withheld file whose text a stored scan holds, and whose
+    // recorded questions still get the recorded answers, is not parsed again
+    // for its macro bindings.
+    let stored_macro_scans = classify::WithheldMacroBindings::stored_scans(&drop_ins);
     let members = crate::analysis::facts::member_crates::MemberCrates::new(root);
     // A package nested under a changed one relates like the owner's own, so
     // it is read first: its local empty macros join the query.
@@ -818,12 +822,13 @@ pub(super) fn admit_dependents(
                         // Read as the index does: a leading byte-order mark is
                         // not source, and left in place it made the whole file
                         // read as unparsed, refusing every trusted name.
-                        bindings_saturated = withheld_macro_bindings.absorb_with_members(
+                        bindings_saturated = withheld_macro_bindings.absorb_with_stored_scans(
                             file,
                             &crate::analysis::facts::rust_source_text(bytes).text,
                             &query.package_names,
                             &drop_ins,
                             &members,
+                            stored_macro_scans.as_deref(),
                         );
                     }
                 }
