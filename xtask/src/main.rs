@@ -58,6 +58,7 @@ mod release_crates_io_transaction;
 mod release_github_transaction;
 mod source_package_contents;
 mod source_traceability;
+mod spec_addenda;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -6921,6 +6922,7 @@ fn check_spec_format() -> Result<(), String> {
             ));
         }
     }
+    violations.extend(spec_addenda::spec_addenda_violations(Path::new("."))?);
 
     finish_policy_report(
         PolicyReportSpec {
@@ -6932,6 +6934,7 @@ fn check_spec_format() -> Result<(), String> {
                 "Update the spec to match docs/SPEC_FORMAT.md.",
                 "Use docs/templates/SPEC_TEMPLATE.md for new behavior specs.",
                 "Keep planned specs explicit when implementation mapping is not available yet.",
+                "Name an addendum docs/specs/RIPR-SPEC-NNNN.d/<pr-or-issue>-<slug>.md and start it with `# RIPR-SPEC-NNNN addendum: <change>`.",
             ],
             rerun_command: "cargo xtask check-spec-format",
             exception_template: None,

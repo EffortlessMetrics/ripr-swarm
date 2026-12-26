@@ -156,6 +156,10 @@ the highest strength, and sink alignment reads only that assertion's text.
 
 ## Behavior
 
+A change that adds to or refines a rule below goes in an addendum file under
+`RIPR-SPEC-0238.d/` (see `docs/SPEC_FORMAT.md`, Addenda), not in this file.
+Addenda are normative and are read together with this spec.
+
 ### One authority
 
 `python/oracles.rs` stays the single classifier of Python assertion kind
