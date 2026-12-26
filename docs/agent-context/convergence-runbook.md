@@ -112,10 +112,11 @@ less than the scenario passing end-to-end.
   caught during #11736 research.
 - Issue and PR comment POSTs can 403 under a secondary content-creation
   limit for around 40 minutes, independent of the core and GraphQL budgets.
-  The GraphQL `addComment` mutation is a separate surface and cleared the
-  limit in practice: on a comment-creation 403 that persists after the
-  standard 60-second retry, back off for minutes and fall back to
-  `addComment` instead of retrying the REST POST.
+  The limit is on the account, which every session shares. Stop creating
+  content, honour `Retry-After`, back off and read back before retrying, as
+  [few writes, and stop when throttled](remote-wait-discipline.md#few-writes-and-stop-when-throttled)
+  describes. Do not send the same post through another endpoint, such as the
+  GraphQL `addComment` mutation: that adds load while the account is limited.
 
 ## Reconciliation traps
 

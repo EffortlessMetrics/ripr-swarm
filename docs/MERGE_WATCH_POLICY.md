@@ -23,6 +23,10 @@ status, review state, Droid status, and the suggested next action. Required-chec
 completeness remains unknown; the packet does not read protection settings or
 grant merge authority.
 
+For each later wake, prefer the
+[single GraphQL snapshot](agent-context/remote-wait-discipline.md#one-wake-one-snapshot)
+to several overlapping status commands.
+
 If GitHub CLI's GraphQL path is rate-limited or stale, use a read-only REST
 fallback for inspection:
 
@@ -44,6 +48,7 @@ snapshot is not completion; inspect actual failures, queue delays or missing
 evidence before deciding whether a retry is warranted.
 
 Do not poll every few seconds unless you are debugging the status tool itself.
+Do not watch the queue run after enqueue; read the landing in a spaced snapshot.
 
 ## Safe Next Actions
 
