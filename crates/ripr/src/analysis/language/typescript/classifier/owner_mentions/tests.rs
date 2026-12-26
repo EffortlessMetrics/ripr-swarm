@@ -39,12 +39,14 @@ fn held_values_imports_and_titles_are_not_checks() {
     ] {
         assert!(!unread(&format!("expect(f(1)).toBe(2);\n{code}")), "{code}");
     }
-    assert!(!owner_call_left_unread(
-        "import {\n  e,\n  f,\n} from './m';\nit.each([[1, 2]])('%s', (a, b) => {\n  expect(f(a)).toBe(b);\n});\n",
-        &["f"],
-        &["f(1)"],
-        &[6],
-    ));
+    let row = "import {\n  e,\n  f,\n} from './m';\nit.each([[1, 2]])('%s', (a, b) => {\n  expect(f(a)).toBe(b);\n});\n";
+    for (lines, unread) in [([6, 6], false), ([5, 7], true)] {
+        assert_eq!(
+            owner_call_left_unread(row, &["f"], &["f(1)"], &lines),
+            unread,
+            "{lines:?}"
+        );
+    }
 }
 
 #[test]

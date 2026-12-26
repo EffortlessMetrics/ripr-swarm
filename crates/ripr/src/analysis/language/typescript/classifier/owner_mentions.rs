@@ -32,6 +32,7 @@ pub(super) fn owner_call_left_unread(
     }
     let imports = import_spans(&code);
     let held = text_spans(source, observed);
+    let read_lines = line_spans(source, lines);
     // One file repeats the owner's name once for each of its assertions.
     distinct(names).into_iter().any(|name| {
         identifier_offsets(&code, name).into_iter().any(|at| {
@@ -39,7 +40,7 @@ pub(super) fn owner_call_left_unread(
                 .iter()
                 .any(|(start, end)| (*start..*end).contains(&at))
                 && !within_a_span(&held, at)
-                && !on_a_line(source, lines, at)
+                && !within_a_span(&read_lines, at)
                 && !only_holds_the_value(&code, at, at + name.len())
         })
     })
@@ -167,11 +168,19 @@ fn within_a_span(spans: &[Range<usize>], at: usize) -> bool {
         .is_some_and(|span| span.contains(&at))
 }
 
-fn on_a_line(source: &str, lines: &[usize], at: usize) -> bool {
-    let line = source
-        .get(..at)
-        .map_or(0, |before| before.matches('\n').count() + 1);
-    lines.contains(&line)
+/// The byte ranges of the 1-based `lines` of `source`, in order.
+fn line_spans(source: &str, lines: &[usize]) -> Vec<Range<usize>> {
+    let lines: BTreeSet<usize> = lines.iter().copied().collect();
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (index, line) in source.split_inclusive('\n').enumerate() {
+        let end = start + line.len();
+        if lines.contains(&(index + 1)) {
+            spans.push(start..end);
+        }
+        start = end;
+    }
+    spans
 }
 
 /// `true` when the mention at `start..end` only names the owner for a later
@@ -198,10 +207,11 @@ fn only_holds_the_value(code: &str, start: usize, end: usize) -> bool {
     if after.starts_with([',', '}']) && before.ends_with(['{', ',']) {
         return in_declared_pattern(before);
     }
-    if TITLE_CALLS
-        .iter()
-        .any(|call| before.ends_with(&format!("{call}(")))
-    {
+    if TITLE_CALLS.iter().any(|call| {
+        before
+            .strip_suffix('(')
+            .is_some_and(|title| title.ends_with(call))
+    }) {
         return true;
     }
     if let Some(rest) = before.strip_suffix("typeof") {
