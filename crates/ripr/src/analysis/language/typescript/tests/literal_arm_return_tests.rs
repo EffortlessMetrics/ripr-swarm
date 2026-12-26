@@ -908,9 +908,11 @@ fn an_unreadable_expected_side_keeps_the_verdict() -> Result<(), String> {
 }
 
 /// A duplicated old literal or a computed return elsewhere means another
-/// statement can yield the expected value: the rule does not apply.
+/// statement can yield the expected value: the unpinned-arm rule does not
+/// apply. The input still leaves the changed arm, so `dir(2)` returns `'two'`
+/// on both versions and earns nothing (#20696).
 #[test]
-fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), String> {
+fn a_lookup_that_is_not_all_distinct_literals_is_judged_by_its_input() -> Result<(), String> {
     for (label, source) in [
         (
             "arm-duplicate",
@@ -931,10 +933,70 @@ fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), Stri
         )?;
         assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::InfectionUnknown,
             "{label}: {:?}",
             finding.missing
         );
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|line| line.contains("expect other arms' results")),
+            "{label}: {:?}",
+            finding.missing
+        );
+        let entering = finding_at(
+            label,
+            &source,
+            4,
+            "      return 'one';",
+            "      return 'uno';",
+            &vitest("    expect(dir(1)).toBe('one');\n"),
+        )?;
+        assert_eq!(
+            entering.class,
+            ExposureClass::Exposed,
+            "{label} entering: {:?}",
+            entering.missing
+        );
+    }
+    Ok(())
+}
+
+/// #20696: a helper, a callback or a hand check inside the test can enter the
+/// arm, and no assertion ripr read shows its call. A local bound to the whole
+/// call is still read through the assertions that name it.
+#[test]
+fn an_owner_mention_no_assertion_shows_keeps_the_verdict() -> Result<(), String> {
+    let source = "export function dir(n: number) {\n  if (n > 5) {\n    return n * 3;\n  }\n  return 's';\n}\n";
+    let class = |line: &str| -> Result<ExposureClass, String> {
+        let body = format!("    {line}\n    expect(dir(1)).toBe('s');\n");
+        let finding = finding_at(
+            "owner-mention",
+            source,
+            3,
+            "    return n * 2;",
+            "    return n * 3;",
+            &vitest(&body),
+        )?;
+        Ok(finding.class)
+    };
+    for line in [
+        "const check = (v, w) => expect(dir(v)).toBe(w); check(9, 27);",
+        "const check = (v, w) => { expect(dir(v)).toBe(w); }; check(9, 27);",
+        "function check(v, w) { expect(dir(v)).toBe(w); } check(9, 27);",
+        "[[9, 27]].forEach(([v, w]) => { expect(dir(v)).toBe(w); });",
+        "if (dir(9) !== 27) throw new Error('x');",
+        "const r = dir(9); if (r !== 27) throw new Error('x');",
+    ] {
+        assert_eq!(class(line)?, ExposureClass::Exposed, "{line}");
+    }
+    for line in [
+        "",
+        "expect(dir(9)).toBeTruthy();",
+        "const r = dir(9);\n    expect(r).toBeTruthy();",
+    ] {
+        assert_ne!(class(line)?, ExposureClass::Exposed, "{line}");
     }
     Ok(())
 }
@@ -942,7 +1004,8 @@ fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), Stri
 /// #15306 residual: a catch binding `undefined` no longer turns the rule off
 /// for the whole owner. With the binding only read inside its catch, the
 /// input-2 assertion earns no credit for the changed `n === 1` arm; a
-/// `return undefined` inside the catch still keeps the existing verdict.
+/// `return undefined` inside the catch still turns it off, and the input is
+/// then judged on its own (#20696).
 #[test]
 fn a_catch_bound_undefined_withholds_only_inside_its_clause() -> Result<(), String> {
     let base = CAUGHT_THEN_ARMS.replace("'uno'", "'one'");
@@ -973,6 +1036,14 @@ fn a_catch_bound_undefined_withholds_only_inside_its_clause() -> Result<(), Stri
         "    return 'uno';",
         &test,
     )?;
-    assert_eq!(inside.class, ExposureClass::Exposed);
+    assert_eq!(inside.class, ExposureClass::InfectionUnknown);
+    assert!(
+        inside
+            .missing
+            .iter()
+            .any(|line| line.contains("runs only when")),
+        "{:?}",
+        inside.missing
+    );
     Ok(())
 }

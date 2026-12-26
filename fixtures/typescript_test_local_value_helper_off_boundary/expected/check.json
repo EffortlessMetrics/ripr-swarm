@@ -4,7 +4,7 @@
   "mode": "fast",
   "root": "fixtures/typescript_test_local_value_helper_off_boundary/input",
   "config_path": "<cwd>/fixtures/typescript_test_local_value_helper_off_boundary/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"typescript","files":1}]},
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":1,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"typescript","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:48d84ea994c8821b","base_revision":null,"input_identity":"sha256:c37ffd866a90cc6ce7617bc850d77a6bd896bcc658b00d7ab218ce71bacfc3ef","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -13,7 +13,7 @@
     {
       "id": "probe:src_text.ts:typescript_preview:19c5a70a",
       "canonical_gap_id": "gap:typescript:typescript_preview:19c5a70a",
-      "classification": "weakly_exposed",
+      "classification": "reachable_unrevealed",
       "severity": "warning",
       "confidence": 0.40,
       "confidence_basis": [
@@ -33,44 +33,34 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `badgeText`"},
-        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "infect": {"state":"no","confidence":"low","summary":"No related test call enters `n > 9`: observed `badgeText` calls: `(3)`."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `n == 9`."}
+        "discriminate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
-        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"infect","state":"no","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"weak","confidence":"low"},
-        {"stage":"discriminate","state":"weak","confidence":"low"}
+        {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `badgeText`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `n == 9`.", "related test test/text.test.ts:8 small counts stay plain uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator n == 9: changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `badgeText`", "infection no: No related test call enters `n > 9`: observed `badgeText` calls: `(3)`.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704).", "related test test/text.test.ts:8 small counts stay plain uses strong exact value oracle: expect(...).toBe(...)"],
       "flow_sinks": [
       ],
-      "evidence": ["owner: badgeText", "missing_discriminator: n == 9", "typescript_oracle_observed: badgeText(3)", "typescript_oracle_expected: \"3\"", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/text.test.ts:9", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/text.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_text.ts:typescript_preview:19c5a70a;owner=badgeText", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/text.test.ts"],
-      "missing": ["Every related assertion calls `badgeText` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "evidence": ["owner: badgeText", "typescript_infection: no (branch_not_entered)", "typescript_oracle_observed: badgeText(3)", "typescript_oracle_expected: \"3\"", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/text.test.ts:9", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/text.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_text.ts:typescript_preview:19c5a70a;owner=badgeText", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/text.test.ts"],
+      "missing": ["The change to `badgeText` sits in the part of the expression that runs only when `n > 9` holds, and no related test call makes it so: observed `badgeText` calls: `(3)`. The changed part never runs under the tests, so no assertion can observe it. Add a test input that reaches it.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
-          {
-            "value": "n == 9",
-            "reason": "changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator",
-            "flow_sink": null
-          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
-        {
-          "value": "n == 9",
-          "reason": "changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator",
-          "flow_sink": null
-        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -82,9 +72,7 @@
           "oracle_kind": "exact_value",
           "oracle": "expect(...).toBe(...)",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "observation_unconfirmed",
-          "why": "the preview adapter could not confirm that this assertion observes the changed behavior"
+          "relation_confidence": "high"
         }
       ],
       "typescript_preview_card": {
@@ -99,7 +87,7 @@
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
-        "missing_discriminator": "n == 9",
+        "missing_discriminator": null,
         "oracle_kind": "exact_value",
         "oracle_strength": "strong",
         "owner": "badgeText",
@@ -111,25 +99,23 @@
           "name": "small counts stay plain"
         },
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "suggested_assertion_shape": "No related test call enters `n > 9`: observed `badgeText` calls: `(3)`. Add a test input that exercises the changed behavior.",
         "verify": {
           "command": "npx --no-install vitest run test/text.test.ts"
         },
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `badgeText(3)` does not reach the missing check `n == 9`"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "preview_actionability": {
-        "actionability_category": "incomplete_repair_packet",
+        "actionability_category": "missing_target_shape",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "evidence_needed_to_promote": "safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries",
         "gap_state": "unknown",
         "missing_actionability_fields": [
-          "canonical_gap_id",
           "repair_kind",
           "target_test_shape",
-          "related_test_or_observer",
           "receipt_command",
           "must_not_change",
           "allowed_edit_surface",
@@ -149,15 +135,15 @@
           }
         ],
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "unlock_condition": null,
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `badgeText(3)` does not reach the missing check `n == 9`"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `n == 9`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `n == 9`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "recommended_next_step": "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.",
+      "suggested_next_action": "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -174,6 +160,5 @@
       "category": "preview_language_advisory",
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
-  ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/text.ts","digest":"sha256:fe96e961861f9882855c707600abd44c47a1d3de76e1545e81c5400ca124ba4b"}]}
+  ]
 }

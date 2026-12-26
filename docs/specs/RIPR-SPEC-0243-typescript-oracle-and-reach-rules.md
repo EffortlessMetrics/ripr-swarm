@@ -3074,7 +3074,8 @@ a literal-bound string of printable ASCII characters (#17985),
 arguments (a non-empty pattern, a replacement without `$`) and
 `slice(start)` / `slice(start, end)` with integer bounds of magnitude at
 most 1e9 on such a string
-(#19680),
+(#19680), `substring` / `substr` with the same bounds and `as`, `satisfies`
+or `!` on a read value (#20446),
 literal arrays of these values (a spread of an evaluated array included,
 no holes, at most 16 elements) with `sort()` / `toSorted()`, with no
 argument (by plain-ASCII string form, which needs integer numbers) or one
@@ -3091,6 +3092,14 @@ method head, since a nested parameter can shadow the owner's), the observed
 value may call nothing but the owner directly, and `0` versus `-0` counts
 as different values. An additional mixed-case probe can distinguish case conversions
 when the asserted printable ASCII inputs contain no letters (#18256).
+
+A one-line replacement inside an `if` arm is judged only on the calls that can
+run it (#20446). A call whose literal arguments provably leave the arm untaken,
+by the same reading as the unentered-guard rule (#8569), passes on both
+versions, so it neither keeps nor withdraws credit; at least one other call
+must agree. A condition on `const type = typeof input;` is read as
+`typeof input` when the owner declares no other `type`. The owner's module must
+not name the owner again, and an unreadable condition keeps the verdict.
 
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
@@ -3160,7 +3169,8 @@ still reads unexercised (#9436). An operator edit changes no number, so it
 keeps the boundary-witness reading. A boolean argument is also probed at its
 negation, and a printable-ASCII string argument in upper case, in lower case,
 padded with a space on each side, empty (#17985), doubled, and repeated past
-64 characters (#19680); an array argument is probed reversed and with an
+64 characters (#19680) and past each whole number up to 10,000 that the edit
+adds or removes (#20446, an added `.slice(0, 100)`); an array argument is probed reversed and with an
 element below every other appended (#19680), so `a && b` changed to
 `a || b` with only the `(true, true)` and `(false, false)` rows, and
 `s.toLowerCase()` changed to `s` with only a lower-case input,
@@ -5593,6 +5603,21 @@ keys); do not take the next number.
   and `nested_methods_and_comments_inside_conditions`) pin the reader, and
   `bracket_calls_and_loaders_keep_exposed` is the production-path negative
   for bracket-indexed calls and `jest.requireActual(..)` chains.
+- #20697, #20696, #20695 (exact assertions that never see the edit):
+  `crates/ripr/tests/typescript_untaken_expression_arm.rs`. An edit wholly
+  inside one arm of `cond ? a : b`, `cond && a` or `cond || a`, under the same
+  condition before and after, runs only when that condition holds; the #8569
+  literal reader decides whether every related call leaves it unmet. A
+  rebound or defaulted parameter, an arm in a function nested in the owner, a
+  changed condition and `??` keep the ladder verdict. A changed `return` that
+  some call enters is not `exposed` when every strong assertion observes a
+  whole owner call that provably does not enter it, or only a collapsing
+  projection; one strong assertion that cannot be tied to a literal call keeps
+  the verdict. So does a mention of the owner outside the assertions ripr read,
+  since a helper, a callback or a hand check in the test may enter the arm, and
+  the `.length` of a computed value whose changed line has another length. A
+  literal inline snapshot of a collapsing projection
+  (`f(0).length`) is judged as `toBe` on it is (#18185).
 - #8569: the same rule reads a guard on a property destructured from an
   options-object parameter (`{ preserveOrder = true } = {}`) against the
   object-literal argument of every related test call: an omitted key or an
@@ -5921,7 +5946,7 @@ keys); do not take the next number.
   `a_source_that_starts_after_the_owner_line_or_binds_undefined_is_refused`,
   `a_bigint_return_is_not_a_readable_scalar`,
   `an_unreadable_expected_side_keeps_the_verdict` and
-  `a_lookup_that_is_not_all_distinct_literals_keeps_exposed`.
+  `a_lookup_that_is_not_all_distinct_literals_is_judged_by_its_input`.
 - #18936: a one-line `return <expression>` replaced by a one-line
   `return <scalar literal>` at the function level of a plain function or
   arrow owner is not observed when every assertion of every oracle-eligible
@@ -6169,6 +6194,26 @@ keys); do not take the next number.
   the bare call, the filled call, the ambiguous-argument controls, and the
   division, non-null, nested-template, second-import-name, other-route and
   namespace-default controls.
+- #20530: the reading of a default edit does not depend on how the owner's
+  lines are broken. `f(n = 3) { return n * 2; }` holds the body on the
+  signature line, so an edit to the default alone read as a changed return and
+  an exact assertion earned `exposed` whether or not a call applied the
+  default. An edit that differs only in one default value on the owner's first
+  line of an owner whose body is one returned expression is now read as the
+  signature edit it is, on one line or several. A one-line body with more
+  statements keeps the reading of its line.
+  `default_applied` covers an ordinary class method called on its class, on
+  `new Class(...)` or on a local bound once to it, under the receiver checks of
+  #15393. The value witness (#17065) reads an owner whose body is one returned
+  expression in any layout, including an expression-bodied arrow, and refuses
+  an `async` or generator owner and an expression it cannot evaluate, such as
+  one that reads `this`. Without the witness an applied default stays
+  `weakly_exposed`. A receiver the reader cannot place, such as one assigned in
+  `beforeEach`, keeps `infection_unknown`.
+  `crates/ripr/tests/typescript_default_applied.rs::a_method_default_reads_the_same_on_one_line_and_on_three`
+  pins both layouts for nine tests, and
+  `a_method_default_is_not_credited_through_another_receiver` pins another
+  class's method, a replaced member, an `async` method and a generator.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with

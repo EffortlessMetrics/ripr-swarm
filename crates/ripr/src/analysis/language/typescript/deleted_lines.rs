@@ -19,7 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// One base-side finding per removed behavior line that no added line pairs
 /// with. `counterparts` is the file's one pairing
-/// (`ChangedFile::aligned_counterparts`); `new_source` is the candidate file
+/// (`ChangedFile::aligned_counterparts`); `erased_types` holds the removed
+/// lines whose edit touched only type syntax; `new_source` is the candidate file
 /// when it was read; `findings` holds the findings so far so a repeated
 /// probe id gets an ordinal suffix. `classify` classifies a line at a
 /// resolved owner. The work is linear in the diff: each removed run is read
@@ -27,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn deleted_line_findings(
     changed: &ChangedFile,
     counterparts: &BTreeMap<usize, &ChangedLine>,
+    erased_types: &BTreeSet<usize>,
     new_source: Option<&str>,
     owners: &[TypeScriptOwner],
     findings: &[Finding],
@@ -83,6 +85,7 @@ pub(super) fn deleted_line_findings(
     for removed in &changed.removed_lines {
         let code = code_by_line.get(&removed.line).copied().unwrap_or_default();
         if paired.contains(&removed.line)
+            || erased_types.contains(&removed.line)
             || headers.group_of.contains_key(&removed.line)
             || !is_removed_behavior_line(code)
         {

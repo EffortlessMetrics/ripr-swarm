@@ -12,6 +12,7 @@ use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
 
+mod guarded_return_arm;
 mod nullish_param_guard;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
@@ -555,8 +556,11 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             // a collapsing projection (`f(1) > 0`, `Math.sign(f(1))`,
             // `String(f(1)).length`) passes on both versions. A projection
             // #17980 computed as different for the old and the new returned
-            // literal is a witness, so the guard steps aside for it.
-            if assertion.oracle_kind == OracleKind::ExactValue
+            // literal is a witness, so the guard steps aside for it. A literal
+            // inline snapshot compares the same projected value (#20695).
+            if (assertion.oracle_kind == OracleKind::ExactValue
+                || (assertion.oracle_kind == OracleKind::Snapshot
+                    && assertion.oracle_strength == OracleStrength::Strong))
                 && !changed_return.is_some_and(|change| {
                     change.separated_by(observed, &owner_names, &namespace_receivers)
                 })
@@ -3254,6 +3258,12 @@ pub(crate) fn ts_returned_expression_unexercised(
     {
         return false;
     }
+    // #20446: a call that provably leaves the changed `return`'s `if` arm
+    // untaken runs the same code on both versions, whatever the expression
+    // would give for its arguments.
+    let arm = (single_line_replacement && state_operands.is_none() && guarded_params.is_empty())
+        .then(|| guarded_return_arm::GuardedArm::read(line, line_text, owner, workspace_root))
+        .flatten();
     // Only this additional probe requires the isolated module. For other
     // contexts retain rule 18's existing literal grid and its verdict.
     let floor_separates = single_line_replacement
@@ -3380,6 +3390,12 @@ pub(crate) fn ts_returned_expression_unexercised(
             for arguments in argument_lists {
                 if !nullish_param_guard::arguments_skip_guards(&arguments, &guarded_params) {
                     return false;
+                }
+                if arm
+                    .as_ref()
+                    .is_some_and(|arm| arm.skipped_by(&arguments, &candidate.test.file))
+                {
+                    continue;
                 }
                 let agree = if numeric_identity {
                     if arguments
@@ -6172,7 +6188,7 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
 /// type, and a member read off one of the owner's own stable parameters
 /// inside the owner, are not uses of the owner. Every other mention still
 /// counts, in literals and comments too.
-fn owner_module_names_owner_once_beside_properties(
+pub(super) fn owner_module_names_owner_once_beside_properties(
     owner: &TypeScriptOwner,
     root: &Path,
     params: &[String],
@@ -11463,7 +11479,26 @@ fn classify_resolved_owner_once(
             line_text,
             old_line_text,
         );
-    let probe_shape = if standalone_default {
+    // #20530: `f(n = 3) { return n * 2; }` holds the body on the signature
+    // line, so an edit to the default alone read as a changed return. The
+    // same method over three lines reads as a signature edit; read both so.
+    let signature_line_default =
+        (context.single_line_replacement && line == owner.start_line && line_text.contains('='))
+            .then(|| {
+                super::unused_default_guard::changed_default_binding(
+                    &owner.file,
+                    owner.source_text.as_deref()?,
+                    0,
+                    line_text,
+                    old_line_text?,
+                )
+            })
+            .flatten()
+            // A one-line body with more than one statement (`{ this.n += by;
+            // return this.n; }`) is no single value to compare: an exact
+            // assertion on a call that omits the default keeps its credit.
+            .filter(|binding| binding.returned_expression.is_some());
+    let probe_shape = if standalone_default || signature_line_default.is_some() {
         TypeScriptProbeShape::ambiguous_fallback()
     } else {
         probe_shape
@@ -12761,6 +12796,14 @@ fn classify_resolved_owner_once(
                             owner.name
                         );
                     }
+                    if let Some(limit) = old_line_text
+                        .and_then(|old| guarded_return_arm::added_length_limit(old, line_text))
+                    {
+                        return format!(
+                            "Every related assertion calls `{}` with literal inputs that the added cut at {limit} characters leaves whole, or that never run the changed line; an exact assertion on those inputs passes on both versions. Add an input longer than {limit} characters.",
+                            owner.name
+                        );
+                    }
                     format!(
                         "Every related assertion calls `{}` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm.",
                         owner.name
@@ -13057,23 +13100,13 @@ fn classify_resolved_owner_once(
         let weak = matches!(verdict.class, ExposureClass::WeaklyExposed);
         let exposed = matches!(verdict.class, ExposureClass::Exposed);
         let is_predicate = matches!(probe_shape.family, ProbeFamily::Predicate);
-        let unmodeled_shape = if standalone_default {
+        let literal_default = signature_line_default
+            .as_ref()
+            .is_some_and(super::infection_shape::literal_default_changed);
+        let unmodeled_shape = if standalone_default || literal_default {
             Some(super::infection_shape::unmodeled_default_parameter())
         } else {
             super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
-        };
-        // The stronger fact wins: a changed line no test input enters is
-        // infection `no`, whatever shape the edit has.
-        let untaken = if weak && !is_predicate {
-            ts_unentered_guard(&post_ladder_context)
-                .or_else(|| ts_unrendered_jsx_arm(&post_ladder_context))
-        } else {
-            None
-        };
-        let unused_default = if weak && untaken.is_none() {
-            ts_unused_default(&post_ladder_context)
-        } else {
-            None
         };
         // #18937: a ternary condition an earlier early-exit guard already
         // decides, so its dead arm can never differ under any input that
@@ -13090,6 +13123,32 @@ fn classify_resolved_owner_once(
                     )
                 })
             })
+        } else {
+            None
+        };
+        // No input can enter an arm the earlier guard rules out, so none is
+        // asked for there.
+        let unentered_arm = || {
+            guard_decided
+                .is_none()
+                .then(|| ts_unentered_expression_arm(&post_ladder_context))
+                .flatten()
+        };
+        // The stronger fact wins: a changed line no test input enters is
+        // infection `no`, whatever shape the edit has.
+        let untaken = if weak && !is_predicate {
+            ts_unentered_guard(&post_ladder_context)
+                .or_else(|| ts_unrendered_jsx_arm(&post_ladder_context))
+                .or_else(unentered_arm)
+        } else if weak {
+            // The arm's own condition did not change, so an edit of a
+            // `cond ? a : b` line is judged by its arm in any family.
+            unentered_arm()
+        } else {
+            None
+        };
+        let unused_default = if weak && untaken.is_none() {
+            ts_unused_default(&post_ladder_context)
         } else {
             None
         };
@@ -13234,6 +13293,14 @@ fn classify_resolved_owner_once(
                     .missing
                     .push(ts_literal_arm_unpinned_line(&owner.name, change, expected));
             }
+            // #20696: so does the call every exact assertion observes instead,
+            // unless the line above already says which result no one expects.
+            if weak
+                && literal_arm_unpinned.is_none()
+                && let Some(guard) = ts_exact_assertions_miss_arm(&post_ladder_context)
+            {
+                verdict.missing.push(guard.missing(&owner.name));
+            }
             infection = Some(TsInfectionVerdict {
                 state: StageState::Unknown,
                 shape: shape.shape,
@@ -13276,6 +13343,40 @@ fn classify_resolved_owner_once(
         verdict.discriminate_state = StageState::Yes;
         verdict.missing = vec![witness];
     }
+    // #20531: the tests reach a changed module constant only through a
+    // function of its module. Evaluating that function with both values can
+    // settle what the ladder read as unknown.
+    if static_limit.is_none()
+        && ladder_entry_unknown
+        && matches!(verdict.class, ExposureClass::StaticUnknown)
+        && owner.owner_kind == OwnerKind::ModuleFunction
+        && context.single_line_replacement
+        && let Some(reading) = old_line_text.and_then(|old| {
+            super::module_constant_witness::read(
+                owner,
+                old,
+                line_text,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            )
+        })
+    {
+        use super::module_constant_witness::ConstantReading;
+        let (class, discriminate, text) = match reading {
+            ConstantReading::Discriminated(text) => (ExposureClass::Exposed, StageState::Yes, text),
+            ConstantReading::Undiscriminated(text) => {
+                (ExposureClass::WeaklyExposed, StageState::Weak, text)
+            }
+        };
+        verdict.class = class;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = discriminate;
+        verdict.missing = vec![text];
+    }
+    // Once settled, the entry reach no longer explains the class.
+    let ladder_entry_unknown =
+        ladder_entry_unknown && matches!(verdict.class, ExposureClass::StaticUnknown);
     // #19164: the input can reach the changed fallback, but direct equality
     // on the call alone does not establish discrimination of that value.
     if static_limit.is_none()
@@ -14443,6 +14544,18 @@ fn ts_apply_post_ladder_rules(
         verdict.missing = vec![guard.missing(&context.owner.name)];
         return;
     }
+    // #20697: the edit sits in an arm of an expression no related call takes.
+    // The condition itself is unchanged, so this holds for every family.
+    // #20696: some call may take the arm, but every exact assertion observes
+    // a call that does not.
+    if let Some(guard) =
+        ts_unentered_expression_arm(context).or_else(|| ts_exact_assertions_miss_arm(context))
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![guard.missing(&context.owner.name)];
+        return;
+    }
     // #20152 case 1: a loop body that only scales the loop variable into
     // an accumulator changes the returned total only when the tested
     // elements do not sum to zero (`sum([0])`: `0 * 2 === 0 * 3`).
@@ -15277,15 +15390,38 @@ struct TsUnenteredGuard {
     observed: String,
     /// Some needed condition is an early exit before the line (#17978).
     past_early_exit: bool,
-    /// The line is a JSX ternary arm the renders leave untaken (#18263):
-    /// the line itself runs, its changed arm does not.
-    jsx_arm: bool,
+    arm: TsUnenteredArm,
+}
+
+/// What the unentered condition guards.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TsUnenteredArm {
+    /// The changed line, under `if` arms or after an early exit.
+    Line,
+    /// A JSX ternary arm the renders leave untaken (#18263): the line itself
+    /// runs, its changed arm does not.
+    Jsx,
+    /// An arm of an expression on the line (#20697): `cond ? a : b`.
+    Expression,
+    /// The calls listed are the ones exact assertions observe; another related
+    /// call may enter (#20696).
+    ExactAssertions,
 }
 
 impl TsUnenteredGuard {
     /// The finding line: what keeps the changed line from running.
     fn missing(&self, owner_name: &str) -> String {
-        if self.jsx_arm {
+        if self.arm == TsUnenteredArm::ExactAssertions {
+            format!(
+                "The change to `{owner_name}` runs only when `{}` holds, and every exact assertion observes a call where it does not: {}. Those assertions pass on both versions. Add an exact assertion on a call that reaches the change.",
+                self.condition, self.observed
+            )
+        } else if self.arm == TsUnenteredArm::Expression {
+            format!(
+                "The change to `{owner_name}` sits in the part of the expression that runs only when `{}` holds, and no related test call makes it so: {}. The changed part never runs under the tests, so no assertion can observe it. Add a test input that reaches it.",
+                self.condition, self.observed
+            )
+        } else if self.arm == TsUnenteredArm::Jsx {
             format!(
                 "The change to `{owner_name}` sits in the arm rendered only when `{}` holds, and no related test renders it that way: {}. The changed arm never renders under the tests, so no assertion can observe it. Add a test that renders `{owner_name}` with that prop.",
                 self.condition, self.observed
@@ -15301,6 +15437,295 @@ impl TsUnenteredGuard {
                 self.condition, self.observed
             )
         }
+    }
+}
+
+/// The conditions of the expression arms holding the edit (#20697). Only a
+/// one-line replacement keeps the condition the same on both versions.
+fn ts_expression_arm_conditions(
+    context: &TsPostLadderContext<'_>,
+) -> Vec<super::guard_entry_guard::GuardCondition> {
+    let owner = context.owner;
+    let (true, Some(old), Some(root)) = (
+        context.single_line_replacement,
+        context.old_line_text,
+        context.workspace_root,
+    ) else {
+        return Vec::new();
+    };
+    // Cheap refusal before the file is read again.
+    if !["?", "&&", "||"]
+        .iter()
+        .any(|op| context.line_text.contains(op))
+    {
+        return Vec::new();
+    }
+    super::read_source_text(&root.join(&owner.file)).map_or_else(Vec::new, |source| {
+        super::expression_arm_guard::changed_arm_conditions(
+            &owner.file,
+            &source,
+            owner.start_line,
+            context.line,
+            old,
+            context.line_text,
+        )
+    })
+}
+
+/// #20697: `Some` when the edit sits in an arm of an expression and every
+/// owner call of every related test provably leaves that arm untaken.
+fn ts_unentered_expression_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGuard> {
+    let conditions = ts_expression_arm_conditions(context);
+    if conditions.is_empty() {
+        return None;
+    }
+    let mut guard = ts_excluded_guard_inputs(context, &conditions, false)?;
+    guard.arm = TsUnenteredArm::Expression;
+    Some(guard)
+}
+
+/// #20696: `Some` when a returned value changed under a condition and every
+/// strong assertion of the related tests observes an owner call that provably
+/// leaves it unmet, or only a collapsing projection of a call. The call that
+/// does enter then carries a weaker assertion. A strong assertion this reader
+/// cannot tie to one owner call with literal inputs keeps the verdict.
+fn ts_exact_assertions_miss_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGuard> {
+    use super::guard_entry_guard::{CallInputs, call_excludes_arm, enclosing_conditions};
+    let owner = context.owner;
+    // Another statement can leave state a later call returns; a returned
+    // value is seen only by its own call.
+    if !context
+        .line_text
+        .trim_start()
+        .strip_prefix("return")
+        .is_some_and(|rest| !identifier_continues(rest))
+    {
+        return None;
+    }
+    let source = owner.source_text.as_deref()?;
+    let mut conditions = ts_expression_arm_conditions(context);
+    if !matches!(context.probe_shape.family, ProbeFamily::Predicate) {
+        conditions.extend(
+            enclosing_conditions(source, owner.start_line, context.line, context.line_text)
+                .filter(|conditions| {
+                    context.single_line_replacement
+                        || !conditions.iter().any(|condition| condition.early_exit)
+                })
+                .unwrap_or_default(),
+        );
+    }
+    if conditions.is_empty() {
+        return None;
+    }
+    let (params, defaults, options) = ts_owner_call_parameters(owner)?;
+    if let Some(root) = context.workspace_root
+        && !owner_module_names_owner_once(owner, root)
+        && !owner_module_names_owner_once_beside_properties(owner, root, &params)
+    {
+        return None;
+    }
+    let change_facts = super::exact_actual_guard::change_facts(context.line_text, &[]);
+    let changed_return = context
+        .single_line_replacement
+        .then(|| ts_changed_literal_of_return(context.old_line_text, context.line_text))
+        .flatten();
+    let mut observed: Vec<String> = Vec::new();
+    for candidate in context.candidates {
+        if !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+        ) {
+            return None;
+        }
+        let test = candidate.test;
+        let names =
+            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        let receivers = unshadowed_owner_namespace_receivers(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        );
+        if ["undefined", "NaN", "Infinity"]
+            .iter()
+            .any(|literal| local_identifier_declared_in_test_body(&test.body_text, literal))
+        {
+            return None;
+        }
+        // A helper call this reader does not follow (`check(7, v)`) can hold
+        // the assertion that enters.
+        if let Some(root) = context.workspace_root
+            && ts_test_file_runs_code_outside_tests(context, test, root)
+        {
+            return None;
+        }
+        // So can a helper, a callback or a hand check inside the test.
+        if !ts_owner_is_named_only_in_assertions(test, &names) {
+            return None;
+        }
+        for assertion in test
+            .assertions
+            .iter()
+            .filter(|assertion| assertion.oracle_strength == OracleStrength::Strong)
+        {
+            let actual = assertion.observed_expression.as_deref()?;
+            // A projection computed as different for the two returned literals
+            // (`'one'.length` and `'once'.length`) sees the edit.
+            if !changed_return
+                .as_ref()
+                .is_some_and(|change| change.separated_by(actual, &names, &receivers))
+                && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
+                    actual,
+                    &names,
+                    change_facts,
+                )
+            {
+                // The length of a computed value moves with the text around it
+                // (`` ` v${v}` `` to `` ` vv${v}` ``).
+                if changed_return.is_none()
+                    && actual.trim_end().ends_with(".length")
+                    && context.old_line_text.is_none_or(|old| {
+                        old.trim().chars().count() != context.line_text.trim().chars().count()
+                    })
+                {
+                    return None;
+                }
+                continue;
+            }
+            let arguments =
+                ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)?;
+            let inputs = CallInputs {
+                owner_source: source,
+                params: &params,
+                defaults: &defaults,
+                options: &options,
+                arguments: &arguments,
+                test_file: &test.file,
+            };
+            if !call_excludes_arm(&inputs, &conditions) {
+                return None;
+            }
+            observed.push(format!("({})", arguments.join(", ")));
+        }
+    }
+    if observed.is_empty() {
+        return None;
+    }
+    Some(ts_unentered_guard_of(
+        &conditions,
+        observed,
+        &owner.name,
+        TsUnenteredArm::ExactAssertions,
+    ))
+}
+
+/// Whether every mention of the owner in the test's body is one its assertions
+/// observe, directly or through a local bound to a whole call
+/// (`const r = f(1);`) that the assertions alone read. Any other mention, as in
+/// `const check = (v) => expect(f(v)).toBe(..)` or `if (f(1) !== 2) throw ..`,
+/// can check a call no assertion shows.
+fn ts_owner_is_named_only_in_assertions(test: &TypeScriptTest, names: &[&str]) -> bool {
+    let body = ts_mask_literals_and_comments(&test.body_text);
+    let observed: Vec<String> = test
+        .assertions
+        .iter()
+        .filter_map(|assertion| assertion.observed_expression.as_deref())
+        .map(ts_mask_literals_and_comments)
+        .collect();
+    let read = |names: &[&str]| -> usize {
+        observed
+            .iter()
+            .map(|text| ts_owner_mentions_in(text, names))
+            .sum()
+    };
+    let bound = body
+        .split([';', '\n'])
+        .filter_map(|statement| {
+            let (keyword, rest) = statement.trim().split_once(' ')?;
+            let (local, value) = rest.split_once('=')?;
+            // `const r: number = f(1)` binds `r`.
+            let local = local.split(':').next()?.trim();
+            let value = value.trim();
+            let value = value.strip_prefix("await ").map_or(value, str::trim_start);
+            let callee = value.split_once('(')?.0.trim_end();
+            let one_call = ts_is_one_argument_list(value.get(callee.len()..)?.trim_start());
+            (matches!(keyword, "const" | "let")
+                && is_bare_identifier(local)
+                && one_call
+                && callee
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|name| names.contains(&name))
+                && ts_owner_mentions_in(value, names) == 1
+                && ts_owner_mentions_in(&body, &[local]) == 1 + read(&[local]))
+            .then_some(())
+        })
+        .count();
+    ts_owner_mentions_in(&body, names) <= read(names) + bound
+}
+
+/// Whether the test's file, when it can be read, holds code outside its tests
+/// and the helpers the extractor inlined. The readers below accept only inert
+/// lines there, so no owner name is passed: one can only sit in a title, as in
+/// `describe('dir', ...)`.
+fn ts_test_file_runs_code_outside_tests(
+    context: &TsPostLadderContext<'_>,
+    test: &TypeScriptTest,
+    root: &Path,
+) -> bool {
+    super::read_source_text(&root.join(&test.file)).is_some()
+        && !test_file_names_owner_only_beside_inert_constants(test, context.all_tests, &[], root)
+        && !test_file_names_owner_only_beside_inlined_helpers(test, context.all_tests, &[], root)
+}
+
+type TsOwnerCallParameters = (
+    Vec<String>,
+    Vec<bool>,
+    Vec<super::guard_entry_guard::OptionsParameter>,
+);
+
+/// The owner's parameter names, which of them have a default, and its
+/// destructured options parameters. A destructured options parameter leaves
+/// `owner.params` empty (arity is unknown); read the signature itself for it.
+fn ts_owner_call_parameters(owner: &TypeScriptOwner) -> Option<TsOwnerCallParameters> {
+    use super::guard_entry_guard::{parameter_defaults, parameter_shapes};
+    let source = owner.source_text.as_deref()?;
+    if owner.params.is_empty() {
+        let shapes = parameter_shapes(source)?;
+        Some((shapes.names, shapes.defaults, shapes.options))
+    } else {
+        let defaults = parameter_defaults(source, &owner.params)?;
+        Some((owner.params.clone(), defaults, Vec::new()))
+    }
+}
+
+/// The guard finding for `conditions` and the owner calls that miss them.
+fn ts_unentered_guard_of(
+    conditions: &[super::guard_entry_guard::GuardCondition],
+    mut observed: Vec<String>,
+    owner_name: &str,
+    arm: TsUnenteredArm,
+) -> TsUnenteredGuard {
+    observed.sort();
+    observed.dedup();
+    TsUnenteredGuard {
+        past_early_exit: conditions.iter().any(|condition| condition.early_exit),
+        arm,
+        condition: conditions
+            .iter()
+            .map(|condition| condition.display())
+            .collect::<Vec<_>>()
+            .join(" && "),
+        observed: format!(
+            "observed `{owner_name}` calls: {}",
+            observed
+                .iter()
+                .map(|call| format!("`{call}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -15355,23 +15780,13 @@ fn ts_excluded_guard_inputs(
     conditions: &[super::guard_entry_guard::GuardCondition],
     isolated_throw: bool,
 ) -> Option<TsUnenteredGuard> {
-    use super::guard_entry_guard::{
-        CallInputs, call_excludes_arm, parameter_defaults, parameter_shapes,
-    };
+    use super::guard_entry_guard::{CallInputs, call_excludes_arm};
     if context.candidates.is_empty() {
         return None;
     }
     let owner = context.owner;
     let source = owner.source_text.as_deref()?;
-    // A destructured options parameter leaves `owner.params` empty (arity is
-    // unknown); read the signature itself for it.
-    let (params, defaults, options) = if owner.params.is_empty() {
-        let shapes = parameter_shapes(source)?;
-        (shapes.names, shapes.defaults, shapes.options)
-    } else {
-        let defaults = parameter_defaults(source, &owner.params)?;
-        (owner.params.clone(), defaults, Vec::new())
-    };
+    let (params, defaults, options) = ts_owner_call_parameters(owner)?;
     // A recursive or re-exported owner can be re-entered with another input.
     if let Some(root) = context.workspace_root
         && !owner_module_names_owner_once(owner, root)
@@ -15569,26 +15984,12 @@ fn ts_excluded_guard_inputs(
             return None;
         }
     }
-    observed.sort();
-    observed.dedup();
-    Some(TsUnenteredGuard {
-        past_early_exit: conditions.iter().any(|condition| condition.early_exit),
-        jsx_arm: false,
-        condition: conditions
-            .iter()
-            .map(|condition| condition.display())
-            .collect::<Vec<_>>()
-            .join(" && "),
-        observed: format!(
-            "observed `{}` calls: {}",
-            owner.name,
-            observed
-                .iter()
-                .map(|call| format!("`{call}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    })
+    Some(ts_unentered_guard_of(
+        conditions,
+        observed,
+        &owner.name,
+        TsUnenteredArm::Line,
+    ))
 }
 
 /// #20152: the literal text a test-body `const` binds `name` to, when the
@@ -15846,7 +16247,7 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
         ),
         // An untaken ternary arm is a branch, never an early exit (#17978).
         past_early_exit: false,
-        jsx_arm: true,
+        arm: TsUnenteredArm::Jsx,
     })
 }
 
@@ -16196,7 +16597,7 @@ fn ts_owner_class_extends(source: &str, class_name: Option<&str>) -> bool {
 
 /// #16970: an ordinary class method is called on a receiver (`c.inc(1)`,
 /// `this.inc()`), not by its bare name.
-fn ts_default_method_owner(owner: &TypeScriptOwner) -> bool {
+pub(crate) fn ts_default_method_owner(owner: &TypeScriptOwner) -> bool {
     matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod)
         && owner.method_kind == TypeScriptMethodKind::Ordinary
 }
@@ -16217,7 +16618,7 @@ fn ts_bracket_string_mentions(body: &str, name: &str) -> bool {
 }
 
 /// Whether `name` occurs in `masked` as a whole identifier.
-fn ts_mentions_identifier(masked: &str, name: &str) -> bool {
+pub(crate) fn ts_mentions_identifier(masked: &str, name: &str) -> bool {
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
     !name.is_empty()
         && masked.match_indices(name).any(|(idx, _)| {
@@ -16340,7 +16741,6 @@ struct TsDefaultCalls<'a> {
 
 fn ts_related_default_calls<'a>(
     context: &'a TsPostLadderContext<'_>,
-    methods: bool,
 ) -> Option<TsDefaultCalls<'a>> {
     use super::unused_default_guard::changed_default_parameter;
     let owner = context.owner;
@@ -16356,12 +16756,11 @@ fn ts_related_default_calls<'a>(
         context.line_text,
         context.old_line_text?,
     )?;
-    // #16970: with `methods`, an ordinary class method's member calls on
+    // #16970: an ordinary class method's member calls on
     // any receiver (`c.inc(1)`, `this.inc()`) are read; each must still
     // pass the position, and a bare reference that is not a call
-    // (`arr.map(c.inc)`) refuses. Without it (#14817 `default_applied`)
-    // a method owner keeps the function-only relations.
-    let method_owner = methods && ts_default_method_owner(owner);
+    // (`arr.map(c.inc)`) refuses.
+    let method_owner = ts_default_method_owner(owner);
     // A method the runtime calls with no argument the text scan sees
     // (`${c}` calls `toString()`) keeps the verdict (#16970 review).
     if method_owner && TS_IMPLICITLY_CALLED_METHODS.contains(&owner.name.as_str()) {
@@ -16563,7 +16962,7 @@ fn ts_related_default_calls<'a>(
 /// holds a `/` is refused by `ts_related_default_calls`, since an undercount
 /// would read a passed argument as omitted.
 fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
-    let Some(found) = ts_related_default_calls(context, false) else {
+    let Some(found) = ts_related_default_calls(context) else {
         return false;
     };
     // Every supplied argument must evaluate without throwing or running
@@ -16590,7 +16989,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         change,
         calls: related_calls,
         test_files,
-    } = ts_related_default_calls(context, true)?;
+    } = ts_related_default_calls(context)?;
     let method_owner = ts_default_method_owner(owner);
     let references_are_calls = |masked: &str, name: &str, receivers: &[String]| {
         if method_owner {

@@ -108,12 +108,14 @@ fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String>
             "240",
             ExposureClass::Exposed,
         ),
+        // The helper may enter the arm, so it is not called unentered, but
+        // the one exact assertion still passes on both versions (#20696).
         (
             "other-import",
             "import helper from '../src/helper';\n",
             "cost(5)",
             "5",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let test = format!(

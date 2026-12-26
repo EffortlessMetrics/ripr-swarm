@@ -159,14 +159,20 @@ fn a_full_value_assertion_is_never_worse_than_the_weak_one_and_not_unreached() -
         ("new-pin", "expect(greet('bob')).toBe('hi, bob');"),
     ] {
         let class = classification(label, "export const GREETING = 'hello';", &lib, assertion)?;
-        assert_ne!(class, "no_static_path", "{label}");
-        // Anti-promotion: reach through the module entry is capped, so even an
-        // exact full-value oracle never reads `exposed`. The issue's acceptance
-        // text ("reads exposed") is intentionally not met; the cap is the
-        // product rule (a false `exposed` is the worst error).
-        assert_ne!(class, "exposed", "{label}");
-        assert_eq!(class, "static_unknown", "{label}");
+        // RIPR-SPEC-0027 (#20531): the template is evaluated with both values
+        // of the constant, and each pin holds for exactly one of them.
+        assert_eq!(class, "exposed", "{label}");
     }
+    // Anti-promotion: a body the reader cannot evaluate leaves reach alone,
+    // which is capped below `exposed` even under an exact assertion.
+    let unread = "export const GREETING = 'hi';\nexport function greet(name: string): string {\n  const text = `${GREETING}, ${name}`;\n  return text;\n}\n";
+    let class = classification(
+        "unread-body",
+        "export const GREETING = 'hello';",
+        unread,
+        "expect(greet('bob')).toBe('hi, bob');",
+    )?;
+    assert_eq!(class, "static_unknown");
     Ok(())
 }
 

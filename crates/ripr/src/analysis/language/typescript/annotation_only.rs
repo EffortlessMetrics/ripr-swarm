@@ -13,8 +13,8 @@
 //! TypeScript erases. Equal skeletons mean an annotation-only change. The
 //! check fails closed: a line that does not parse as a supported shape on
 //! either side, or whose runtime text differs anywhere (a default value, a
-//! parameter name, a body, an `as` cast inside an expression), keeps its
-//! probe.
+//! parameter name, a body, an `as` cast inside an expression) is left to
+//! [`super::erased_type_lines`], which reads the whole file.
 
 use super::*;
 use oxc_ast::ast::MethodDefinitionKind;

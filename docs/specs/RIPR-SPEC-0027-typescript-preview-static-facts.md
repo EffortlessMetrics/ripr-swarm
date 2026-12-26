@@ -424,13 +424,25 @@ the entry must pass every identity gate a direct or imported owner call does.
 The relation is `helper_owner_call` with `medium` confidence and is admitted
 only when no owner-call, import-call, receiver, class-method, module-observer,
 or re-export relation exists, so it never mixes with a relation that calls the
-owner. Reach only through entries is never `exposed`. When the strongest
+owner. Reach only through entries is never `exposed`, with one exception below. When the strongest
 related oracle is exact, the entry's own code may or may not carry the owner's
 effect to the assertion, so the finding is `static_unknown` (reach `yes`,
 stop reason `propagation_evidence_unknown`, no repair packet) rather than an
 actionable gap; when the oracle is weak it stays `weakly_exposed`, because the
 missing stronger assertion is actionable on any reach. The missing-evidence line
 names the entries the related tests call (#9290).
+
+The exception (#20531) is an edit of the literal in `const NAME = <literal>;`
+read by an exported synchronous function or arrow of the same module whose body
+is one returned expression over plain required parameters and `NAME`. That
+expression is evaluated on the literal call arguments with the old and with the
+new value. When an exact assertion on the whole result holds for exactly one of
+the two, the finding is `exposed`. When every strong assertion of every related
+test is evaluated this way and none tells the values apart, the finding is
+`weakly_exposed` and asks for an input that does. A mock in the test file, a
+default or destructured parameter, another module value in the expression, a
+non-literal argument or expected value, or a shadowed import keeps
+`static_unknown`.
 
 A test is related to an owner only when the test references the owner. When
 no owner-call, import-call, receiver, class-method, module-observer, or
@@ -523,9 +535,20 @@ properties, `async`/generator, export shape, and body or initializer text. A
 line with a decorator, a constructor line, and a method line in a file that
 uses decorators keep their probe: under `emitDecoratorMetadata` decorated
 parameter and return types are emitted as runtime metadata. Return types, parameter and variable annotations, optional
-markers, generic parameter lists, and `this` parameters are ignored. Type
-syntax inside an expression (`as`, `satisfies`, generic call arguments) and
-multi-line signature fragments are not compared and keep their probe.
+markers, generic parameter lists, and `this` parameters are ignored.
+
+A changed block of a TypeScript file whose old and new lines differ only in
+erased type syntax produces no probe either, whatever number of lines the
+signature or type takes (#20445). The old and the new file are both parsed
+whole, and type annotations, the `?` of an optional parameter, type parameter
+declarations, and `as`, `satisfies` and `!` on an expression are dropped. The
+code left on the block's lines must then be equal, so a union member on its
+own line counts and a default value beside a changed type does not. Inside a
+function's signature the line breaks and the trailing comma may also differ,
+because a longer type makes a formatter wrap it. Every probe is kept in a
+JavaScript file, in a file with a decorator on either side, when a side does
+not parse, and when only the type arguments of a call changed
+(`make<A>()` to `make<B>()`): compiler plugins turn those into runtime values.
 
 The opening line of a new function, method, or arrow owner (an added line with
 no removed counterpart, starting an owner whose span holds another added,
