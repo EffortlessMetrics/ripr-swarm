@@ -418,15 +418,7 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     String,
 > {
     let pass = EvidencePass::with_shared_context(index, shared_context);
-    let mut evidence = pass.evidence_for(seams);
-    cancellation::checkpoint()?;
-    #[cfg(test)]
-    if let Some(action) = BEFORE_RECAPTURE.take() {
-        action();
-    }
-    if !pass.finalize_filesystem_currentness() {
-        EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
-    }
+    let evidence = pass.recaptured_evidence_for(seams)?;
     let limitations = pass.limitations()?;
     Ok((evidence, limitations))
 }
@@ -1050,6 +1042,25 @@ impl<'index> EvidencePass<'index> {
     #[cfg(test)]
     pub(crate) fn tracked_path_count(&self) -> usize {
         self.pass_filesystem.tracked_path_count()
+    }
+
+    /// Evidence for the whole pass, with its inputs checked again once it is
+    /// built: evidence read from a file that changed meanwhile is withdrawn
+    /// (#4292), and [`Self::limitations`] then says so (#20747).
+    pub(crate) fn recaptured_evidence_for(
+        &self,
+        seams: &[RepoSeam],
+    ) -> Result<Vec<TestGripEvidence>, String> {
+        let mut evidence = self.evidence_for(seams);
+        cancellation::checkpoint()?;
+        #[cfg(test)]
+        if let Some(action) = BEFORE_RECAPTURE.take() {
+            action();
+        }
+        if !self.finalize_filesystem_currentness() {
+            Self::withdraw_target_bearing_evidence(&mut evidence);
+        }
+        Ok(evidence)
     }
 
     /// Recapture every path admitted during this pass and emit the latency

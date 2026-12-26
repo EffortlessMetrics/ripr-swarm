@@ -1510,8 +1510,7 @@ fn inventory_classified_seams_from_state_with_config(
     // The pass outlives evidence production because publication reads it;
     // it reuses the admission's grip context when one was built (Wave F2a).
     let pass = test_grip_evidence::EvidencePass::with_shared_context(&cached.index, shared_context);
-    let evidence = pass.evidence_for(&seams);
-    cancellation::checkpoint()?;
+    let evidence = pass.recaptured_evidence_for(&seams)?;
     let evidence_limitations = pass.limitations()?;
     cancellation::checkpoint()?;
     trace_latency_phase("evidence_for_seams", "ok", evidence_started.elapsed());
