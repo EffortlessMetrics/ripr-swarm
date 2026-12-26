@@ -9,7 +9,8 @@ Issue: #3727
 `scale` changes its predicate from `x > 0` to `x >= 0` and is reached only
 through the public `step`. The one test never calls `step`: inside an
 `assert!` argument a `for` pattern binds the name `step` to a closure, and the
-call runs the closure.
+call runs the closure. A `const` outside the test names the imported `step`
+without calling it, so the import is used.
 
 The authored crate compiles, and its one test passes on both the old and the
 new tree (`cargo test` on both), so the test cannot tell the two apart.

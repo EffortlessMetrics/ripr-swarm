@@ -1,5 +1,5 @@
-#[allow(unused_imports)]
 use rust_macro_for_binding_shadows_entry_call_fixture::step;
+const _: fn(i32) -> i32 = step;
 
 #[rustfmt::skip]
 #[test]

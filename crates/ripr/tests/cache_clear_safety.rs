@@ -990,11 +990,18 @@ fn rerun_receipt_names_store_failure_rows_in_ordinary_output() -> Result<(), Str
     }
 
     // Positive: a regular file where the file-fact layer directory belongs
-    // makes every store fail at create_dir.
+    // makes every store fail at create_dir. The binary names that directory's
+    // version, so a version change cannot leave the blocker beside it.
+    let version = healthy_report["cache"]["schema_version"]
+        .as_str()
+        .ok_or("schema_version")?;
+    let layer = format!("repo-file-facts/{version}");
+    if !healthy.join(&layer).is_dir() {
+        return Err(format!("the healthy cache must hold {layer}"));
+    }
     let broken = root.join("broken-cache");
     fs::create_dir_all(broken.join("repo-file-facts")).map_err(|error| error.to_string())?;
-    fs::write(broken.join("repo-file-facts/1.74"), b"blocker")
-        .map_err(|error| error.to_string())?;
+    fs::write(broken.join(&layer), b"blocker").map_err(|error| error.to_string())?;
     let (report, _) = rerun(&broken)?;
     let cache = &report["cache"];
     let rows = cache["store_failures"].as_array().ok_or("rows array")?;
@@ -1011,8 +1018,7 @@ fn rerun_receipt_names_store_failure_rows_in_ordinary_output() -> Result<(), Str
     // ordinary stderr, without RIPR_REPO_EXPOSURE_LATENCY_TRACE.
     let check_cache = root.join("broken-check-cache");
     fs::create_dir_all(check_cache.join("repo-file-facts")).map_err(|error| error.to_string())?;
-    fs::write(check_cache.join("repo-file-facts/1.74"), b"blocker")
-        .map_err(|error| error.to_string())?;
+    fs::write(check_cache.join(&layer), b"blocker").map_err(|error| error.to_string())?;
     let check = run_ripr_default_cache(
         &root,
         &[
