@@ -8,6 +8,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::an_exit_whose_first_operand_is_false_raises_nothing",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_call_expected_to_raise_did_not_run_a_plain_return",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_raise_that_may_follow_the_changed_return_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_return_that_shares_its_line_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::an_unorderable_argument_that_is_not_expected_to_raise_keeps_credit",
   "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::only_mixed_kinds_raise_when_ordered",
 ]
 fixtures = [

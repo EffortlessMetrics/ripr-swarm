@@ -158,6 +158,43 @@ fn a_raise_that_may_follow_the_changed_return_keeps_credit() -> Result<(), Strin
     )
 }
 
+/// The call raised on the changed line itself, ahead of its `return`.
+#[test]
+fn a_return_that_shares_its_line_keeps_credit() -> Result<(), String> {
+    for line in [
+        "if text[7]: return 1",
+        "text = int(text) + 7; return text",
+        "int(text); return 7",
+    ] {
+        let owner = format!(
+            "def size_of(text, strict=False):\n    if strict:\n        {line}\n    return text\n"
+        );
+        assert_class(
+            &owner,
+            "    with pytest.raises((IndexError, ValueError)):\n        size_of('bad', True)\n    assert size_of('3') == '3'\n",
+            ExposureClass::Exposed,
+        )?;
+    }
+    Ok(())
+}
+
+/// Without a `raises` block nothing shows that the call raised: a wrapper of
+/// the same name may convert `'9'` first.
+#[test]
+fn an_unorderable_argument_that_is_not_expected_to_raise_keeps_credit() -> Result<(), String> {
+    assert_class(
+        GUARDED,
+        "    assert size_of('9', 5) == 7\n    assert size_of(4, 5) == 4\n",
+        ExposureClass::Exposed,
+    )?;
+    // Not pytest's `raises`: the file does not import it.
+    assert_class(
+        GUARDED,
+        "    with raises(TypeError):\n        size_of('a', 5)\n    assert size_of(4, 5) == 4\n",
+        ExposureClass::Exposed,
+    )
+}
+
 #[test]
 fn only_mixed_kinds_raise_when_ordered() {
     for (left, right) in [("'a'", "5"), ("5", "'a'"), ("None", "5"), ("None", "None")] {

@@ -361,16 +361,11 @@ fn guarded_arm_gap(
         // A call that raises before the changed line runs it no more than one
         // that leaves a guard untaken (`raising_calls.rs`, #21846). Such calls
         // are set aside, and the reading stands on the calls that remain.
-        let expected = old_side_parameters.is_none().then(|| {
-            super::raising_calls::ExpectedRaises::read(
-                owner,
-                owner_source,
-                changed_line,
-                related_candidates,
-            )
-        });
-        let expected = expected.flatten();
-        let raises_first = |(line, condition): &(usize, String), row: &CallRow, first: bool| {
+        let expected = super::raising_calls::ExpectedRaises::read(owner, related_candidates)?;
+        let returns_plainly = old_side_parameters.is_none()
+            && super::raising_calls::returns_without_raising(owner, owner_source, changed_line);
+        let wrapped = super::raising_calls::is_wrapped(owner);
+        let raises_at = |(line, condition): &(usize, String), row: &CallRow, first: bool| {
             condition_raises(
                 condition,
                 *line,
@@ -381,17 +376,15 @@ fn guarded_arm_gap(
                 first,
             )
         };
-        let wrapped = super::raising_calls::is_wrapped(owner);
         let raises_at_a_condition = |row: &CallRow| {
-            readable_guards.iter().any(|g| raises_first(g, row, false))
+            readable_guards.iter().any(|g| raises_at(g, row, false))
                 || readable_exits
                     .iter()
                     .chain(&readable_chains)
-                    .any(|exit| raises_first(exit, row, true))
+                    .any(|exit| raises_at(exit, row, true))
         };
         let raises = |row: &CallRow| {
-            (!wrapped && raises_at_a_condition(row))
-                || expected.as_ref().is_some_and(|calls| calls.contains(row))
+            expected.contains(row) && (returns_plainly || (!wrapped && raises_at_a_condition(row)))
         };
         let (kept, raising): (Vec<CallRow>, Vec<CallRow>) = rows
             .into_iter()
@@ -539,11 +532,11 @@ fn guarded_arm_gap(
     }
     let raising = match raising_lines.as_slice() {
         [] => String::new(),
-        [line] => format!(
-            "; the related call on test line {line} raises before it reaches the changed line"
-        ),
+        [line] => {
+            format!("; the related call on test line {line} raises before the changed line runs")
+        }
         lines => format!(
-            "; the related calls on test lines {} raise before they reach the changed line",
+            "; the related calls on test lines {} raise before the changed line runs",
             lines
                 .iter()
                 .map(usize::to_string)
@@ -2026,8 +2019,8 @@ fn condition_raises(
     if has_boolean_operator(condition) {
         return false;
     }
-    condition
-        .split(" and ")
+    super::guard_atoms::split_top_level(condition, " and ")
+        .into_iter()
         .take(if certainly { 1 } else { usize::MAX })
         .take_while(|conjunct| !conjunct_can_rebind(conjunct))
         .any(|conjunct| {

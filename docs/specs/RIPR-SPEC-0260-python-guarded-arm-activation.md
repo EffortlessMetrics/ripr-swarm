@@ -84,18 +84,21 @@ bind:
   changed line runs it no more than a call that leaves a guard untaken, so it
   does not keep the verdict. It is set aside, and the finding fails closed
   when every remaining call is excluded as above. The reason names the test
-  lines of the calls set aside. Two forms are read. First, a guard, exit or
-  chain comparison orders two scalar literals Python cannot order (`"a" > 5`,
-  `None < 1`). In an enclosing guard any `and` operand may be that comparison;
-  in an exit or chain condition it must be the first operand, since a false
-  one ahead of it would let the call reach the line. Second, the call is the
-  only statement of a `pytest.raises` / `assertRaises` block, or the call of
-  the callable form, and the changed line is a `return` of a literal or of an
-  owner parameter: a call that ran it would return, and the test would fail.
-  A decorated owner (other than `staticmethod` and `classmethod`), a `return`
-  inside a `with` or a `try` with a `finally`, a generator, a block nested in
-  the test's own `try` or `with` (other than `self.subTest`), and a block that
-  does anything with the result (`f(3).upper()`) keep the existing verdict.
+  lines of the calls set aside. Only a call that is the whole body of a
+  `pytest.raises` / `assertRaises` / `assertRaisesRegex` block, or the call of
+  the callable form, is read, because a passing test shows that it raised. It
+  stopped before the changed line in two cases. First, a guard, exit or chain
+  comparison above the line orders two scalar literals Python cannot order
+  (`"a" > 5`, `None < 1`). In an enclosing guard any `and` operand may be that
+  comparison; in an exit or chain condition it must be the first operand,
+  since a false one ahead of it would let the call reach the line. Second, the
+  changed line holds nothing but the `return` of a literal or of an owner
+  parameter: a call that ran it would have returned. A decorated owner (other
+  than `staticmethod` and `classmethod`), a `return` inside a `with` or a
+  `try` with a `finally`, a generator, `if x[3]: return 1` on one line, a
+  `raises` block nested in the test's own `try` or `with` (other than
+  `self.subTest`), a `raises` that is not pytest's, and a block that does
+  anything with the result (`f(3).upper()`) keep the existing verdict.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain

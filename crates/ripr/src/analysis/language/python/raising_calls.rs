@@ -11,16 +11,16 @@
 //! ```
 //!
 //! For an edit of `return top` under `if n > top:`, the first call is no input
-//! that runs the line, though no guard reads false for it. Two closed forms
-//! establish that:
+//! that runs the line, though no guard reads false for it. Only a call that is
+//! the whole body of a `raises` block, or the call of the callable form
+//! (`assertRaises(TypeError, clamp, "a", 5)`), is read: a passing test shows
+//! that it raised. It stopped before the changed line when either
 //!
-//! - an ordering comparison of a guard raises `TypeError` for the literals the
-//!   call passes (`"a" > 5`, `None < 1`), so the guard is never taken and
-//!   nothing after it runs ([`condition_raises`]);
-//! - the call is the only statement of a `raises` block, or the call of the
-//!   callable form (`assertRaises(TypeError, clamp, "a", 5)`), and the changed
-//!   line is a `return` that cannot raise. A call that ran that line would
-//!   return, and the test would fail ([`ExpectedRaises`]).
+//! - an ordering comparison above the line raises `TypeError` for the literals
+//!   the call passes (`"a" > 5`, `None < 1`; `guard_activation.rs` finds it and
+//!   [`ordering_raises`] decides it), or
+//! - the line is a `return` that cannot raise. A call that ran it would have
+//!   returned.
 //!
 //! Everything else answers "may run the line", which keeps the verdict.
 
@@ -48,8 +48,7 @@ pub(super) fn ordering_raises(left: &str, op: &str, right: &str) -> bool {
             || (left == ScalarKind::Str) != (right == ScalarKind::Str))
 }
 
-/// The calls of the related tests that are expected to raise, for an owner
-/// whose changed line returns without raising.
+/// The owner calls of the related tests that a passing test shows to raise.
 pub(super) struct ExpectedRaises {
     calls: Vec<ExpectedRaise>,
 }
@@ -63,17 +62,11 @@ struct ExpectedRaise {
 }
 
 impl ExpectedRaises {
-    /// `None` when the changed line is not a `return` that cannot raise, or
-    /// when a call may still raise after running it.
+    /// `None` when no related test holds such a call.
     pub(super) fn read(
         owner: &PythonOwner,
-        owner_source: &str,
-        changed_line: usize,
         related_candidates: &[PythonRelatedCandidate<'_>],
     ) -> Option<Self> {
-        if !returns_without_raising(owner, owner_source, changed_line) {
-            return None;
-        }
         let mut calls = Vec::new();
         for candidate in related_candidates {
             let test = candidate.test;
@@ -85,7 +78,17 @@ impl ExpectedRaises {
             };
             let source = dedent_python(&test.body_text);
             let source = SourceText::new(&source);
-            collect_raises_blocks(&body, &owner.name, &mut |callee_end, callable_start| {
+            // A bare `raises` is pytest's only when the file imports it.
+            let bare_raises = test.imports.iter().any(|import| {
+                import.source_module == "pytest"
+                    && import.imported == "raises"
+                    && import.alias == "raises"
+            });
+            let names = Names {
+                owner: &owner.name,
+                bare_raises,
+            };
+            collect_raises_blocks(&body, &names, &mut |callee_end, callable_start| {
                 let offset = callee_end.or(callable_start).unwrap_or_default();
                 let line = test.line + source.line_for_offset(offset) - 1;
                 let callable_call = callable_start.and_then(|_| {
@@ -133,11 +136,15 @@ pub(super) fn is_wrapped(owner: &PythonOwner) -> bool {
         .any(|decorator| !matches!(decorator.as_str(), "staticmethod" | "classmethod"))
 }
 
-/// Whether the changed line is a whole `return` of a literal or of an owner
-/// parameter, and nothing the owner runs after it can raise: no `finally`, no
+/// Whether the changed line holds nothing but the `return` of a literal or of an
+/// owner parameter, and nothing the owner runs after it can raise: no `finally`, no
 /// `with` around it, no decorator, and no coroutine or generator, whose call
 /// runs no body.
-fn returns_without_raising(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> bool {
+pub(super) fn returns_without_raising(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+) -> bool {
     if is_wrapped(owner) {
         return false;
     }
@@ -168,7 +175,14 @@ fn returns_without_raising(owner: &PythonOwner, owner_source: &str, changed_line
     let lines = SourceText::new(&source);
     leaves_plainly
         && plain_return_at(&function.body, &|stmt| {
-            first + lines.line_for_offset(usize::from(stmt.range().start())) == changed_line
+            let start = usize::from(stmt.range().start());
+            // `if s[3]: return 1` and `s = int(s); return s` can raise ahead
+            // of the `return` on the same line.
+            first + lines.line_for_offset(start) == changed_line
+                && source
+                    .get(..start)
+                    .and_then(|before| before.rsplit('\n').next())
+                    .is_some_and(|before| before.trim().is_empty())
         })
         .is_some_and(|value| {
             value.is_none_or(|value| {
@@ -229,13 +243,19 @@ fn cannot_raise(value: &Expr, is_parameter: &impl Fn(&str) -> bool) -> bool {
     }
 }
 
+struct Names<'a> {
+    owner: &'a str,
+    /// The test file imports `raises` from pytest under that name.
+    bare_raises: bool,
+}
+
 /// Reports the end offset of the callee of each `raises` block that is one
-/// call of `owner_name`, or the start offset of a callable-form assertion.
+/// call of the owner, or the start offset of a callable-form assertion.
 /// Only blocks that let the block's own failure out are entered: a `try` or
 /// another context manager may swallow it.
 fn collect_raises_blocks(
     statements: &[Stmt],
-    owner_name: &str,
+    names: &Names<'_>,
     report: &mut impl FnMut(Option<usize>, Option<usize>),
 ) {
     for stmt in statements {
@@ -244,8 +264,8 @@ fn collect_raises_blocks(
                 let raises = block
                     .items
                     .iter()
-                    .any(|item| is_raises_call(&item.context_expr));
-                if raises && let Some(end) = only_owner_call(&block.items, &block.body, owner_name)
+                    .any(|item| is_raises_call(&item.context_expr, names));
+                if raises && let Some(end) = only_owner_call(&block.items, &block.body, names.owner)
                 {
                     report(Some(end), None);
                 } else if block
@@ -253,19 +273,19 @@ fn collect_raises_blocks(
                     .iter()
                     .all(|item| is_sub_test(&item.context_expr))
                 {
-                    collect_raises_blocks(&block.body, owner_name, report);
+                    collect_raises_blocks(&block.body, names, report);
                 }
             }
-            Stmt::Expr(expr) if is_raises_call(&expr.value) => {
+            Stmt::Expr(expr) if is_raises_call(&expr.value, names) => {
                 report(None, Some(usize::from(expr.value.range().start())));
             }
             Stmt::If(block) => {
-                collect_raises_blocks(&block.body, owner_name, report);
-                collect_raises_blocks(&block.orelse, owner_name, report);
+                collect_raises_blocks(&block.body, names, report);
+                collect_raises_blocks(&block.orelse, names, report);
             }
             Stmt::For(block) => {
-                collect_raises_blocks(&block.body, owner_name, report);
-                collect_raises_blocks(&block.orelse, owner_name, report);
+                collect_raises_blocks(&block.body, names, report);
+                collect_raises_blocks(&block.orelse, names, report);
             }
             _ => {}
         }
@@ -299,15 +319,15 @@ fn only_owner_call(items: &[ast::WithItem], body: &[Stmt], owner_name: &str) -> 
     (owner_calls == 1 && calls_owner(&call.func)).then(|| usize::from(call.func.range().end()))
 }
 
-fn is_raises_call(expr: &Expr) -> bool {
+fn is_raises_call(expr: &Expr, names: &Names<'_>) -> bool {
     let Expr::Call(call) = expr else {
         return false;
     };
     expr_full_name(&call.func).is_some_and(|name| {
         matches!(
             name.as_str(),
-            "pytest.raises" | "raises" | "self.assertRaises" | "self.assertRaisesRegex"
-        )
+            "pytest.raises" | "self.assertRaises" | "self.assertRaisesRegex"
+        ) || (names.bare_raises && name == "raises")
     })
 }
 
