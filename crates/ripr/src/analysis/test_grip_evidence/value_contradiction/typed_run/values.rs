@@ -1,7 +1,7 @@
 //! The values a typed run holds, and the integer arithmetic on them.
 
 use super::super::declared_integer_range;
-use super::texts;
+use super::{lists, texts};
 use ra_ap_syntax::ast::{self, ArithOp, CmpOp};
 use std::rc::Rc;
 
@@ -132,6 +132,8 @@ pub(super) enum Data {
     Record(Rc<Shape>, Vec<(String, Data)>),
     Tuple(Vec<Data>),
     Array(Vec<Data>),
+    /// What `collect()` gathered, until a declared type says into what.
+    Gathered(Vec<Data>),
     /// `Some(..)`, `None`, `Ok(..)` or `Err(..)`.
     Variant(&'static str, Option<Box<Data>>),
 }
@@ -401,12 +403,10 @@ pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Dat
         (Data::Char(character), []) if name == "to_string" => {
             Some(Data::Text(character.to_string()))
         }
-        (Data::Array(parts), _) => match (name, arguments) {
-            ("len", []) => length(parts.len()),
-            ("is_empty", []) => Some(Data::Bool(parts.is_empty())),
-            ("iter" | "into_iter" | "to_vec", []) => Some(value.clone()),
-            _ => texts::part_of(name, parts, arguments),
-        },
+        (Data::Array(parts), _) => lists::method(name, parts, arguments),
+        (Data::Bool(holds), [value]) if name == "then_some" => {
+            Some(optional(holds.then(|| value.clone())))
+        }
         (Data::Variant(variant, payload), _) => variant_method(name, variant, payload, arguments),
         (Data::Int(value, Some(ty)), _) => integer_method(name, *value, *ty, arguments),
         // `Ord` chooses alike whatever type the literals have.
@@ -426,8 +426,19 @@ pub(super) fn length(length: usize) -> Option<Data> {
 }
 
 impl Data {
+    /// Whether nothing inside waits for the type that `collect` gives.
+    pub(super) fn settled(&self) -> bool {
+        match self {
+            Data::Gathered(_) => false,
+            Data::Record(_, fields) => fields.iter().all(|(_, value)| value.settled()),
+            Data::Tuple(parts) | Data::Array(parts) => parts.iter().all(Data::settled),
+            Data::Variant(_, Some(payload)) => payload.settled(),
+            _ => true,
+        }
+    }
+
     /// Whether no record inside has a `clone` of its own.
-    fn clones_by_part(&self) -> bool {
+    pub(super) fn clones_by_part(&self) -> bool {
         match self {
             Data::Record(shape, fields) => {
                 shape.derives_clone && fields.iter().all(|(_, value)| value.clones_by_part())
@@ -455,7 +466,10 @@ fn variant_method(
 ) -> Option<Data> {
     let payload = payload.as_deref().cloned();
     let holds = matches!(variant, "Some" | "Ok");
+    let whole = || Data::Variant(variant, payload.clone().map(Box::new));
     match (name, arguments) {
+        ("copied" | "as_ref" | "as_deref", []) => Some(whole()),
+        ("cloned", []) => whole().clones_by_part().then(whole),
         ("unwrap", []) | ("expect", [_]) if holds => payload,
         ("unwrap_err", []) | ("expect_err", [_]) if variant == "Err" => payload,
         ("unwrap_or", [other]) => {
