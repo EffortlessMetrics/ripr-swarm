@@ -1,3 +1,4 @@
+use super::message_pin::local_read::LocalPin;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use super::suppress_binding::SuppressSpelling;
 use super::{
@@ -5,9 +6,11 @@ use super::{
     expr_full_name,
 };
 use crate::domain::{OracleKind, OracleStrength};
+use follows_error::may_follow_the_error;
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 pub(super) mod compound_exit;
+pub(super) mod follows_error;
 mod handler_types;
 pub(super) mod stock_receivers;
 pub(super) mod taken_exit;
@@ -360,6 +363,7 @@ fn make_assertions_unknown(assertions: &mut [PythonAssertion]) {
         assertion.known_equality_helper = None;
         assertion.owner_exact_callee = None;
         assertion.exception_message_membership = None;
+        assertion.exception_local_pins.clear();
     }
 }
 
@@ -578,7 +582,12 @@ fn collect_with_item_assertions(
                 assertion.exception_body_end = Some(assertion.gate_text.len());
                 // Rule 14: the raised error compared by value after the `with`
                 // pins it; the comparison joins the item's gate text.
-                if let Some(comparison) = bound_exception_comparison(item, after, source) {
+                if let Some(comparison) = bound_exception_comparison(
+                    item,
+                    after,
+                    source,
+                    &mut assertion.exception_local_pins,
+                ) {
                     assertion.oracle_kind = OracleKind::ExactErrorVariant;
                     assertion.oracle_strength = OracleStrength::Strong;
                     assertion.gate_text = format!("{}\n{comparison}", assertion.gate_text);
@@ -623,11 +632,14 @@ fn bound_almost_receiver(call: &ast::ExprCall, instance: Option<&str>) -> bool {
 /// `raises(...) as N` / `assertRaises(...) as N` item that compares a
 /// value-preserving read of the raised error with `==`, when nothing in
 /// between rebinds or mutates `N`. The read may be kept in a local first
-/// (`message = str(N.value)` then `assert message == "text"`, #20586).
+/// (`message = str(N.value)` then `assert message == "text"`, #20586): such a
+/// comparison goes to `local_pins`, because it counts only against the raise
+/// the edit changes.
 fn bound_exception_comparison(
     item: &ast::WithItem,
     after: &[Stmt],
     source: &SourceText<'_>,
+    local_pins: &mut Vec<LocalPin>,
 ) -> Option<String> {
     let Some(Expr::Name(bound)) = item.optional_vars.as_deref() else {
         return None;
@@ -654,7 +666,7 @@ fn bound_exception_comparison(
         produced: Vec::new(),
     };
     for stmt in after {
-        if ends_test_early(stmt) || rebinds_text_builtin(stmt) {
+        if ends_test_early(stmt, source) || rebinds_text_builtin(stmt) {
             return None;
         }
         let local = error_local(stmt, bound, field, source);
@@ -664,9 +676,14 @@ fn bound_exception_comparison(
             Rule14Scan::Invalidate => return None,
             Rule14Scan::Miss => {}
         }
+        if reads.only_reads {
+            for (left, right) in required_equalities(stmt) {
+                local_pins.extend(reads.local_pin(left, right, source));
+            }
+        }
         if let Stmt::Assign(assign) = stmt
             && let [Expr::Name(target)] = assign.targets.as_slice()
-            && may_follow_the_error(&assign.value, field)
+            && may_follow_the_error(&assign.value, field, source)
         {
             reads.produced.push(target.id.as_str());
         }
@@ -935,44 +952,21 @@ fn literal_string_container(expr: &Expr) -> Option<Vec<String>> {
     Some(members)
 }
 
-/// Whether an expected value may change together with the raised error
-/// (#20586): it reads another caught error (`str(other.value)`), or calls a
-/// plain function, which may call the owner again. A class, a method such as
-/// `.format(...)` and a pure builtin only build the expected text.
-fn may_follow_the_error(expr: &Expr, field: &str) -> bool {
-    let lower = |name: &str| !name.starts_with(|ch: char| ch.is_ascii_uppercase());
-    let mut follows = false;
-    super::module_constants::walk_expr(expr, &mut |expr| {
-        follows |= match expr {
-            Expr::Call(call) => matches!(call.func.as_ref(), Expr::Name(callee)
-                if lower(callee.id.as_str()) && !PURE_BUILTINS.contains(&callee.id.as_str())),
-            Expr::Attribute(attribute) => {
-                attribute.attr.as_str() == field
-                    && matches!(attribute.value.as_ref(), Expr::Name(name) if lower(name.id.as_str()))
-            }
-            _ => false,
-        };
-    });
-    follows
-}
-
-/// Builtins that compute a value from their arguments alone, and gettext's
-/// usual name.
-const PURE_BUILTINS: &[&str] = &[
-    "_", "bool", "dict", "float", "int", "len", "list", "repr", "sorted", "str", "tuple", "type",
-];
-
 /// `pytest.skip(...)`, `pytest.xfail(...)`, `self.skipTest(...)`: the
 /// statements after it never run, and the test does not fail.
-fn ends_test_early(stmt: &Stmt) -> bool {
+fn ends_test_early(stmt: &Stmt, source: &SourceText<'_>) -> bool {
     match stmt {
         Stmt::Return(_) => true,
         Stmt::Expr(expr_stmt) => matches!(expr_stmt.value.as_ref(), Expr::Call(call)
         if expr_full_name(call.func.as_ref()).is_some_and(|name| {
-            matches!(
-                name.as_str(),
-                "pytest.skip" | "pytest.xfail" | "pytest.exit" | "skip" | "xfail"
-            ) || name == "self.skipTest"
+            match name.as_str() {
+                "pytest.skip" | "pytest.xfail" | "pytest.exit" | "self.skipTest" => true,
+                // Not a helper of the test file by that name.
+                "skip" | "xfail" => {
+                    !follows_error::top_level_names(source, "def ").any(|helper| helper == name)
+                }
+                _ => false,
+            }
         })),
         _ => false,
     }
@@ -1025,28 +1019,33 @@ impl ErrorReads<'_> {
             return None;
         }
         let pinned = |read: &Expr, other: &Expr| {
-            if reads_raised_error(read, self.bound, self.field) {
-                let independent = !self
+            (reads_raised_error(read, self.bound, self.field)
+                && !self
                     .names()
                     .chain(self.produced.iter().copied())
                     .any(|name| mentions_name(source, other, name))
-                    && !may_follow_the_error(other, self.field);
-                return independent
-                    .then(|| text_for_range(source, read.range()).trim().to_string());
-            }
-            (self.only_reads && is_literal_value(other))
-                .then(|| {
-                    self.locals
-                        .iter()
-                        .find_map(|local| local.read_by(read, source))
-                })
-                .flatten()
+                && !may_follow_the_error(other, self.field, source))
+            .then(|| text_for_range(source, read.range()).trim().to_string())
         };
         // The failure message observes nothing (rule 4).
         let plain = |expr: &Expr| text_for_range(source, expr.range()).trim().to_string();
         pinned(left, right)
             .map(|read| format!("assert {read} == {}", plain(right)))
             .or_else(|| pinned(right, left).map(|read| format!("assert {} == {read}", plain(left))))
+    }
+
+    /// The comparison of a local's read of the error with a literal.
+    fn local_pin(&self, left: &Expr, right: &Expr, source: &SourceText<'_>) -> Option<LocalPin> {
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(read, literal)| {
+                let read = self
+                    .locals
+                    .iter()
+                    .find_map(|local| local.read_by(read, source))?;
+                let text = text_for_range(source, literal.range()).trim().to_string();
+                LocalPin::new(format!("assert {read} == {text}"), &read, literal)
+            })
     }
 }
 
@@ -1123,16 +1122,6 @@ fn only_compares(stmt: &Stmt) -> bool {
                 .is_some_and(|name| name.starts_with("self.assert"))
                 && call.args.iter().all(pure)
                 && call.keywords.iter().all(|keyword| pure(&keyword.value))),
-        _ => false,
-    }
-}
-
-/// A constant, or a tuple or list of constants.
-fn is_literal_value(expr: &Expr) -> bool {
-    match expr {
-        Expr::Constant(_) => true,
-        Expr::Tuple(tuple) => tuple.elts.iter().all(is_literal_value),
-        Expr::List(list) => list.elts.iter().all(is_literal_value),
         _ => false,
     }
 }
@@ -1362,6 +1351,7 @@ fn assertion_from_assert(
         ),
         exception_body_end: None,
         exception_message_membership: None,
+        exception_local_pins: Vec::new(),
         exception_with_items: None,
         source_range: Some(assert_stmt.range),
         observed_operands: assert_gate_values(assert_stmt.test.as_ref(), source)
@@ -1697,6 +1687,7 @@ fn assertion_from_expr(
             gate_text: format!("{text}\n{callable_call}"),
             exception_body_end: None,
             exception_message_membership: None,
+            exception_local_pins: Vec::new(),
             exception_with_items: None,
             callable_call: Some(callable_call),
             helper_origin: super::PythonHelperOrigin::Inline,
@@ -1728,6 +1719,7 @@ fn assertion_from_expr(
         gate_text,
         exception_body_end: None,
         exception_message_membership: None,
+        exception_local_pins: Vec::new(),
         exception_with_items: None,
         callable_call: None,
         helper_origin: super::PythonHelperOrigin::Inline,

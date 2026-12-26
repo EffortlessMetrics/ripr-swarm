@@ -1895,11 +1895,17 @@ the rule; ripr still reports only what the static shape shows.
     `name.args` or a literal index of it. The bounds on `N` apply to `name`
     too, the other operand is a literal, and only such assignments and
     assertions that call nothing but pure builtins stand between the `with`
-    and the comparison. The other operand must not follow the error
-    (#20586): a call of a plain function, which may call the owner again,
-    another caught error (`str(other.value)`), or a name assigned from one of
+    and the comparison. It counts only when the literal is what the changed
+    `raise` gives in that part of the error on exactly one side of the edit:
+    `err.args[0] == 404` says nothing about a changed second argument, and the
+    text of another raise says nothing about this one (#21947). The other
+    operand must not follow the error (#20586): a call of a plain function,
+    which may call the owner again, another caught error (`str(other.value)`,
+    with `other` bound in a `raises` header), or a name assigned from one of
     these after the `with` promotes nothing. A class, a method such as
-    `.format(...)` and a pure builtin may build it. `return`, `pytest.skip`,
+    `.format(...)`, a pure builtin, a name imported from the standard library
+    on one line (`dedent`) and a helper of the test file that calls only these
+    may build it. A helper imported from another file is not read. `return`, `pytest.skip`,
     `pytest.xfail`, `pytest.exit`, `self.skipTest` and a rebound `str` or
     `repr` end the search. A name assigned before the `with` is not followed. The joined comparison text omits its failure message. A comparison inside the `with` body
     does not count: it runs only when nothing is raised. Rule 1 applies

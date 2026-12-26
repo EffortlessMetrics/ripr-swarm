@@ -1912,6 +1912,137 @@ fn a_raised_error_kept_in_a_local_and_compared_pins_the_error() -> Result<(), St
     Ok(())
 }
 
+/// #21947: the class of `raise ValueError(<old>)` changed to `<new>`, in a
+/// function that raises `"neg"` too, under `check` after the `with`.
+fn local_error_class(
+    old: &str,
+    new: &str,
+    before: &str,
+    check: &str,
+) -> Result<ExposureClass, String> {
+    classify_with_owner_source(
+        &format!(
+            "def f(x):\n    if x > 9:\n        raise ValueError({new})\n    if x < 0:\n        raise ValueError(\"neg\")\n    return x\n"
+        ),
+        3,
+        &format!("        raise ValueError({old})"),
+        &format!(
+            "import enum\nimport pytest\nfrom textwrap import dedent\n\nfrom src.shop import f\n\n\n{before}def test_f():\n    with pytest.raises(ValueError) as caught:\n        f(10)\n    {check}\n"
+        ),
+    )
+}
+
+#[test]
+fn a_local_read_of_the_error_pins_only_the_part_that_changed() -> Result<(), String> {
+    for (old, new, check) in [
+        // The unchanged first argument.
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[0] == 404",
+        ),
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "code = caught.value.args[0]\n    assert code == 404",
+        ),
+        // The text of the function's other raise.
+        (
+            "\"bad\"",
+            "\"wrong\"",
+            "text = str(caught.value)\n    assert text == \"neg\"",
+        ),
+        // The literal run that did not change.
+        (
+            "f\"{x} bad\"",
+            "f\"{x}  bad\"",
+            "text = str(caught.value)\n    assert text == \"neg\"",
+        ),
+    ] {
+        assert_ne!(
+            local_error_class(old, new, "", check)?,
+            ExposureClass::Exposed,
+            "{old} {check}"
+        );
+    }
+    for (old, new, check) in [
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[1] == \"bad\"",
+        ),
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args == (404, \"bad\")",
+        ),
+        // The second comparison is the one that pins.
+        (
+            "404, \"bad\"",
+            "404, \"wrong\"",
+            "err = caught.value\n    assert err.args[0] == 404\n    assert err.args[1] == \"bad\"",
+        ),
+        (
+            "\"bad\"",
+            "\"wrong\"",
+            "text = str(caught.value)\n    assert text == \"bad\"",
+        ),
+        (
+            "f\"bad {x}\"",
+            "f\"wrong {x}\"",
+            "text = str(caught.value)\n    assert text == \"bad 10\"",
+        ),
+    ] {
+        assert_eq!(
+            local_error_class(old, new, "", check)?,
+            ExposureClass::Exposed,
+            "{old} {check}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expected_text_built_without_the_owner_pins_the_error() -> Result<(), String> {
+    let class =
+        |before: &str, check: &str| local_error_class("\"bad 1\"", "\"wrong 1\"", before, check);
+    let helper = "def text(value):\n    \"\"\"The text.\"\"\"\n    value = value.strip()\n    return dedent(value)\n\n\n";
+    for (before, check) in [
+        ("", "assert str(caught.value) == dedent(\"bad 1\")"),
+        (
+            "",
+            "expected = dedent(\"bad 1\")\n    assert str(caught.value) == expected",
+        ),
+        ("", "assert str(caught.value) == f\"bad {abs(-1)}\""),
+        ("", "assert str(caught.value) == f\"bad {min(1, 2)}\""),
+        (
+            "",
+            "code = Code.A\n    assert str(caught.value) == f\"bad {code.value}\"",
+        ),
+        (helper, "assert str(caught.value) == text(\"bad 1\")"),
+    ] {
+        assert_eq!(class(before, check)?, ExposureClass::Exposed, "{check}");
+    }
+    for (before, check) in [
+        // A helper that may run the owner, and one that is given a function.
+        (
+            "def text(value):\n    return again(value)\n\n\n",
+            "assert str(caught.value) == text(10)",
+        ),
+        (
+            "def text(run):\n    return run(10)\n\n\n",
+            "assert str(caught.value) == text(again)",
+        ),
+        (
+            "",
+            "with pytest.raises(ValueError) as other:\n        f(10)\n    assert str(caught.value) == str(other.value)",
+        ),
+    ] {
+        assert_ne!(class(before, check)?, ExposureClass::Exposed, "{check}");
+    }
+    Ok(())
+}
+
 /// #20586: the expected value may change with the error, or the comparison
 /// never runs.
 #[test]

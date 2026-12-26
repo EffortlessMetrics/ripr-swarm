@@ -1167,6 +1167,11 @@ struct PythonAssertion {
     /// its new message is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exception_message_membership: Option<Vec<String>>,
+    /// Comparisons of a local that holds a read of the raised error (#20586).
+    /// Credit engages only when one tells the changed raise's old error from
+    /// its new one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exception_local_pins: Vec<message_pin::local_read::LocalPin>,
     /// How many items the `with` header that holds this exception assertion
     /// lists (`with pytest.raises(E), open(path):` lists two). Another item
     /// runs before the body and can raise the expected error itself
