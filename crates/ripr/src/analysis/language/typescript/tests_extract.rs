@@ -3735,10 +3735,56 @@ pub(crate) fn identifier_written_in(text: &str, identifier: &str) -> bool {
 
 /// `true` when the strict scan ([`strict_identifier_writes`]) may write
 /// `identifier`.
+///
+/// A file is asked once for each class, base class and method it declares, so
+/// the names it writes are kept for the last few texts this thread asked about
+/// (#11613).
 pub(crate) fn identifier_written_strictly(text: &str, identifier: &str) -> bool {
-    strict_identifier_writes(text)
-        .iter()
-        .any(|(name, _)| name == identifier)
+    if text.len() < WRITTEN_NAMES_MEMO_MIN_BYTES {
+        return strict_identifier_writes(text)
+            .iter()
+            .any(|(name, _)| name == identifier);
+    }
+    WRITTEN_NAMES_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        let entry = match memo.iter().position(|(known, _)| **known == *text) {
+            Some(at) => memo.remove(at),
+            None => {
+                let names = strict_identifier_writes(text)
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect();
+                if memo.len() >= WRITTEN_NAMES_MEMO_TEXTS {
+                    memo.remove(0);
+                }
+                (Box::from(text), names)
+            }
+        };
+        let written = entry.1.contains(identifier);
+        memo.push(entry);
+        written
+    })
+}
+
+/// Below this size a scan is as cheap as finding the text in the memo.
+const WRITTEN_NAMES_MEMO_MIN_BYTES: usize = 256;
+/// One file is asked about as written and with its comments or strings blanked.
+const WRITTEN_NAMES_MEMO_TEXTS: usize = 4;
+
+type WrittenNames = (Box<str>, std::collections::HashSet<String>);
+
+thread_local! {
+    /// The strictly written names of recent texts, least recently asked first.
+    static WRITTEN_NAMES_MEMO: std::cell::RefCell<Vec<WrittenNames>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(test)]
+    static WRITE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test witness: whole-text write scans this thread ran since the last call.
+#[cfg(test)]
+pub(crate) fn take_write_scans() -> usize {
+    WRITE_SCANS.with(|scans| scans.replace(0))
 }
 
 /// Every identifier `text` may write, with its byte offset: an assignment
@@ -3762,6 +3808,8 @@ pub(crate) fn strict_identifier_writes(text: &str) -> Vec<(String, usize)> {
 }
 
 fn scan_writes(text: &str, strict: bool) -> Vec<(String, usize)> {
+    #[cfg(test)]
+    WRITE_SCANS.with(|scans| scans.set(scans.get() + 1));
     let text = blank_byte_order_marks(text);
     let text = text.as_ref();
     let destructured = destructuring_ranges(text);

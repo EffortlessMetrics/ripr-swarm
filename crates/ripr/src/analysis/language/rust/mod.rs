@@ -3344,6 +3344,37 @@ fn diff_needs_rust_workspace(options: &AnalysisOptions, changed_rust_paths: &[Pa
         || matches!(options.mode, AnalysisMode::Deep | AnalysisMode::Ready)
 }
 
+/// The probes of each of `files` (indices into the changed files), read on a
+/// pool of workers. Empty, so the caller reads each file in line, for fewer
+/// than two files or when the pool cannot be built. A cancelled run leaves
+/// out the files it did not reach.
+fn probes_read_ahead(
+    files: &[usize],
+    read: impl Fn(usize) -> Vec<analysis_probes::SeededProbe> + Sync,
+) -> BTreeMap<usize, Vec<analysis_probes::SeededProbe>> {
+    if files.len() < 2 {
+        return BTreeMap::new();
+    }
+    let token = cancellation::current_token();
+    let overlay = committed_source::current_overlay();
+    let read_one = |&file: &usize| {
+        cancellation::with_optional_token(token.as_ref(), || {
+            committed_source::with_overlay(overlay.clone(), || {
+                cancellation::checkpoint()
+                    .is_ok()
+                    .then(|| (file, read(file)))
+            })
+        })
+    };
+    // Reading recurses over source nesting, as classification does.
+    rayon::ThreadPoolBuilder::new()
+        .stack_size(CLASSIFY_WORKER_STACK_BYTES)
+        .thread_name(|worker| format!("ripr-probes-{worker}"))
+        .build()
+        .map(|pool| pool.install(|| files.par_iter().filter_map(read_one).collect()))
+        .unwrap_or_default()
+}
+
 impl RustAdapter {
     /// Diff analysis with the enabled-language set the pipeline will
     /// dispatch, so the partial-diff partition (RIPR-PROP-0019) never selects
@@ -4068,15 +4099,39 @@ impl RustAdapter {
                 self.accepts_path(&file.path) && generated_sources.contains(&file.path)
             });
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
+        let in_scope = |file: &ChangedFile| {
+            self.accepts_path(&file.path)
+                && partial_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.selects(&file.path))
+        };
+        // Reading a changed file's two sides costs the same whatever the
+        // other files hold, so a diff over several files reads them on every
+        // core first (#11613). The loop below still decides what each file
+        // reports, in diff order, and reads any file this skipped itself.
+        let seeding: Vec<usize> = analyzable_changed_files
+            .iter()
+            .enumerate()
+            .filter(|(_, changed)| {
+                in_scope(changed)
+                    && !non_utf8_changed_rust_paths.contains(&changed.path)
+                    && !absent_changed_set.contains(&workspace::normalize_path(&changed.path))
+                    && workspace::seeds_diff_probes(&changed.path, &source_role_context)
+            })
+            .map(|(changed_index, _)| changed_index)
+            .collect();
+        let mut read_ahead = probes_read_ahead(&seeding, |changed_index| {
+            analysis_probes::probes_for_file_with_relations(
+                &options.root,
+                &analyzable_changed_files[changed_index],
+                &index,
+                &options.test_harnesses,
+            )
+        });
         for (changed_index, changed) in analyzable_changed_files
             .iter()
             .enumerate()
-            .filter(|(_, file)| self.accepts_path(&file.path))
-            .filter(|(_, file)| {
-                partial_scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.selects(&file.path))
-            })
+            .filter(|(_, file)| in_scope(file))
         {
             changed_rust_files += 1;
             // Producer-owned source role (#3283): production subjects and
@@ -4148,12 +4203,14 @@ impl RustAdapter {
                 any_non_evidence_file = true;
                 continue;
             }
-            let probes = analysis_probes::probes_for_file_with_relations(
-                &options.root,
-                changed,
-                &index,
-                &options.test_harnesses,
-            );
+            let probes = read_ahead.remove(&changed_index).unwrap_or_else(|| {
+                analysis_probes::probes_for_file_with_relations(
+                    &options.root,
+                    changed,
+                    &index,
+                    &options.test_harnesses,
+                )
+            });
             if !probes.is_empty() {
                 files_with_findings.insert(changed.path.clone());
             }
