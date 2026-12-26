@@ -605,7 +605,7 @@ it('totals', () => {
             (
                 OracleKind::RelationalCheck,
                 OracleStrength::Weak,
-                "expect(...).toBe(...)".to_string()
+                "expect(...).not.toBe(...)".to_string()
             ),
         ],
         "an unknown chai terminal earns nothing"

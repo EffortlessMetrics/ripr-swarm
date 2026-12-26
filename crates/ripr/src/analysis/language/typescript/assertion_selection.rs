@@ -16,7 +16,9 @@
 //!    [`ProbeFamily`], through the same [`ts_oracle_kind_matches_seam`]
 //!    authority the classifier uses — no second family table;
 //! 2. among those, the strongest one wins;
-//! 3. equal strength is broken by the later source line, then the rendered
+//! 3. equal strength is broken, for a changed error, by a check that sees an
+//!    error over one that only says nothing is thrown (`.not.toThrow()`);
+//!    then by the later source line, then the rendered
 //!    oracle text, the observed expression, the expected value, the matcher
 //!    and the oracle kind — never by the order of the assertion inventory.
 //!    Preferring the later line keeps the pre-#5525 projection for equal
@@ -35,7 +37,8 @@
 //! and its admission state says whether that is established or unresolved.
 
 use super::{
-    TypeScriptAssertion, assertion_oracle_text, strongest_assertion, ts_oracle_kind_matches_seam,
+    TypeScriptAssertion, assertion_oracle_text, asserts_nothing_is_thrown, strongest_assertion,
+    ts_oracle_kind_matches_seam,
 };
 use crate::domain::ProbeFamily;
 use std::cmp::Ordering;
@@ -77,7 +80,7 @@ pub(crate) fn select_family_relevant_assertion<'a>(
             probe_family
                 .is_none_or(|family| ts_oracle_kind_matches_seam(&assertion.oracle_kind, family))
         })
-        .min_by(|left, right| selection_order(left, right))
+        .min_by(|left, right| selection_order(left, right, probe_family))
         .map_or(
             TypeScriptAssertionSelection::NoFamilyRelevant,
             TypeScriptAssertionSelection::Selected,
@@ -134,14 +137,23 @@ pub(crate) fn row_projection_move(
     }
 }
 
-/// Total order where the selected assertion sorts first: strength, then the
+/// Total order where the selected assertion sorts first: strength, then for a
+/// changed error a check that sees one, then the
 /// later source line, then rendered oracle text, observed expression,
 /// expected value, matcher and oracle kind.
-fn selection_order(left: &TypeScriptAssertion, right: &TypeScriptAssertion) -> Ordering {
+fn selection_order(
+    left: &TypeScriptAssertion,
+    right: &TypeScriptAssertion,
+    probe_family: Option<&ProbeFamily>,
+) -> Ordering {
+    let blind_to_error = |assertion| {
+        probe_family == Some(&ProbeFamily::ErrorPath) && asserts_nothing_is_thrown(assertion)
+    };
     right
         .oracle_strength
         .rank()
         .cmp(&left.oracle_strength.rank())
+        .then_with(|| blind_to_error(left).cmp(&blind_to_error(right)))
         .then_with(|| right.line.cmp(&left.line))
         .then_with(|| assertion_oracle_text(left).cmp(&assertion_oracle_text(right)))
         .then_with(|| left.observed_expression.cmp(&right.observed_expression))

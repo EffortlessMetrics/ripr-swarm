@@ -91,9 +91,39 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
 /// chai and AVA assertions render their own call and are not (#17786).
 pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
     match &assertion.rendered_call {
-        Some(rendered) => rendered.starts_with("expect(...).rejects."),
+        Some(rendered) => is_rendered_jest_matcher(&assertion.matcher, rendered),
         None => !is_execution_context_assertion_matcher(&assertion.matcher),
     }
+}
+
+/// Whether a rendered call is a Jest / Vitest `expect(...)` matcher: a
+/// promoted rejection equality or a negated matcher. Chai's own
+/// `expect(...).not.` chains end in a word such as `throw` or `equal`.
+fn is_rendered_jest_matcher(matcher: &str, rendered: &str) -> bool {
+    matcher.starts_with("to")
+        && [
+            "expect(...).rejects.",
+            "expect(...).not.",
+            "expect(...).resolves.not.",
+        ]
+        .iter()
+        .any(|prefix| rendered.starts_with(prefix))
+}
+
+/// The assertion passes only when the call does not throw or reject, whatever
+/// the error is: `.not.toThrow()`, chai `.not.to.throw()`, `doesNotThrow`,
+/// `doesNotReject` and AVA `notThrows`. It never sees a thrown error, so it
+/// cannot observe a change to one. `.not.toThrow("a")` does read the error,
+/// and `.rejects.not.toThrow()` runs only after a rejection.
+pub(crate) fn asserts_nothing_is_thrown(assertion: &TypeScriptAssertion) -> bool {
+    matches!(assertion.oracle_kind, OracleKind::BroadError)
+        && (matches!(
+            assertion.matcher.as_str(),
+            "doesNotThrow" | "doesNotReject" | "notThrows" | "notThrowsAsync"
+        ) || (assertion.argument_count == 0
+            && assertion.rendered_call.as_deref().is_some_and(|rendered| {
+                rendered.contains(".not.") && !rendered.contains(".rejects.")
+            })))
 }
 
 pub(crate) fn weak_oracle_missing_summary(
@@ -1782,6 +1812,16 @@ pub(crate) fn expect_assertion_from_expression(
     {
         oracle_kind = OracleKind::ExactErrorVariant;
         Some(format!("expect(...).rejects.{matcher}(...)"))
+    } else if negated {
+        // A negated check named without its `.not` tells the reader the test
+        // expects the opposite of what it does.
+        let modifier = async_modifier.map_or_else(String::new, |word| format!("{word}."));
+        let arguments = if outer_call.arguments.is_empty() {
+            ""
+        } else {
+            "..."
+        };
+        Some(format!("expect(...).{modifier}not.{matcher}({arguments})"))
     } else {
         None
     };
