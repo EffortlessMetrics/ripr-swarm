@@ -1,6 +1,8 @@
 //! Runs what the reader read.
 
-use super::reader::{Arm, Block, Expression, Function, Pattern, Program, Statement, Step, Type};
+use super::reader::{
+    Arm, Block, Expression, Function, Pattern, Program, Statement, Step, Test, Type,
+};
 use super::values::{self, Data};
 use ra_ap_syntax::ast::ArithOp;
 
@@ -36,6 +38,8 @@ macro_rules! value_of {
 /// One run of a program.
 pub(super) struct Machine<'p> {
     program: &'p Program,
+    /// Those the test calls beside the program's.
+    functions: &'p [Function],
     /// Every live local of the running function, the innermost last.
     locals: Vec<(String, Data)>,
     /// The functions running below the test.
@@ -57,9 +61,10 @@ impl<'p> Machine<'p> {
     /// assertion ran, when every assertion holds and the test ends without an
     /// error. `None` when an assertion fails, code panics, or anything is not
     /// decided.
-    pub(super) fn passing_test(program: &'p Program, test: &Block) -> Option<(Vec<Data>, bool)> {
+    pub(super) fn passing_test(program: &'p Program, test: &'p Test) -> Option<(Vec<Data>, bool)> {
         let mut machine = Self::new(program);
-        match machine.block(test)? {
+        machine.functions = &test.functions;
+        match machine.block(&test.body)? {
             Outcome::Value(value) | Outcome::Return(value)
                 if !matches!(value, Data::Variant("Err", _)) =>
             {
@@ -72,6 +77,7 @@ impl<'p> Machine<'p> {
     fn new(program: &'p Program) -> Self {
         Self {
             program,
+            functions: &[],
             locals: Vec::new(),
             calls: 0,
             nesting: 0,
@@ -416,8 +422,12 @@ impl<'p> Machine<'p> {
                 if *place == 0 {
                     self.owner(found)?
                 } else {
-                    let program = self.program;
-                    self.call(program.functions.get(*place)?, found)?
+                    let own = &self.program.functions;
+                    let function = match own.get(*place) {
+                        Some(function) => function,
+                        None => self.functions.get(place.checked_sub(own.len())?)?,
+                    };
+                    self.call(function, found)?
                 }
             }
             Expression::OwnerMethod(ty, arguments) => {

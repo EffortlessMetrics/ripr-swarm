@@ -30,6 +30,7 @@ use crate::analysis::facts::{FunctionSummary, TestSummary};
 use context::Context;
 use grid::separation_grid;
 use machine::Machine;
+use ra_ap_syntax::AstNode;
 use reader::{Program, Type};
 use values::Data;
 
@@ -158,7 +159,7 @@ fn versions_differ(
         let types = parameters.iter().map(|(_, ty)| ty);
         let zeros = types
             .clone()
-            .map(|ty| example(ty, context, MAX_INPUTS))
+            .map(|ty| example(ty, context, false, MAX_INPUTS))
             .collect::<Option<Vec<Data>>>()?;
         let mut inputs = Vec::new();
         for zero in &zeros {
@@ -200,23 +201,39 @@ fn versions_differ(
     differ().is_some()
 }
 
-/// A value of the type, with zero, `false` and `""` for its inputs.
-fn example(ty: &Type, context: &Context<'_>, depth: usize) -> Option<Data> {
+/// A value of the type, with zero, `false` and `""` for its inputs: what
+/// `Default` gives when every record in it derives the trait, as `derived`
+/// asks.
+fn example(ty: &Type, context: &Context<'_>, derived: bool, depth: usize) -> Option<Data> {
     let depth = depth.checked_sub(1)?;
     Some(match ty {
         Type::Int(ty) => Data::Int(0, Some(*ty)),
         Type::Bool => Data::Bool(false),
         Type::Text => Data::Text(String::new()),
         Type::Record(name) => {
-            let record = context.record(name)?;
+            let record = context
+                .record(name)
+                .filter(|record| !derived || record.derives_default())?;
             let fields = record.fields().iter().map(|(field, ty)| {
-                let ty = reader::declared(ty, context)?;
-                Some((field.clone(), example(&ty, context, depth)?))
+                let value = match reader::declared(ty, None, context)? {
+                    Type::Other => empty(&ty.syntax().text().to_string())?,
+                    ty => example(&ty, context, derived, depth)?,
+                };
+                Some((field.clone(), value))
             });
             Data::Record(record.shape(), fields.collect::<Option<_>>()?)
         }
         Type::Other => return None,
     })
+}
+
+/// `vec![]` and `None`, for a field that no input fills.
+fn empty(ty: &str) -> Option<Data> {
+    if ty.starts_with("Vec<") {
+        return Some(Data::Array(Vec::new()));
+    }
+    ty.starts_with("Option<")
+        .then_some(Data::Variant("None", None))
 }
 
 fn collect_inputs(value: &Data, inputs: &mut Vec<Input>) {
