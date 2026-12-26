@@ -116,6 +116,7 @@ mod ripr_agent_disposition;
 mod schema_compat;
 mod schema_pattern;
 mod size_scaling;
+mod staged_clippy;
 mod termination_qualification;
 #[cfg(test)]
 mod test_binary;
