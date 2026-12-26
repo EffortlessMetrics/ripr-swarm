@@ -2021,6 +2021,13 @@ fn base_branch_for_head(
     }
     let mut closest: Option<(String, u64)> = None;
     for name in branches.related {
+        // Git reads a short name as the tag before the branch, so a branch
+        // that shares its name with a tag would be counted, and recommended,
+        // as the tag's commit. Such a name is never offered.
+        let tag = format!("refs/tags/{name}");
+        if git_line(&["show-ref", "--verify", "--quiet", &tag])?.is_some() {
+            continue;
+        }
         if let Some(commits) = commits_lacking(&name)?
             && closest.as_ref().is_none_or(|(_, best)| commits < *best)
         {
