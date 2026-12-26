@@ -775,7 +775,8 @@ fn standard_path(path: &ast::Path) -> bool {
 /// outside `std`/`core`, so a bare trait of that name may not be the
 /// standard one. `None` when any name may be another trait: the file has a
 /// glob import from elsewhere (at any depth of a `use` group), or binds the
-/// name `std` or `core` itself (a module, a rename or an `extern crate`).
+/// name `std` or `core` itself (a module, a rename, an `extern crate` or an
+/// import of an item so named).
 fn local_trait_names(file: &SourceFile) -> Option<Vec<String>> {
     let mut names = Vec::new();
     for node in file.syntax().descendants() {
@@ -805,6 +806,15 @@ fn local_trait_names(file: &SourceFile) -> Option<Vec<String>> {
             .iter()
             .any(|prefix| spelled.starts_with(prefix));
         if standard {
+            // `use std::iter::Iterator as Display;` gives another standard
+            // trait this name.
+            names.extend(
+                tree.syntax()
+                    .descendants()
+                    .filter_map(ast::Rename::cast)
+                    .filter_map(|rename| rename.name())
+                    .map(|name| name.text().to_string()),
+            );
             continue;
         }
         // `super::*` in an inline module brings in this file's own names,
@@ -830,6 +840,13 @@ fn local_trait_names(file: &SourceFile) -> Option<Vec<String>> {
                 .filter(|token| token.kind() == SyntaxKind::IDENT)
                 .map(|token| token.text().to_string()),
         );
+    }
+    // `use crate::levy::core;` binds the name without a rename.
+    if names
+        .iter()
+        .any(|name| matches!(unraw(name), "std" | "core"))
+    {
+        return None;
     }
     Some(names)
 }

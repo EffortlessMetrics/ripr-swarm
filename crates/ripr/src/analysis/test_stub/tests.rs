@@ -5289,6 +5289,10 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
         format!("{owner}use crate::levy::{{prelude::*}};\nimpl Display for Till {{}}\n");
     // `std` or `core` may itself be another crate or module.
     let shim = format!("{owner}use crate::levy as core;\nimpl core::Display for Till {{}}\n");
+    let plain_shim = format!("{owner}use crate::levy::core;\nimpl core::Display for Till {{}}\n");
+    // Another standard trait renamed to a harmless name.
+    let std_renamed =
+        format!("{owner}use std::iter::Iterator as Display;\nimpl Display for Till {{}}\n");
     // A trait the file declares under a standard name.
     let declared = format!("{owner}pub trait Display {{}}\nimpl Display for Till {{}}\n");
     // The standard trait imported from `std` stays harmless.
@@ -5312,6 +5316,18 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
         ),
         (
             &shim,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &plain_shim,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &std_renamed,
             "        let till = Till::new();\n        let _ = till.tax(77, 5);",
             "rate >= 10_000",
             None,
