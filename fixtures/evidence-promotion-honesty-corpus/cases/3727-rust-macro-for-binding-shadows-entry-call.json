@@ -1,0 +1,24 @@
+{
+  "id": "rust_macro_for_binding_shadows_entry_call",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_macro_for_binding_shadows_entry_call",
+  "vector": "a_for_binding_inside_a_macro_argument_is_not_a_call_of_the_same_named_entry",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}

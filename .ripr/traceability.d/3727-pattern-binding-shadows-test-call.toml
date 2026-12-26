@@ -1,0 +1,6 @@
+# Registers the pattern-binding shadow fixture (#3727) under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_macro_for_binding_shadows_entry_call",
+]

@@ -2,7 +2,7 @@ use crate::domain::{OracleKind, OracleStrength, SymbolId};
 #[cfg(test)]
 use ra_ap_syntax::Edition;
 use ra_ap_syntax::{
-    AstNode, SourceFile, SyntaxKind, SyntaxNode, TextSize,
+    AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange as SourceRange, TextSize,
     ast::{self, HasAttrs, HasGenericArgs, HasGenericParams, HasModuleItem, HasName},
 };
 mod closure_callbacks;
@@ -39,11 +39,11 @@ use super::super::facts::FunctionContainer;
 use super::super::facts::FunctionImplContext;
 use super::super::facts::FunctionItemFact;
 use super::super::facts::FunctionSourceRole;
-use super::super::facts::LetBindingFact;
 use super::super::facts::ModuleDeclarationFact;
 use super::super::facts::ModulePathTarget;
 use super::super::facts::SourceRoleProvenance;
 use super::super::facts::cfg_predicates;
+use super::super::facts::{BindingScopeEnd, LetBindingFact};
 use super::{
     NameScope, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange, UseBinding,
     name_scope::path_segments, name_scope_for_items, parse_clean_source_file, rust_nesting_refusal,
@@ -1550,6 +1550,171 @@ pub(crate) fn let_pattern_binding_names(pattern: &str) -> Vec<String> {
     names
 }
 
+/// Every call of a bare name in `function`, macro arguments included: not a
+/// method or a path's last segment. The flag is false for text that does not
+/// run as written (`stringify!`), per `in_token_tree`.
+fn bare_call_sites(
+    function: &ast::Fn,
+    in_token_tree: &impl Fn(&ra_ap_syntax::SyntaxToken) -> bool,
+) -> Vec<(String, SourceRange, bool)> {
+    function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|inner| inner.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+        .filter(|inner| {
+            let mut before = inner.prev_token();
+            while let Some(current) = before {
+                if !current.kind().is_trivia() {
+                    return !matches!(
+                        current.kind(),
+                        ra_ap_syntax::SyntaxKind::DOT | ra_ap_syntax::SyntaxKind::COLON2
+                    );
+                }
+                before = current.prev_token();
+            }
+            true
+        })
+        .filter(|inner| {
+            let mut after = inner.next_token();
+            while let Some(current) = after {
+                if !current.kind().is_trivia() {
+                    return current.kind() == ra_ap_syntax::SyntaxKind::L_PAREN;
+                }
+                after = current.next_token();
+            }
+            false
+        })
+        .map(|inner| {
+            (
+                inner.text().trim_start_matches("r#").to_string(),
+                inner.text_range(),
+                in_token_tree(&inner),
+            )
+        })
+        .collect()
+}
+
+/// The names bound by patterns that scope to part of a body, each with the
+/// range it holds over. `to_outer` maps a range start or end under `root`
+/// back to the function's own tree; macro arguments that read as Rust are
+/// parsed again and walked the same way.
+fn collect_scoped_pattern_bindings(
+    root: &ra_ap_syntax::SyntaxNode,
+    to_outer: &dyn Fn(TextSize) -> TextSize,
+    found: &mut Vec<(SourceRange, String)>,
+) {
+    let mut push = |pat: Option<ast::Pat>, start: TextSize, end: TextSize| {
+        let Some(pat) = pat else {
+            return;
+        };
+        let mut names = Vec::new();
+        push_pattern_binding_names(&pat, &mut names);
+        names.sort();
+        names.dedup();
+        let scope = SourceRange::new(to_outer(start), to_outer(end));
+        found.extend(names.into_iter().map(|name| (scope, name)));
+    };
+    let mut macro_arguments = Vec::new();
+    for node in root.descendants() {
+        if let Some(param) = ast::Param::cast(node.clone()) {
+            let Some(owner) = node.parent().and_then(|list| list.parent()) else {
+                continue;
+            };
+            let body = ast::ClosureExpr::cast(owner.clone())
+                .and_then(|closure| closure.body())
+                .map(|body| body.syntax().text_range())
+                .or_else(|| {
+                    ast::Fn::cast(owner)
+                        .and_then(|function| function.body())
+                        .map(|body| body.syntax().text_range())
+                });
+            if let Some(body) = body {
+                push(param.pat(), body.start(), body.end());
+            }
+        } else if let Some(for_loop) = ast::ForExpr::cast(node.clone()) {
+            if let Some(body) = ast::HasLoopBody::loop_body(&for_loop) {
+                let body = body.syntax().text_range();
+                push(for_loop.pat(), body.start(), body.end());
+            }
+        } else if let Some(arm) = ast::MatchArm::cast(node.clone()) {
+            if let Some(pat) = arm.pat() {
+                let start = pat.syntax().text_range().end();
+                push(Some(pat), start, node.text_range().end());
+            }
+        } else if let Some(condition) = ast::LetExpr::cast(node.clone()) {
+            // The rest of a `&&` chain and the block it guards.
+            let end = node.ancestors().find_map(|ancestor| {
+                if let Some(branch) = ast::IfExpr::cast(ancestor.clone()) {
+                    branch.then_branch().map(|block| block.syntax().clone())
+                } else if let Some(looped) = ast::WhileExpr::cast(ancestor.clone()) {
+                    ast::HasLoopBody::loop_body(&looped).map(|block| block.syntax().clone())
+                } else {
+                    ast::MatchArm::cast(ancestor).map(|arm| arm.syntax().clone())
+                }
+            });
+            if let Some(end) = end {
+                push(
+                    condition.pat(),
+                    node.text_range().end(),
+                    end.text_range().end(),
+                );
+            }
+        } else if let Some(call) = ast::MacroCall::cast(node.clone())
+            && let Some(tree) = call.token_tree()
+            && call
+                .path()
+                .is_none_or(|path| path.syntax().text() != "stringify")
+            // Only arguments spelling a binder are worth parsing again.
+            && tree
+                .syntax()
+                .descendants_with_tokens()
+                .any(|element| {
+                    matches!(
+                        element.kind(),
+                        SyntaxKind::PIPE
+                            | SyntaxKind::FOR_KW
+                            | SyntaxKind::MATCH_KW
+                            | SyntaxKind::LET_KW
+                    )
+                })
+        {
+            macro_arguments.push(tree.syntax().clone());
+        }
+    }
+    for tree in macro_arguments {
+        let text = tree.text().to_string();
+        let Some(inner) = text.get(1..text.len().saturating_sub(1)) else {
+            continue;
+        };
+        let inner_start = tree.text_range().start() + TextSize::from(1);
+        // Arguments of a call (`assert_eq!(a, b)`), or else statements.
+        // Syntax of the macro's own reads as neither and records nothing.
+        for (prefix, suffix) in [("fn f() { f(", "\n); }"), ("fn f() { ", "\n }")] {
+            let Some(parse) = parse_clean_source_file(&format!("{prefix}{inner}{suffix}")) else {
+                continue;
+            };
+            let shift = TextSize::of(prefix);
+            let inner_end = shift + TextSize::of(inner);
+            let Some(body) = parse
+                .tree()
+                .syntax()
+                .descendants()
+                .find_map(ast::Fn::cast)
+                .and_then(|wrapper| wrapper.body())
+            else {
+                continue;
+            };
+            collect_scoped_pattern_bindings(
+                body.syntax(),
+                &|offset| to_outer(inner_start + (offset.min(inner_end).max(shift) - shift)),
+                found,
+            );
+            break;
+        }
+    }
+}
+
 /// `line_of` maps a tree offset to a 1-based line, and `fn_line` is the
 /// 1-based line of the function's `fn` keyword — the two inputs that make
 /// this helper reusable over the file text (the summarizer) and over a
@@ -1689,47 +1854,8 @@ fn collect_body_shadow_facts(
                 if aliases.is_empty() {
                     continue;
                 }
-                let calls = bare_calls.get_or_insert_with(|| {
-                    function
-                        .syntax()
-                        .descendants_with_tokens()
-                        .filter_map(|element| element.into_token())
-                        .filter(|inner| inner.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-                        // A call of the bare name: not a method or a path's
-                        // last segment.
-                        .filter(|inner| {
-                            let mut before = inner.prev_token();
-                            while let Some(current) = before {
-                                if !current.kind().is_trivia() {
-                                    return !matches!(
-                                        current.kind(),
-                                        ra_ap_syntax::SyntaxKind::DOT
-                                            | ra_ap_syntax::SyntaxKind::COLON2
-                                    );
-                                }
-                                before = current.prev_token();
-                            }
-                            true
-                        })
-                        .filter(|inner| {
-                            let mut after = inner.next_token();
-                            while let Some(current) = after {
-                                if !current.kind().is_trivia() {
-                                    return current.kind() == ra_ap_syntax::SyntaxKind::L_PAREN;
-                                }
-                                after = current.next_token();
-                            }
-                            false
-                        })
-                        .map(|inner| {
-                            (
-                                inner.text().trim_start_matches("r#").to_string(),
-                                inner.text_range(),
-                                in_token_tree(&inner),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                });
+                let calls =
+                    bare_calls.get_or_insert_with(|| bare_call_sites(function, &in_token_tree));
                 for alias in aliases {
                     // Every call of the name sits in this block, and one of
                     // them is code (not text under `stringify!`).
@@ -1789,6 +1915,7 @@ fn collect_body_shadow_facts(
                 line: body_relative_line,
                 name,
                 shadow_after_offset,
+                scope_end: None,
             });
         }
     }
@@ -1863,6 +1990,7 @@ fn collect_body_shadow_facts(
                     line: body_relative_line,
                     name,
                     shadow_after_offset,
+                    scope_end: None,
                 });
             }
         }
@@ -1887,8 +2015,43 @@ fn collect_body_shadow_facts(
                     line,
                     name,
                     shadow_after_offset: 0,
+                    scope_end: None,
                 });
             }
+        }
+    }
+    // #3727: a parameter, `for`, match-arm or `if let` / `while let` pattern
+    // rebinds a name inside its own scope. Only a name that scope calls bare
+    // can impersonate a callee, so only those are recorded.
+    let mut scoped = Vec::new();
+    collect_scoped_pattern_bindings(function.syntax(), &|offset| offset, &mut scoped);
+    if !scoped.is_empty() {
+        let calls = bare_calls.get_or_insert_with(|| bare_call_sites(function, &in_token_tree));
+        for (scope, name) in scoped {
+            if !calls
+                .iter()
+                .any(|(called, at, _)| *called == name && scope.contains_range(*at))
+            {
+                continue;
+            }
+            let (Some(line), Some(end_line)) = (
+                line_of(scope.start()).checked_sub(fn_line),
+                line_of(scope.end()).checked_sub(fn_line),
+            ) else {
+                continue;
+            };
+            let relative = |offset: TextSize| {
+                u32::try_from(usize::from(offset - body_anchor)).unwrap_or(u32::MAX)
+            };
+            let_bindings.push(LetBindingFact {
+                line,
+                name,
+                shadow_after_offset: relative(scope.start()),
+                scope_end: Some(BindingScopeEnd {
+                    line: end_line,
+                    offset: relative(scope.end()),
+                }),
+            });
         }
     }
     let_bindings.sort_by(|left, right| left.line.cmp(&right.line).then(left.name.cmp(&right.name)));

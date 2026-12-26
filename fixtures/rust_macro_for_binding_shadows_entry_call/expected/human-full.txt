@@ -1,0 +1,71 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_macro_for_binding_shadows_entry_call/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 1 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING ./src/lib.rs:6
+  id: probe:src_lib.rs:predicate:05b42ec2
+
+Changed
+  before: x > 0
+  after:  x >= 0
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::scale
+
+Static exposure
+  no_static_path (warning, confidence 0.48)
+
+Evidence
+  - reach no: No static test path found for the changed owner
+  - infection unknown: No statically reachable test path was found, so activation/infection cannot be estimated
+  - propagation yes: Changed behavior appears to influence returned value: x + 1
+  - observation no: No reachable test oracle found
+  - discriminator no: No assertion can discriminate the changed behavior without a reachable test
+  - local flow reaches returned value: x + 1 (line 7)
+
+Weakness
+  - No detected boundary input for the changed predicate
+
+Stop reasons:
+  - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
+
+Static limitation
+  rust_integration_public_api_path_unresolved — An integration test may reach this change through a crate public API or test-helper path ripr cannot fully trace. This is a named limitation, not a coverage claim.
+  Next: Call the changed owner directly from a test if tests can name it; if it is a private helper reached only through the public API, ripr cannot trace that edge, so it stays unresolved even when the public-API assertion is exact.
+
+Where to look
+  For example, the test `calls_only_the_loop_binding` (tests/loop_binding.rs:6) calls `step`, an entry point that may lead here. Inspect it to judge whether this change is observed.
+
+Limitation detail
+  last established edge: test `calls_only_the_loop_binding` (tests/loop_binding.rs:6) -> entry `step`
+  first unresolved edge: entry `step` -> owner `scale` through a transitive Rust helper path
+  analyzer route: analysis/rust-public-api-transitive-reach
+  non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
+
+Next step
+  Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `step` -> owner `scale` through a transitive Rust helper path (private helper `scale` behind public entry point `step`; candidate path only). Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_macro_for_binding_shadows_entry_call/input --diff <cwd>/fixtures/rust_macro_for_binding_shadows_entry_call/diff.patch --mode fast probe:src_lib.rs:predicate:05b42ec2
+  ripr context --root <cwd>/fixtures/rust_macro_for_binding_shadows_entry_call/input --diff <cwd>/fixtures/rust_macro_for_binding_shadows_entry_call/diff.patch --mode fast --at probe:src_lib.rs:predicate:05b42ec2
+
+Note: ripr found no static test path for any of the 1 changed expression(s) in this diff. Scope
+  analyzed: 1 changed Rust file(s), 1 changed expression(s), and 0 statically linked related
+  test(s). This is not a coverage assessment. A test may already exercise these changes through
+  macros, helper-call chains, or integration tests that ripr's static model does not yet trace;
+  tests through the public API cannot close ripr's tracing limitation, so add a test only if an
+  independent check (for example running the real tests) confirms none does.
