@@ -1162,6 +1162,24 @@ impl PreviewLanguageAdvisory {
         self.enabled && self.file_count > 0 && self.non_success_run(language_runs).is_none()
     }
 
+    /// `bounded_detail` of the typed limitation the pipeline records for a
+    /// not-enabled advisory. One owner, so a consumer can tell that
+    /// limitation apart from other `language_adapter_unavailable` causes.
+    pub(crate) fn not_enabled_limitation_detail(&self) -> String {
+        if self.language == "typescript" && self.javascript_file_count > 0 {
+            let (adapter_name, files_name) = self.prose_names();
+            format!(
+                "{} changed {files_name} file(s), but the {adapter_name} preview adapter was not enabled or available",
+                self.file_count
+            )
+        } else {
+            format!(
+                "{} changed {} file(s), but the preview adapter was not enabled or available",
+                self.language, self.file_count
+            )
+        }
+    }
+
     /// Recovery text for a not-enabled advisory whose adapter is not compiled
     /// into this ripr binary, or `None` when the adapter is compiled in (the
     /// `ripr.toml` enablement hint then applies). Text is owned by

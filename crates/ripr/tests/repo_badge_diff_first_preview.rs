@@ -60,19 +60,44 @@ impl Fixture {
     }
 
     fn badge(&self, format: &str) -> Result<String, String> {
+        self.check(&["--format", format])
+    }
+
+    fn check(&self, args: &[&str]) -> Result<String, String> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .args(["check", "--root"])
             .arg(&self.root)
-            .args(["--format", format])
+            .args(args)
             .output()
             .map_err(|e| e.to_string())?;
         if !output.status.success() {
             return Err(format!(
-                "ripr check --format {format} failed: {}",
+                "ripr check {args:?} failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    #[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
+    /// Diff-scoped badge over a supplied patch that changes each of `files`
+    /// (already written to the root) on its first line.
+    fn diff_badge(&self, files: &[&str], format: &str) -> Result<Value, String> {
+        let mut patch = String::new();
+        for file in files {
+            let line = match fs::read_to_string(self.root.join(file)) {
+                Ok(text) => text.lines().next().unwrap_or_default().to_string(),
+                Err(_) => "pub fn absent() {}".to_string(),
+            };
+            patch.push_str(&format!(
+                "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-{line} \n+{line}\n"
+            ));
+        }
+        let patch_path = self.base.join("change.diff");
+        fs::write(&patch_path, patch).map_err(|e| e.to_string())?;
+        let patch_path = patch_path.display().to_string();
+        let text = self.check(&["--diff", &patch_path, "--format", format])?;
+        serde_json::from_str(&text).map_err(|e| format!("badge json: {e}\n{text}"))
     }
 
     fn badge_json(&self) -> Result<Value, String> {
@@ -211,5 +236,69 @@ fn plus_badge_for_mixed_root_is_unchanged_by_the_preview_disclosure() -> Result<
         serde_json::from_str(&text).map_err(|e| format!("plus badge json: {e}\n{text}"))?;
     assert!(skipped(&badge).is_empty(), "{badge}");
     assert!(!text.contains("preview-skipped"), "{badge}");
+    Ok(())
+}
+
+/// #21569: a diff whose only unread files belong to a preview language that is
+/// not enabled names that language, as `docs/BADGE_POLICY.md` says.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
+#[test]
+fn diff_badge_names_the_skipped_preview_language() -> Result<(), String> {
+    for (label, source, language) in [
+        ("skip-ts", "discount.ts", "typescript"),
+        ("skip-py", "pricing.py", "python"),
+    ] {
+        let fx = Fixture::new(label)?;
+        fx.write("ripr.toml", "[languages]\nenabled = [\"rust\"]\n")?;
+        fx.rust()?;
+        fx.write("discount.ts", TS_SOURCE)?;
+        fx.python()?;
+        let expected = format!("preview-skipped: {language}");
+
+        for files in [vec![source], vec!["src/lib.rs", source]] {
+            let shields = fx.diff_badge(&files, "badge-shields")?;
+            assert_eq!(shields["message"], expected.as_str(), "{files:?} {shields}");
+            assert_ne!(shields["color"], "brightgreen", "{files:?} {shields}");
+            let native = fx.diff_badge(&files, "badge-json")?;
+            assert_eq!(native["message"], expected.as_str(), "{native}");
+            assert_eq!(native["status"], "warn", "{native}");
+            assert_eq!(native["analysis_complete"], false, "{native}");
+            assert_eq!(skipped(&native), vec![language], "{native}");
+        }
+
+        fx.write(
+            "target/ripr/reports/test-efficiency.json",
+            "{\"schema_version\":\"0.1\",\"tests\":[],\"metrics\":{\"tests_scanned\":0}}",
+        )?;
+        let plus = fx.diff_badge(&[source], "badge-plus-shields")?;
+        assert_eq!(plus["message"], expected.as_str(), "{plus}");
+    }
+    Ok(())
+}
+
+/// Control for #21569: another reason for incompleteness keeps the
+/// `analysis-incomplete` headline, even beside a skipped preview language.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
+#[test]
+fn diff_badge_with_another_gap_stays_analysis_incomplete() -> Result<(), String> {
+    let incomplete = "analysis-incomplete: partial_with_limitations";
+
+    // A changed Rust file that is not in the worktree was never read.
+    let fx = Fixture::new("gap-absent")?;
+    fx.write("ripr.toml", "[languages]\nenabled = [\"rust\"]\n")?;
+    fx.rust()?;
+    fx.write("discount.ts", TS_SOURCE)?;
+    let badge = fx.diff_badge(&["discount.ts", "src/absent.rs"], "badge-json")?;
+    assert_eq!(badge["message"], incomplete, "{badge}");
+    assert_eq!(skipped(&badge), vec!["typescript"], "{badge}");
+
+    // Rust left out by config is the same limitation kind as a preview skip.
+    let fx = Fixture::new("gap-rust-off")?;
+    fx.write("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n")?;
+    fx.rust()?;
+    fx.python()?;
+    let badge = fx.diff_badge(&["pricing.py", "src/lib.rs"], "badge-json")?;
+    assert_eq!(badge["message"], incomplete, "{badge}");
+    assert_eq!(skipped(&badge), vec!["python"], "{badge}");
     Ok(())
 }

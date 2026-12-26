@@ -2294,7 +2294,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     &scope_label,
                 ));
             }
-            let (adapter_name, files_name) = advisory.prose_names();
+            let (adapter_name, _) = advisory.prose_names();
             let recovery = match advisory.unavailable_adapter_recovery() {
                 Some(recovery) => recovery,
                 None if javascript_present => format!(
@@ -2306,17 +2306,6 @@ fn run_pipeline_for_diff_text_with_language_config(
                     advisory.language
                 ),
             };
-            let detail = if javascript_present {
-                format!(
-                    "{} changed {files_name} file(s), but the {adapter_name} preview adapter was not enabled or available",
-                    advisory.file_count
-                )
-            } else {
-                format!(
-                    "{} changed {} file(s), but the preview adapter was not enabled or available",
-                    advisory.language, advisory.file_count
-                )
-            };
             limitations.push(
                 AnalysisLimitation::new(
                     AnalysisLimitationKind::LanguageAdapterUnavailable,
@@ -2324,7 +2313,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     AnalysisRecovery::new(AnalysisRecoveryKind::EnableLanguage, recovery)?,
                 )
                 .with_affected_items(advisory.file_count as u64)?
-                .with_detail(detail)?,
+                .with_detail(advisory.not_enabled_limitation_detail())?,
             );
         }
     }
