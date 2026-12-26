@@ -326,6 +326,39 @@ runs:
         fi
         exit "$status"
 
+    # A json or sarif report is not shown in the job summary, so say what it
+    # holds: a reader must not take an incomplete analysis for a clean one
+    # (#20396). The reports carry `analysis_complete`, the outcome kind and
+    # the finding count (ripr 0.11.0 and later); awk alone reads them,
+    # pretty-printed or on one line. A report without them (an earlier ripr)
+    # adds no line.
+    - name: Report the analysis outcome
+      if: inputs.install-only != 'true' && steps.check.outputs.exit-code == '0'
+      shell: bash
+      env:
+        RIPR_REPORT: ${{ steps.check.outputs.report }}
+        RIPR_INPUT_FORMAT: ${{ inputs.format }}
+      run: |
+        case "$RIPR_INPUT_FORMAT" in json | json-compact | sarif | sarif-compact) ;; *) exit 0 ;; esac
+        [ -s "$RIPR_REPORT" ] || exit 0
+        facts="$(awk '
+          { s = $0
+            if (complete == "" && match(s, /"analysis_complete"[[:space:]]*:[[:space:]]*(true|false)/)) { complete = substr(s, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", complete) }
+            if (!seen) { i = index(s, "\"analysis_outcome\""); if (!i) next; seen = 1; s = substr(s, i) }
+            if (count == "" && match(s, /"finding_count"[[:space:]]*:[[:space:]]*[0-9]+/)) { count = substr(s, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", count) }
+            if (kind == "" && match(s, /"kind"[[:space:]]*:[[:space:]]*"[a-z_]+"/)) { kind = substr(s, RSTART, RLENGTH); sub(/.*:[[:space:]]*"/, "", kind); sub(/"$/, "", kind) }
+          }
+          END { print complete "|" kind "|" count }' "$RIPR_REPORT")"
+        complete="${facts%%|*}"; rest="${facts#*|}"; kind="${rest%%|*}"; count="${rest#*|}"
+        outcome=""
+        if [ "$complete" = false ]; then
+          outcome="**Analysis incomplete${kind:+ (\`$kind\`)}: this is not a clean result.** The report lists ${count:-an unknown number of} finding(s) and names what was not analyzed under \`limitations\`."
+          echo "::warning title=ripr check analysis incomplete::The $RIPR_INPUT_FORMAT report says the analysis was incomplete${kind:+ ($kind)}; this is not a clean result. See its limitations."
+        elif [ "$complete" = true ]; then
+          outcome="Analysis complete${kind:+ (\`$kind\`)}: ${count:-an unknown number of} finding(s) in the report."
+        fi
+        [ -z "$outcome" ] || [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$outcome" >> "$GITHUB_STEP_SUMMARY"
+
     # Saved only after a completed check that wrote a cache file, and not over
     # an exact-key hit (a rerun of the same head): no empty entry, and no copy
     # of an untouched fallback entry under each new commit.

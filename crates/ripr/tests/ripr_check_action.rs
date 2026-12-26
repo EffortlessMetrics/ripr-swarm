@@ -1408,6 +1408,10 @@ fn a_full_checkout_is_not_deepened() -> TestResult {
 }
 
 fn check_with_files(work: &Path, bin: &Path) -> TestResult<(Run, String, String)> {
+    check_with_format(work, bin, "human")
+}
+
+fn check_with_format(work: &Path, bin: &Path, format: &str) -> TestResult<(Run, String, String)> {
     let summary = work.join("step-summary.md");
     let output = work.join("step-output.txt");
     let summary_env = summary.to_str().ok_or("path")?.to_string();
@@ -1418,7 +1422,7 @@ fn check_with_files(work: &Path, bin: &Path) -> TestResult<(Run, String, String)
         &[
             ("RIPR_INPUT_BASE", "origin/feature~1"),
             ("RIPR_INPUT_MODE", "draft"),
-            ("RIPR_INPUT_FORMAT", "human"),
+            ("RIPR_INPUT_FORMAT", format),
             ("GITHUB_STEP_SUMMARY", &summary_env),
             ("GITHUB_OUTPUT", &output_env),
         ],
@@ -1461,6 +1465,144 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
         "report file {report}"
     );
     assert!(!run.text().contains("::error"), "{}", run.text());
+    Ok(())
+}
+
+/// Runs the check in a machine format with a stand-in `ripr` that prints
+/// `report`, and returns the run and the job summary (#20396).
+fn machine_summary(label: &str, format: &str, report: &str) -> TestResult<(Run, String)> {
+    let root = scratch(label)?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", &format!("cat <<'REPORT'\n{report}\nREPORT"))?;
+    let work = single_branch_clone(&root)?;
+    let (run, summary, output) = check_with_format(&work, &bin, format)?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        summary.contains(&format!("The {format} report is the step output `report`.")),
+        "{summary}"
+    );
+    assert!(output.contains("exit-code=0\n"), "{output}");
+    outcome_step(&work, &bin, format, &output)
+}
+
+/// Runs the `Report the analysis outcome` step on the check step's `report`
+/// output, appending to the same job summary file.
+fn outcome_step(work: &Path, bin: &Path, format: &str, output: &str) -> TestResult<(Run, String)> {
+    let report = output
+        .lines()
+        .find_map(|line| line.strip_prefix("report="))
+        .ok_or("no report output")?;
+    let summary = work.join("step-summary.md");
+    let summary_env = summary.to_str().ok_or("path")?.to_string();
+    let run = bash(
+        &run_block(ACTION, "Report the analysis outcome")?,
+        work,
+        bin,
+        &[
+            ("RIPR_REPORT", report),
+            ("RIPR_INPUT_FORMAT", format),
+            ("GITHUB_STEP_SUMMARY", &summary_env),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    Ok((run, fs::read_to_string(&summary).unwrap_or_default()))
+}
+
+const INCOMPLETE_JSON: &str = r#"{
+  "schema_version": "0.2",
+  "analysis_outcome": {
+    "analysis_complete": false,
+    "outcome": {
+      "kind": "analysis_incomplete",
+      "counts": {
+        "changed_file_count": 2,
+        "finding_count": 0
+      },
+      "limitations": [{"kind": "unreadable_source", "path": "src/lib.rs"}]
+    }
+  },
+  "findings": []
+}"#;
+
+#[test]
+fn an_incomplete_json_report_is_not_summarized_as_a_clean_run() -> TestResult {
+    let (run, summary) = machine_summary("incomplete-json", "json", INCOMPLETE_JSON)?;
+    assert!(
+        summary.contains(
+            "**Analysis incomplete (`analysis_incomplete`): this is not a clean result.** \
+             The report lists 0 finding(s)"
+        ),
+        "{summary}"
+    );
+    assert!(!summary.contains("Analysis complete"), "{summary}");
+    assert!(
+        run.text().contains(
+            "::warning title=ripr check analysis incomplete::The json report says the analysis \
+             was incomplete (analysis_incomplete); this is not a clean result."
+        ),
+        "{}",
+        run.text()
+    );
+    Ok(())
+}
+
+#[test]
+fn an_incomplete_one_line_sarif_report_is_not_summarized_as_a_clean_run() -> TestResult {
+    let report = r#"{"version":"2.1.0","runs":[{"properties":{"analysis_complete":false,"analysis_outcome":{"claim_boundary":"static","counts":{"finding_count":3},"kind":"analysis_incomplete","limitations":[]},"run_status":"incomplete"},"results":[{"kind":"review","properties":{"finding_count":9}}]}]}"#;
+    let (run, summary) = machine_summary("incomplete-sarif", "sarif-compact", report)?;
+    assert!(
+        summary.contains(
+            "**Analysis incomplete (`analysis_incomplete`): this is not a clean result.** \
+             The report lists 3 finding(s)"
+        ),
+        "{summary}"
+    );
+    assert!(
+        run.text()
+            .contains("::warning title=ripr check analysis incomplete::The sarif-compact report"),
+        "{}",
+        run.text()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_complete_json_report_states_its_outcome_and_finding_count() -> TestResult {
+    let report = INCOMPLETE_JSON
+        .replace(
+            "\"analysis_complete\": false",
+            "\"analysis_complete\": true",
+        )
+        .replace("analysis_incomplete", "complete_with_findings")
+        .replace("\"finding_count\": 0", "\"finding_count\": 4");
+    let (run, summary) = machine_summary("complete-json", "json", &report)?;
+    assert!(
+        summary
+            .contains("Analysis complete (`complete_with_findings`): 4 finding(s) in the report."),
+        "{summary}"
+    );
+    assert!(!summary.contains("incomplete"), "{summary}");
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+    Ok(())
+}
+
+/// A report from a ripr that predates the outcome fields gets no outcome
+/// line, and neither does a human report that happens to quote the field.
+#[test]
+fn a_report_without_the_outcome_fields_adds_no_outcome_line() -> TestResult {
+    let (run, summary) = machine_summary("older-json", "json", r#"{"findings": []}"#)?;
+    assert!(!summary.contains("Analysis"), "{summary}");
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+
+    let root = scratch("human-quoting-field")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", r#"echo '"analysis_complete": false'"#)?;
+    let work = single_branch_clone(&root)?;
+    let (run, _, output) = check_with_files(&work, &bin)?;
+    assert!(run.ok(), "{}", run.text());
+    let (run, summary) = outcome_step(&work, &bin, "human", &output)?;
+    assert!(!summary.contains("Analysis incomplete"), "{summary}");
+    assert!(!run.text().contains("::warning"), "{}", run.text());
     Ok(())
 }
 

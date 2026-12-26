@@ -2556,7 +2556,13 @@ check waits one second before running ripr so coarse file times still order
 its writes.
 
 Output: the report goes to the job log and to a file. A text report also goes
-to the job summary (cut at 60 KB). Step outputs are `exit-code` and `report`
+to the job summary (cut at 60 KB). For a `json` or `sarif` report (and their
+`-compact` forms) the summary instead carries one line read from the report:
+`Analysis complete` with the outcome kind and finding count, or a bold
+`Analysis incomplete ... this is not a clean result` line plus one warning
+annotation when the report says `"analysis_complete": false`, so a partial run
+does not read as a clean one (#20396). A report without those fields (ripr
+0.10.0 and earlier) adds no line. Step outputs are `exit-code` and `report`
 (the file's path, for example to pass a SARIF file to an upload step). Findings
 are advisory: a completed check exits 0 whatever it found. A check that could
 not complete (exit 2, or 3 when ripr declines) fails the step. It also emits one
