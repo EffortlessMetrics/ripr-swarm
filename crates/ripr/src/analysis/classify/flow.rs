@@ -326,6 +326,18 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
+    // An `if` that sets a local which the function returns (#21472).
+    if let Some((function, local)) = owner_fn.and_then(|function| {
+        super::returned_local::local_changed_under(&function.body, &probe.expression)
+            .map(|local| (function, local))
+    }) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            local,
+            tail_line(function),
+            owner,
+        )];
+    }
     if predicate_branch_side_effect_only(owner_fn, probe.location.line) {
         return Vec::new();
     }
@@ -361,6 +373,21 @@ fn predicate_flow_sinks(
             FlowSinkKind::ReturnValue,
             branch.text,
             branch.line,
+            owner,
+        )];
+    }
+    // #21446: the condition that alone decides which elements a loop or a chain
+    // counts or collects reaches the count or the list that the owner returns.
+    if let Some(owner_fn) = owner_fn
+        && let Some(result) = crate::analysis::test_grip_evidence::list_result_of_condition(
+            &owner_fn.body,
+            probe.expression.trim(),
+        )
+    {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&result),
+            probe.location.line,
             owner,
         )];
     }
@@ -519,6 +546,13 @@ fn dead_let_bound_comparison(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
         }
         _ => None,
     }
+}
+
+/// The line of the last code before the function's closing brace.
+fn tail_line(function: &FunctionSummary) -> usize {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&function.body);
+    let before_brace = masked.trim_end().trim_end_matches('}').trim_end();
+    function.start_line + before_brace.matches('\n').count()
 }
 
 /// Whether the plain `if` / `else` that starts on `probe_line` (one line or

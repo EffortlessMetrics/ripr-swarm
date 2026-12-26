@@ -871,9 +871,12 @@ fn integer_methods_fold_on_integer_receivers() {
 
 #[test]
 fn unsupported_methods_floats_and_overflow_stay_not_evaluable() {
-    // Only pow/min/max fold; any other method, a float literal and a
-    // `pow` that overflows the declared width fail the whole fold.
-    assert_eq!(fold_text("fn f(a: u32) -> u32 { a.abs() }", &[1]), None);
+    // A method that the fold does not know, a float literal and a `pow` that
+    // overflows the declared width fail the whole fold.
+    assert_eq!(
+        fold_text("fn f(a: u32) -> u32 { a.count_ones() }", &[1]),
+        None
+    );
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a.pow(-1) }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a * 0.85 }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u8 { 3u8.pow(a) }", &[9]), None);
@@ -903,6 +906,37 @@ fn bitwise_shift_clamp_and_saturating_forms_fold_with_rust_precedence() {
     assert_eq!(fold("a.clamp(2, 5)", 0), Some(2));
     assert_eq!(fold("a.saturating_sub(10)", 4), Some(0));
     assert_eq!(fold("a.saturating_add(10)", 4), Some(14));
+}
+
+#[test]
+fn sign_and_remainder_methods_fold_where_they_cannot_overflow() {
+    let fold = |expression: &str, argument: i128| {
+        fold_text(
+            &format!("fn f(a: i8) -> i8 {{ {expression} }}"),
+            &[argument],
+        )
+    };
+    assert_eq!(fold("(a - 5).abs()", 3), Some(2));
+    assert_eq!(fold("(a - 5).abs()", 7), Some(2));
+    assert_eq!(fold("(a - 5).signum()", 3), Some(-1));
+    assert_eq!(fold("a.rem_euclid(4)", -3), Some(1));
+    assert_eq!(
+        fold_text("fn f(a: i8, b: i8) -> u8 { a.abs_diff(b) }", &[-128, 127]),
+        Some(255)
+    );
+    // `i8::MIN.abs()` and `i8::MIN.rem_euclid(-1)` panic, as a zero divisor
+    // does.
+    assert_eq!(fold("a.abs()", -128), None);
+    assert_eq!(fold("a.rem_euclid(-1)", -128), None);
+    assert_eq!(fold("a.rem_euclid(0)", 4), None);
+    // The receiver's own width is not known here.
+    assert_eq!(
+        fold_text(
+            "fn f(a: i8) -> i32 { if a.abs() > 0 { 1 } else { 0 } }",
+            &[-128]
+        ),
+        None
+    );
 }
 
 #[test]

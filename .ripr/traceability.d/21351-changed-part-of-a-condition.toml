@@ -1,0 +1,11 @@
+# The part of a condition that the edit touched decides which call is its
+# boundary call (#21351), with a named limit read as its value (#21321).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::a_boundary_test_of_the_second_comparison_is_credited",
+  "crates/ripr/tests/invisible_change.rs::a_call_that_the_edit_does_not_change_is_not_credited",
+  "crates/ripr/tests/invisible_change.rs::a_call_that_separates_a_computed_part_is_credited",
+  "crates/ripr/tests/invisible_change.rs::a_named_limit_beside_another_condition_is_the_boundary",
+  "crates/ripr/tests/invisible_change.rs::a_condition_over_four_parameters_is_read",
+]

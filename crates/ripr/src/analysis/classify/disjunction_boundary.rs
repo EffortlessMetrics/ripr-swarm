@@ -248,6 +248,16 @@ pub(in crate::analysis) fn boundary_no_call_decides(
     ))
 }
 
+/// Whether the workspace may call `owner` where the index does not show the
+/// arguments: in a file that the index does not hold, or through a macro.
+pub(in crate::analysis) fn calls_may_be_unseen(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    index.files().iter().any(|(path, file)| {
+        let source: &str = &file.data().source;
+        reads_code_outside_the_index(path, source, index)
+            || (source.contains("macro_rules") && source.contains(owner.name.as_str()))
+    })
+}
+
 /// One whole `use` statement on its line (`use app::{cut, other};`), with
 /// no rename and nothing after it.
 fn is_plain_import(line: &str) -> bool {

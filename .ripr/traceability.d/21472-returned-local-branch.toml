@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_if_that_sets_the_returned_local_is_cleared_by_a_boundary_test",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_clamped_local_is_not_cleared_at_the_limit",
+  "crates/ripr/src/analysis/classify/returned_local/tests.rs::a_branch_that_always_changes_the_returned_local_is_read",
+  "crates/ripr/src/analysis/classify/returned_local/tests.rs::a_branch_that_may_leave_the_result_as_it_was_is_refused",
+]
