@@ -272,3 +272,39 @@ fn leading_early_returns_become_one_expression() {
         assert_eq!(with_early_returns_joined(written).as_deref(), Some(joined));
     }
 }
+
+#[test]
+fn two_values_are_apart_only_when_both_are_known() {
+    use super::expected_value::other_value;
+    for (left, right) in [
+        ("1", "2"),
+        ("0x10", "17"),
+        ("\"a\"", "\"b\""),
+        ("true", "false"),
+        ("Ok(3)", "Err(\"no\")"),
+        ("None", "Some(4)"),
+        ("Some(4)", "Some(5)"),
+        ("Kind::Small", "Kind::Large"),
+        ("Err(Kind::Small)", "Err(Kind::Large)"),
+    ] {
+        assert!(other_value(left, right), "{left} {right}");
+        assert!(other_value(right, left), "{right} {left}");
+    }
+    for (left, right) in [
+        ("16", "0x10"),
+        ("\"a\"", "\"\\x61\""),
+        // Another kind, a call or a name may hold the same value.
+        ("1", "1.0"),
+        ("1", "LIMIT"),
+        ("1", "one()"),
+        ("Some(4)", "Some(n)"),
+        ("Some(4)", "wrap(4)"),
+        // One variant, by its path and by an import.
+        ("Kind::Small", "Small"),
+        ("Kind::Small", "demo::Kind::Small"),
+        ("Pair(1, 2)", "Pair(1, 3)"),
+    ] {
+        assert!(!other_value(left, right), "{left} {right}");
+        assert!(!other_value(right, left), "{right} {left}");
+    }
+}

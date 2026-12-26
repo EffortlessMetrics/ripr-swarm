@@ -2473,6 +2473,16 @@ pub(in crate::analysis) fn are_one_literal(left: &str, right: &str) -> bool {
     ExpectedOperand::read(left).shown_equal_to(&ExpectedOperand::read(right))
 }
 
+/// Whether two texts are literals of one kind and of different values.
+pub(in crate::analysis) fn are_two_literals(left: &str, right: &str) -> bool {
+    match (ExpectedLiteral::parse(left), ExpectedLiteral::parse(right)) {
+        (Some(left), Some(right)) => {
+            std::mem::discriminant(&left) == std::mem::discriminant(&right) && left != right
+        }
+        _ => false,
+    }
+}
+
 /// A literal with one certain value, however it is spelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExpectedLiteral {

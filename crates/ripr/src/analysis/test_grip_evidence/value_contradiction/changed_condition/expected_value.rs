@@ -5,8 +5,8 @@
 //! branch that one version takes is often a plain value though, and a test
 //! that expects that very value passes on that version.
 
-use super::{TestSummary, owner_calls, split_arguments, table_runs};
-use crate::analysis::classify::are_one_literal;
+use super::{TestSummary, early_return, owner_calls, split_arguments, table_runs};
+use crate::analysis::classify::{are_one_literal, are_two_literals};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast};
 
@@ -14,7 +14,7 @@ use ra_ap_syntax::{AstNode, ast};
 pub(super) struct Branches {
     /// When the condition holds.
     pub(super) taken: Option<String>,
-    /// When it does not. An `if` without an `else` leaves this open.
+    /// When it does not: the `else`, or what follows `if c { return x; }`.
     pub(super) passed: Option<String>,
 }
 
@@ -58,7 +58,19 @@ pub(super) fn literal_branches(function: &str, start: usize) -> Option<Branches>
         taken: branch.then_branch().and_then(returned),
         passed: match branch.else_branch() {
             Some(ast::ElseBranch::Block(block)) => returned(block),
-            _ => None,
+            Some(_) => None,
+            None => owner
+                .body()
+                .and_then(|body| body.stmt_list())
+                .filter(|list| {
+                    list.statements().last().is_some_and(|last| {
+                        matches!(&last, ast::Stmt::ExprStmt(only)
+                            if only.expr().is_some_and(|only| only.syntax() == branch.syntax()))
+                            && early_return(&last).is_some()
+                    })
+                })
+                .and_then(|list| list.tail_expr())
+                .map(|value| value.syntax().text().to_string()),
         },
     })
 }
@@ -149,6 +161,46 @@ fn is_call_of(operand: &str, owner: &str, arguments: &[String]) -> bool {
 /// spelling of a variant or a constructor over such literals (`Err(Empty)`).
 pub(super) fn same_value(left: &str, right: &str) -> bool {
     are_one_literal(left, right) || (left.trim() == right.trim() && is_constructed(left))
+}
+
+/// Whether two expressions are known to be different values: two literals, two
+/// variants of one enum (`Kind::Small`, `Kind::Large`; `Ok(3)`, `Err("no")`),
+/// or one constructor over such values.
+pub(super) fn other_value(left: &str, right: &str) -> bool {
+    are_two_literals(left, right) || constructed_apart(left, right) == Some(true)
+}
+
+fn constructed_apart(left: &str, right: &str) -> Option<bool> {
+    let ((left_path, left_inner), (right_path, right_inner)) =
+        (constructor(left)?, constructor(right)?);
+    if left_path == right_path {
+        return Some(other_value(&left_inner?, &right_inner?));
+    }
+    let of = |path: &str| match path {
+        "Ok" | "Err" => Some("Result".to_string()),
+        "Some" | "None" => Some("Option".to_string()),
+        _ => path
+            .rsplit_once("::")
+            .map(|(enumeration, _)| enumeration.to_string()),
+    };
+    Some(of(&left_path)? == of(&right_path)?)
+}
+
+/// The path of a variant and the one value it holds, when it holds one.
+fn constructor(expression: &str) -> Option<(String, Option<String>)> {
+    let expression = expression.trim();
+    if !is_constructed(expression) {
+        return None;
+    }
+    let Some((path, inside)) = expression.split_once('(') else {
+        return Some((expression.to_string(), None));
+    };
+    let operands = split_arguments(inside.strip_suffix(')')?);
+    let inner = match operands.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    };
+    Some((path.trim().to_string(), inner))
 }
 
 /// Whether `values` are all shown to be one value.

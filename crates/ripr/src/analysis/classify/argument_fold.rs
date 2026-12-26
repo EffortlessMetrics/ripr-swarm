@@ -39,7 +39,7 @@ pub(super) struct FoldScope<'a> {
 }
 
 /// The integer that the constant `name` of the file `owner` lives in holds.
-pub(super) fn constant_of_owner(
+pub(in crate::analysis) fn constant_of_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
     name: &str,

@@ -656,7 +656,10 @@ string or list, and the `is_some()` or `is_none()` of an `Option`. An argument
 that does not spell the value, another method, arithmetic beside a field, and an
 enum whose `PartialEq` the workspace writes by hand are not read. When the whole
 owner is read too and returns the same value on both versions, the call does not
-separate them, whichever branch it takes.
+separate them, whichever branch it takes. When the owner is not read, the
+branches of the changed `if` are: a call whose old branch returns the value that
+its `assert_eq!` expects separates the versions only when the new branch is known
+to return another one, as `2` for `1` or `Err("no")` for `Ok(3)`.
 
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is

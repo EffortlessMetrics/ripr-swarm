@@ -22,7 +22,9 @@
 mod expected_value;
 mod operands;
 
-use self::expected_value::{expected_of_runs, literal_branches, one_expected_value, same_value};
+use self::expected_value::{
+    expected_of_runs, literal_branches, one_expected_value, other_value, same_value,
+};
 use self::operands::{FIELD_PREFIX, Operand, ReadOperands, read_operands};
 use super::module_const_inline::{replace_words, screaming_identifiers};
 use super::owner_fold::{Folded, OwnerFold};
@@ -112,8 +114,9 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
 /// `f(1, 5)` separates `a > 0 && n > 5` from `a > 0 && n >= 5`, and `f(0, 5)`
 /// does not. Nor does a call that an earlier `return` or an outer `if` keeps
 /// from the condition, or one that returns the same value on both versions.
-/// Where the result is not evaluated, a call that takes a branch with one
-/// literal on the old side is compared with the value that the test expects.
+/// Where the result is not evaluated, the literals that the branches return are
+/// compared with the value that the test expects: a call whose old branch
+/// returns it shows the edit only when the new branch is known to return another.
 /// `Some(false)` when the test passes on both versions for all it shows of
 /// that call, and `None` when anything is not read.
 pub(in crate::analysis) fn condition_edit_separates_at(
@@ -166,23 +169,24 @@ fn call_shows_the_edit(
     };
     let change = ChangedCondition::over(current, (&whole(new), &whole(old)), index, constant)?;
     let answers = change.answers_at(test, arguments)?;
-    let old_result_is_expected = || {
+    let passes_on_both = || {
         let branches = literal_branches(current, changed)?;
         let expected = expected_of_runs(test, &owner.name, arguments, answers.len())?;
         Some(answers.iter().zip(&expected).all(|(answer, expected)| {
-            let returned = if answer.old {
-                &branches.taken
-            } else {
-                &branches.passed
+            let returned = |taken: bool| {
+                if taken {
+                    branches.taken.as_deref()
+                } else {
+                    branches.passed.as_deref()
+                }
             };
             answer.agrees()
-                || returned
-                    .as_ref()
-                    .is_some_and(|returned| same_value(returned, expected))
+                || (returned(answer.old).is_some_and(|old| same_value(old, expected))
+                    && !returned(answer.new).is_some_and(|new| other_value(new, expected)))
         }))
     };
     let separated = answers.iter().any(|answer| !answer.agrees());
-    Some(separated && old_result_is_expected() != Some(true))
+    Some(separated && passes_on_both() != Some(true))
 }
 
 /// What must hold for `function` to evaluate the `if` condition at `start`:
