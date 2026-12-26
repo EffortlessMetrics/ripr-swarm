@@ -49,6 +49,7 @@
 //! residual that reads unsettled or mismatched, never as a new grant.
 
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
+use crate::analysis::executable_tests::without_duplicate_suffix;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
@@ -1396,6 +1397,14 @@ impl OwnerCallIdentity {
             {
                 continue;
             }
+            // A free function at the owner's own module path is its `cfg`
+            // twin: one build binds one of them, so no call spelling can tell
+            // them apart and the twin is not a rival.
+            if function.item.container == FunctionContainer::Free
+                && without_duplicate_suffix(&function.id.0) == without_duplicate_suffix(&owner.id.0)
+            {
+                continue;
+            }
             if function.item.container == FunctionContainer::Free
                 && super::related_tests::path_is_absolute_form(&function.file) != owner_absolute
             {
@@ -2660,8 +2669,7 @@ fn module_path_from(
     // a foreign declaration) suffixes a free function's id (`shout#1`). Its
     // module path is unchanged; reading it as unplaced let it match every
     // spelled path, so a call of it could not rule out its twin (#20729).
-    if crate::analysis::executable_tests::without_duplicate_suffix(segments.pop()?) != function.name
-    {
+    if without_duplicate_suffix(segments.pop()?) != function.name {
         return None;
     }
     if let Some(at) = segments

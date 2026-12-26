@@ -4027,3 +4027,34 @@ fn an_item_macro_in_an_inline_module_keeps_the_root_split() {
         Some(CallTarget::Other)
     );
 }
+
+/// `cfg` twins share a module path, so neither is the other's rival; a
+/// same-named function elsewhere still is, and a bare call rules it out.
+#[test]
+fn cfg_twins_are_one_definition_beside_a_rival_elsewhere() {
+    let twins = "#[cfg(unix)]\npub fn shout() -> u32 { 1 }\n\
+        #[cfg(not(unix))]\npub fn shout() -> u32 { 2 }\n";
+    let tests = "#[cfg(test)]\nmod tests {\n    use super::*;\n    \
+        #[test]\n    fn calls_root() { assert_eq!(shout(), 1); }\n}\n";
+    let alone = format!("{twins}{tests}");
+    assert_eq!(
+        settle(
+            &index(&[("src/lib.rs", alone.as_str())]),
+            "src/lib.rs::shout#1",
+            "calls_root"
+        ),
+        None,
+        "twins alone switch no rule on"
+    );
+    let wrapped =
+        format!("{twins}pub mod wrapper {{\n    pub fn shout() -> u32 {{ 3 }}\n}}\n{tests}");
+    let index = index(&[("src/lib.rs", wrapped.as_str())]);
+    assert_eq!(
+        settle(&index, "src/lib.rs::shout#1", "calls_root"),
+        Some(CallTarget::Owner)
+    );
+    assert_eq!(
+        settle(&index, "::wrapper::shout", "calls_root"),
+        Some(CallTarget::Other)
+    );
+}

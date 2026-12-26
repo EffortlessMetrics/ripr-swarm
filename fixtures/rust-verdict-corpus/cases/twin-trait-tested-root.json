@@ -37,8 +37,7 @@
     "ripr_commit": "d94b24e",
     "full_checkout_verdict": "credited",
     "full_checkout_classifications": [
-      "exposed",
-      "weakly_exposed"
+      "exposed"
     ],
     "excerpt_parity": "matched"
   }
