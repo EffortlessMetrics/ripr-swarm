@@ -171,3 +171,39 @@ fn a_built_receiver_on_which_both_versions_agree_earns_nothing() -> Result<(), S
     }
     Ok(())
 }
+
+/// Another type's method, or another module's test, with the same text does not
+/// hide the changed method from the run: `n * 2` is `n + 2` at 2.
+#[test]
+fn a_twin_of_the_changed_method_does_not_stop_the_run() -> Result<(), String> {
+    let method = "    pub fn render(&self, n: u32) -> u32 {\n        n * 2\n    }\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,1 +7,1 @@\n-        n + 2\n+        n * 2\n";
+    let twin = format!("pub struct Other;\nimpl Other {{\n{method}}}\n");
+    for (n, noticed) in [(2, false), (5, true)] {
+        let test = |module: &str, helper: &str, call: &str| {
+            format!(
+                "#[cfg(test)]\nmod {module} {{\n    use super::*;\n    {helper}\n    #[test]\n    fn exact() {{\n        assert_eq!({call}.render({n}), {});\n    }}\n}}\n",
+                n * 2
+            )
+        };
+        let helped = test("tests", "fn mk() -> Unit { unit() }", "mk()");
+        for (items, tests) in [
+            ("", helped.clone()),
+            (twin.as_str(), helped),
+            (
+                "",
+                format!(
+                    "{}{}",
+                    test("first", "", "unit()"),
+                    test("second", "", "unit()")
+                ),
+            ),
+        ] {
+            let source = format!(
+                "pub struct Unit {{\n    pub k: u32,\n}}\n\nimpl Unit {{\n{method}}}\npub fn unit() -> Unit {{ Unit {{ k: 2 }} }}\n{items}\n{tests}"
+            );
+            assert_eq!(exposed_after(source.clone(), diff)?, noticed, "{source}");
+        }
+    }
+    Ok(())
+}

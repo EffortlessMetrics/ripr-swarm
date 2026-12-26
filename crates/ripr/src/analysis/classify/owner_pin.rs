@@ -543,6 +543,10 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// a `Box<dyn Trait>` receiver only the boxed value's vtable (see
     /// `dyn_box`). Each verdict scans every file, once per run.
     dyn_box_traits: SyncMemo<BTreeMap<(String, String), bool>>,
+    /// #21722: per test and function name, the type that a call of the
+    /// function builds there. A test may bind one receiver many times, and
+    /// each assertion reads every binding.
+    free_constructors: SyncMemo<free_constructor::BuiltTypes>,
     /// #15277: whether the indexed sources are the whole program a wrapper
     /// receiver's call can resolve against (see `closed_dispatch`), a
     /// whole-workspace verdict computed once per run.
@@ -21788,6 +21792,7 @@ fn binding_type(
             test_source,
             index,
             imports_foreign,
+            syntax,
         );
     }
     named_or_slice(type_name, test, test_source, index, imports_foreign, owner)

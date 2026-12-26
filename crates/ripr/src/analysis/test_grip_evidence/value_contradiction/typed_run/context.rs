@@ -7,6 +7,7 @@ use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange};
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 /// Function attributes that change neither what the function returns nor
@@ -89,7 +90,8 @@ impl<'s> Context<'s> {
         changed_lines: &'s [usize],
     ) -> Option<Self> {
         let file = parse_clean_source_file_memoized(source)?.tree();
-        let function = function_in(&file, &owner.name, owner.body.as_str())?;
+        let at = (source, owner.start_line);
+        let function = function_in(&file, &owner.name, owner.body.as_str(), at)?;
         if !plain(&function) || redefines_a_known_name(&file) {
             return None;
         }
@@ -417,20 +419,10 @@ impl<'s> Context<'s> {
 
     /// Whether the diff changes a line of `item`, or one beside it.
     fn touched(&self, item: &SyntaxNode) -> bool {
-        let line_of = |offset: usize| {
-            1 + self
-                .source
-                .bytes()
-                .take(offset)
-                .filter(|byte| *byte == b'\n')
-                .count()
-        };
-        let range = item.text_range();
-        let first = line_of(usize::from(range.start()));
-        let last = line_of(usize::from(range.end()));
+        let lines = lines_of(self.source, item);
         self.changed_lines
             .iter()
-            .any(|line| line + 1 >= first && *line <= last + 1)
+            .any(|line| line + 1 >= *lines.start() && *line <= lines.end() + 1)
     }
 }
 
@@ -557,9 +549,15 @@ fn fields_of(list: Option<ast::FieldList>) -> Option<Vec<(String, ast::Type)>> {
     Some(fields)
 }
 
-/// The one function `name` of the file whose text ends with `body`.
-pub(super) fn function_in(file: &SourceFile, name: &str, body: &str) -> Option<ast::Fn> {
-    let mut found = file
+/// The function `name` of the file whose text ends with `body`. Two types may
+/// hold the same one: then the one that has the line `start` of `source`.
+pub(super) fn function_in(
+    file: &SourceFile,
+    name: &str,
+    body: &str,
+    (source, start): (&str, usize),
+) -> Option<ast::Fn> {
+    let mut found: Vec<ast::Fn> = file
         .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
@@ -571,9 +569,23 @@ pub(super) fn function_in(file: &SourceFile, name: &str, body: &str) -> Option<a
                     .to_string()
                     .trim()
                     .ends_with(body.trim())
-        });
-    let function = found.next()?;
-    found.next().is_none().then_some(function)
+        })
+        .collect();
+    if found.len() > 1 {
+        found.retain(|function| lines_of(source, function.syntax()).contains(&start));
+    }
+    let function = found.pop()?;
+    found.is_empty().then_some(function)
+}
+
+/// The first and the last line of `item` in `source`.
+fn lines_of(source: &str, item: &SyntaxNode) -> RangeInclusive<usize> {
+    let line_of = |offset: usize| {
+        let before = source.bytes().take(offset);
+        1 + before.filter(|byte| *byte == b'\n').count()
+    };
+    let range = item.text_range();
+    line_of(usize::from(range.start()))..=line_of(usize::from(range.end()))
 }
 
 fn named(item: &impl HasName, name: &str) -> bool {

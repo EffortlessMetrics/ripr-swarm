@@ -146,7 +146,7 @@ fn instance_passes(
             .zip(imports.as_ref())
             .map(|(file, imports)| (&*file.source, imports));
         let returned = |program: &Program| {
-            let test = program.read_test((&test.name, body), file, context)?;
+            let test = program.read_test((&test.name, body, test.start_line), file, context)?;
             Machine::passing_test(program, &test)
         };
         let ((new, asserts), (old, _)) = (returned(&current.1)?, returned(&baseline.1)?);

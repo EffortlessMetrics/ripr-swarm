@@ -23,22 +23,23 @@ pub(super) fn own_variable(test: &TestSummary, name: &str, line: usize) -> Optio
     if lets.len() < 2 || !(test.start_line..=test.end_line).contains(&line) {
         return None;
     }
-    let line_of = |at: usize| test.start_line + masked[..at].matches('\n').count();
-    // An assertion carries its line only, so one beside a `let` of the name
-    // could read either variable.
-    if lets.iter().any(|at| line_of(*at) == line) {
-        return None;
-    }
     let read_at = match line - test.start_line {
         0 => 0,
         breaks => masked.match_indices('\n').nth(breaks - 1)?.0 + 1,
     };
-    let before = lets.iter().rev().find(|at| {
-        **at < read_at && leaves_block_at(&masked, **at).is_none_or(|end| read_at < end)
-    })?;
-    let own = span(&masked, name, *before, &lets)?;
+    let read_line = read_at..read_at + masked[read_at..].find('\n').unwrap_or(masked.len());
+    // An assertion carries its line only, so one beside a `let` of the name
+    // could read either variable.
+    if lets.iter().any(|at| read_line.contains(at)) {
+        return None;
+    }
+    let earlier = lets.iter().rev().filter(|at| **at < read_at);
+    let (before, block_end) = earlier
+        .map(|at| (*at, leaves_block_at(&masked, *at)))
+        .find(|(_, end)| end.is_none_or(|end| read_at < end))?;
+    let own = span(&masked, name, before..block_end?, &lets)?;
     // `let v = v * 2;` reads the variable before it.
-    let statement = &masked[*before..statement_end(&masked, *before)?];
+    let statement = &masked[before..statement_end(&masked, before)?];
     if whole_word_offsets(statement, name).len() != 1 {
         return None;
     }
@@ -49,6 +50,7 @@ pub(super) fn own_variable(test: &TestSummary, name: &str, line: usize) -> Optio
             renamed.replace_range(at..at + name.len(), &other);
         }
     }
+    let line_of = |at: usize| test.start_line + masked[..at].matches('\n').count();
     let own_lines = line_of(own.start)..=line_of(own.end.saturating_sub(1));
     let assertions = test.assertions.iter();
     let beside = assertions.filter(|fact| own_lines.contains(&fact.line));
@@ -102,12 +104,13 @@ fn leaves_block_at(masked: &str, at: usize) -> Option<usize> {
     })
 }
 
-/// The part of the body where the variable of the `let` at `start` can be
-/// named: up to the next `let` of its name in the same block, whose value may
-/// still read it, or to the end of the block.
-fn span(masked: &str, name: &str, start: usize, lets: &[usize]) -> Option<Range<usize>> {
-    let block_end = leaves_block_at(masked, start)?;
-    let next = lets.iter().find(|at| {
+/// The part of `block`, which starts at a `let`, where the variable of that
+/// `let` can be named: up to the next `let` of its name in the same block,
+/// whose value may still read it, or to the end of the block.
+fn span(masked: &str, name: &str, block: Range<usize>, lets: &[usize]) -> Option<Range<usize>> {
+    let (start, block_end) = (block.start, block.end);
+    let mut later = lets.iter().filter(|at| **at > start);
+    let next = later.find(|at| {
         let between = masked.get(start..**at).unwrap_or("}");
         let opened = between.matches('{').count();
         **at < block_end && !between.is_empty() && opened == between.matches('}').count()

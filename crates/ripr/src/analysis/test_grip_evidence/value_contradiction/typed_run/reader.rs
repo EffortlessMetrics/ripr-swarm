@@ -259,13 +259,14 @@ impl Program {
     /// read when `file` gives the source around it and what its imports mean.
     pub(super) fn read_test(
         &self,
-        (name, text): (&str, &str),
+        (name, text, line): (&str, &str, usize),
         file: Option<(&str, &Imports<'_>)>,
         context: &Context<'_>,
     ) -> Option<Test> {
         let placed = file.and_then(|(source, imports)| {
             let file = parse_clean_source_file_memoized(source)?.tree();
-            Some((function_in(&file, name, text)?, imports))
+            let test = function_in(&file, name, text, (source, line))?;
+            Some((test, imports))
         });
         let (test, imports) = match placed {
             Some((test, imports)) => (test, Some(imports)),

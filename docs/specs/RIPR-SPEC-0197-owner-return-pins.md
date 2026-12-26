@@ -6194,7 +6194,8 @@ second test that only calls the owner is run like the first, also through
 `drop`, `std::hint::black_box` or `std::panic::catch_unwind` (#21754). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
-file declares, such as a constructor (#21580). A constant, function or struct
+file declares, such as a constructor (#21580). Another type's method with the
+same text as the owner does not stop the run (#21722). A constant, function or struct
 counts only when the
 file declares the name once, no `cfg` stands on it, and the diff touches
 neither its lines nor the ones beside them.

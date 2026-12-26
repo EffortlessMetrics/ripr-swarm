@@ -8729,7 +8729,7 @@ pub(crate) fn source_binds_value_name(source: &str, name: &str) -> bool {
 /// `use super::sub::*;` is routine, and refusing on it withdrew real
 /// credits (#7712 review).
 pub(crate) fn source_declares_value_name(source: &str, name: &str) -> bool {
-    parse_clean_source_file(source)
+    parse_clean_source_file_memoized(source)
         .is_none_or(|parse| file_binds_value_name_with(parse.tree().syntax(), name, false))
 }
 

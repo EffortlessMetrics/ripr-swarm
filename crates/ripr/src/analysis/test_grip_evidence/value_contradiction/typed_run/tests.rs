@@ -237,7 +237,7 @@ fn an_imported_name_is_not_read_as_a_local() -> Result<(), String> {
         ("#[cfg(any())] use m::Row;", false),
     ] {
         let test = format!("fn t() {{ let x = 1; {{ {import} assert_eq!(x, 1); }} }}");
-        let found = program.read_test(("t", &test), None, &context).is_some();
+        let found = program.read_test(("t", &test, 1), None, &context).is_some();
         assert_eq!(found, read, "{import}");
     }
     Ok(())
