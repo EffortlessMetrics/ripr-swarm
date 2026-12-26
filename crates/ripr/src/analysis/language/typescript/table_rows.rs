@@ -395,7 +395,8 @@ pub(crate) fn table_row_assertions(
         // unresolved. Admit it only for a confirmed Vitest string comparison.
         if bindings.vitest_string_equality()
             && call_text.contains("toMatchObject")
-            && let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice()
+            && let [table] = each_call.arguments.as_slice()
+            && let Some(table) = table_array(table)
             && let Some(rows) = array_rows_with(table, source, string_or_string_array)
             && let Some(assertions) =
                 callback_case_assertions(callback, &rows, source, bindings, true)
@@ -704,9 +705,10 @@ pub(crate) fn for_table_row_assertions(
     {
         return None;
     }
-    let [oxc_ast::ast::Argument::ArrayExpression(table)] = for_call.arguments.as_slice() else {
+    let [table] = for_call.arguments.as_slice() else {
         return None;
     };
+    let table = table_array(table)?;
     let (params, callback_span, body_span) = match callback {
         oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => {
             (&arrow.params, arrow.span, arrow.body.span)
@@ -884,7 +886,7 @@ fn literal_scalar_rows(
     let text: &str = source;
     let mut rows = Vec::new();
     for element in &table.elements {
-        let cell = element.as_expression()?;
+        let cell = super::tests_extract::runtime_expression(element.as_expression()?);
         if !is_literal_cell(cell) {
             return None;
         }
@@ -898,7 +900,20 @@ fn literal_scalar_rows(
     Some(rows)
 }
 
-/// The cell texts of `each(<array of arrays of literals>)`.
+/// The array literal of a table argument. A type annotation on it
+/// (`[...] as const`, `[...] as any[]`, `[...] satisfies Row[]`) and
+/// parentheses are erased before the test runs, so they are looked through.
+pub(crate) fn table_array<'b, 'a>(
+    argument: &'b Argument<'a>,
+) -> Option<&'b oxc_ast::ast::ArrayExpression<'a>> {
+    match super::tests_extract::runtime_expression(argument.as_expression()?) {
+        Expression::ArrayExpression(table) => Some(table),
+        _ => None,
+    }
+}
+
+/// The cell texts of `each(<array of arrays of literals>)`, or of
+/// `each(<array of literals>)`, whose elements are each one argument.
 fn literal_table_rows(
     each_call: &oxc_ast::ast::CallExpression<'_>,
     source: &SourceText<'_>,
@@ -906,10 +921,8 @@ fn literal_table_rows(
     let [table] = each_call.arguments.as_slice() else {
         return None;
     };
-    let oxc_ast::ast::Argument::ArrayExpression(table) = table else {
-        return None;
-    };
-    literal_array_rows(table, source)
+    let table = table_array(table)?;
+    literal_array_rows(table, source).or_else(|| literal_scalar_rows(table, source))
 }
 
 /// Expand flat string-array inputs only for the join-separator witness. The ordinary
@@ -947,9 +960,10 @@ pub(super) fn join_tuple_assertions(test: &TypeScriptTest) -> Vec<TypeScriptAsse
         if member.property.name != "each" || each.optional || member.optional {
             return None;
         }
-        let [Argument::ArrayExpression(table)] = each.arguments.as_slice() else {
+        let [table] = each.arguments.as_slice() else {
             return None;
         };
+        let table = table_array(table)?;
         let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
             return None;
         };
@@ -987,12 +1001,13 @@ fn array_rows_with(
     let text: &str = source;
     let mut rows = Vec::new();
     for element in &table.elements {
-        let Expression::ArrayExpression(row) = element.as_expression()? else {
+        let row = super::tests_extract::runtime_expression(element.as_expression()?);
+        let Expression::ArrayExpression(row) = row else {
             return None;
         };
         let mut cells = Vec::new();
         for cell in &row.elements {
-            let cell = cell.as_expression()?;
+            let cell = super::tests_extract::runtime_expression(cell.as_expression()?);
             if !accepts(cell) {
                 return None;
             }

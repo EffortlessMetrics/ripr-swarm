@@ -1,0 +1,18 @@
+# Registers the typed `it.each` table tests and fixtures (#21475).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/table_case_tests.rs::a_type_on_the_table_leaves_its_rows_readable",
+  "crates/ripr/src/analysis/language/typescript/tests/table_case_tests.rs::a_table_of_plain_values_reads_one_case_per_value",
+]
+fixtures = [
+  "fixtures/typescript_typed_each_table_same_result",
+  "fixtures/typescript_typed_each_table_other_result_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_typed_each_table_same_result",
+  "fixtures/typescript_typed_each_table_other_result_control",
+]
