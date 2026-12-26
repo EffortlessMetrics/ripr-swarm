@@ -1803,7 +1803,7 @@ fn extract_issue_refs(text: &str) -> Vec<u64> {
     refs
 }
 
-fn now_epoch_seconds() -> Result<i64, String> {
+pub(crate) fn now_epoch_seconds() -> Result<i64, String> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|err| format!("system clock is before the unix epoch: {err}"))?;
