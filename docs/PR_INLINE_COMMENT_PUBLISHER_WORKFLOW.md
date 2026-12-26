@@ -79,6 +79,24 @@ The plan answers:
 Use `comment-publish-plan.md` for review. Use the JSON only when debugging the
 workflow or feeding another controlled publisher.
 
+## What A Comment Says
+
+The visible part of a comment names the missing check, then, as far as RIPR
+knows them, the function, the test file to edit, a related test to follow and
+the assertion shape, then the command that starts the repair. The full card is
+folded below:
+
+```text
+**ripr: missing boundary assertion** — Add one focused boundary assertion for `200 (equality boundary)`.
+
+- Function: `discount`
+- Test file: `tests/t.rs`
+- Related test to follow: `discount_big` at `tests/t.rs:3`
+- Assertion shape: `assert_eq!(discount(/* boundary input where total >= 200 */), /* expected */)`
+
+Start the repair: `ripr agent repair --root . --seam-id 2377220e7659a12e --phase before`
+```
+
 ## What Can Publish
 
 The publisher can post only from `comments[]` in `comments.json`.

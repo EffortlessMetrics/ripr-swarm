@@ -389,6 +389,19 @@ Field contract:
 - `limits_note` preserves the default-off, advisory, no-summary-only-inline,
   and separate-gate-authority boundaries.
 
+## Comment Card
+
+A reviewer without ripr installed has only the comment to act on. The card's
+`Test to add` section, and the visible lead above the folded card, name what
+the source `comments[]` item carries (#20324): the function (`owner`, without
+the file the comment sits on), the test file
+(`suggested_test.recommended_file`, or the repair route's `target_file` on a
+gap-ledger card), the related test to follow with its location
+(`suggested_test.related_test`) and the assertion shape
+(`suggested_test.assertion_shape`, unless the Repair line already is that
+text). Each is one bounded code span on its own line. A fact the item does not
+carry adds no line; the publisher infers none.
+
 ## Markdown Shape
 
 Comment-card `why_this_matters`, `repair`, and fallback `reason` are Markdown

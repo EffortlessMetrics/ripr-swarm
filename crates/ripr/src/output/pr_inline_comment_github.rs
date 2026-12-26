@@ -348,7 +348,24 @@ fn resolved_comment_body(operation: &Value, head_sha: &str) -> String {
     )
 }
 
-/// The published body: a one-line lead, the next command, the full card
+/// The lines of the card's `Test to add` section, closed by a blank line, or
+/// nothing. They are already rendered code spans, so they are copied as is.
+/// A reader who cannot run ripr acts on them without opening the card
+/// (#20324).
+fn test_facts(full: &str) -> String {
+    let heading = format!(
+        "\n{}:\n",
+        super::pr_inline_comment_publish_plan::TEST_TO_ADD
+    );
+    full.rfind(&heading)
+        .map(|at| &full[at + heading.len()..])
+        .map(|rest| &rest[..rest.find("\n\n").unwrap_or(rest.len())])
+        .filter(|section| section.lines().all(|line| line.starts_with("- ")))
+        .map(|section| format!("{section}\n\n"))
+        .unwrap_or_default()
+}
+
+/// The published body: a one-line lead, the test facts, the next command, the full card
 /// folded under `<details>`, and the dedupe marker the capture reads back.
 fn compact_body(operation: &Value) -> String {
     let full = operation
@@ -383,8 +400,9 @@ fn compact_body(operation: &Value) -> String {
         .filter(|paragraph| paragraph.starts_with("Gap at line "))
         .map(|paragraph| format!("{paragraph}\n\n"))
         .unwrap_or_default();
+    let test_facts = test_facts(full);
     format!(
-        "**ripr: {gap}** — {repair}\n\n{displaced}{next}\n\n<details><summary>Full RIPR repair card</summary>\n\n{full}\n\n</details>\n\n<!-- ripr:dedupe={dedupe_key} presentation=compact-v1 -->"
+        "**ripr: {gap}** — {repair}\n\n{displaced}{test_facts}{next}\n\n<details><summary>Full RIPR repair card</summary>\n\n{full}\n\n</details>\n\n<!-- ripr:dedupe={dedupe_key} presentation=compact-v1 -->"
     )
 }
 
