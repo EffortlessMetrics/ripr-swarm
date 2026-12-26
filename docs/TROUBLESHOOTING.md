@@ -42,7 +42,7 @@ Safe next action: you are on `main`, which is the comparison base; edit a tracke
 with a clean tree there is nothing to compare. A plain `ripr check` in the
 default human format analyzes the last commit instead (`--base HEAD~1`) and
 says so on stderr; this message appears for a first commit with no parent.
-With an explicit `--base` on a commit that has a parent, the line instead
+With `--base <base branch>` on a commit that has a parent, the line instead
 suggests `ripr check --base HEAD~1`.
 
 - Edit a tracked file, or switch to your feature branch.
@@ -145,6 +145,19 @@ still lists the finding so you can see which test it matched. It is static
 evidence, not a test run.
 
 ## ripr stops with an error
+
+### There is no default base
+
+```text
+could not resolve a default base (no origin/main, origin/master, or local main/master found)
+```
+
+Exit code `2`. Without `--base`, `ripr check` looks for `origin`'s default
+branch, then `origin/main`, `origin/master` and a local `main` or `master`;
+this repository has none of them, for example because its trunk has another
+name. Pass `--base <ref>`, or set `base_ref` under `[analysis]` in `ripr.toml`.
+`ripr doctor` still exits `0` here and prints a recommended first command you
+can run as is.
 
 ### The base does not resolve
 
