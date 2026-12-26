@@ -7,6 +7,9 @@ const PLAIN: &str = "#[test]\nfn pins() {\n    assert_eq!(value(), 3);\n}\n";
 const GATED: &str = "#[cfg(feature = \"extra\")]\n#[test]\nfn gated() {\n    assert_eq!(value(), 3);\n}\n\n#[test]\n#[should_panic]\nfn sole() {\n    assert!(matches!(value(), 3));\n}\n";
 const WRAPPED: &str = "macro_rules! check {\n    ($a:expr, $b:expr) => {\n        assert_eq!($a, $b)\n    };\n}\n\nmod inner;\n\n#[test]\nfn wrapped() {\n    check!(value(), 3);\n    std::process::exit(0);\n}\n";
 
+/// One reading's arguments besides the text.
+type Variant<'a> = (&'a [&'a str], bool, &'a Option<BTreeSet<String>>);
+
 fn fresh(
     source: &str,
     trusted: &[&str],
@@ -75,7 +78,7 @@ fn each_argument_is_part_of_the_identity() {
         .copied()
         .chain(["json"])
         .collect();
-    let variants: [(&[&str], bool, &Option<BTreeSet<String>>); 6] = [
+    let variants: [Variant<'_>; 6] = [
         (TRUSTED_MACRO_NAMES, false, &none),
         (TRUSTED_MACRO_NAMES, true, &none),
         (TRUSTED_MACRO_NAMES, false, &empty),
