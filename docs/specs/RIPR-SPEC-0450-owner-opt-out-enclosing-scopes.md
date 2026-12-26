@@ -44,6 +44,12 @@ fresh run, starts with one line taken from the same run's decision, for
 example ``Withheld: owner `limit` is inside impl `Cart` marked
 #[mutants::skip] (owner_mutants_skip)``.
 
+The commands that act on a gap follow the same decision (#20502), read from
+the opt-out each repo seam already carries. The gate does not block on the
+owner; review comments, the agent brief, pilot, repo SARIF, agent packets,
+`ripr diff` and PR evidence do not list it; and repair, the agent card and the
+agent packet refuse it by name. Each says that something was left out and why.
+
 Fail-closed rules (a miss keeps the finding reported):
 
 - only parser-backed attributes count; a file read by the lexical fallback,
@@ -90,6 +96,11 @@ Fail-closed rules (a miss keeps the finding reported):
    keeps the probe and evidence, adds `owner_mutants_skip` to
    `stop_reasons` and leaves `recommended_next_step` empty; an ordinary
    finding's packet is unchanged (#14133).
+9. A change under `#[mutants::skip]` that would otherwise block
+   `ripr gate check`, start `ripr repair` and head the `ripr pilot` ranking
+   does none of the three, and each surface discloses `owner_mutants_skip`
+   or names the attribute. The same change without the attribute does all
+   three (#20502).
 
 ## Test Mapping
 
@@ -110,6 +121,9 @@ Fail-closed rules (a miss keeps the finding reported):
   - example 7.
 - `crates/ripr/tests/mutants_skip_owner_opt_out.rs::context_followed_from_explain_keeps_the_owner_opt_out_stop`
   - example 8.
+- `crates/ripr/tests/mutants_skip_acting_surfaces.rs::gate_and_review_comments_leave_out_an_opted_out_owner`,
+  `::pilot_and_repair_do_not_start_on_an_opted_out_owner` and
+  `::listing_surfaces_leave_out_an_opted_out_owner_and_say_so` - example 9.
 - `crates/ripr/src/analysis/syntax/ra/owner_scopes/tests.rs::reads_impl_trait_module_and_file_scopes_innermost_first`,
   `::inner_attributes_are_rewritten_to_outer_form` and
   `::unparsable_source_and_ambiguous_owner_yield_nothing` - scope order,
@@ -125,6 +139,8 @@ Fail-closed rules (a miss keeps the finding reported):
   `crates/ripr/src/output/json/report.rs` - disclosure.
 - `crates/ripr/src/output/json/context_packet.rs::render_selected_context_packet`
   - the context packet's stop for a withheld finding.
+- `crates/ripr/src/app/agent_brief.rs::AgentBriefPolicy::omission_reason_for_entry`
+  - the one answer the packet, card and repair-start surfaces ask for.
 
 ## Metrics
 

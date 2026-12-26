@@ -303,6 +303,14 @@ pub(crate) fn render_review_comments_json_with_scope(
     if selection.omitted_strongly_gripped > 0 {
         scope_json["strongly_gripped_omitted_seams"] = json!(selection.omitted_strongly_gripped);
     }
+    // #20502: the seams withheld because their owner opted out, in the shape
+    // the repo formats and the gap ledger use, so the gate and a baseline read
+    // them as withheld and never as resolved. Emitted only when present.
+    if let Some(disclosure) =
+        crate::output::repo_exposure::repo_owner_opt_outs_json(&selection.owner_opt_outs)
+    {
+        scope_json["owner_opt_outs"] = disclosure;
+    }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
         "tool": "ripr",

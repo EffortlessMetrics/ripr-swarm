@@ -1,0 +1,12 @@
+# A cancelled MCP refresh stops the per-package source scans (#20439).
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/src/analysis/facts/role_composition/tests.rs::a_cancelled_composition_stops_at_the_next_file",
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::a_cancelled_priming_leaves_no_partial_owner_macro_scan",
+]
+code = [
+  "crates/ripr/src/analysis/facts/role_composition.rs",
+  "crates/ripr/src/analysis/facts/invisible_owners.rs",
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+]

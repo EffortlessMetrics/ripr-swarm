@@ -124,6 +124,45 @@ fn inserting_a_test_function_into_the_governed_inline_module_is_compliant() -> R
     Ok(())
 }
 
+/// #21155: rustc drops a leading byte-order mark, so such a file starts a
+/// repair like any other. The mark itself is outside the test module: an edit
+/// that adds or drops it is refused.
+#[test]
+fn a_leading_byte_order_mark_is_kept_and_does_not_hide_the_test_module() -> Result<(), String> {
+    let marked = |source: &str| format!("\u{feff}{source}");
+    for (name, before, after, admitted) in [
+        ("kept", marked(LIB), marked(&with_new_test(LIB)), true),
+        ("dropped", marked(LIB), with_new_test(LIB), false),
+        ("added", LIB.to_string(), marked(&with_new_test(LIB)), false),
+    ] {
+        let fixture = fixture(&format!("byte-order-mark-{name}"), &before)?;
+        let baseline = capture_attempt_baseline(&fixture.root, &inline_policy()?)
+            .map_err(|error| format!("{name}: {error}"))?;
+        write_lib(&fixture, &after)?;
+        let (delta, verdict) = evaluate_repository_edit_cage_with_head_movement(
+            &baseline,
+            HeadMovement::RequireBaselineHead,
+        )?;
+        let observation = delta
+            .inline_test_region
+            .ok_or("a changed confined target must carry its region observation")?;
+        assert_eq!(observation.admitted, admitted, "{name}: {observation:?}");
+        assert_eq!(
+            verdict.status == EditCageVerdictStatus::Compliant,
+            admitted,
+            "{name}: {verdict:?}"
+        );
+        if !admitted {
+            assert!(
+                inline_violation_reason(&verdict)
+                    .is_some_and(|reason| reason.contains("production_edit")),
+                "{name}: {verdict:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Negative experiment: the same worktree change under the file-level rule
 /// alone (the policy without inline confinement) is compliant, so only the
 /// region binding refuses the production edit.

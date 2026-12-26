@@ -393,6 +393,7 @@ fn selection<'a>(seams: &'a [ClassifiedSeam]) -> AgentBriefSelection<'a> {
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        owner_opt_outs: Default::default(),
     }
 }
 
@@ -1376,6 +1377,7 @@ fn review_comments_suppresses_repo_actionable_fallback() -> Result<(), String> {
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        owner_opt_outs: Default::default(),
     };
 
     let rendered = render_review_comments_json(
@@ -3038,6 +3040,7 @@ fn review_comments_pr_guidance_fixtures_pin_required_cases() -> Result<(), Strin
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        owner_opt_outs: Default::default(),
     };
     assert_json_fixture(
         "configured-off",
@@ -3071,6 +3074,7 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped,
+        owner_opt_outs: Default::default(),
     };
     let strong = render_value_with_selection(&working_set, &selection(3, 2))?;
     assert_eq!(strong["analysis_scope"]["omitted_by_policy"], 3);

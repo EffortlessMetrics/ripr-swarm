@@ -18,7 +18,7 @@ tests = [
   "crates/ripr/tests/repo_scope_mutants_skip.rs::lexically_read_file_yields_no_repo_seams_and_no_disclosure",
   "crates/ripr/tests/repo_scope_mutants_skip.rs::cached_repo_results_follow_the_attribute_being_added_and_removed",
   "crates/ripr/tests/repo_scope_mutants_skip.rs::outcome_does_not_resolve_seams_withheld_between_two_check_snapshots",
-  "crates/ripr/tests/repo_scope_mutants_skip.rs::outcome_does_not_resolve_seams_a_pilot_snapshot_kept",
+  "crates/ripr/tests/repo_scope_mutants_skip.rs::pilot_snapshot_withholds_the_seams_a_check_snapshot_does",
   "crates/ripr/tests/repo_scope_mutants_skip.rs::outcome_still_reports_real_movement_on_the_plain_owner",
   "crates/ripr/tests/repo_scope_mutants_skip.rs::outcome_does_not_resolve_seams_whose_ids_moved_when_the_attribute_is_inserted",
   "crates/ripr/tests/repo_scope_mutants_skip.rs::outcome_does_not_resolve_a_cfg_gated_twin_whose_owner_suffix_moved",

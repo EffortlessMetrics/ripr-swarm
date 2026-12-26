@@ -67,6 +67,10 @@ pub(crate) struct PilotSummaryContext<'a> {
     /// a rerun or a follow-up check carry it, so they read the same range.
     /// `None` when pilot chose the base itself.
     pub(crate) requested_base: Option<&'a str>,
+    /// Seams left out of the ranking and every count because their owner
+    /// opted out with `#[mutants::skip]` (#20502). Empty otherwise, which
+    /// keeps the summary byte-identical.
+    pub(crate) owner_opt_outs: &'a crate::analysis::owner_opt_out::RepoOwnerOptOuts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

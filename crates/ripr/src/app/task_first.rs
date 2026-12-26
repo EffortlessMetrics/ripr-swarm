@@ -80,6 +80,9 @@ pub(crate) enum NoEligibleChange {
     /// each reason says what it needs, so the next step is to write that test
     /// by hand (#12861).
     OpenOnChange,
+    /// Every open spot on the changed lines is in code marked
+    /// `#[mutants::skip]` (#20502): there is no test to ask for.
+    OwnerOptedOut,
     /// No diff was read, so nothing can be said about the change.
     Other,
 }
@@ -288,6 +291,13 @@ fn repair_refusal(
     policy: AgentBriefPolicy<'_>,
     root: RefusalRoot<'_>,
 ) -> Option<(RefusalKind, String)> {
+    // #20502: an opted-out owner has no repair to start whatever its route
+    // still needs, so it never reads as evidence to strengthen.
+    if entry.seam.owner_opt_out().is_some()
+        && let Some(reason) = policy.omission_reason_for_entry(entry)
+    {
+        return Some((RefusalKind::Other, reason));
+    }
     let eligibility = repair_packet_eligibility(entry);
     if !eligibility.eligible() {
         return eligibility.ineligibility.map(|reason| {
@@ -339,7 +349,7 @@ fn repair_refusal(
             }
         });
     }
-    if let Some(reason) = policy.omission_reason_for_class(entry.class, Some(entry.seam.file())) {
+    if let Some(reason) = policy.omission_reason_for_entry(entry) {
         return Some((RefusalKind::Other, reason));
     }
     // #14084: the before phase selects its seam through the agent brief, which
@@ -1305,6 +1315,7 @@ pub(crate) fn resolve_repair_start_with_progress(
     let mut eligible_off_change = 0usize;
     let mut blocked_off_change = 0usize;
     let mut open_on_change = 0usize;
+    let mut opted_out_on_change = 0usize;
     // Distinct refusal reasons in first-seen order, each with the first seam
     // that has it and how many seams share it.
     let mut blocked_groups: Vec<(String, String, usize, bool)> = Vec::new();
@@ -1342,6 +1353,7 @@ pub(crate) fn resolve_repair_start_with_progress(
             // verdicts on one change.
             Some((_, reason)) => {
                 open_on_change += 1;
+                opted_out_on_change += usize::from(entry.seam.owner_opt_out().is_some());
                 // Seams in the same state group even when their by-hand hints
                 // differ (a stub command here, the stub's own refusal there):
                 // the hint is the first member's, the state is the key.
@@ -1394,6 +1406,12 @@ pub(crate) fn resolve_repair_start_with_progress(
         NoEligibleChange::AlreadyChecked
     } else if matches!(scope, Some(ChangeScope::TouchesNoSeam(_))) || loop_range_only_on_change {
         NoEligibleChange::NoRepairableCode
+    } else if matches!(scope, Some(ChangeScope::TouchesSeams(_)))
+        && open_on_change > 0
+        && opted_out_on_change == open_on_change
+        && candidates.is_empty()
+    {
+        NoEligibleChange::OwnerOptedOut
     } else if matches!(scope, Some(ChangeScope::TouchesSeams(_))) && open_on_change > 0 {
         NoEligibleChange::OpenOnChange
     } else {
@@ -2223,7 +2241,8 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
     if !root.join(&crate_root).is_file() {
         return None;
     }
-    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let raw = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let source = crate::analysis::rust_source_text(raw.as_bytes()).text;
     let mut files = crate::analysis::governed_cfg_test_modules(&source)?
         .into_iter()
         .filter(|module| {
@@ -2808,6 +2827,28 @@ pub(crate) fn live_check_diff_files_touching(
         .iter()
         .any(|changed| normalized_relative_path(&changed.path) == file)
         .then_some(change)
+}
+
+/// What the change `ripr check` reads dropped from an `&&` or `||` chain of
+/// the stubbed seam's owner, as advice on the inputs to choose (#20470).
+/// `None` when no such diff is readable or the edit is any other shape.
+pub(crate) fn dropped_operand_note(
+    root: &Path,
+    file: &Path,
+    source: &str,
+    owner: &str,
+    line: usize,
+    expression: &str,
+) -> Option<String> {
+    let change = live_check_diff_files_touching(root, None, file)?;
+    let file = normalized_relative_path(file);
+    let changed = change
+        .files
+        .iter()
+        .find(|changed| normalized_relative_path(&changed.path) == file)?;
+    let name = owner.rsplit("::").next().unwrap_or(owner);
+    crate::analysis::dropped_operands(source, changed, name, line, expression)
+        .map(|dropped| dropped.note())
 }
 
 /// [`check_reading_of_gripped_seam`] against changed `files` the caller has

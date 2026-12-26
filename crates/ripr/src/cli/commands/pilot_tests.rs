@@ -1068,6 +1068,7 @@ fn timed_out_pilot_removes_prior_run_packet_siblings() -> Result<(), String> {
             repo_exposure_byte_bound: None,
             inventory_evidence_limitations: &[],
             requested_base: None,
+            owner_opt_outs: &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
         },
     )?;
 

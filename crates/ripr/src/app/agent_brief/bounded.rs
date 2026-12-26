@@ -49,10 +49,11 @@ pub(crate) struct BoundedAgentBrief<'a> {
     // Changed-scope gap seams withheld as static limitations (#13892);
     // fixed-size identity and message only, bounded by the changed scope.
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
-    // Normalized file and line of each static-limited omission (#20321). The
+    // Normalized file and line of each static-limited or opted-out omission (#20321). The
     // second stage's lines stay after a budget stop: they can only withhold
     // a function from `fully_judged_changed_functions`.
     unjudged_lines: BTreeSet<(String, usize)>,
+    owner_opt_outs: RepoOwnerOptOuts,
     // Only fixed-size identities, never discarded evidence payloads.
     seen_ids: BTreeSet<String>,
     // #14702 twin keys of visible seams. A key names file, line and
@@ -81,6 +82,7 @@ struct FirstStageSelection {
     named_omissions: Vec<(usize, AgentBriefOmission, String)>,
     omission_counts: Vec<OmissionCount>,
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
+    owner_opt_outs: RepoOwnerOptOuts,
     visible_error_variants: BTreeSet<String>,
     visible_return_values: BTreeMap<String, usize>,
     folded_twins: usize,
@@ -112,6 +114,7 @@ impl<'a> BoundedAgentBrief<'a> {
             omission_counts: Vec::new(),
             withheld_changed_gaps: Vec::new(),
             unjudged_lines: BTreeSet::new(),
+            owner_opt_outs: RepoOwnerOptOuts::default(),
             seen_ids: BTreeSet::new(),
             visible_error_variants: BTreeSet::new(),
             visible_return_values: BTreeMap::new(),
@@ -154,6 +157,7 @@ impl<'a> BoundedAgentBrief<'a> {
             named_omissions: self.named_omissions.clone(),
             omission_counts: self.omission_counts.clone(),
             withheld_changed_gaps: self.withheld_changed_gaps.clone(),
+            owner_opt_outs: self.owner_opt_outs.clone(),
             visible_error_variants: self.visible_error_variants.clone(),
             visible_return_values: self.visible_return_values.clone(),
             folded_twins: self.folded_twins,
@@ -181,6 +185,7 @@ impl<'a> BoundedAgentBrief<'a> {
         self.named_omissions = first.named_omissions;
         self.omission_counts = first.omission_counts;
         self.withheld_changed_gaps = first.withheld_changed_gaps;
+        self.owner_opt_outs = first.owner_opt_outs;
         self.visible_error_variants = first.visible_error_variants;
         self.visible_return_values = first.visible_return_values;
         self.folded_twins = first.folded_twins;
@@ -228,6 +233,9 @@ impl<'a> BoundedAgentBrief<'a> {
                         &self.normalized,
                         omission,
                     ));
+                if self.owner_opt_outs.record(&entry.seam) {
+                    self.unjudged_lines.insert(seam_line_key(&entry.seam));
+                }
                 self.record_omission(ordinal, &entry, omission)?;
                 return Ok(());
             }
@@ -511,6 +519,7 @@ impl<'a> BoundedAgentBrief<'a> {
                 .filter(|item| item.kind.is_strongly_gripped())
                 .map(|item| item.count)
                 .sum(),
+            owner_opt_outs: self.owner_opt_outs.clone(),
         })
     }
 }

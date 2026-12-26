@@ -793,9 +793,10 @@ fn repo_diff_first_preview_languages(root: &std::path::Path) -> Vec<String> {
 
 /// The repo-scope owner opt-out withholding for a classified inventory
 /// (#14139): the repo-exposure (json, summary, md) and repo badge arms run
-/// their owned inventory through this one call. `repo-sarif`,
-/// `repo-sarif-compact` and `agent-seam-packets-json` do not, and keep every
-/// seam (documented in `docs/OUTPUT_SCHEMA.md`).
+/// their owned inventory through this one call. The `repo-sarif`,
+/// `repo-sarif-compact` and `agent-seam-packets-json` renderers withhold the
+/// same seams themselves, because they number or bound the whole inventory
+/// first (#20502).
 pub(crate) fn withhold_repo_classified_owner_opt_outs(
     classified: &mut Vec<analysis::ClassifiedSeam>,
 ) -> crate::analysis::owner_opt_out::RepoOwnerOptOuts {

@@ -107,6 +107,9 @@ pub(crate) struct TestStubResolution {
     /// use case looks up the selected entry afterward for placement, guard
     /// behavior and disclosure (#13383). `None` when it did not find the seam.
     pub(crate) grip_class: Option<SeamGripClass>,
+    /// The seam's owner carries `#[mutants::skip]`, so no repair route is
+    /// offered and the stub says why (#20502).
+    pub(crate) owner_opted_out: bool,
     /// Set when `--at FILE:LINE` named a line that holds no gap and the
     /// nearest gap in the same function was stubbed instead (#6298), so the
     /// substitution is stated rather than left to the generated comment.
@@ -124,6 +127,9 @@ pub(crate) struct TestStubResolution {
     /// The line of the seam this resolution stubs. It differs from a
     /// requested `--at` line when the nearest gap was substituted.
     pub(crate) seam_line: usize,
+    /// The seam's file and expression, for what the change did there (#20470).
+    pub(crate) seam_file: PathBuf,
+    pub(crate) seam_expression: String,
     /// Set when a related test already reaches the boundary and only its
     /// assertion is weak (#10683): `check`'s wording plus that test. The CLI
     /// reports this instead of a second test skeleton.
@@ -270,6 +276,7 @@ fn reuse_classified_at_entry(
                 rust_test_stub_for_selected_classified_seam(root, &entry, &resolution.source);
         }
         resolution.grip_class.get_or_insert(entry.class);
+        resolution.owner_opted_out = entry.seam.owner_opt_out().is_some();
         resolution.weak_oracle_guidance = resolution
             .weak_oracle_guidance
             .take()
@@ -407,12 +414,15 @@ impl<'a> AtCandidate<'a> {
                     source,
                     outcome,
                     grip_class: None,
+                    owner_opted_out: seam.owner_opt_out().is_some(),
                     at_note: None,
                     // A file-parse selection carries no classified entry, so
                     // the repair packet's surface cannot be established; no
                     // route is invented (#8727).
                     next_repair: None,
                     seam_line: seam.display_line(),
+                    seam_file: seam.file().to_path_buf(),
+                    seam_expression: seam.expression().to_string(),
                     weak_oracle_guidance: None,
                 }
             }
@@ -1029,7 +1039,8 @@ fn const_consumer_route(
     name: &str,
     seam_index: &mut Option<analysis::FileSeamIndex>,
 ) -> Option<StubRouteDecision> {
-    let source = std::fs::read_to_string(root.join(file)).ok()?;
+    let raw = std::fs::read_to_string(root.join(file)).ok()?;
+    let source = analysis::rust_source_text(raw.as_bytes()).text;
     let lines = source.lines().collect::<Vec<_>>();
     let code = code_lines_of(&source);
     // Test modules (the parser's governed `cfg(test)` inventory) are never
@@ -1559,9 +1570,12 @@ fn return_value_direct_at_probe_line(
         source: source.to_string(),
         outcome,
         grip_class: None,
+        owner_opted_out: false,
         at_note: None,
         next_repair: None,
         seam_line: line,
+        seam_file: seam.file().to_path_buf(),
+        seam_expression: seam.expression().to_string(),
         weak_oracle_guidance: None,
     })
 }
@@ -1784,17 +1798,25 @@ fn resolve_at(
             )
         })
         .collect::<Vec<_>>();
-    let noun = match kind {
-        Some(kind) => format!("{} {noun}", kind.family),
-        None => noun.to_string(),
-    };
     let nearest = if listed.is_empty() {
         "none".to_string()
     } else {
         listed.join(", ")
     };
+    let missing = match kind {
+        Some(kind) => format!(
+            "no {} {noun} is in the function at {file}:{line}",
+            kind.family
+        ),
+        // These candidates are the whole-code gaps. `ripr check` also judges
+        // changed lines that hold no such spot (#15278), so "no gap is here"
+        // would deny a finding it just printed for this line.
+        None => format!(
+            "no gap ripr can stub is in the function at {file}:{line}; `ripr check` can still report a changed line there, and its next step then says how to test it"
+        ),
+    };
     Err(TestStubError::NotFound(format!(
-        "no {noun} is in the function at {file}:{line}; nearest: {nearest}"
+        "{missing}; nearest: {nearest}"
     )))
 }
 
@@ -1841,9 +1863,12 @@ fn resolution_for(
         source,
         outcome,
         grip_class: Some(entry.class),
+        owner_opted_out: entry.seam.owner_opt_out().is_some(),
         at_note: None,
         next_repair,
         seam_line: entry.seam.display_line(),
+        seam_file: entry.seam.file().to_path_buf(),
+        seam_expression: entry.seam.expression().to_string(),
         weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
     }
 }
@@ -1854,7 +1879,7 @@ fn resolution_for(
 /// (`repair_packet_eligibility` plus `recommended_test_is_repair_edit_target`):
 /// when it does not hold, the before phase would only refuse, so no start
 /// command is offered. The packet renderer also refuses policy-omitted seams
-/// (`AgentBriefPolicy::omission_reason_for_class`, applied in
+/// (`AgentBriefPolicy::omission_reason_for_entry`, applied in
 /// `render_agent_packet_for_seam_with_report` before any packet is produced),
 /// so a seam whose class is configured off gets no start command either —
 /// the offered journey must not be one the packet would refuse. The surface
@@ -1868,7 +1893,7 @@ fn next_repair_for(
     stub: &RustTestStub,
 ) -> Option<StubNextRepair> {
     if AgentBriefPolicy::from_config(config)
-        .omission_reason_for_class(entry.class, Some(entry.seam.file()))
+        .omission_reason_for_entry(entry)
         .is_some()
     {
         return None;

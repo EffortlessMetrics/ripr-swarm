@@ -2093,3 +2093,106 @@ fn resolve_relative_refuses_an_escaping_literal() {
         Some(PathBuf::from("x.rs"))
     );
 }
+
+/// The number of cancellation checkpoints one composition of `sources` passes,
+/// read through a budget clock that never runs out, or the abort when the
+/// clock runs out at checkpoint `stop_at`.
+fn compose_counting_checkpoints(
+    root: &Path,
+    sources: &[(PathBuf, String)],
+    stop_at: Option<usize>,
+) -> (usize, Result<(), String>) {
+    use crate::analysis::cancellation::{AnalysisCancellationToken, with_token};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    let mut index = RustIndex::default();
+    for (path, source) in sources {
+        let facts = crate::analysis::rust_index::summarize_file(path.clone(), source.clone());
+        index.insert_file_only(path.clone(), facts);
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let started = Instant::now();
+    let limit = Duration::from_secs(3600);
+    let clock_reads = Arc::clone(&reads);
+    let token = AnalysisCancellationToken::with_budget(
+        started,
+        limit,
+        Arc::new(move || {
+            let read = clock_reads.fetch_add(1, Ordering::SeqCst);
+            if stop_at.is_some_and(|stop| read >= stop) {
+                started + limit * 2
+            } else {
+                started
+            }
+        }),
+    );
+    let result = with_token(&token, || compose_index_source_roles(&mut index, root));
+    (reads.load(Ordering::SeqCst), result)
+}
+
+#[test]
+fn a_cancelled_composition_stops_at_the_next_file() -> Result<(), String> {
+    // #20439: the module-role pass read every source of a package without one
+    // checkpoint, so a cancelled scan of a large workspace stayed in flight
+    // for up to 17 s. A `#[cfg(kani)]` edge asks the invisible-owner scan,
+    // which reads each file that spells the module name.
+    const FILES: usize = 12;
+    let root = temp_dir("compose-cancel")?;
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let workspace = |gate: &str| {
+        let mut lib = format!("{gate}mod proofs;\n");
+        let mut sources = Vec::new();
+        for n in 0..FILES {
+            lib.push_str(&format!("mod part{n};\n"));
+            sources.push((
+                PathBuf::from(format!("src/part{n}.rs")),
+                format!("// proofs\npub fn part{n}() -> usize {{ {n} }}\n"),
+            ));
+        }
+        sources.push((PathBuf::from("src/lib.rs"), lib));
+        sources.push((
+            PathBuf::from("src/proofs.rs"),
+            "fn check() {}\n".to_string(),
+        ));
+        sources
+    };
+    for (path, source) in workspace("#[cfg(kani)]\n") {
+        fs::write(root.join(path), source).map_err(|error| error.to_string())?;
+    }
+
+    let (plain, composed) = compose_counting_checkpoints(&root, &workspace(""), None);
+    assert_eq!(composed, Ok(()));
+    assert!(
+        plain >= 2 * FILES,
+        "each file's context and Kani verdict passes a checkpoint: {plain}"
+    );
+    let gated_sources = workspace("#[cfg(kani)]\n");
+    let (gated, composed) = compose_counting_checkpoints(&root, &gated_sources, None);
+    assert_eq!(composed, Ok(()));
+    assert!(
+        gated >= plain + 2 * FILES,
+        "each source the invisible-owner scan reads passes a checkpoint: {gated} over {plain}"
+    );
+
+    // Wherever the token trips, the pass reads the clock no further and
+    // returns the abort rather than a partly composed index.
+    for stop in 0..gated {
+        let (reads, composed) = compose_counting_checkpoints(&root, &gated_sources, Some(stop));
+        assert_eq!(reads, stop + 1, "tripped at checkpoint {stop}");
+        let error = composed
+            .err()
+            .ok_or(format!("checkpoint {stop} composed"))?;
+        assert!(
+            crate::analysis::cancellation::is_cancellation_error(&error),
+            "{error}"
+        );
+    }
+    fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    Ok(())
+}

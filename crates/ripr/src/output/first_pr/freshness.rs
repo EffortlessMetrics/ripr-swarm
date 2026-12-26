@@ -1,11 +1,14 @@
-//! Producer-version freshness for on-disk start-here packets.
+//! Freshness of on-disk start-here packets and of the evidence behind them.
 //!
 //! A 0.10 packet has no `ripr_version`, so `doctor` and `first-pr --check`
 //! cannot tell it from a current packet. Missing or mismatched values are
 //! `stale_evidence`; they are not schema violations on additive `0.1`.
 
+use super::resolve_path;
+use super::selection::TopGapSelection;
 use crate::output::start_here_state::START_HERE_STALE_EVIDENCE;
 use serde_json::Value;
+use std::fs;
 use std::path::Path;
 
 pub(crate) const START_HERE_RIPR_VERSION_FIELD: &str = "ripr_version";
@@ -67,6 +70,29 @@ pub(crate) fn start_here_version_stale_detail(
             "{START_HERE_STALE_EVIDENCE}; start-here.json is missing or unreadable"
         )),
     }
+}
+
+/// The test file or changed source a selected gap names, when it was modified
+/// after the oldest of the `evidence` artifacts was written. The gap may
+/// already be repaired then, so the selection is stale. An evidence path that
+/// is missing says nothing, and a named file that is missing or whose
+/// timestamp cannot be read is not treated as an edit.
+pub(super) fn edited_after_evidence(
+    root: &Path,
+    evidence: &[&str],
+    top_gap: &TopGapSelection,
+) -> Option<String> {
+    let modified = |path: &str| {
+        fs::metadata(resolve_path(root, path))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    };
+    let evidence_written = evidence.iter().filter_map(|path| modified(path)).min()?;
+    [&top_gap.target_file, &top_gap.anchor_file]
+        .into_iter()
+        .flatten()
+        .find(|file| modified(file).is_some_and(|edited| edited > evidence_written))
+        .cloned()
 }
 
 #[cfg(test)]

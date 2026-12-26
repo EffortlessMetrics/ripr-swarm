@@ -38,7 +38,7 @@ Preview actionability
   gap state: unknown
   category: incomplete_repair_packet
   repair packet ready: false
-  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input where `return value == env.PORT` holds before this repair can be handed to an agent: boundary operand `env.PORT` is not bound to a concrete value by the observed call input `port({ PORT: '8080' })`, so that input is not shown to hit it
   repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
   evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
@@ -74,7 +74,7 @@ JavaScript preview card (advisory)
   suggested assertion shape: Add an exact return-value assertion for the changed output.
   verify: node --test test/calc.test.js
   repair packet ready: false
-  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input where `return value == env.PORT` holds before this repair can be handed to an agent: boundary operand `env.PORT` is not bound to a concrete value by the observed call input `port({ PORT: '8080' })`, so that input is not shown to hit it
   repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
@@ -84,6 +84,7 @@ JavaScript preview card (advisory)
 JavaScript repair packet (advisory)
   status: not actionable
   limitation: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  target shape (not delegatable): assert.strictEqual(port(/* boundary input for return value == env.PORT */), expected)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step

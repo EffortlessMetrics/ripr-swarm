@@ -1,0 +1,12 @@
+# The stub names the operand a change dropped from a condition (#20470).
+[[extend]]
+id = "RIPR-SPEC-0288"
+tests = [
+  "crates/ripr/src/analysis/diff/dropped_operand/tests.rs::a_dropped_and_operand_is_named_with_the_values_that_separate_it",
+  "crates/ripr/src/analysis/diff/dropped_operand/tests.rs::any_other_edit_names_nothing",
+  "crates/ripr/tests/agent_stub_at_disclosure.rs::a_dropped_and_operand_is_named_beside_the_stub",
+]
+code = [
+  "crates/ripr/src/analysis/diff/dropped_operand.rs",
+  "crates/ripr/src/cli/commands/agent_stub.rs",
+]

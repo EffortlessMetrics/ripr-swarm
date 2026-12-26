@@ -336,6 +336,7 @@ test = [
   { name = "multi_file_integration_crate", path = "tests/multi_file_integration_crate.rs", test = false },
   { name = "multi_line_use_entry_probe", path = "tests/multi_line_use_entry_probe.rs", test = false },
   { name = "mut_parameter_boundary", path = "tests/mut_parameter_boundary.rs", test = false },
+  { name = "mutants_skip_acting_surfaces", path = "tests/mutants_skip_acting_surfaces.rs", test = false },
   { name = "mutants_skip_owner_opt_out", path = "tests/mutants_skip_owner_opt_out.rs", test = false },
   { name = "name_only_related_test_miss", path = "tests/name_only_related_test_miss.rs", test = false },
   { name = "native_host_compiled_out_items", path = "tests/native_host_compiled_out_items.rs", test = false },

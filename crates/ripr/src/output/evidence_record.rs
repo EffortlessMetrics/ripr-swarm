@@ -1172,7 +1172,7 @@ pub(crate) fn repair_start_command_for(entry: &ClassifiedSeam, root: &str) -> Op
 
 /// Whether configuration keeps `entry` out of agent results, so the repair
 /// transaction's start gate refuses it (#19062). This is the same
-/// `AgentBriefPolicy::omission_reason_for_class` call the gate makes
+/// `AgentBriefPolicy::omission_reason_for_entry` call the gate makes
 /// (`app/task_first.rs::repair_start_refusal_for_entry`) and pilot's
 /// ineligibility reads (#18941): a class turned off under `[severity.seams]`,
 /// or for the gap's file by an `[[overrides]]` row. Without a configuration
@@ -1182,9 +1182,14 @@ pub(crate) fn repair_start_configured_off(
     entry: &ClassifiedSeam,
     config: Option<&crate::config::RiprConfig>,
 ) -> bool {
+    // #20502: an owner opt-out is read from the source, so it holds for the
+    // producers that hold no configuration too.
+    if entry.seam.owner_opt_out().is_some() {
+        return true;
+    }
     config.is_some_and(|config| {
         crate::app::agent_brief::AgentBriefPolicy::from_config(config)
-            .omission_reason_for_class(entry.class, Some(entry.seam.file()))
+            .omission_reason_for_entry(entry)
             .is_some()
     })
 }

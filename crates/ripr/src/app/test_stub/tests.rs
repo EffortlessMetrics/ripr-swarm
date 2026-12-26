@@ -2104,6 +2104,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         input_setup: None,
     };
     let resolution = TestStubResolution {
+        owner_opted_out: false,
         seam_id: "seam".to_string(),
         owner: "clamp_to".to_string(),
         source: String::new(),
@@ -2112,6 +2113,8 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         at_note: None,
         next_repair: None,
         seam_line: 1,
+        seam_file: PathBuf::from("src/lib.rs"),
+        seam_expression: String::new(),
         weak_oracle_guidance: None,
     };
     std::os::unix::fs::symlink(&outside, ws.join("tests")).map_err(|e| e.to_string())?;

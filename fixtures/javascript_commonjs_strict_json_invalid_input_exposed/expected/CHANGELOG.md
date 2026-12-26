@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_commonjs_strict_json_invalid_input_exposed (3)
+
+Reason:
+RIPR-SPEC-0087: a proved CommonJS binding no longer reads unresolved, a refused one names its require, and a change no related call runs offers no packet (#20501)
+
+Command:
+`cargo xtask goldens bless javascript_commonjs_strict_json_invalid_input_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`

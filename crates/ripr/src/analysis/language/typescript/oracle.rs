@@ -4889,7 +4889,7 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 &test.file,
                 test.evidence_line(assertion),
             );
-            lines.extend(repair_callable_evidence(
+            let callable = repair_callable_evidence(
                 assertion,
                 test,
                 owner,
@@ -4897,7 +4897,32 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 sources,
                 alias_map,
                 workspace_root,
-            ));
+            );
+            // The reason an unproved CommonJS binding is given (#20501): the
+            // generic contract sentence names nothing the reader can act on.
+            let unproved = callable
+                .iter()
+                .any(|line| line == "typescript_repair_owner_identity: unresolved")
+                || (callable.is_empty()
+                    && assertion
+                        .observed_expression
+                        .as_deref()
+                        .is_some_and(|observed| contains_call_name(observed, &owner.name)));
+            lines.extend(callable);
+            if unproved
+                && sources
+                    .and_then(|files| files.get(&test.file))
+                    .is_some_and(|source| {
+                        source.contains("require")
+                            && super::commonjs_repair_binding::test_mentions_required_binding(
+                                &test.file,
+                                source,
+                                &owner.name,
+                            )
+                    })
+            {
+                lines.push(format!("{UNFOLLOWED_REQUIRE_PREFIX}{}", owner.name));
+            }
             if *probe_family == ProbeFamily::Predicate
                 && candidate.relation.uses_oracle()
                 && let Some(observed) = assertion.observed_expression.as_deref()
@@ -5067,8 +5092,26 @@ fn repair_callable_evidence(
             .and_then(|files| files.get(&owner.file))
             .is_some_and(|source| related_tests::stable_repair_callable(owner, source))
     };
-    let named_export =
-        || reexport_index.direct_named_callable_export(owner, test, alias_map, workspace_root);
+    let named_export = || {
+        reexport_index.direct_named_callable_export(owner, test, alias_map, workspace_root, || {
+            test_source.is_some_and(|source| {
+                super::commonjs_repair_binding::test_requires_binding(
+                    &test.file,
+                    source,
+                    &owner.name,
+                )
+            }) && sources
+                .and_then(|files| files.get(&owner.file))
+                .is_some_and(|source| {
+                    super::commonjs_repair_binding::module_exports_binding(
+                        &owner.file,
+                        source,
+                        &owner.name,
+                    )
+                })
+        })
+    };
+    let unresolved = || vec!["typescript_repair_owner_identity: unresolved".to_owned()];
     let valid_import = |import: &TypeScriptImport| {
         test.imports_in_file
             .iter()
@@ -5129,7 +5172,7 @@ fn repair_callable_evidence(
                 .is_some_and(|tail| tail.starts_with('('))
         }) && (!stable() || !valid_import(import))
         {
-            return vec!["typescript_repair_owner_identity: unresolved".to_owned()];
+            return unresolved();
         }
         return Vec::new();
     }
@@ -5195,7 +5238,7 @@ fn repair_callable_evidence(
             }
         });
     let Some(bound) = bound else {
-        return vec!["typescript_repair_owner_identity: unresolved".to_string()];
+        return unresolved();
     };
     let mut proof = repair_witness_lines(&bound, &owner.name, original, selected);
     if bound == owner.name
@@ -5206,6 +5249,9 @@ fn repair_callable_evidence(
     }
     proof
 }
+
+/// Names a callable the test takes from a `require` ripr did not follow.
+pub(super) const UNFOLLOWED_REQUIRE_PREFIX: &str = "typescript_repair_unfollowed_require: ";
 
 fn repair_witness_lines(
     bound: &str,

@@ -568,11 +568,11 @@ fn outcome_does_not_resolve_seams_withheld_between_two_check_snapshots() -> Resu
     assert_outcome_excludes(&reversed, &fn_level_ids, "check -> check reversed")
 }
 
-/// #14139 review F1: a `ripr pilot` snapshot keeps every seam; compared with a
-/// `ripr check` snapshot of the same source, the seams only check withheld
-/// must not read as removed.
+/// #20502: a `ripr pilot` snapshot withholds what a `ripr check` snapshot of
+/// the same source does, so comparing the two (#14139 review F1) excludes the
+/// opted-out owner's seams and none reads as removed.
 #[test]
-fn outcome_does_not_resolve_seams_a_pilot_snapshot_kept() -> Result<(), String> {
+fn pilot_snapshot_withholds_the_seams_a_check_snapshot_does() -> Result<(), String> {
     let repo = Repo::new(lib_source(SKIP).as_bytes())?;
     let root = repo.root.to_string_lossy().into_owned();
     let out = repo.base.join("pilot");
@@ -582,10 +582,10 @@ fn outcome_does_not_resolve_seams_a_pilot_snapshot_kept() -> Result<(), String> 
     let pilot_json: Value =
         serde_json::from_str(&fs::read_to_string(&pilot).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-    let fn_level_ids = seam_ids_owned_by(&pilot_json, "fn_level")?;
-    if fn_level_ids.is_empty() || pilot_json.get("owner_opt_outs").is_some() {
+    let fn_level_ids = disclosed_ids(&pilot_json)?;
+    if fn_level_ids.is_empty() || count_owned(&pilot_json, "fn_level")? != 0 {
         return Err(format!(
-            "fixture: the pilot snapshot must keep fn_level's seams undisclosed: {pilot_json}"
+            "the pilot snapshot must withhold and disclose fn_level's seams: {pilot_json}"
         ));
     }
     let check = repo.snapshot("check.json")?;

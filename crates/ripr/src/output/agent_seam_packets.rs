@@ -326,8 +326,12 @@ fn render_agent_seam_packets_json_with_root(
     // run_status mirrors the repo-exposure pattern: "complete" when nothing
     // was capped, "seam_limit_applied" when either cap fired, and
     // "limited_declined_files" when only a parse-limit decline applies (#9308).
+    // #20502: an opted-out owner gets no packet, as in every other `repo-*`
+    // format; `owner_opt_outs` discloses what was withheld.
+    let mut owner_opt_outs = crate::analysis::owner_opt_out::RepoOwnerOptOuts::default();
     let actionable: Vec<&ClassifiedSeam> = classified
         .iter()
+        .filter(|entry| !owner_opt_outs.record(&entry.seam))
         .filter(|entry| repair_packet_queue_visible(entry))
         .filter(|entry| unreadable::packet_visible_under_limitations(entry, evidence_limitations))
         .collect();
@@ -429,6 +433,11 @@ fn render_agent_seam_packets_json_with_root(
         out.push_str("\n  ],\n");
     }
 
+    if let Some(disclosure) =
+        crate::output::repo_exposure::repo_owner_opt_outs_json(&owner_opt_outs)
+    {
+        out.push_str(&format!("  \"owner_opt_outs\": {disclosure},\n"));
+    }
     out.push_str(&format!("  \"packets_total\": {},\n", rendered.len()));
     // #4379: portable and standalone documents write the workflow snapshot
     // family in their `next` block, so their embedded records verify that

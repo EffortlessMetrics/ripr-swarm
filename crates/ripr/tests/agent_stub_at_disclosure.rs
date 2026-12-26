@@ -706,3 +706,57 @@ fn weak_oracle_pointer_is_withheld_when_the_boundary_input_may_come_from_another
     }
     Ok(())
 }
+
+#[test]
+fn a_dropped_and_operand_is_named_beside_the_stub() -> Result<(), String> {
+    // #20470 (ripgrep globset): the stub quoted the operand that stayed and
+    // never named the one the change removed, which is the only thing a test
+    // of this change has to vary.
+    let lib = |body: &str| {
+        format!(
+            "#[derive(Clone)]\npub struct Glob {{\n    glob: String,\n    opts: u32,\n}}\nimpl Glob {{\n    pub fn new(glob: &str, opts: u32) -> Glob {{\n        Glob {{ glob: glob.to_string(), opts }}\n    }}\n    pub fn same(&self, other: &Glob) -> bool {{\n        {body}\n    }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn same_pattern() {{\n        assert!(Glob::new(\"a\", 0).same(&Glob::new(\"a\", 0)));\n    }}\n}}\n"
+        )
+    };
+    let scratch = Scratch::create(
+        "dropped-operand",
+        &lib("self.glob == other.glob && self.opts == other.opts"),
+    )?;
+    let root = &scratch.0;
+    for args in [
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    ] {
+        common::fixture_git::fixture_git_ok(root, &args)?;
+    }
+    let at = "src/lib.rs:11";
+    let note = "the change dropped `self.opts == other.opts` from the `&&` condition";
+
+    // Control: with nothing changed there is nothing to name.
+    let unchanged = stub(root, at, Some("return_value"), true)?;
+    let text = String::from_utf8_lossy(&unchanged.stdout).into_owned();
+    assert!(!text.contains("the change dropped"), "{text}");
+
+    std::fs::write(root.join("src/lib.rs"), lib("self.glob == other.glob"))
+        .map_err(|error| error.to_string())?;
+    let human = stub(root, at, Some("return_value"), false)?;
+    let text = String::from_utf8_lossy(&human.stdout).into_owned();
+    assert!(human.status.success() && text.contains(note), "{text}");
+    let json = stub(root, at, Some("return_value"), true)?;
+    let document: serde_json::Value =
+        serde_json::from_slice(&json.stdout).map_err(|error| error.to_string())?;
+    let named = document["warnings"].as_array().is_some_and(|warnings| {
+        warnings
+            .iter()
+            .any(|warning| warning.as_str().is_some_and(|text| text.contains(note)))
+    });
+    assert!(named, "{document}");
+    Ok(())
+}

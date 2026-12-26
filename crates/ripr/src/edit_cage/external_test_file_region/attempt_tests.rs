@@ -98,6 +98,34 @@ fn pure_insertion_into_external_test_file_is_compliant() -> Result<(), String> {
     Ok(())
 }
 
+/// #21155: a test file that starts with a byte-order mark is read past the
+/// mark, and an edit that drops the mark is not a pure insertion.
+#[test]
+fn a_leading_byte_order_mark_in_an_external_test_file_is_kept() -> Result<(), String> {
+    for (name, after, admitted) in [
+        ("kept", format!("\u{feff}{COMPLIANT}"), true),
+        ("dropped", COMPLIANT.to_string(), false),
+    ] {
+        let fixture = fixture(&format!("byte-order-mark-{name}"))?;
+        let test_file = fixture.root.join("tests/pricing.rs");
+        fs::write(&test_file, format!("\u{feff}{BASELINE}"))
+            .map_err(|e| format!("write marked test: {e}"))?;
+        git_ok(&fixture.root, &["commit", "-qam", "marked"])?;
+        let baseline = capture_attempt_baseline(&fixture.root, &external_policy()?)
+            .map_err(|error| format!("{name}: {error}"))?;
+        fs::write(&test_file, after).map_err(|e| format!("write test: {e}"))?;
+        let (delta, _) = evaluate_repository_edit_cage_with_head_movement(
+            &baseline,
+            HeadMovement::RequireBaselineHead,
+        )?;
+        let observation = delta
+            .external_test_file_region
+            .ok_or("expected an external test-file observation")?;
+        assert_eq!(observation.admitted, admitted, "{name}: {observation:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn rewriting_existing_external_test_is_violated() -> Result<(), String> {
     let fixture = fixture("rewrite")?;

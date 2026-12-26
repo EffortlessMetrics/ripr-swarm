@@ -1,0 +1,13 @@
+# Rust `first-pr` evidence older than the edit it asked for is stale (#21572).
+[[extend]]
+id = "RIPR-SPEC-0051"
+tests = [
+  "crates/ripr/src/output/first_pr/tests/rust_stale_evidence.rs::rust_review_cards_older_than_the_named_test_edit_are_stale",
+  "crates/ripr/src/output/first_pr/tests/rust_stale_evidence.rs::rust_review_cards_for_another_revision_are_not_stale_after_an_edit",
+  "crates/ripr/src/output/first_pr/tests/rust_stale_evidence.rs::rust_ledger_is_as_old_as_the_exposure_report_it_names",
+]
+code = [
+  "crates/ripr/src/output/first_pr/freshness.rs",
+  "crates/ripr/src/output/first_pr/ledger_selection.rs",
+  "crates/ripr/src/output/first_pr/review_cards.rs",
+]

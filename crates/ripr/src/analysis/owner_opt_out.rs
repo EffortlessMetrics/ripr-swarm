@@ -296,7 +296,25 @@ pub(crate) struct RepoOwnerOptOuts {
     pub(crate) owners: Vec<String>,
 }
 
+/// The nothing-withheld disclosure, for a borrower that collected none.
+pub(crate) static NO_REPO_OWNER_OPT_OUTS: RepoOwnerOptOuts = RepoOwnerOptOuts {
+    seam_ids: Vec::new(),
+    owners: Vec::new(),
+};
+
 impl RepoOwnerOptOuts {
+    /// Record `seam` when its owner opted out, keeping both lists sorted and
+    /// unique. Returns whether it did, so a caller drops exactly what it
+    /// discloses.
+    pub(crate) fn record(&mut self, seam: &crate::analysis::seams::RepoSeam) -> bool {
+        if seam.owner_opt_out().is_none() {
+            return false;
+        }
+        insert_sorted(&mut self.seam_ids, seam.id().as_str());
+        insert_sorted(&mut self.owners, seam.owner());
+        true
+    }
+
     /// How many seams were withheld.
     pub(crate) fn withheld(&self) -> usize {
         self.seam_ids.len()
@@ -314,6 +332,12 @@ impl RepoOwnerOptOuts {
     }
 }
 
+fn insert_sorted(values: &mut Vec<String>, value: &str) {
+    if let Err(position) = values.binary_search_by(|known| known.as_str().cmp(value)) {
+        values.insert(position, value.to_string());
+    }
+}
+
 /// Remove the entries whose seam owner opted out (the decision recorded on
 /// the seam at extraction from [`FileOwnerOptOuts`]) and count them.
 /// The one repo-scope withholding call: every `repo-*` format runs its
@@ -322,21 +346,9 @@ pub(crate) fn withhold_repo_owner_opt_outs<T>(
     entries: &mut Vec<T>,
     seam_of: impl Fn(&T) -> &crate::analysis::seams::RepoSeam,
 ) -> RepoOwnerOptOuts {
-    let mut seam_ids = std::collections::BTreeSet::new();
-    let mut owners = std::collections::BTreeSet::new();
-    entries.retain(|entry| {
-        let seam = seam_of(entry);
-        if seam.owner_opt_out().is_none() {
-            return true;
-        }
-        seam_ids.insert(seam.id().as_str().to_string());
-        owners.insert(seam.owner().to_string());
-        false
-    });
-    RepoOwnerOptOuts {
-        seam_ids: seam_ids.into_iter().collect(),
-        owners: owners.into_iter().collect(),
-    }
+    let mut withheld = RepoOwnerOptOuts::default();
+    entries.retain(|entry| !withheld.record(seam_of(entry)));
+    withheld
 }
 
 #[cfg(test)]

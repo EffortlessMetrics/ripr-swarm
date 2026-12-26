@@ -112,6 +112,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        owner_opt_outs: &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
     }
 }
 
@@ -198,6 +199,7 @@ fn pilot_context_with_python<'a>(
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        owner_opt_outs: &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
     }
 }
 
@@ -1250,6 +1252,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        owner_opt_outs: &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1842,6 +1845,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        owner_opt_outs: &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1907,6 +1911,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         requested_base: None,
+        owner_opt_outs: &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
     }
 }
 

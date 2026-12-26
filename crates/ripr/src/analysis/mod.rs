@@ -121,6 +121,8 @@ pub use diff_scope_filter::DiffScopeFilter;
 pub(crate) use diff::LoadedDiff;
 #[cfg(test)]
 pub(crate) use diff::bare_repository_message;
+/// The `&&`/`||` operands a change dropped, for `ripr agent stub` (#20470).
+pub(crate) use diff::dropped_operands;
 /// Shared pinned PR-evidence diff assembly (#3930, #4004): the one named
 /// owner for packet diff presentation, consumed by the product route and the
 /// xtask route alike. Neither route may rebuild its argv inline.

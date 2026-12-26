@@ -16830,3 +16830,34 @@ fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subse
         Some("return 10")
     ));
 }
+
+#[test]
+fn a_cancelled_priming_leaves_no_partial_owner_macro_scan() {
+    // #20439: the owner-side macro scan parses every candidate file, and a
+    // cancelled run waited for all of them. A scan cut short must not fill
+    // the memo: the unread files may rebind a trusted macro.
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+    let index = convergence_index();
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    with_token(&token, || {
+        assert!(scan_owner_macro_binding_sites(&index, true).is_none());
+        OwnerPinSyntax::default().prime_workspace_macro_scan(&index);
+    });
+    assert!(
+        index
+            .call_identity_memos
+            .owner_macro_binding_sites
+            .get()
+            .is_none(),
+        "a cancelled priming fills nothing"
+    );
+
+    // Control: a live token leaves the same answer as an unprimed lookup.
+    let live = AnalysisCancellationToken::new();
+    let primed = with_token(&live, || scan_owner_macro_binding_sites(&index, true));
+    assert_eq!(
+        format!("{:?}", primed.as_deref()),
+        format!("{:?}", Some(owner_macro_binding_sites(&index)))
+    );
+}

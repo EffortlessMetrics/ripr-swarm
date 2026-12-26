@@ -92,5 +92,7 @@ mod multi_file_integration_crate;
 mod multi_line_use_entry_probe;
 #[path = "mut_parameter_boundary.rs"]
 mod mut_parameter_boundary;
+#[path = "mutants_skip_acting_surfaces.rs"]
+mod mutants_skip_acting_surfaces;
 #[path = "mutants_skip_owner_opt_out.rs"]
 mod mutants_skip_owner_opt_out;

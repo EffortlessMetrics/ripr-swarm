@@ -1074,9 +1074,10 @@ scope in `findings[].withheld_scope`. A `#[mutants::skip] mod name;`
 declaration is not followed into the module's own file; put
 `#![mutants::skip]` at the top of that file instead. The human, JSON,
 GitHub, SARIF, `missed-txt` and diff-scope badge formats of `ripr check`
-withhold them, and `ripr explain` states the withholding on its first line;
-LSP diagnostics, MCP gaps and repair cards and repo-scope output still report
-them. There is no setting to turn this off; remove the attribute to see the
+withhold them, and `ripr explain` states the withholding on its first line.
+Editor diagnostics, MCP gaps, repo-scope output, `ripr gate check`,
+`ripr review-comments`, `ripr pilot`, `ripr diff` and `ripr pr-evidence` leave
+them out too, and `ripr repair` does not start on them (#20502). There is no setting to turn this off; remove the attribute to see the
 findings again.
 
 Validated by `ripr check --format sarif`, `sarif-compact`, `badge-json`, `badge-shields` and the `badge-plus-*` / `repo-badge-plus-*` formats (loaded relative to `--root`).

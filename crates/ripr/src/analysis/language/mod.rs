@@ -35,6 +35,12 @@ mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
 pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+/// What a preview finding says when no related call runs the changed line. The
+/// repair packet gate reads the same words: such a packet would reuse a call
+/// that cannot reach the change (#20501).
+pub(crate) const CHANGED_LINE_NEVER_RUNS: &str =
+    "The changed line never runs under the tests, so no assertion can observe it.";
+
 #[cfg(feature = "lang-typescript")]
 mod typescript;
 #[cfg(all(test, feature = "lang-typescript"))]

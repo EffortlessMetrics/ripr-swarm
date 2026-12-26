@@ -2716,7 +2716,14 @@ impl OwnerPinSyntax {
         // `vec!`/`format!` may be rebound) otherwise parsed every candidate
         // file in line while its siblings slept on the memo: about a second
         // on polkadot-sdk. The memo holds what that consumer would compute.
-        owner_macro_binding_sites(index);
+        // A run cancelled meanwhile drops every probe, so the scan stops at
+        // the token and leaves the memo empty, never partly filled (#20439).
+        let memo = &index.call_identity_memos.owner_macro_binding_sites;
+        if memo.get().is_none()
+            && let Some(sites) = scan_owner_macro_binding_sites(index, true)
+        {
+            memo.get_or_init(|| sites);
+        }
     }
 
     /// #8255 test witness: how many full-index macro-site passes this run
@@ -13660,45 +13667,63 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
     index
         .call_identity_memos
         .owner_macro_binding_sites
-        .get_or_init(|| {
-            let resolved = resolved_module_edges(index);
-            let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
-                index.files().iter().collect();
-            map_scans(&files, |(file, facts)| {
-                if facts.macro_candidates.as_deref().is_some_and(|candidates| {
-                    !NON_RETURNING_MACROS
-                        .iter()
-                        .any(|name| candidates.may_bind(name))
-                }) {
-                    return Vec::new();
-                }
-                let module_resolved = |line: usize, declaration: &str| {
-                    module_declaration_resolved(&resolved, index, file, line, declaration)
-                };
-                trusted_macro_binding_sites(
-                    &facts.source,
-                    index.macro_scope_crates(),
-                    NON_RETURNING_MACROS,
-                    &module_resolved,
-                    &|_| false,
-                )
-                .into_iter()
-                .map(|(name, site)| OwnerMacroBindingSite {
-                    file: (*file).clone(),
-                    name,
-                    roots: site
-                        .scope
-                        .is_none()
-                        .then(|| index.execution_context(file).map(|context| context.roots))
-                        .flatten(),
-                    site,
-                })
-                .collect::<Vec<_>>()
-            })
-            .into_iter()
-            .flatten()
-            .collect()
+        .get_or_init(|| scan_owner_macro_binding_sites(index, false).unwrap_or_default())
+}
+
+/// The scan behind [`owner_macro_binding_sites`]. `None` only with
+/// `stop_when_cancelled`, once the calling thread's token is cancelled: the
+/// files not read may hold a binding, so there is no partial answer.
+fn scan_owner_macro_binding_sites(
+    index: &RustIndex,
+    stop_when_cancelled: bool,
+) -> Option<Vec<OwnerMacroBindingSite>> {
+    let resolved = resolved_module_edges(index);
+    let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
+        index.files().iter().collect();
+    // The scan may fan out, and pool workers carry no token of their own.
+    let token = stop_when_cancelled
+        .then(crate::analysis::cancellation::current_token)
+        .flatten();
+    let per_file = map_scans(&files, |(file, facts)| {
+        if token
+            .as_ref()
+            .is_some_and(|token| token.checkpoint().is_err())
+        {
+            return None;
+        }
+        if facts.macro_candidates.as_deref().is_some_and(|candidates| {
+            !NON_RETURNING_MACROS
+                .iter()
+                .any(|name| candidates.may_bind(name))
+        }) {
+            return Some(Vec::new());
+        }
+        let module_resolved = |line: usize, declaration: &str| {
+            module_declaration_resolved(&resolved, index, file, line, declaration)
+        };
+        let sites = trusted_macro_binding_sites(
+            &facts.source,
+            index.macro_scope_crates(),
+            NON_RETURNING_MACROS,
+            &module_resolved,
+            &|_| false,
+        )
+        .into_iter()
+        .map(|(name, site)| OwnerMacroBindingSite {
+            file: (*file).clone(),
+            name,
+            roots: site
+                .scope
+                .is_none()
+                .then(|| index.execution_context(file).map(|context| context.roots))
+                .flatten(),
+            site,
         })
+        .collect::<Vec<_>>();
+        Some(sites)
+    });
+    let per_file: Option<Vec<_>> = per_file.into_iter().collect();
+    Some(per_file?.into_iter().flatten().collect())
 }
 
 fn has_unbounded_macro(masked: &str) -> bool {

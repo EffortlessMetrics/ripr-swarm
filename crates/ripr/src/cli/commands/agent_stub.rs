@@ -107,6 +107,12 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         );
         disclose_check_reading(&mut disclosure, &resolution.seam_id, &reading);
     }
+    if resolution.owner_opted_out {
+        disclosure.warnings.push(format!(
+            "seam {} is in code marked `#[mutants::skip]`: `ripr check` leaves it out, so this stub is optional and ripr offers no repair for it",
+            resolution.seam_id
+        ));
+    }
     if let Some(note) = &resolution.at_note {
         disclosure.warnings.insert(0, note.clone());
     }
@@ -231,6 +237,20 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             run_after,
         })
     });
+
+    // #20470: the stub reads the current code only. When the change dropped an
+    // operand, the kept text alone does not say which input tells the versions
+    // apart, so name it beside the fill-ins.
+    if let Some(note) = crate::app::task_first::dropped_operand_note(
+        &options.root,
+        &resolution.seam_file,
+        &resolution.source,
+        &resolution.owner,
+        resolution.seam_line,
+        &resolution.seam_expression,
+    ) {
+        disclosure.warnings.push(note);
+    }
 
     if options.json {
         let mut document = serde_json::json!({

@@ -730,6 +730,11 @@ field are unchanged, and consumers dispatch on `state: refused` plus an open
 `refusal.kind` string; consumers must treat an unrecognized kind as a generic
 refusal (exit `3`, reason as prose).
 
+When the change `ripr check` reads dropped an operand of the `&&` or `||`
+condition the seam is on, `warnings` names that operand and the values that
+tell the two versions apart (#20470). The stub text is unchanged, and any other
+edit adds no such warning.
+
 A relational boundary can also produce `same_boundary_output` when the
 proposed input returns the same known value under the selected operator and
 its strict or inclusive neighbor. A return-value assertion on that input
@@ -4692,7 +4697,7 @@ unsuffixed withheld owner reaches suffixed seams on the other side, which covers
 an edit that deletes one twin and skips the survivor. That also excludes the
 twin's seams, the conservative direction, and they are disclosed like any other
 excluded seam.
-A seam withheld on one side only (a `ripr pilot` snapshot, which keeps every
+A seam withheld on one side only (an agent workflow snapshot, which keeps every
 seam, against a `ripr check` one, or the attribute added or removed between two
 snapshots) is therefore never reported as removed, resolved or new. Those
 documents then add a top-level `owner_opt_outs` member (`withheld`, `reason`,
@@ -4717,9 +4722,9 @@ no `changed_owner` in a file holding a withheld owner, or a malformed
 disclosure reads `not_evaluated` instead, so a `cfg` twin's genuine change is
 neither resolved nor silently opted out. `baseline update --remove-resolved`
 keeps both. Removing the attribute later makes the owner's seams current
-debt again, so they read as new. Only the repo-exposure gap-ledger route
-carries the `owner_opt_outs` disclosure; a gate decision without it applies no
-owner opt-out reading. The Markdown formats
+debt again, so they read as new. The repo-exposure gap-ledger route and the
+pull-request guidance route (#20502) carry the `owner_opt_outs` disclosure; a
+gate decision without it applies no owner opt-out reading. The Markdown formats
 print one `Withheld by owner opt-out (owner_mutants_skip): N seam(s) ...` line
 under the summary table (`repo-exposure-md`) or the seam total
 (`repo-seams-md`). The repo badges withhold the seams from their count and add
@@ -4737,12 +4742,27 @@ repair-card or repair-start read of a withheld id refuses with the typed
 `owner_opt_out` failure (`data.reason: "owner_mutants_skip"`). See
 `docs/interop/mcp.md`.
 
-Surfaces that still report withheld findings (not yet wired to the opt-out):
-the repo formats `repo-sarif`,
-`repo-sarif-compact` and `agent-seam-packets-json`, which `ripr check` renders
-from the full inventory; and the repo-exposure artifacts written by `ripr
-pilot` and the agent workflow snapshots. Those keep every seam and carry no
-`owner_opt_outs` member. The canonical next-action stop
+The commands that act on a gap consume it too (#20502). `ripr review-comments`
+and `ripr agent brief` select no opted-out seam and name the reason in a
+warning; `review-comments` adds the repo-scope `owner_opt_outs` member to
+`analysis_scope`, so `ripr gate check`, which reads that document, does not
+block on the owner. `ripr repair`, `ripr agent start`, `agent packet`, `agent
+card` and `agent repair --phase before` refuse such a seam with the
+`owner_mutants_skip` reason, and `ripr agent stub` offers no repair for it.
+`ripr pilot` leaves it out of the ranking, the counts and every file it writes,
+with the repo-scope member in `pilot-summary.json` and `repo-exposure.json`.
+`repo-sarif` and `repo-sarif-compact` emit no result and carry the member in
+`runs[0].properties`; `agent-seam-packets-json` emits no packet and carries it
+at the top level. `ripr diff` drops the finding from `changed_seams` and adds
+`owner_opt_outs` (`withheld`, `reason`); `ripr pr-evidence` leaves it out of the
+gap counts and the targeted-mutation route and counts it in
+`summary.withheld_by_owner_opt_out`. Each member is absent when nothing was
+withheld.
+
+Surfaces that still count opted-out owners: `ripr reports evidence-health`, which
+measures ripr's own evidence and offers no repair, and the before and after
+snapshots of the agent workflow, which keep every seam so a comparison can match
+them. The canonical next-action stop
 case for a run whose every finding is withheld stays `suppressed_by_policy`;
 the human `Safe next action` line names the owner opt-out.
 
