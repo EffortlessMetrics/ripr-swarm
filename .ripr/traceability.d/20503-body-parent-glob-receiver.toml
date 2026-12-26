@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_body_parent_glob_keeps_an_exact_assertion_credited",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_body_import_that_may_respell_the_owner_stays_unestablished",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_body_parent_glob_over_a_parent_that_imports_another_type_stays_unestablished",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_parent_that_does_not_declare_the_type_itself_stays_unestablished",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_parent_import_through_super_stays_unestablished",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_body_item_or_macro_that_may_respell_the_owner_stays_unestablished",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_namesake_beside_the_test_does_not_take_another_files_owner",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_parent_impl_written_by_path_is_not_the_parents_type",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_std_macro_name_the_file_respells_stays_unestablished",
+    "crates/ripr/tests/test_body_parent_glob_receiver.rs::ordinary_spellings_around_a_body_parent_glob_keep_the_call",
+]

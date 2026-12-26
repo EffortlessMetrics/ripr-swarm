@@ -6490,3 +6490,34 @@ so it reads as an always-failing statement (#19186) and is not credited.
 This rule only withholds credit. Reading a guard ripr could decide on
 literals (`if over(5)`, where both versions answer `false`) is not part of
 it. The tests are `crates/ripr/tests/predicate_assert_run_context.rs`.
+
+### A `use super::*;` inside the test body (#20503)
+
+`ripr agent stub` writes `use super::*;` inside the `#[test]` function. A
+`use` in a block may bind any name, so the receiver walk used to stop there
+and the finding said no test was seen calling the method. The body import is
+now passed over, and the call is read as it is with the import at the top of
+the test module, only when all of these hold:
+
+- The import is exactly `use super::*;` with no attribute and no visibility,
+  and a `let` in the same block binds the receiver.
+- The test sits in an inline module, and the module's parent, in the same
+  file, declares the owner type as a struct, enum or union under no `cfg`
+  and holds the inherent `impl` of that bare type name that the changed
+  method is in. For a receiver a called function returns, the parent may
+  declare that function instead.
+- The test module has no other import or item that may bind the name, no
+  macro call in item position and no `extern crate`.
+- The body has no other import that may bind the name (an import the reader
+  cannot split counts as one), no item of the name, and no macro call other
+  than a std assertion, printing or formatting macro. A bare std macro name
+  counts only when the file has no `macro_rules!` or rename of that name and
+  no import of it other than an unaliased import of the same name from
+  another crate; `std::` and `core::` paths count only when the file gives
+  those names no other meaning.
+
+Every other shape keeps the earlier reading. Known limits: a std macro name
+that another file rebinds through `#[macro_use]` or through a module import
+is not seen, and two `impl` blocks that share a source line are not told
+apart. The receiver through a `Deref` wrapper does not read the body import.
+The tests are `crates/ripr/tests/test_body_parent_glob_receiver.rs`.
