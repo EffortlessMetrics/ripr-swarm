@@ -291,9 +291,16 @@ fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
     let full = is_full_commit_id(value);
     // Resolve any other spelling first, so `^{commit}` only ever follows an id.
     let named = (!full).then(|| verify(value));
+    // A short id shared by a commit and another object fails the bare lookup;
+    // Git still names the commit when asked in commit context, and a hex-only
+    // value cannot carry a path or a search that the suffix would change.
+    let hex_abbreviation =
+        !full && value.len() >= 4 && value.bytes().all(|b| b.is_ascii_hexdigit());
     let target = match &named {
         None => Some(value.to_string()),
-        Some(resolved) => verified_id(resolved),
+        Some(resolved) => {
+            verified_id(resolved).or_else(|| hex_abbreviation.then(|| value.to_string()))
+        }
     };
     let peeled = target.map(|id| verify(&format!("{id}^{{commit}}")));
     if let Some(id) = peeled.as_ref().and_then(verified_id) {
