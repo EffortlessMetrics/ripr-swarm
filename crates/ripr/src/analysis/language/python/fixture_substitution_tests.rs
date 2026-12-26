@@ -1114,3 +1114,55 @@ fn an_xfail_raised_by_a_fixture_or_hook_controls_the_test() -> Result<(), String
     }
     Ok(())
 }
+
+/// Each hook beside each kind of class, as pytest 9 runs it (#21955).
+#[test]
+fn a_setup_hook_that_nothing_calls_for_the_test_keeps_the_credit() -> Result<(), String> {
+    const CLASSES: [(&str, &str); 3] = [
+        ("pytest class", "TestP"),
+        ("TestCase", "TestP(unittest.TestCase)"),
+        ("other base", "TestP(Base)"),
+    ];
+    for (hook, runs) in [
+        ("setup_method", [true, true, true]),
+        ("setup_class", [true, true, true]),
+        ("setUp", [false, true, true]),
+        ("setUpClass", [false, true, true]),
+        ("asyncSetUp", [false, false, true]),
+        ("setUpTestData", [false, false, true]),
+        ("setup", [false, false, false]),
+    ] {
+        for ((kind, class), runs) in CLASSES.into_iter().zip(runs) {
+            let source = format!(
+                "import calc\nimport pytest\nimport unittest\nfrom base import Base\n\n\nclass {class}:\n    def {hook}(self):\n        {SKIPS}\n\n    def test_p(self):\n        assert calc.price(3) == 6\n"
+            );
+            let files = [("tests/test_calc.py", source.as_str())];
+            let label = format!("{hook} in a {kind}");
+            if runs {
+                assert_setup_skip(&files, &label)?;
+            } else {
+                assert_credited(&files, &label)?;
+            }
+        }
+    }
+    let in_class = "class TestP:\n    def test_p(self):\n        assert calc.price(3) == 6\n";
+    for (hook, plain, method) in [
+        ("setup_module", true, true),
+        ("setUpModule", true, true),
+        ("setup_function", true, false),
+        ("setup", false, false),
+        ("asyncSetUpModule", false, false),
+    ] {
+        for (test, runs) in [(PLAIN_TEST, plain), (in_class, method)] {
+            let source = format!("{TEST_HEAD}def {hook}():\n    {SKIPS}\n\n\n{test}");
+            let files = [("tests/test_calc.py", source.as_str())];
+            let label = format!("{hook} before {test}");
+            if runs {
+                assert_setup_skip(&files, &label)?;
+            } else {
+                assert_credited(&files, &label)?;
+            }
+        }
+    }
+    Ok(())
+}

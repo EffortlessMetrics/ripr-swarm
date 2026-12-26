@@ -26,7 +26,8 @@
 //! followed (a limit of this read, not a claim of absence).
 //!
 //! The same reach answers a second question (#17964): a fixture, a class or
-//! module setup hook or `pytest_runtest_setup` whose body skips
+//! module setup hook that pytest or unittest calls for the test, or
+//! `pytest_runtest_setup`, whose body skips
 //! unconditionally before it yields or returns keeps the test body from
 //! running, so the test carries an activation control like a skip mark. Only
 //! a skip that is a direct statement of the hook's body counts; a skip under
@@ -72,6 +73,59 @@ const MODULE_SETUP_HOOKS: [&str; 5] = [
     "setup",
     "asyncSetUpModule",
 ];
+
+/// The entry of `skipping_classes` for the tests outside any class: pytest runs
+/// `setup_function` for those alone.
+const NO_CLASS: &str = "";
+
+/// Which framework runs the tests of a class, as far as its header tells.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassRunner {
+    /// `class TestA:`, which pytest runs by itself.
+    Pytest,
+    /// `class A(unittest.TestCase):`.
+    TestCase,
+    /// Any other base may bring any hook.
+    Unknown,
+}
+
+impl ClassRunner {
+    fn of(class: &rustpython_parser::ast::StmtClassDef, imports: &[PythonImport]) -> Self {
+        if !class.keywords.is_empty() {
+            return Self::Unknown;
+        }
+        let named = |module: &str, name: &str, local: &str| {
+            imports.iter().any(|import| {
+                import.source_module == module && import.imported == name && import.alias == local
+            })
+        };
+        match class.bases.as_slice() {
+            // Another name is collected only through a class that extends it.
+            [] if class.name.starts_with("Test") => Self::Pytest,
+            [Expr::Name(base)] if named("unittest", "TestCase", base.id.as_str()) => Self::TestCase,
+            [Expr::Attribute(base)]
+                if base.attr.as_str() == "TestCase"
+                    && matches!(base.value.as_ref(), Expr::Name(module)
+                        if module.id.as_str() == "unittest") =>
+            {
+                Self::TestCase
+            }
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Whether a skip in the hook `name` keeps the tests of the class from
+    /// running (#21955). `setup` and `asyncSetUpClass` are hooks of no current
+    /// framework.
+    fn runs(self, name: &str) -> bool {
+        match name {
+            "setup_method" | "setup_class" => true,
+            "setUp" | "setUpClass" => self != Self::Pytest,
+            "asyncSetUp" | "setUpTestData" => self == Self::Unknown,
+            _ => false,
+        }
+    }
+}
 
 /// One fixture def of a file, at module level or in a class.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -132,7 +186,8 @@ pub(super) struct SubstitutionScope {
     /// no test of this file, or below this conftest, runs its body (#17964).
     #[serde(default)]
     ambient_skip: bool,
-    /// Classes whose own setup hook skips unconditionally (#17964).
+    /// Classes whose own setup hook skips unconditionally (#17964), and
+    /// [`NO_CLASS`] when `setup_function` does.
     #[serde(default)]
     skipping_classes: Vec<String>,
     /// Names the module may bind to a fixture the read does not collect
@@ -209,6 +264,7 @@ pub(super) fn collect_substitution_scope(
             ),
             Stmt::ClassDef(class) => {
                 let name = class.name.to_string();
+                let runner = ClassRunner::of(class, module_imports);
                 let header = decorators_text(source, &class.decorator_list);
                 if text_substitutes(
                     &decorator_names(&class.decorator_list),
@@ -255,7 +311,7 @@ pub(super) fn collect_substitution_scope(
                                 stands,
                                 redefined,
                             },
-                            Some(&name),
+                            Some((&name, runner)),
                             &mut scope,
                         ),
                         Stmt::AsyncFunctionDef(function) => read_function(
@@ -269,7 +325,7 @@ pub(super) fn collect_substitution_scope(
                                 stands,
                                 redefined,
                             },
-                            Some(&name),
+                            Some((&name, runner)),
                             &mut scope,
                         ),
                         _ => {}
@@ -343,7 +399,7 @@ struct FunctionShape<'a> {
 fn read_function(
     ctx: &ReadContext<'_>,
     function: FunctionShape<'_>,
-    class: Option<&str>,
+    class: Option<(&str, ClassRunner)>,
     scope: &mut SubstitutionScope,
 ) {
     let ReadContext {
@@ -391,7 +447,7 @@ fn read_function(
         requests.extend(mark_names);
         scope.fixtures.push(SubstitutionFixture {
             names: public,
-            class: class.map(str::to_string),
+            class: class.map(|(class, _)| class.to_string()),
             autouse: decorator_text.contains("autouse=")
                 && !decorator_text.contains("autouse=False"),
             patches,
@@ -404,18 +460,18 @@ fn read_function(
     if !mark_names.is_empty() {
         scope.marks.push(UseFixturesMark {
             target: MarkTarget::Test(match class {
-                Some(class) => format!("{class}.{name}"),
+                Some((class, _)) => format!("{class}.{name}"),
                 None => name.to_string(),
             }),
             names: mark_names,
         });
     }
     match class {
-        Some(class) => {
+        Some((class, runner)) => {
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
-            if skips && !redefined && CLASS_SETUP_HOOKS.contains(&name) {
+            if skips && !redefined && runner.runs(name) {
                 scope.skipping_classes.push(class.to_string());
             }
         }
@@ -432,10 +488,13 @@ fn read_function(
                 && if is_conftest {
                     name == "pytest_runtest_setup"
                 } else {
-                    MODULE_SETUP_HOOKS.contains(&name)
+                    matches!(name, "setup_module" | "setUpModule")
                 }
             {
                 scope.ambient_skip = true;
+            }
+            if skips && !redefined && !is_conftest && name == "setup_function" {
+                scope.skipping_classes.push(NO_CLASS.to_string());
             }
         }
     }
@@ -706,6 +765,12 @@ fn test_runs_under(
         .rsplit_once('.')
         .map(|(class, _)| class.to_string());
     let own = scopes.get(file);
+    if skips
+        && class.is_none()
+        && own.is_some_and(|own| own.skipping_classes.iter().any(|listed| listed == NO_CLASS))
+    {
+        return true;
+    }
     if let (Some(class), Some(own)) = (&class, own)
         && if skips {
             &own.skipping_classes
