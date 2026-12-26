@@ -3634,11 +3634,6 @@ mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
-mod changed_condition;
-mod char_literal;
-pub(in crate::analysis) use changed_condition::{
-    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
-};
 mod const_argument;
 mod constructor_receiver;
 mod enum_cast_receiver;
@@ -3670,6 +3665,12 @@ pub(in crate::analysis) use operand_change::{
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;
+
+mod changed_condition;
+mod char_literal;
+pub(in crate::analysis) use changed_condition::{
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
+};
 
 #[cfg(test)]
 mod fold_plan;
