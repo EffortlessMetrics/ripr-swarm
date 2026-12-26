@@ -2264,9 +2264,10 @@ when the file reaches the table other than by a subscript write or a `delete`
 of a whole entry: any other use of `require.cache` or `._cache` (a property
 write on an entry, a read, an alias, `Object.assign`, a reassignment, even one
 that only saves and restores it), or `require` held as a value (`const r =
-require`, `require['cache']`). In a file that calls `createRequire`, `.cache`
-on a call result counts as `require.cache`. Each `Module._cache[key]` write is
-judged by its key like a `require.cache[key]` write. These conditions apply
+require`, `require['cache']`). No key is read either in a file that mentions
+`createRequire` in code, because the `require` it builds may be held under any
+name (`rq.cache[key]`). Each `Module._cache[key]` write is judged by its key
+like a `require.cache[key]` write. These conditions apply
 only to a file that writes `require.cache[key]`; a file with no such write
 records no module-table write. The limitation then says that the file writes
 the module cache, not that it replaces the owner. `delete

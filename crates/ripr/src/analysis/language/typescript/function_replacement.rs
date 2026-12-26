@@ -500,9 +500,9 @@ fn record_table_keys(
     names: &mut std::collections::BTreeSet<String>,
 ) {
     let any = format!("{TABLE_WRITE}*");
-    let hooked = names_loader_hook(source);
-    // `createRequire(...)` builds a `require` under any name.
-    let created = word_offsets(code, "createRequire").next().is_some();
+    // `createRequire(...)` builds a `require` that may be held under any name,
+    // so its `.cache` is not told apart from another object's.
+    let unread = names_loader_hook(source) || word_offsets(code, "createRequire").next().is_some();
     // `require` passed or bound as a value can reach `.cache` under a name
     // this scan does not follow (`const r = require`, `require['cache']`).
     let require_escapes = word_offsets(code, "require").any(|at| {
@@ -535,7 +535,7 @@ fn record_table_keys(
                 let of_require = word_offsets(receiver, "require")
                     .last()
                     .is_some_and(|start| start + "require".len() == receiver.len());
-                if !of_require && !(created && receiver.ends_with(')')) {
+                if !of_require {
                     continue;
                 }
             }
@@ -553,7 +553,7 @@ fn record_table_keys(
                 let start = code.len() - inner.len();
                 let key = source
                     .get(start..start + end)
-                    .filter(|_| !hooked)
+                    .filter(|_| !unread)
                     .and_then(|key| table_key_segment(key.trim(), string_consts));
                 names.insert(format!("{TABLE_WRITE}{}", key.as_deref().unwrap_or("*")));
                 continue;
