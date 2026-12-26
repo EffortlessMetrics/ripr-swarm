@@ -2709,6 +2709,22 @@ StaticUnknown families always pass it.
   an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
   touches `log`, so the finding reads `weakly_exposed`.
 
+  **Declared `size` and `length` fields (#21511).** The trailing `.size` or
+  `.length` of a state read is a measure of the collection before it. Directly
+  on a test-built instance (`box.size`) that would leave the bare instance,
+  which any callee may change. It is read as a field named `size` or `length`
+  instead when the test imports the constructed class by its own name from the
+  owner's module and the owner's file declares that class once, extending
+  nothing, with that name as a plain instance field. An accessor of the name, a
+  decorator, a constructor with a `return`, a computed `this[..]` write, or a
+  mention of `defineProperty`, `defineProperties`, `Proxy`, `setPrototypeOf`,
+  `prototype` or `__proto__` anywhere in the file keeps the measure reading, as
+  do an inherited, undeclared or imported-from-elsewhere member. So in a `Box`
+  whose added guard calls `this.flush()` to empty `items`,
+  `expect(box.size)` does not observe the call. This does not establish that
+  any test enters the block: an assertion on state the callee does write
+  (`box.items`) still confirms the call.
+
   An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
   literals cannot observe a changed effect (#11244). This applies to
   scalars and the all-literal containers above (#11255), even when a key
