@@ -760,3 +760,63 @@ fn a_dropped_and_operand_is_named_beside_the_stub() -> Result<(), String> {
     assert!(named, "{document}");
     Ok(())
 }
+
+#[test]
+fn the_stub_for_a_dropped_operand_asks_for_the_inputs_that_tell_the_versions_apart()
+-> Result<(), String> {
+    // Review of #21895: `a = 10` was filled in for `a > 10`, where both
+    // versions return 9, and the first `--write` printed no note.
+    let lib = |condition: &str| {
+        format!(
+            "pub fn f(a: u32, b: bool) -> u32 {{\n    if {condition} {{ 7 }} else {{ 9 }}\n}}\n"
+        )
+    };
+    let scratch = Scratch::create("dropped-operand-inputs", &lib("a > 10 && b"))?;
+    let root = &scratch.0;
+    for args in [
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    ] {
+        common::fixture_git::fixture_git_ok(root, &args)?;
+    }
+    std::fs::write(root.join("src/lib.rs"), lib("a > 10")).map_err(|error| error.to_string())?;
+    let choice = "`b` is false and `a > 10` is true";
+    let run = |write: bool| -> Result<String, String> {
+        let mut command = ripr_command();
+        command
+            .args(["agent", "stub", "--at", "src/lib.rs:2", "--root"])
+            .arg(root);
+        if write {
+            command.arg("--write");
+        }
+        let output = command.output().map_err(|error| error.to_string())?;
+        assert!(output.status.success(), "{output:?}");
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let preview = run(false)?;
+    for wanted in [
+        format!("choose inputs where {choice}"),
+        format!("ripr: choose `a` so that {choice}"),
+        format!("ripr: choose `b` so that {choice}"),
+    ] {
+        assert!(preview.contains(&wanted), "{wanted}: {preview}");
+    }
+    assert!(!preview.contains("let a: u32 = 10"), "{preview}");
+    let written = run(true)?;
+    assert!(
+        written.contains("Wrote test stub")
+            && written.contains(&format!("choose inputs where {choice}")),
+        "{written}"
+    );
+    let again = run(true)?;
+    assert!(again.contains("Stub already written"), "{again}");
+    Ok(())
+}

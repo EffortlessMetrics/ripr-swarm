@@ -12,7 +12,6 @@
 
 use crate::agent::loop_commands::{bound_root, display_path, root_path_display, shell_arg};
 use crate::analysis;
-use crate::analysis::ClassifiedSeam;
 use crate::analysis::owner_fn_line_span;
 use crate::analysis::repair_route::repair_packet_eligibility;
 use crate::analysis::seams::{
@@ -20,9 +19,10 @@ use crate::analysis::seams::{
 };
 use crate::analysis::test_stub::{
     RustTestStub, TestStubPlacement, TestStubRefusal, normalize_components, package_edition,
-    rust_test_stub, rust_test_stub_for_classified_seam,
+    rust_test_stub_choosing, rust_test_stub_for_classified_seam_choosing,
     rust_test_stub_for_selected_classified_seam,
 };
+use crate::analysis::{ClassifiedSeam, DroppedOperands};
 use crate::app::CheckOutput;
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::config::RiprConfig;
@@ -124,9 +124,9 @@ pub(crate) struct TestStubResolution {
     /// The line of the seam this resolution stubs. It differs from a
     /// requested `--at` line when the nearest gap was substituted.
     pub(crate) seam_line: usize,
-    /// The seam's file and expression, for what the change did there (#20470).
-    pub(crate) seam_file: PathBuf,
-    pub(crate) seam_expression: String,
+    /// The operand the change dropped from the seam's condition, and the
+    /// inputs that tell the versions apart (#20470).
+    pub(crate) dropped_operand: Option<String>,
     /// Set when a related test already reaches the boundary and only its
     /// assertion is weak (#10683): `check`'s wording plus that test. The CLI
     /// reports this instead of a second test skeleton.
@@ -403,7 +403,9 @@ impl<'a> AtCandidate<'a> {
     fn resolution(self, root: &Path, config: &RiprConfig, source: String) -> TestStubResolution {
         match self {
             Self::Shape(seam) => {
-                let outcome = rust_test_stub(seam, None, &source, Some(root));
+                let dropped = dropped_operand(root, seam, &source);
+                let choice = dropped.as_ref().map(DroppedOperands::choice);
+                let outcome = rust_test_stub_choosing(seam, &source, Some(root), choice.as_deref());
                 TestStubResolution {
                     seam_id: seam.id().as_str().to_string(),
                     owner: seam.owner().to_string(),
@@ -416,8 +418,7 @@ impl<'a> AtCandidate<'a> {
                     // route is invented (#8727).
                     next_repair: None,
                     seam_line: seam.display_line(),
-                    seam_file: seam.file().to_path_buf(),
-                    seam_expression: seam.expression().to_string(),
+                    dropped_operand: dropped.map(|dropped| dropped.note()),
                     weak_oracle_guidance: None,
                 }
             }
@@ -562,7 +563,9 @@ fn seam_stub_outcome(root: &Path, config: &RiprConfig, entry: &ClassifiedSeam) -
         Ok(source) => source,
         Err(error) => return SeamStubOutcome::Refused(format!("{error:?}")),
     };
-    let resolution = resolution_for(root, config, entry, source);
+    // `ripr check` asks this of every finding: it needs to know whether a stub
+    // exists, not which inputs its test chooses.
+    let resolution = resolution_with(root, config, entry, source, None);
     // The weak-oracle guidance wins, as it does in `agent stub` itself.
     match (resolution.weak_oracle_guidance, resolution.outcome) {
         (Some(guidance), _) => SeamStubOutcome::WeakOracle(guidance),
@@ -1558,7 +1561,9 @@ fn return_value_direct_at_probe_line(
         ExpectedSink::ReturnValue,
         &crlf_pairs,
     );
-    let outcome = rust_test_stub(&seam, None, source, Some(root));
+    let dropped = dropped_operand(root, &seam, source);
+    let choice = dropped.as_ref().map(DroppedOperands::choice);
+    let outcome = rust_test_stub_choosing(&seam, source, Some(root), choice.as_deref());
     Some(TestStubResolution {
         seam_id: seam.id().as_str().to_string(),
         owner: seam.owner().to_string(),
@@ -1568,8 +1573,7 @@ fn return_value_direct_at_probe_line(
         at_note: None,
         next_repair: None,
         seam_line: line,
-        seam_file: seam.file().to_path_buf(),
-        seam_expression: seam.expression().to_string(),
+        dropped_operand: dropped.map(|dropped| dropped.note()),
         weak_oracle_guidance: None,
     })
 }
@@ -1846,7 +1850,42 @@ fn resolution_for(
     entry: &ClassifiedSeam,
     source: String,
 ) -> TestStubResolution {
-    let outcome = rust_test_stub_for_classified_seam(root, entry, &source);
+    let dropped = dropped_operand(root, &entry.seam, &source);
+    resolution_with(root, config, entry, source, dropped)
+}
+
+/// What the change `ripr check` reads dropped from an `&&` or `||` chain at
+/// `seam` (#20470). `None` when no such diff is readable or the edit is any
+/// other shape. `source` is the text the stub is made from, read before a
+/// `--write` adds the test to it.
+fn dropped_operand(root: &Path, seam: &RepoSeam, source: &str) -> Option<DroppedOperands> {
+    let change = super::task_first::live_check_diff_files_touching(root, None, seam.file())?;
+    let file = super::task_first::normalized_relative_path(seam.file());
+    let changed = change
+        .files
+        .iter()
+        .find(|changed| super::task_first::normalized_relative_path(&changed.path) == file)?;
+    let owner = seam.owner();
+    let name = owner.rsplit("::").next().unwrap_or(owner);
+    analysis::dropped_operands(
+        source,
+        changed,
+        name,
+        seam.display_line(),
+        seam.expression(),
+    )
+}
+
+fn resolution_with(
+    root: &Path,
+    config: &RiprConfig,
+    entry: &ClassifiedSeam,
+    source: String,
+    dropped: Option<DroppedOperands>,
+) -> TestStubResolution {
+    let choice = dropped.as_ref().map(DroppedOperands::choice);
+    let outcome =
+        rust_test_stub_for_classified_seam_choosing(root, entry, &source, choice.as_deref());
     let next_repair = outcome
         .as_ref()
         .ok()
@@ -1860,8 +1899,7 @@ fn resolution_for(
         at_note: None,
         next_repair,
         seam_line: entry.seam.display_line(),
-        seam_file: entry.seam.file().to_path_buf(),
-        seam_expression: entry.seam.expression().to_string(),
+        dropped_operand: dropped.map(|dropped| dropped.note()),
         weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
     }
 }

@@ -248,10 +248,22 @@ pub(crate) fn rust_test_stub_for_classified_seam(
     entry: &ClassifiedSeam,
     source: &str,
 ) -> Result<RustTestStub, TestStubRefusal> {
+    rust_test_stub_for_classified_seam_choosing(root, entry, source, None)
+}
+
+/// [`rust_test_stub_for_classified_seam`] whose test needs inputs where
+/// `choice` holds (#20470), so no input is filled in from the changed code or
+/// from another test: at the limit the seam names, both versions can agree.
+pub(crate) fn rust_test_stub_for_classified_seam_choosing(
+    root: &Path,
+    entry: &ClassifiedSeam,
+    source: &str,
+    choice: Option<&str>,
+) -> Result<RustTestStub, TestStubRefusal> {
     if !entry.class.is_headline_eligible() {
         return Err(TestStubRefusal::NotAGap);
     }
-    rust_test_stub_for_selected_classified_seam(root, entry, source)
+    stub_for_selected_seam(root, entry, source, choice)
 }
 
 /// Placement for a successfully selected explicit scaffold, including a seam
@@ -261,6 +273,15 @@ pub(crate) fn rust_test_stub_for_selected_classified_seam(
     root: &Path,
     entry: &ClassifiedSeam,
     source: &str,
+) -> Result<RustTestStub, TestStubRefusal> {
+    stub_for_selected_seam(root, entry, source, None)
+}
+
+fn stub_for_selected_seam(
+    root: &Path,
+    entry: &ClassifiedSeam,
+    source: &str,
+    choice: Option<&str>,
 ) -> Result<RustTestStub, TestStubRefusal> {
     if cross_language_test_target_unresolved(entry) {
         return Err(TestStubRefusal::CrossLanguage);
@@ -295,7 +316,7 @@ pub(crate) fn rust_test_stub_for_selected_classified_seam(
         }
         _ => None,
     };
-    rust_test_stub_for_target(&entry.seam, target, source, Some(root))
+    rust_test_stub_for_target(&entry.seam, target, source, Some(root), choice)
 }
 
 /// An integration test file a stub is routed to instead of the owner file.
@@ -314,6 +335,7 @@ pub(crate) enum IntegrationTarget<'a> {
 
 /// Stub for one seam. `integration` is a producer-admitted integration
 /// proposal; when present the stub goes into that new file.
+#[cfg(test)]
 pub(crate) fn rust_test_stub(
     seam: &RepoSeam,
     integration: Option<&NewTestTargetProposal>,
@@ -325,7 +347,19 @@ pub(crate) fn rust_test_stub(
         integration.map(IntegrationTarget::New),
         source,
         package_root,
+        None,
     )
+}
+
+/// Stub for one seam with no integration proposal whose test
+/// needs inputs where `choice` holds (#20470).
+pub(crate) fn rust_test_stub_choosing(
+    seam: &RepoSeam,
+    source: &str,
+    package_root: Option<&Path>,
+    choice: Option<&str>,
+) -> Result<RustTestStub, TestStubRefusal> {
+    rust_test_stub_for_target(seam, None, source, package_root, choice)
 }
 
 fn rust_test_stub_for_target(
@@ -333,6 +367,7 @@ fn rust_test_stub_for_target(
     integration: Option<IntegrationTarget<'_>>,
     source: &str,
     package_root: Option<&Path>,
+    choice: Option<&str>,
 ) -> Result<RustTestStub, TestStubRefusal> {
     if seam.file().extension().and_then(|ext| ext.to_str()) != Some("rs") {
         return Err(TestStubRefusal::NotRustSource);
@@ -471,7 +506,15 @@ fn rust_test_stub_for_target(
     } else {
         PathScope::ChildModule
     };
-    let body = stub_body(seam, &signature, &scope_import, source, path_scope, &scope)?;
+    let body = stub_body(
+        seam,
+        &signature,
+        &scope_import,
+        source,
+        path_scope,
+        &scope,
+        choice,
+    )?;
     // #8891: a second run for the same seam recomputes byte-identical text.
     // When the name collision is that earlier stub, the CLI reports "already
     // written" instead of suffixing a `_2` duplicate; a different test that
@@ -882,6 +925,7 @@ fn stub_body(
     source: &str,
     path_scope: PathScope<'_>,
     scope: &StubScope<'_>,
+    choice: Option<&str>,
 ) -> Result<StubBody, TestStubRefusal> {
     // `Self` is substituted with the impl type as the owner spells it, and
     // each completed type is respelled for the test once; respelling the
@@ -1009,10 +1053,18 @@ fn stub_body(
         boundary.extend(arm.inputs);
         arm_state = arm.state;
     }
+    // #20470: at the limit the seam names, the version that lost an operand
+    // and the one before it can agree, so nothing is written from it.
+    if choice.is_some() {
+        boundary.clear();
+        arm_state.clear();
+    }
     // #15281: a boundary over receiver state (`self.len >= MAX`) is only
     // discriminated when the receiver sits on it; a constructed default
     // (`len == 0`) passes under both comparisons.
-    let state_note = if arm_state.is_empty() {
+    let state_note = if let Some(choice) = choice {
+        names_input(choice, "self").then(|| format!("; for this case, set it so {choice}"))
+    } else if arm_state.is_empty() {
         receiver_boundary_state(seam, signature, subject)
             .map(|state| format!("; for this case, set it so {state}"))
     } else {
@@ -1168,7 +1220,10 @@ fn stub_body(
         }
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            after_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
+            after_predicate_change(
+                seam,
+                discriminator_hint(seam, &[subject.to_string()], choice)
+            )
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1245,7 +1300,10 @@ fn stub_body(
                 written_inputs.push((binding.clone(), value.to_string()));
             }
             (None, None) => {
-                let label = format!("ripr: choose `{binding}`{}", input_hint(seam, &binding));
+                let label = format!(
+                    "ripr: choose `{binding}`{}",
+                    input_hint(seam, &binding, choice)
+                );
                 lines.push(format!(
                     "{keyword} {binding}: {binding_ty} = todo!(\"{}\");",
                     escape(&label)
@@ -1383,7 +1441,7 @@ fn stub_body(
                 // returns, so the changed code is not quoted twice.
                 chosen_inputs_text(&input_names)
             } else {
-                discriminator_hint(seam, &input_names)
+                discriminator_hint(seam, &input_names, choice)
             };
             let hint = after_predicate_change(seam, hint);
             let label = match traits {
@@ -1451,7 +1509,7 @@ fn stub_body(
             targets.push((binding, ty));
         }
         let hint = if derived_inputs.is_empty() {
-            discriminator_hint(seam, &input_names)
+            discriminator_hint(seam, &input_names, choice)
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
@@ -2238,7 +2296,14 @@ fn names_input(text: &str, binding: &str) -> bool {
     })
 }
 
-fn input_hint(seam: &RepoSeam, binding: &str) -> String {
+fn input_hint(seam: &RepoSeam, binding: &str, choice: Option<&str>) -> String {
+    if let Some(choice) = choice {
+        return if names_input(choice, binding) {
+            format!(" so that {choice}")
+        } else {
+            String::new()
+        };
+    }
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description }
             if names_input(description, binding) =>
@@ -2487,7 +2552,10 @@ fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
 /// inputs the test chooses and quotes the change after them: "should return
 /// when 43" or "should return when self.items.sum() >= self.limit" does not
 /// read as a sentence and suggests a condition the change does not state.
-fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
+fn discriminator_hint(seam: &RepoSeam, inputs: &[String], choice: Option<&str>) -> String {
+    if let Some(choice) = choice {
+        return format!(" when {choice}");
+    }
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description } if !description.trim().is_empty() => {
             match relational_boundary(seam).or_else(|| logical_split(seam)) {

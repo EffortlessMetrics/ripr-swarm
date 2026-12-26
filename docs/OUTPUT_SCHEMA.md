@@ -731,9 +731,10 @@ field are unchanged, and consumers dispatch on `state: refused` plus an open
 refusal (exit `3`, reason as prose).
 
 When the change `ripr check` reads dropped an operand of the `&&` or `||`
-condition the seam is on, `warnings` names that operand and the values that
-tell the two versions apart (#20470). The stub text is unchanged, and any other
-edit adds no such warning.
+condition the seam is on, `warnings` names that operand and the inputs that
+tell the two versions apart (#20470). The stub's `fill_ins` ask for the same
+inputs and `derived_inputs` is empty, because at the condition's limit both
+versions can agree. Any other edit adds no such warning.
 
 A relational boundary can also produce `same_boundary_output` when the
 proposed input returns the same known value under the selected operator and

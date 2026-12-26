@@ -12,7 +12,7 @@
 
 use super::{ChangedFile, reconstruct_old_lines_with_origins};
 use ra_ap_syntax::{
-    AstNode, NodeOrToken, SyntaxNode, TextRange,
+    AstNode, NodeOrToken, SyntaxNode, SyntaxToken, TextRange,
     ast::{self, BinaryOp, HasName, LogicOp},
 };
 
@@ -22,28 +22,62 @@ pub(crate) struct DroppedOperands {
     /// `&&` or `||`.
     pub(crate) op: &'static str,
     pub(crate) dropped: Vec<String>,
-    pub(crate) kept: Vec<String>,
+    /// The operands evaluated before the dropped ones.
+    pub(crate) kept_before: Vec<String>,
+    /// The operands the old code evaluated only when the dropped ones let it.
+    pub(crate) kept_after: Vec<String>,
+    /// Where the kept operands start and end among the new function's tokens.
+    at: std::ops::Range<usize>,
 }
 
 impl DroppedOperands {
-    /// What a test has to choose to tell the two versions apart. With `&&`
-    /// the condition differs only where every kept operand is true and a
-    /// dropped one is false; with `||` the values swap.
-    pub(crate) fn note(&self) -> String {
+    /// The inputs that tell the two versions apart. With `&&` the condition
+    /// differs only where a dropped operand is false and every kept one is
+    /// true; with `||` the values swap. An operand after the dropped ones was
+    /// not evaluated there at all, so it may also panic now: for
+    /// `b != 0 && a / b > 2` that is the only difference there is.
+    pub(crate) fn choice(&self) -> String {
         let (kept_value, dropped_value) = if self.op == "&&" {
             ("true", "false")
         } else {
             ("false", "true")
         };
-        let dropped = quoted(&self.dropped);
-        let choice = match self.dropped.as_slice() {
-            [only] => format!("make `{only}` {dropped_value}"),
-            _ => format!("make one of {dropped} {dropped_value}"),
+        let state = |operands: &[String], value: &str| {
+            let verb = if operands.len() == 1 { "is" } else { "are" };
+            format!("{} {verb} {value}", quoted(operands))
+        };
+        let mut parts = vec![match self.dropped.as_slice() {
+            [only] => format!("`{only}` is {dropped_value}"),
+            several => format!("one of {} is {dropped_value}", quoted(several)),
+        }];
+        if !self.kept_before.is_empty() {
+            parts.push(state(&self.kept_before, kept_value));
+        }
+        if !self.kept_after.is_empty() {
+            let value = format!("{kept_value} or panics");
+            parts.push(match self.kept_after.as_slice() {
+                [only] => state(std::slice::from_ref(only), &value),
+                several => format!("each of {} is {value}", quoted(several)),
+            });
+        }
+        parts.join(" and ")
+    }
+
+    /// What the change did and which inputs a test has to choose.
+    pub(crate) fn note(&self) -> String {
+        let skipped = if self.kept_after.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; the code before the change did not evaluate {} there",
+                quoted(&self.kept_after)
+            )
         };
         format!(
-            "the change dropped {dropped} from the `{}` condition: choose inputs that {choice} while {} stays {kept_value}; any other inputs give the same condition before and after the change",
+            "the change dropped {} from the `{}` condition: choose inputs where {}{skipped}",
+            quoted(&self.dropped),
             self.op,
-            quoted(&self.kept),
+            self.choice(),
         )
     }
 }
@@ -101,14 +135,40 @@ pub(crate) fn dropped_operands(
             }
         }
     }
-    let found = found?;
-    let seam = squeezed(seam_expression);
     found
-        .kept
-        .iter()
-        .map(|kept| squeezed(kept))
-        .any(|kept| !seam.is_empty() && (seam.contains(&kept) || kept.contains(&seam)))
-        .then_some(found)
+        .filter(|found| seam_reads_the_chain(new_source, &new_fn, line, seam_expression, &found.at))
+}
+
+/// Whether the seam at `line` is on the condition the kept operands form: its
+/// tokens sit there, inside it or around it. A shared name is not enough;
+/// `max > 9` one line above `x` is another condition.
+fn seam_reads_the_chain(
+    source: &str,
+    function: &SyntaxNode,
+    line: usize,
+    seam_expression: &str,
+    chain: &std::ops::Range<usize>,
+) -> bool {
+    let seam = squeezed(seam_expression);
+    if seam.is_empty() {
+        return false;
+    }
+    let code = code_tokens(function);
+    (0..code.len()).any(|start| {
+        let mut read = String::new();
+        for (end, token) in code.iter().enumerate().skip(start) {
+            read.push_str(&squeezed(token.text()));
+            if read.len() >= seam.len() {
+                return read == seam
+                    && start < chain.end
+                    && chain.start <= end
+                    && (line_at(source, code[start].text_range().start().into())
+                        ..=line_at(source, token.text_range().end().into()))
+                        .contains(&line);
+            }
+        }
+        false
+    })
 }
 
 /// Every way to drop one contiguous run of operands from one chain of
@@ -159,12 +219,18 @@ fn dropped_from(old_fn: &SyntaxNode, new_tokens: &[String]) -> Vec<DroppedOperan
                         .map(|node| one_line(&node.text().to_string()))
                         .collect::<Vec<_>>()
                 };
-                let mut kept = text(&operands[..first]);
-                kept.extend(text(&operands[last + 1..]));
+                // Everything before the chain is the same on both sides.
+                let start = code_tokens(old_fn)
+                    .iter()
+                    .filter(|token| token.text_range().end() <= chain.syntax().text_range().start())
+                    .count();
+                let kept = tokens(chain.syntax(), &[cut]).len();
                 found.push(DroppedOperands {
                     op: if op == LogicOp::And { "&&" } else { "||" },
                     dropped: text(&operands[first..=last]),
-                    kept,
+                    kept_before: text(&operands[..first]),
+                    kept_after: text(&operands[last + 1..]),
+                    at: start..start + kept,
                 });
             }
         }
@@ -214,24 +280,32 @@ fn functions_named<'a>(
 }
 
 fn line_span(source: &str, node: &SyntaxNode) -> std::ops::RangeInclusive<usize> {
-    let line_of = |offset: usize| {
-        source
-            .get(..offset)
-            .unwrap_or(source)
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count()
-            + 1
-    };
     let range = node.text_range();
-    line_of(usize::from(range.start()))..=line_of(usize::from(range.end()))
+    line_at(source, range.start().into())..=line_at(source, range.end().into())
 }
 
-/// The code tokens of `node`, without whitespace, comments and `cut` ranges.
-fn tokens(node: &SyntaxNode, cut: &[TextRange]) -> Vec<String> {
+fn line_at(source: &str, offset: usize) -> usize {
+    source
+        .get(..offset)
+        .unwrap_or(source)
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count()
+        + 1
+}
+
+/// The tokens of `node` without whitespace and comments.
+fn code_tokens(node: &SyntaxNode) -> Vec<SyntaxToken> {
     node.descendants_with_tokens()
         .filter_map(NodeOrToken::into_token)
         .filter(|token| !token.kind().is_trivia())
+        .collect()
+}
+
+/// The text of the code tokens of `node` outside the `cut` ranges.
+fn tokens(node: &SyntaxNode, cut: &[TextRange]) -> Vec<String> {
+    code_tokens(node)
+        .into_iter()
         .filter(|token| {
             !cut.iter()
                 .any(|range| range.contains_range(token.text_range()))

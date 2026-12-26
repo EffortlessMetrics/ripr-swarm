@@ -126,3 +126,31 @@ fn rust_ledger_is_as_old_as_the_exposure_report_it_names() -> Result<(), String>
     assert_eq!(selected(&repo, &options)?["state"], "top_gap");
     cleanup(&repo)
 }
+
+/// Review of #21895: a ledger the caller supplied and `ripr` did not build
+/// from a repo-exposure report got a command that writes over it.
+#[test]
+fn a_supplied_rust_ledger_is_stale_without_a_command_that_overwrites_it() -> Result<(), String> {
+    let repo = repo_with_sources("first-pr-rust-stale-supplied-ledger")?;
+    let ledger = repo.join("team/ledger.json");
+    write_json(&ledger, ledger_with_repairable_gap())?;
+    set_mtime(&ledger, 20)?;
+    let options = FirstPrOptions {
+        gap_ledger: "team/ledger.json".to_string(),
+        gap_ledger_explicit: true,
+        ..FirstPrOptions::default()
+    };
+    assert_eq!(selected(&repo, &options)?["state"], "top_gap");
+
+    set_mtime(&repo.join(TEST_FILE), 30)?;
+    let stale = selected(&repo, &options)?;
+    assert_eq!(stale["state"], "stale_artifact", "{stale}");
+    let message = stale["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("supplied gap decision ledger `team/ledger.json` predates"),
+        "{stale}"
+    );
+    assert!(stale["next_command"].is_null(), "{stale}");
+    assert!(stale.get("repair_command").is_none(), "{stale}");
+    cleanup(&repo)
+}

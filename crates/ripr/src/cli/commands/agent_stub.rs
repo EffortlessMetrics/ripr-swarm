@@ -110,6 +110,11 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     if let Some(note) = &resolution.at_note {
         disclosure.warnings.insert(0, note.clone());
     }
+    // #20470: the kept text alone does not say which input tells the versions
+    // apart, so name the operand the change dropped.
+    if let (Some(note), Ok(_)) = (&resolution.dropped_operand, &resolution.outcome) {
+        disclosure.warnings.push(note.clone());
+    }
     // #10683: a related test already reaches the boundary and only its
     // assertion is weak. A second skeleton test would not fix that; point at
     // the existing test with `check`'s wording instead.
@@ -231,20 +236,6 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             run_after,
         })
     });
-
-    // #20470: the stub reads the current code only. When the change dropped an
-    // operand, the kept text alone does not say which input tells the versions
-    // apart, so name it beside the fill-ins.
-    if let Some(note) = crate::app::task_first::dropped_operand_note(
-        &options.root,
-        &resolution.seam_file,
-        &resolution.source,
-        &resolution.owner,
-        resolution.seam_line,
-        &resolution.seam_expression,
-    ) {
-        disclosure.warnings.push(note);
-    }
 
     if options.json {
         let mut document = serde_json::json!({

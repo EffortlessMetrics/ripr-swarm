@@ -2187,7 +2187,7 @@ fn seam_reads_changed_const(
     }
 }
 
-fn normalized_relative_path(path: &Path) -> String {
+pub(super) fn normalized_relative_path(path: &Path) -> String {
     let text = crate::analysis::stable_path_text(path);
     text.strip_prefix("./").unwrap_or(&text).to_string()
 }
@@ -2809,28 +2809,6 @@ pub(crate) fn live_check_diff_files_touching(
         .iter()
         .any(|changed| normalized_relative_path(&changed.path) == file)
         .then_some(change)
-}
-
-/// What the change `ripr check` reads dropped from an `&&` or `||` chain of
-/// the stubbed seam's owner, as advice on the inputs to choose (#20470).
-/// `None` when no such diff is readable or the edit is any other shape.
-pub(crate) fn dropped_operand_note(
-    root: &Path,
-    file: &Path,
-    source: &str,
-    owner: &str,
-    line: usize,
-    expression: &str,
-) -> Option<String> {
-    let change = live_check_diff_files_touching(root, None, file)?;
-    let file = normalized_relative_path(file);
-    let changed = change
-        .files
-        .iter()
-        .find(|changed| normalized_relative_path(&changed.path) == file)?;
-    let name = owner.rsplit("::").next().unwrap_or(owner);
-    crate::analysis::dropped_operands(source, changed, name, line, expression)
-        .map(|dropped| dropped.note())
 }
 
 /// [`check_reading_of_gripped_seam`] against changed `files` the caller has
@@ -4507,7 +4485,7 @@ fn unscoped_diff_note(
 mod unscoped_note_tests;
 
 pub(crate) struct RepairChange {
-    files: Vec<crate::analysis::ChangedFile>,
+    pub(super) files: Vec<crate::analysis::ChangedFile>,
     check: Option<super::diff_source::DefaultBranchCheck>,
 }
 
