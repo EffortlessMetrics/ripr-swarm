@@ -17562,6 +17562,26 @@ pub(super) fn compiled_out_by_features(index: &RustIndex, function: &FunctionSum
     })
 }
 
+/// Whether every `cfg` on `function` and its enclosing items is provably on
+/// in the package's default test build: the counterpart of
+/// [`compiled_out_by_features`], false whenever the features do not settle it.
+pub(super) fn compiled_in_by_features(index: &RustIndex, function: &FunctionSummary) -> bool {
+    index.files().get(&function.file).is_some_and(|facts| {
+        index
+            .member_crates
+            .features_possibly_enabled(&function.file)
+            .is_some_and(|enabled| {
+                crate::analysis::diff::function_gates_provably(
+                    &facts.source,
+                    &function.name,
+                    function.start_line,
+                    &enabled,
+                    true,
+                )
+            })
+    })
+}
+
 /// The declared named type of an inherent or trait `impl` method with a
 /// `self` receiver, as [`declared_receiver`] reads it: `None` for a trait
 /// default body, a free or local `fn`, an unknown container, a generic,
