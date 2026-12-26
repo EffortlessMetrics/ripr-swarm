@@ -6147,6 +6147,10 @@ inputs, arrays and enums included. Two decimal results that differ by rounding a
 there. A file that gives a name such as `f64`, `Option` or `Vec` a meaning of
 its own is not read.
 
+No comparison of the versions is made when an item that is no function uses the
+owner or renames it (a `static` table, a `const` value, an attribute, `use f as
+g`): a test may reach the owner through it without a name the search follows.
+
 What a function leaves in `&mut self` or a `&mut` argument goes back to the
 test and is compared with the returned value (#21653), so a changed call that
 writes an object is run too. Where a call is still made with other arguments

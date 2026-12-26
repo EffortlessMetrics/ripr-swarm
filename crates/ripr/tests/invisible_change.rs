@@ -775,44 +775,26 @@ fn a_nonzero_receiver_field_keeps_the_credit() -> Result<(), String> {
 fn a_built_receiver_is_read_by_the_whole_test_run() -> Result<(), String> {
     // #21085: 0 doubles to 0 on both versions, and 2 gives 6 changed and 4
     // before.
-    for (body, same) in [
-        (
-            "    let acc = Acc { base: 0 };\n    assert_eq!(acc.double(), 0);",
-            true,
-        ),
-        (
-            "    let base = 0;\n    assert_eq!(Acc { base }.double(), 0);",
-            true,
-        ),
-        (
-            "    assert_eq!(Acc { ..Acc { base: 0 } }.double(), 0);",
-            true,
-        ),
-        (
-            "    assert_eq!(Acc { ..Acc { base: 2 } }.double(), 6);",
-            false,
-        ),
-        (
-            "    let acc = Acc { base: 2 };\n    assert_eq!(acc.double(), 6);",
-            false,
-        ),
-        (
-            "    let base = 2;\n    assert_eq!(Acc { base }.double(), 6);",
-            false,
-        ),
+    for call in [
+        "    let acc = Acc { base: BASE };\n    assert_eq!(acc.double(), SIX);",
+        "    let base = BASE;\n    assert_eq!(Acc { base }.double(), SIX);",
+        "    assert_eq!(Acc { ..Acc { base: BASE } }.double(), SIX);",
     ] {
-        let test = double_test(body);
-        for findings in [
-            findings_at(DOUBLE, DOUBLE_LINE, DOUBLE_OLD, &test)?,
-            findings(DOUBLE_ONE_LINE, DOUBLE_ONE_LINE_OLD, &test)?,
-        ] {
-            let finding = return_value(&findings)?;
-            assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
-            assert_eq!(
-                finding.class == ExposureClass::Exposed,
-                !same,
-                "{finding:?}"
-            );
+        for (base, value, same) in [("0", "0", true), ("2", "6", false)] {
+            let body = call.replace("BASE", base).replace("SIX", value);
+            let test = double_test(&body);
+            for findings in [
+                findings_at(DOUBLE, DOUBLE_LINE, DOUBLE_OLD, &test)?,
+                findings(DOUBLE_ONE_LINE, DOUBLE_ONE_LINE_OLD, &test)?,
+            ] {
+                let finding = return_value(&findings)?;
+                assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
+                assert_eq!(
+                    finding.class == ExposureClass::Exposed,
+                    !same,
+                    "{finding:?}"
+                );
+            }
         }
     }
     Ok(())
