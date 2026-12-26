@@ -205,6 +205,7 @@ pub(crate) fn build_gate_decision_report(
     // describes. The PR guidance receipt names this run's resolved base and
     // head; without one, the checkout's HEAD is the only identity in hand.
     let causal_subject = causal_delta_subject(&input.root, &pr_guidance);
+    let mut causal_delta_refused = false;
     let causal_delta = match CausalDeltaAuthority::load(&input.root, causal_subject.as_ref()) {
         Ok(load) => {
             let (authority, ignored) = load.into_parts();
@@ -213,19 +214,27 @@ pub(crate) fn build_gate_decision_report(
         }
         Err(error) => {
             config_errors.push(error);
+            causal_delta_refused = true;
             None
         }
     };
-    let causal_projection = match crate::app::causal_projection::CausalDeltaArtifact::load(
-        &input.root,
-        causal_subject.as_ref(),
-    ) {
-        // The authority load above already disclosed an ignored artifact;
-        // both apply the same subject check to the same file.
-        Ok(load) => load.loaded(),
-        Err(error) => {
-            config_errors.push(error);
-            None
+    // A canonical delta the authority load refused (unreadable, malformed, or
+    // resolving outside the root) is not read a second time for the
+    // projection: the refusal above is the one report of it.
+    let causal_projection = if causal_delta_refused {
+        None
+    } else {
+        match crate::app::causal_projection::CausalDeltaArtifact::load(
+            &input.root,
+            causal_subject.as_ref(),
+        ) {
+            // The authority load above already disclosed an ignored artifact;
+            // both apply the same subject check to the same file.
+            Ok(load) => load.loaded(),
+            Err(error) => {
+                config_errors.push(error);
+                None
+            }
         }
     };
     if let Some(authority) = &causal_delta

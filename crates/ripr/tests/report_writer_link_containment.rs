@@ -414,6 +414,34 @@ fn gate_does_not_read_guidance_or_other_inputs_linked_from_outside() -> Result<(
     )
 }
 
+/// The canonical delta at its default path has two readers in a gate run.
+/// A malformed outside file shows whether either one opened it: a parse
+/// complaint can only come from a reader that did.
+#[test]
+fn gate_reads_a_refused_canonical_delta_with_neither_reader() -> Result<(), String> {
+    let project = Project::new("delta-link")?;
+    Project::write(
+        &project.repo.join("guidance.json"),
+        &guidance_with_candidate("INSIDE_CANDIDATE"),
+    )?;
+    let outside = project.outside.join("delta.json");
+    Project::write(&outside, "{")?;
+    project.link(&outside, "target/ripr/pr/canonical-delta.json")?;
+
+    let text = gate_on_guidance(&project, &[])?;
+
+    ensure_that(
+        text.contains("read canonical delta failed: it resolves outside the repository root"),
+        "the refusal is missing",
+        &text,
+    )?;
+    ensure_that(
+        !text.contains("parse canonical delta failed"),
+        "a reader opened the outside file",
+        &text,
+    )
+}
+
 #[test]
 fn ci_summary_neither_reads_nor_lists_a_report_directory_outside() -> Result<(), String> {
     let project = Project::new("summary-directory")?;
