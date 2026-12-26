@@ -24,3 +24,17 @@ export function Named({ n }: { n: number }) {
 export function Hidden({ n }: { n: number }) {
   return <button><span aria-hidden="true">Go on</span><span>Save</span> <span>now</span></button>;
 }
+
+const label = (n: number) => (n > 5 ? "9" + "+" : String(n));
+export function Helper({ n }: { n: number }) {
+  return <span>{n > 9 ? "10+" : label(n)}</span>;
+}
+
+export function Entity({ n }: { n: number }) {
+  return <button aria-label="Save&#32;now">Continue</button>;
+}
+
+const MAX = "9" + "+";
+export const Nested = ({ n }: { n: number }) => n > 9 ? <b>{MAX}</b> : [n].map(() => {
+  return <span>10+</span>;
+});

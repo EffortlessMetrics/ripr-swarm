@@ -2876,13 +2876,13 @@ vitest run that passes on the old source, the new source and a mutant of the cha
   decodes it in text and attribute strings.
 - no owner element joins text from several pieces: Testing Library matches an element's own text
   nodes joined, so `<span>9{"+"}</span>` renders `9+` unspelled; a text run or `{...}` container
-  counts only as the sole child of its element. The changed line is the owner's only `return` and
-  the owner's only edit: the old component is read through the new source, which does not show a
+  counts only as the sole child of its element. The changed line is the owner's only `return`, a
+  statement of its own body (never of a callback or an `if`), and the owner's only edit: the old component is read through the new source, which does not show a
   dropped `n = 9;`.
 - a `ByRole` name never comes from `aria-labelledby`, and the changed text is the whole name of a
   `<button>`, `<a href>` or heading of the queried role. Nothing around it can hide or rename it:
   its enclosing elements are plain containers with only `className`, `type`, `href`, `key`,
-  `disabled` or `onClick`, and nothing beside it in the button holds text. Otherwise visible
+  `disabled` or `onClick`, and nothing beside it in the button holds text, and the line changes no other text. Otherwise visible
   siblings of an `aria-hidden` copy supply the name on both sides (Devin on #18729).
 - nothing in the test can rewrite the rendered page before the query (comment 8008253719 of
   #18729; `document.querySelector("span")!.textContent = "9" + "+"` passes on both sides of the
@@ -2896,12 +2896,14 @@ vitest run that passes on the old source, the new source and a mutant of the cha
   variable), or mocks `react`, `react-dom` or a subpath.
 
 Limits: RIPR does not read the runner's setup files (`setupFiles`, `setupFilesAfterEnv`) or what an
-imported module does on load (`import './h';`). One that writes the page or replaces `render` is not seen.
+imported module does on load (`import './h';`). One that writes the page or replaces `render` is not
+seen, nor is a helper or hook the owner calls that writes the page. An owner that names `document` itself withholds.
 
 A regex or function matcher, `{ exact: false }`, `queryBy*` (whose meaning depends on a negation the
 assertion record does not carry), `getAllBy*`, and a literal another arm renders keep their reading.
 A weak finding on a component's returned JSX names a rendered-text query as its next step, not an
-equality on the returned element.
+equality on the returned element. An edit inside a tag (`href`, `disabled`) keeps the general advice,
+and a text is quoted only when it is all its element holds (not `Total:` in `Total: {n}`).
 
 ### Changed-line shapes
 
@@ -5032,9 +5034,7 @@ keys); do not take the next number.
   `typescript_rtl_screen_query_other_arm`,
   `typescript_rtl_screen_query_aria_label_name`,
   `typescript_rtl_screen_query_sibling_component`,
-  `typescript_rtl_screen_query_helper_arm`,
   `typescript_rtl_screen_query_prop_write`,
-  `typescript_rtl_screen_query_character_reference`,
   `typescript_rtl_screen_query_owner_shapes` and
   `typescript_rtl_screen_query_skipped_or_replaced_query` (each `weakly_exposed`,
   honesty corpus `must_not_promote`).

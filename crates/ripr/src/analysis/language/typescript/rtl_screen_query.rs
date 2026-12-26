@@ -63,12 +63,11 @@ pub(crate) fn ts_rtl_screen_query_facts(
     {
         return facts;
     }
-    // Testing Library joins an element's own text nodes, so text split
-    // across pieces (`<span>9{"+"}</span>`) renders the literal without
-    // spelling it (CodeRabbit on #18729). Another `return`
-    // (`if (FLAG) return <b>{"9" + "+"}</b>;`) can render the literal while
-    // the changed line never runs (sweep on #18729).
-    if owner_text_is_fragmented(owner_source) || !returns_once(owner_source) {
+    // Testing Library joins an element's own text nodes, so split text
+    // (`<span>9{"+"}</span>`) renders the literal unspelled. A `return` that is
+    // not the owner's own may never run, and an owner that names `document`
+    // can write the text itself (reviews of #18729).
+    if !draws_one_tree(owner_source) || names_word(owner_source, "document") {
         return facts;
     }
     // An edit that changes more than rendered text (an added attribute or
@@ -111,6 +110,7 @@ pub(crate) fn ts_rtl_screen_query_facts(
         {
             continue;
         }
+        let mut plain_lines = None;
         for assertion in &test.assertions {
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 continue;
@@ -123,7 +123,7 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 // (comments and strings aside) already set
                 // `screen_query_unsafe_in_file`.
                 QueryReceiver::Screen => imported("screen"),
-                // `only_renders_before` refuses a reassigned query.
+                // `lines_after_only_renders` refuses a reassigned query.
                 QueryReceiver::Bare => destructured_from_render(&test.body_text, query.name),
             };
             if !receiver_ok {
@@ -140,7 +140,10 @@ pub(crate) fn ts_rtl_screen_query_facts(
             // An assertion the test can skip (`if (flag) { expect(..) }`)
             // observes nothing on the run that skips it, and a test that
             // writes the page itself can supply the text.
-            if !page::only_renders_before(test, assertion.line) {
+            if !plain_lines
+                .get_or_insert_with(|| page::lines_after_only_renders(test))
+                .contains(&assertion.line)
+            {
                 continue;
             }
             let old_count = count_of(old_texts, &query.text);
@@ -187,10 +190,15 @@ pub(crate) fn ts_rtl_screen_query_facts(
             };
             // Unless the changed text is the whole name of an element with the
             // queried role, other elements can supply the name on both sides
-            // (`<span>Save</span><span>now</span>`; Devin on #18729).
+            // (`<span>Save</span><span>now</span>`; Devin on #18729), as can a
+            // second text the edit changes.
             if let Some(role) = &query.role
-                && !std::iter::zip(&scan.texts, &scan.roles)
-                    .any(|(text, named)| *text == query.text && *named == Some(role))
+                && (std::iter::zip(old_texts, new_texts)
+                    .filter(|(old, new)| old != new)
+                    .count()
+                    != 1
+                    || !std::iter::zip(&scan.texts, &scan.roles)
+                        .any(|(text, named)| *text == query.text && *named == Some(role)))
             {
                 continue;
             }
@@ -227,15 +235,22 @@ pub(crate) fn ts_component_text_recommendation(
     if !returned.starts_with('<') {
         return None;
     }
-    let texts = |line: &str| scan_line(line).unwrap_or_default().texts;
-    let new_texts = texts(line_text);
-    let old_texts = old_line_text.map(texts).unwrap_or_default();
-    // Name a text the edit adds and renders once: a removed text is not on
-    // screen after the edit, and `getByText` throws on two matches
-    // (CodeRabbit on #18729). Anything else gets the generic advice.
-    let changed = new_texts
-        .iter()
-        .find(|text| count_of(&new_texts, text) == 1 && count_of(&old_texts, text) == 0);
+    // A text query cannot see an edit inside a tag (`href`, `disabled`).
+    let old_line_text = old_line_text?;
+    if outside_tags(old_line_text)? == outside_tags(line_text)? {
+        return None;
+    }
+    let scan = scan_line(line_text).unwrap_or_default();
+    let old_texts = scan_line(old_line_text).unwrap_or_default().texts;
+    // Name a text the edit adds and renders once, alone in its element: a
+    // removed text is not on screen after the edit, and `getByText` throws on
+    // two matches and misses part of `Total: {n}` (reviews of #18729).
+    // Anything else gets the generic advice.
+    let changed = std::iter::zip(&scan.texts, &scan.whole)
+        .find(|(text, whole)| {
+            **whole && count_of(&scan.texts, text) == 1 && count_of(&old_texts, text) == 0
+        })
+        .map(|(text, _)| text);
     let name = &owner.name;
     Some(match changed {
         Some(text) => format!(
@@ -348,23 +363,30 @@ fn names_word(text: &str, name: &str) -> bool {
     word_count(text, name) > 0
 }
 
-/// Whether `source` holds exactly one whole-word `return`: the changed
-/// line's. A string or comment naming it can only withhold more.
-fn returns_once(source: &str) -> bool {
-    word_count(source, "return") == 1
-}
-
-/// Whether some element in the owner function `source` can join text from
-/// more than one piece: a text run or `{...}` container beside any other
-/// child (`<span>9{"+"}</span>`, `<p>9<b>x</b>+</p>`). An unreadable owner
-/// counts as joined.
-fn owner_text_is_fragmented(source: &str) -> bool {
+/// Whether the owner function `source` draws one tree of unjoined texts: its
+/// only `return` is a statement of its own body, not of a callback or an
+/// `if`, and no element joins text from more than one piece: a text run or
+/// `{...}` container beside any other child (`<span>9{"+"}</span>`). A string
+/// or comment naming `return`, or an unreadable owner, withholds.
+fn draws_one_tree(source: &str) -> bool {
     let allocator = Allocator::default();
-    let source = format!("({source})");
-    let parsed = Parser::new(&allocator, &source, SourceType::tsx()).parse();
+    let text = format!("({source})");
+    let parsed = Parser::new(&allocator, &text, SourceType::tsx()).parse();
     let mut joins = JoinedText(!parsed.errors.is_empty());
     joins.visit_program(&parsed.program);
-    joins.0
+    let Some(Statement::ExpressionStatement(owner)) = parsed.program.body.first() else {
+        return false;
+    };
+    let statements = match owner.expression.get_inner_expression() {
+        Expression::ArrowFunctionExpression(arrow) => &arrow.body.statements[..],
+        Expression::FunctionExpression(function) => function
+            .body
+            .as_ref()
+            .map_or(&[][..], |body| &body.statements[..]),
+        _ => return false,
+    };
+    let is_return = |statement: &Statement<'_>| matches!(statement, Statement::ReturnStatement(_));
+    !joins.0 && word_count(source, "return") == 1 && statements.iter().any(is_return)
 }
 
 struct JoinedText(bool);
@@ -585,6 +607,8 @@ struct LineScan {
     texts: Vec<String>,
     /// For each text, the role of the element whose whole name it is.
     roles: Vec<Option<&'static str>>,
+    /// For each text, whether it is all the text its element holds.
+    whole: Vec<bool>,
     skeleton: String,
 }
 
@@ -607,7 +631,7 @@ fn scan_line(line: &str) -> Option<LineScan> {
     }
     let mut scan = LineScan::default();
     let mut from = PREFIX.len();
-    for (span, role) in found.spans {
+    for (span, role, whole) in found.spans {
         let (start, end) = (span.start as usize, span.end as usize);
         let text = collapse_whitespace(source[start..end].trim_matches(['"', '\'', '`']));
         if text.is_empty() {
@@ -621,24 +645,54 @@ fn scan_line(line: &str) -> Option<LineScan> {
         from = end;
         scan.texts.push(text);
         scan.roles.push(role);
+        scan.whole.push(whole);
     }
     scan.skeleton.push_str(&source[from..]);
     Some(scan)
 }
 
+/// The statement `line` without its JSX tags. `None` when it does not parse
+/// alone.
+fn outside_tags(line: &str) -> Option<String> {
+    let allocator = Allocator::default();
+    let source = format!("()=>{{{line}\n}}");
+    let parsed = Parser::new(&allocator, &source, SourceType::tsx()).parse();
+    let mut tags = Tags(Vec::new());
+    tags.visit_program(&parsed.program);
+    let mut code = source.clone();
+    for span in tags.0.iter().rev() {
+        code.replace_range(span.start as usize..span.end as usize, "<>");
+    }
+    parsed.errors.is_empty().then_some(code)
+}
+
+struct Tags(Vec<oxc_span::Span>);
+
+impl<'a> Visit<'a> for Tags {
+    fn visit_jsx_opening_element(&mut self, tag: &oxc_ast::ast::JSXOpeningElement<'a>) {
+        self.0.push(tag.span);
+    }
+    fn visit_jsx_closing_element(&mut self, tag: &oxc_ast::ast::JSXClosingElement<'a>) {
+        self.0.push(tag.span);
+    }
+}
+
 #[derive(Default)]
 struct RenderedTexts {
-    spans: Vec<(oxc_span::Span, Option<&'static str>)>,
+    spans: Vec<(oxc_span::Span, Option<&'static str>, bool)>,
     /// The enclosing element's role, and whether any enclosing element can
     /// hide or rename its content.
     role: Option<&'static str>,
     opaque: bool,
+    /// Whether the enclosing element holds more text than one child.
+    shared: bool,
     unreadable: bool,
 }
 
 impl RenderedTexts {
     fn push(&mut self, span: oxc_span::Span) {
-        self.spans.push((span, self.role.filter(|_| !self.opaque)));
+        self.spans
+            .push((span, self.role.filter(|_| !self.opaque), !self.shared));
     }
 
     /// The literals `value` can evaluate to as a JSX child.
@@ -664,7 +718,7 @@ impl RenderedTexts {
 
 impl<'a> Visit<'a> for RenderedTexts {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        let (role, opaque) = (self.role, self.opaque);
+        let (role, opaque, shared) = (self.role, self.opaque, self.shared);
         let opening = &element.opening_element;
         let has = |name: &str| opening.attributes.iter().any(|item| named(item, &[name]));
         let tag = opening.name.to_string();
@@ -682,7 +736,7 @@ impl<'a> Visit<'a> for RenderedTexts {
         self.opaque |= self.role == role && !CONTAINERS.contains(&tag.as_str())
             || !opening.attributes.iter().all(|item| named(item, &PLAIN));
         self.visit_jsx_children(&element.children);
-        (self.role, self.opaque) = (role, opaque);
+        (self.role, self.opaque, self.shared) = (role, opaque, shared);
     }
 
     fn visit_jsx_children(&mut self, children: &oxc_allocator::Vec<'a, JSXChild<'a>>) {
@@ -699,6 +753,10 @@ impl<'a> Visit<'a> for RenderedTexts {
         if children.iter().filter(names).count() > 1 {
             self.role = None;
         }
+        let holds_text = |child: &&JSXChild<'a>| {
+            names(child) && !matches!(child, JSXChild::Element(_) | JSXChild::Fragment(_))
+        };
+        self.shared = children.iter().filter(holds_text).count() > 1;
         for child in children {
             match child {
                 JSXChild::Text(text) => self.push(text.span),

@@ -33,27 +33,25 @@ const REGISTRATIONS: [&str; 9] = [
     "test", "it", "specify", "fit", "xit", "xtest", "bench", "vi", "jest",
 ];
 
-/// Whether the assertion on file line `line` is a statement of the test
-/// callback itself and every statement up to it leaves the page as `render`
-/// built it. `false` when the callback is not written inline.
-pub(super) fn only_renders_before(test: &TypeScriptTest, line: usize) -> bool {
-    let Some(offset) = line.checked_sub(test.line) else {
-        return false;
-    };
+/// The file lines of the assertions that are statements of the test callback
+/// itself, with every statement up to them leaving the page as `render` built
+/// it. Empty when the callback is not written inline.
+pub(super) fn lines_after_only_renders(test: &TypeScriptTest) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
     let body = test.body_text.as_str();
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, body, source_type_for(&test.file)).parse();
     if !parsed.errors.is_empty() {
-        return false;
+        return lines;
     }
     let Some(Statement::ExpressionStatement(registration)) = parsed.program.body.first() else {
-        return false;
+        return lines;
     };
     let Expression::CallExpression(call) = plain(&registration.expression) else {
-        return false;
+        return lines;
     };
     let Some((params, statements)) = inline_callback(&call.arguments) else {
-        return false;
+        return lines;
     };
     // A parameter default runs before the body.
     if params
@@ -61,25 +59,25 @@ pub(super) fn only_renders_before(test: &TypeScriptTest, line: usize) -> bool {
         .iter()
         .any(|param| param.initializer.is_some() || bound_names(&param.pattern).is_none())
     {
-        return false;
+        return lines;
     }
     let mut locals = BTreeSet::new();
-    let mut found = false;
     for statement in statements {
-        let start = body[..statement.span().start as usize]
-            .matches('\n')
-            .count();
-        if start > offset {
+        let line = test.line
+            + body[..statement.span().start as usize]
+                .matches('\n')
+                .count();
+        if !admitted(statement, &mut locals) {
+            lines.remove(&line);
             break;
         }
-        if !admitted(statement, &mut locals) {
-            return false;
+        if matches!(statement, Statement::ExpressionStatement(statement)
+            if expect_chain(plain(&statement.expression), &locals))
+        {
+            lines.insert(line);
         }
-        found |= start == offset
-            && matches!(statement, Statement::ExpressionStatement(statement)
-                if expect_chain(plain(&statement.expression), &locals));
     }
-    found
+    lines
 }
 
 /// Whether a hook, or a statement at module or suite scope, can run code

@@ -833,9 +833,9 @@ fn joined_text_or_a_labelledby_name_does_not_read_exposed() -> Result<(), String
         ),
     ] {
         let owner = format!("function B({{ n }}) {{ return {returned}; }}");
-        assert_eq!(owner_text_is_fragmented(&owner), joined, "{returned}");
+        assert_eq!(draws_one_tree(&owner), !joined, "{returned}");
     }
-    assert!(owner_text_is_fragmented("function B( {"));
+    assert!(!draws_one_tree("function B( {"));
     let query = "  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let new = "<><span>10+{\" items\"}</span><span>9{\"+\"}</span></>";
     let finding = edited(
@@ -883,12 +883,30 @@ fn a_template_substitution_that_names_screen_does_not_read_exposed() -> Result<(
 /// CodeRabbit on #18729 (8b9db9b9): the advisory names a text only when
 /// its side renders it once; `getByText` throws on two matches.
 #[test]
-fn the_advisory_never_names_a_duplicated_or_unrendered_text() {
+fn the_advisory_names_only_a_text_the_query_finds() {
     let badge = "export function Badge({ n }: { n: number }) {\n  return <><b>Ready</b><b>Ready</b></>;\n}\n";
     let owners = extract_owners(Path::new("src/Badge.tsx"), badge);
     assert_eq!(owners.len(), 1, "fixture must contain the Badge component");
     let owner = &owners[0];
+    let advice = |old: &str, new: &str| {
+        let (old, new) = (format!("  return {old};"), format!("  return {new};"));
+        ts_component_text_recommendation(owner, &ProbeFamily::ReturnValue, &new, Some(&old))
+    };
+    let named = advice("<b>Save</b>", "<b>Go</b>").unwrap_or_default();
+    assert!(named.contains("screen.getByText(\"Go\")"), "{named}");
+    // No text changed, so no text query can see the edit.
     for (old, new) in [
+        ("<a href=\"/a\">Home</a>", "<a href=\"/b\">Home</a>"),
+        (
+            "<button disabled={n > 9}>Save</button>",
+            "<button disabled={n > 10}>Save</button>",
+        ),
+    ] {
+        assert_eq!(advice(old, new), None, "{new}");
+    }
+    for (old, new) in [
+        // `getByText("Total:")` misses an element that holds `Total: 10`.
+        ("<span>Sum: {n}</span>", "<span>Total: {n}</span>"),
         (
             "<><b>Ready</b><b>Waiting</b></>",
             "<><b>Ready</b><b>Ready</b></>",
@@ -899,10 +917,7 @@ fn the_advisory_never_names_a_duplicated_or_unrendered_text() {
             "<b>{k === \"new\" ? \"Done\" : \"No\"}</b>",
         ),
     ] {
-        let (old, new) = (format!("  return {old};"), format!("  return {new};"));
-        let advice =
-            ts_component_text_recommendation(owner, &ProbeFamily::ReturnValue, &new, Some(&old));
-        let advice = advice.unwrap_or_default();
+        let advice = advice(old, new).unwrap_or_default();
         assert!(advice.contains("screen.getByText(\"...\")"), "{advice}");
     }
 }
@@ -912,13 +927,20 @@ fn the_advisory_never_names_a_duplicated_or_unrendered_text() {
 /// runs, so the changed line must be the owner's only `return`.
 #[test]
 fn another_return_in_the_owner_does_not_read_exposed() -> Result<(), String> {
-    assert!(returns_once(BADGE));
-    assert!(!returns_once(
-        "function B({ n }) {\n  if (FLAG) return <b>{\"9\" + \"+\"}</b>;\n  return <span>{n}</span>;\n}"
-    ));
-    assert!(returns_once(
-        "function B() {\n  const returned = 1;\n  return <b>x</b>;\n}"
-    ));
+    for refused in [
+        "function B({ n }) {\n  if (FLAG) return <b>x</b>;\n  return <span>{n}</span>;\n}",
+        "function B({ n }) {\n  if (n > 100)\n  return <span>{n}</span>;\n}",
+        "({ n }) => n > 9 ? <b>{MAX}</b> : [n].map(() => {\n  return <span>9+</span>;\n})",
+        "({ n }) => {\n  n > 9 && [n].map(() => {\n  return <span>9+</span>;\n});\n}",
+    ] {
+        assert!(!draws_one_tree(refused), "{refused}");
+    }
+    for one in [
+        "function B() {\n  const returned = 1;\n  return <b>x</b>;\n}",
+        "() => {\n  return <b>x</b>;\n}",
+    ] {
+        assert!(draws_one_tree(one), "{one}");
+    }
     let badge = "export function Badge({ n }: { n: number }) {\n  return <span>{n > 9 ? \"10+\" : String(n)}</span>;\n  return <b>{\"9\" + \"+\"}</b>;\n}\n";
     let finding = badge_finding_for(badge, OLD_LINE, "\"10+\"", &rtl_test(NINE))?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
@@ -1030,6 +1052,17 @@ fn a_role_name_other_elements_supply_does_not_read_exposed() -> Result<(), Strin
     ] {
         assert_weak(&finding(&line)?, line);
     }
+    // The name moves between two buttons on the changed line.
+    let split = |save: &str, rest: &str| {
+        format!("<><button>{save}</button><button><b>Save</b> <i>{rest}</i></button></>")
+    };
+    let role = rtl_test(
+        "  render(<Badge n={10} />);\n  expect(screen.getByRole(\"button\", { name: \"Save now\" })).toBeInTheDocument();",
+    );
+    assert_weak(
+        &edited(&split("Save now", "x"), &split("Go", "now"), &role)?,
+        "moved",
+    );
     for line in [
         "<button className=\"p\">@</button>",
         "<button><span>@</span></button>",

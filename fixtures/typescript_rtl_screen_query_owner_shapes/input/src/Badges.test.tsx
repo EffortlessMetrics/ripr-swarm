@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { Code, Early, Hidden, Join, Named, Undef } from "./Badges";
+import { Code, Early, Entity, Helper, Hidden, Join, Named, Nested, Undef } from "./Badges";
 
 afterEach(cleanup);
 
@@ -32,4 +32,19 @@ test("named button", () => {
 test("hidden button", () => {
   render(<Hidden n={10} />);
   expect(screen.getByRole("button", { name: "Save now" })).toBeInTheDocument();
+});
+
+test("helper caps", () => {
+  render(<Helper n={7} />);
+  expect(screen.getByText("9+")).toBeInTheDocument();
+});
+
+test("entity button", () => {
+  render(<Entity n={10} />);
+  expect(screen.getByRole("button", { name: "Save now" })).toBeInTheDocument();
+});
+
+test("nested caps", () => {
+  render(<Nested n={10} />);
+  expect(screen.getByText("9+")).toBeInTheDocument();
 });
