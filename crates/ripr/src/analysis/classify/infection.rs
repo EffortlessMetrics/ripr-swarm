@@ -1,4 +1,4 @@
-use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
+use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary, extract_literals};
 use super::activation::{
     OperatorEditRows, boundary_constant_operand_name, comparison_operands,
     definite_unread_argument_reason, has_observed_boundary_equality, is_computed_value_expression,
@@ -1111,7 +1111,18 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     }
     match probe.family {
         ProbeFamily::Predicate => {
-            let probe_literals = boundary_literals(&probe.expression);
+            let probe_literals = changed_boundary_literals(
+                &probe.expression,
+                probe.before.as_deref(),
+                |new, old| {
+                    super::activation::moved_limit_inputs(new, old, probe, owner?, related_tests)
+                },
+                |condition| {
+                    owner.map_or_else(Vec::new, |owner| {
+                        super::activation::constant_boundary_literals(condition, owner, index)
+                    })
+                },
+            );
             // #11519: a predicate that spells no literal can still compare
             // against a local whose live initializer does
             // (`val >= surrogate_start` after `let surrogate_start =
@@ -1144,6 +1155,14 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 .into_iter()
                 .flat_map(extract_literals)
                 .collect::<Vec<_>>();
+            // `1_500` and `1500` are one input.
+            let plain = input_literals.iter().filter(|literal| {
+                literal.contains('_') && literal.starts_with(|ch: char| ch.is_ascii_digit())
+            });
+            let plain = plain
+                .map(|literal| literal.replace('_', ""))
+                .collect::<Vec<_>>();
+            input_literals.extend(plain);
             input_literals.sort();
             input_literals.dedup();
             let boundary_input_literals = probe_literals
@@ -1176,6 +1195,20 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     owner_has_other_callers,
                     assertion_rebinding.possible,
                     index,
+                )
+            } else if !assertion_rebinding.possible
+                && let Some(call) = owner.and_then(|owner| {
+                    call_that_reaches_the_edit(probe, owner, related_tests, index)
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "`{}` and `{}` give different answers at `{call}`, which a related test calls",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
                 )
             } else if activation
                 .missing_discriminators
@@ -1235,6 +1268,17 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         probe.expression.trim()
                     ),
                 )
+            } else if changed_operands.is_none()
+                && (has_observed_boundary_equality(activation)
+                    || !boundary_input_literals.is_empty())
+                && let Some(edit) = owner.and_then(|owner| {
+                    compared_operand::unseparated_edit(probe, owner, related_tests)
+                })
+            {
+                // #21230: `p.b > 5` changed to `p.a > 5` is not an edit at
+                // the boundary, so an input of `a: 5` does not show that the
+                // versions differ.
+                StageEvidence::new(StageState::Unknown, Confidence::Low, edit.summary())
             } else if changed_operands.is_none() && has_observed_boundary_equality(activation) {
                 StageEvidence::new(
                     StageState::Yes,
@@ -1582,6 +1626,28 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             }
         }
     }
+}
+
+/// A related test's call at which the old and the new text of a condition with
+/// several parts answer differently, whatever its operands compute.
+fn call_that_reaches_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &RustIndex,
+) -> Option<String> {
+    let after = probe.expression.trim();
+    ["&&", "||"]
+        .iter()
+        .any(|part| after.contains(part))
+        .then_some(())?;
+    crate::analysis::test_grip_evidence::call_that_separates_the_edit(
+        owner,
+        (probe.before.as_deref()?.trim(), after),
+        related_tests,
+        Some(index),
+        &|name| super::argument_fold::constant_of_owner(index, owner, name),
+    )
 }
 
 /// #14815: infection for a prefix `-`/`!` added to or removed from the
@@ -2684,6 +2750,70 @@ fn conditional_literal_results(initializer: &str) -> Vec<String> {
     literals
 }
 
+/// [`boundary_literals`] of the conditions an edit changed. In `n > 4 && m <=
+/// 10` changed to `n > 4 && m < 10`, an input of `4` sits on the boundary of
+/// the condition both versions share, so it says nothing about the edit
+/// (#21176). Where one equality replaced another (`m == 3` to `m == 2`), an
+/// input at the old value separates the versions as well, so both count.
+///
+/// The conditions are compared by position, so both versions must have the
+/// same number of them. Every literal of the predicate stands when they do
+/// not, when the old text is unknown, and when the changed conditions spell no
+/// literal: in `c == 'a' && flag` changed to `c == 'a' && !flag`, the input
+/// `'a'` is what lets the changed condition decide.
+///
+/// Where the limit of a condition moved (`n > 5` to `n > 7`), `moved_limit`
+/// gives the inputs that tell the versions apart, and they stand for its
+/// boundary: `6` separates them, although neither version spells it. Where a
+/// changed condition compares with a named constant, `constants` gives its
+/// value (#21321).
+fn changed_boundary_literals(
+    expression: &str,
+    before: Option<&str>,
+    moved_limit: impl Fn(&str, &str) -> Option<Vec<String>>,
+    constants: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let new = boolean_conditions(expression);
+    let old = before.map(boolean_conditions).unwrap_or_default();
+    let mut literals = Vec::new();
+    if new.len() > 1 && new.len() == old.len() {
+        let layout_free = super::activation::condition_without_layout;
+        for (new, old) in new.into_iter().zip(old) {
+            if layout_free(new) == layout_free(old) {
+                continue;
+            }
+            if let Some(inputs) = moved_limit(new, old) {
+                literals.extend(inputs);
+                continue;
+            }
+            let limits = |condition: &str| {
+                let spelled = boundary_literals(condition);
+                if spelled.is_empty() {
+                    constants(condition)
+                } else {
+                    spelled
+                }
+            };
+            literals.extend(limits(new));
+            if [new, old].into_iter().all(is_equality_condition) {
+                literals.extend(limits(old));
+            }
+        }
+    }
+    if literals.is_empty() {
+        return boundary_literals(expression);
+    }
+    literals.sort();
+    literals.dedup();
+    literals
+}
+
+/// `a == b` or `a != b`, outside string and char literals.
+fn is_equality_condition(condition: &str) -> bool {
+    let masked = mask_comments_and_strings(condition);
+    masked.contains("==") || masked.contains("!=")
+}
+
 /// The literals that can be the changed predicate's boundary value. A
 /// comparison operand that computes its value (`CURRENT - 2`, `2 + 2`)
 /// does not compare against the literal it contains, so its literals are
@@ -2937,5 +3067,6 @@ fn is_wildcard_discard(expression: &str) -> bool {
     super::text::is_wildcard_discard_binding(expression)
 }
 
+mod compared_operand;
 #[cfg(test)]
 mod tests;

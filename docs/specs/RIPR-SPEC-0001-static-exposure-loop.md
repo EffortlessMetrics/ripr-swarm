@@ -225,6 +225,20 @@ an assertion macro. An ignored or `should_panic` test supplies no reaching
 call. Infection credit does not confirm the predicate's reveal pairing, so an
 exact pin at a separating input stays `weakly_exposed`, not `exposed`.
 
+A boundary input earns no predicate credit when both versions answer alike at
+every call the related tests make. The comparison reads integer, `bool` and
+`char` arguments (a `char` as its code point, #21280), locals that hold one,
+and the rows of a constant table, which must all agree (#21302). When the
+owner returns something the fold does not evaluate, such as a string, an
+`Option` or an enum, the changed condition alone is compared (#21311). That
+needs a condition over unchanged integer and `char` parameters and an owner
+that does not call itself. Anything unread keeps today's reading.
+
+A changed `format!` earns no return-value credit when it gives one text on both
+versions at every call the related tests make (#21459). Its placeholders have no
+format specification and show unchanged integer or `&str` parameters, and the
+rest of the owner is unchanged.
+
 A removed line that is one bare literal (a number, `true`/`false`, or one
 quoted string or char, optionally followed by `,` or `;`) adds no removed-side
 `static_unknown` probe when its positional replacement in the same block
@@ -626,6 +640,15 @@ For a predicate probe, `exposed` also requires one test that both feeds a
 boundary input to the owner and holds a discriminating oracle on that call's
 result; otherwise the finding is at most `weakly_exposed` and names
 `same_test_pairing_missing` (#4828).
+When the edit touches one comparison of a condition joined by `&&` or `||`, a
+call pairs if the whole condition, evaluated at its arguments, answers
+differently on the two versions (#21351). For `a > 0 && n > 50`, was `n >= 50`,
+`f(1, 50)` pairs and `f(0, 50)` does not. A call does not pair when an outer
+`if` or an earlier `if c { return x; }` keeps it from the condition, when
+something that ripr does not evaluate may do so (a `?`, a loop, a match arm, a
+macro), or when the whole owner is evaluated and returns one value on both
+versions. A constant of the owner's file, such as `LIMIT`, is read as its
+integer value (#21321).
 For a field-construction probe whose every exact pin sits beside a pin of a
 sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names

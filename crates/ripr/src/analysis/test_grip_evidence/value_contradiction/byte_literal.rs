@@ -64,34 +64,48 @@ pub(super) fn read_byte_literals(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// The owner, its `before`/`after` texts and the tests with every byte
-/// literal read as its integer, or `None` when none of them holds one. Each
-/// test's body and assertion texts are rewritten alike, so an assertion is
-/// still found in its body.
+/// The change with every byte literal read as its integer, or `None` when its
+/// texts hold none.
 pub(super) fn read_in_change(
     owner: &FunctionSummary,
     before: &str,
     after: &str,
     tests: &[&TestSummary],
-) -> Option<(FunctionSummary, String, String, Vec<TestSummary>)> {
+) -> Option<RewrittenChange> {
     let in_owner = owner.body.contains("b'") || before.contains("b'") || after.contains("b'");
     if !in_owner && !tests.iter().any(|test| test.body.contains("b'")) {
         return None;
     }
-    let body = read_byte_literals(owner.body.as_str());
-    let read_before = read_byte_literals(before);
-    let read_after = read_byte_literals(after);
+    rewrite_change(owner, before, after, tests, read_byte_literals)
+}
+
+/// An owner, its `before` and `after` texts, and its tests.
+pub(super) type RewrittenChange = (FunctionSummary, String, String, Vec<TestSummary>);
+
+/// The change with `read` applied to each of its texts, or `None` when `read`
+/// changes none of them. Each test's body and assertion texts are rewritten
+/// alike, so an assertion is still found in its body.
+pub(super) fn rewrite_change(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<RewrittenChange> {
+    let body = read(owner.body.as_str());
+    let read_before = read(before);
+    let read_after = read(after);
     let mut any = body.is_some() || read_before.is_some() || read_after.is_some();
     let tests: Vec<TestSummary> = tests
         .iter()
         .map(|test| {
             let mut test = (*test).clone();
-            if let Some(body) = read_byte_literals(test.body.as_str()) {
+            if let Some(body) = read(test.body.as_str()) {
                 test.body = body.into();
                 any = true;
             }
             for assertion in &mut test.assertions {
-                if let Some(text) = read_byte_literals(&assertion.text) {
+                if let Some(text) = read(&assertion.text) {
                     assertion.text = text;
                     any = true;
                 }
@@ -112,27 +126,27 @@ pub(super) fn read_in_change(
     })
 }
 
-fn is_word(byte: u8) -> bool {
+pub(super) fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-fn follows_word(bytes: &[u8], at: usize) -> bool {
+pub(super) fn follows_word(bytes: &[u8], at: usize) -> bool {
     at > 0 && is_word(bytes[at - 1])
 }
 
 /// Whether the byte before `at` is a lone `b` prefix (`br"…"`).
-fn follows_byte_prefix(bytes: &[u8], at: usize) -> bool {
+pub(super) fn follows_byte_prefix(bytes: &[u8], at: usize) -> bool {
     at > 0 && bytes[at - 1] == b'b' && !follows_word(bytes, at - 1)
 }
 
-fn line_comment_end(bytes: &[u8], at: usize) -> usize {
+pub(super) fn line_comment_end(bytes: &[u8], at: usize) -> usize {
     bytes[at..]
         .iter()
         .position(|byte| *byte == b'\n')
         .map_or(bytes.len(), |offset| at + offset)
 }
 
-fn block_comment_end(bytes: &[u8], at: usize) -> usize {
+pub(super) fn block_comment_end(bytes: &[u8], at: usize) -> usize {
     let mut depth = 0usize;
     let mut index = at;
     while index < bytes.len() {
@@ -153,7 +167,7 @@ fn block_comment_end(bytes: &[u8], at: usize) -> usize {
 }
 
 /// The index after the string opened by the `"` at `at`.
-fn string_end(bytes: &[u8], at: usize) -> usize {
+pub(super) fn string_end(bytes: &[u8], at: usize) -> usize {
     let mut index = at + 1;
     while index < bytes.len() {
         match bytes[index] {
@@ -166,7 +180,7 @@ fn string_end(bytes: &[u8], at: usize) -> usize {
 }
 
 /// The index after the raw string whose `r` is at `at`, if one starts there.
-fn raw_string_end(bytes: &[u8], at: usize) -> Option<usize> {
+pub(super) fn raw_string_end(bytes: &[u8], at: usize) -> Option<usize> {
     let mut index = at + 1;
     let mut hashes = 0usize;
     while bytes.get(index) == Some(&b'#') {
@@ -195,7 +209,7 @@ fn raw_string_end(bytes: &[u8], at: usize) -> Option<usize> {
 
 /// The index after the quoted literal whose opening `'` is at `at`; `None`
 /// for a lifetime or loop label.
-fn char_literal_end(bytes: &[u8], at: usize) -> Option<usize> {
+pub(super) fn char_literal_end(bytes: &[u8], at: usize) -> Option<usize> {
     match *bytes.get(at + 1)? {
         b'\\' => {
             // The escaped byte is skipped whole, so `'\''` closes at its

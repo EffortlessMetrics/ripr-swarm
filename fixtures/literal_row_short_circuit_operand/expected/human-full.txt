@@ -15,12 +15,13 @@ Analysis outcome: findings below (analysis complete; complete_with_findings)
 
 Shared evidence and guidance
   E1 [findings 1, 2]: reach yes: Related tests appear to reach over2: the_other_operand_is_false
-  E2 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
-  E3 [findings 1, 2]: discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion
-  E4 [findings 1, 2]: related test tests/gate.rs:4 the_other_operand_is_false uses strong exact value oracle: assert_eq!(over2(10, 10), false);
-  E5 [findings 1, 2]: source assertion argument value false at line 5
-  E6 [findings 1, 2]: source function argument value a = 10 at line 5
-  E7 [findings 1, 2]: source function argument value b = 10 at line 5
+  E2 [findings 1, 2]: infection weak: Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `over2(10, 10)`), so no test input reaches a difference
+  E3 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E4 [findings 1, 2]: discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  E5 [findings 1, 2]: related test tests/gate.rs:4 the_other_operand_is_false uses strong exact value oracle: assert_eq!(over2(10, 10), false);
+  E6 [findings 1, 2]: source assertion argument value false at line 5
+  E7 [findings 1, 2]: source function argument value a = 10 at line 5
+  E8 [findings 1, 2]: source function argument value b = 10 at line 5
   N1 [findings 1, 2]: Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
 
 Finding 1: NOTE ./src/lib.rs:2
@@ -37,12 +38,12 @@ Change type
 Static exposure
   propagation_unknown (note, confidence 0.66)
 Evidence
-  shared evidence: E1
-  - infection yes: Detected test input literal matching changed boundary: 10
+  shared evidence: E1, E2
   - propagation unknown: Propagation is not statically obvious from syntax-first analysis
-  shared evidence: E2, E3, E4, E5, E6, E7
+  shared evidence: E3, E4, E5, E6, E7, E8
 Weakness
   - ripr could not follow the changed value to something a test can check (a return value or side effect)
+  - No detected boundary input for the changed predicate
 Stop reasons:
   - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
     Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
@@ -67,12 +68,11 @@ Change type
 Static exposure
   propagation_unknown (note, confidence 0.66)
 Evidence
-  shared evidence: E1
-  - infection yes: Reachable tests can plausibly activate this changed behavior
+  shared evidence: E1, E2
   - propagation unknown: Propagation unknown: no observed call establishes a changed return through the Boolean gate `b > 10`
-  shared evidence: E2, E3
+  shared evidence: E3, E4
   - local flow reaches returned value: a >= 10 && b > 10 (line 2)
-  shared evidence: E4, E5, E6, E7
+  shared evidence: E5, E6, E7, E8
 Weakness
   - ripr could not follow the changed value to something a test can check (a return value or side effect)
 Stop reasons:

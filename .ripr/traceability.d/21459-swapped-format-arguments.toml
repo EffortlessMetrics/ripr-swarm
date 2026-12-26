@@ -1,0 +1,13 @@
+# A changed `format!` that gives one text on both versions at every call shows
+# nothing (#21459).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::a_call_with_equal_arguments_does_not_expose_swapped_format_arguments",
+  "crates/ripr/tests/invisible_change.rs::a_format_call_inside_an_assertion_keeps_the_reading_of_equal_arguments",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_format/tests.rs::a_format_with_anything_else_is_refused",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_format/tests.rs::only_a_lone_changed_format_is_compared",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_format.rs",
+]
