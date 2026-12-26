@@ -183,8 +183,9 @@ outcome-settling attribute rule. An attribute that only spells the word
 (`#[doc = "ignore"]`) is neither the refusal nor the attribute its note names.
 An ignore written before an `rstest` `#[case(..)]` attribute applies to that
 case alone, and one after the last case applies to every case, so the rule
-stands aside unless an ignore follows the last case or precedes every case; a
-test with one ignored case and one running case keeps its earlier reading.
+stands aside unless an ignore follows the last case or each case has its own
+ignore before it; a test with one ignored case and one running case keeps its
+earlier reading.
 
 Return/error `assert!(matches!(..))` oracles also take the shared execution
 and macro-context admission before token or variant matching can credit them.
