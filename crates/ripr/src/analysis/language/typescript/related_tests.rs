@@ -9983,10 +9983,7 @@ struct RunResolverCache {
     import_modules: Vec<ImportModuleTable>,
     /// Pass-through input facts shared by every test in one file for this
     /// run (#21066): `None` means that file could not be read or parsed.
-    pass_through_file_environments: HashMap<
-        (Option<PathBuf>, PathBuf),
-        Option<std::rc::Rc<super::pass_through_input::EnvironmentLayer>>,
-    >,
+    pass_through_file_environments: PassThroughFileEnvironments,
 }
 
 /// Import-module answers for one (alias-map digest, workspace root) pair.
@@ -10000,6 +9997,11 @@ struct ImportModuleTable {
 }
 
 type NestedAliasVerdict = Option<std::rc::Rc<TsAliasMap>>;
+type PassThroughFileEnvironmentKey = (Option<PathBuf>, PathBuf, Vec<(String, Option<usize>)>);
+type PassThroughFileEnvironments = HashMap<
+    PassThroughFileEnvironmentKey,
+    Option<std::rc::Rc<super::pass_through_input::EnvironmentLayer>>,
+>;
 
 const MAX_RUN_SHADOW_INDEXES: usize = 4096;
 
@@ -10092,10 +10094,15 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
 pub(super) fn memoized_pass_through_file_environment(
     workspace_root: Option<&Path>,
     file: &Path,
+    factories: &[(String, Option<usize>)],
     compute: impl FnOnce() -> Option<super::pass_through_input::EnvironmentLayer>,
 ) -> Option<std::rc::Rc<super::pass_through_input::EnvironmentLayer>> {
     run_memoized(
-        &(workspace_root.map(Path::to_path_buf), file.to_path_buf()),
+        &(
+            workspace_root.map(Path::to_path_buf),
+            file.to_path_buf(),
+            factories.to_vec(),
+        ),
         |cache| &mut cache.pass_through_file_environments,
         || compute().map(std::rc::Rc::new),
     )

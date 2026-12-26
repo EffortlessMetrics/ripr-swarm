@@ -371,6 +371,18 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
             "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
         ),
         (
+            "constant-exact-frozen-instance",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  Object.freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "constant-exact-destructured-freeze-control",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const { freeze } = Object;\n  freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "constant-exact-destructured-keys-control",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const { keys } = Object;\n  keys(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
+        ),
+        (
             "for-of-literals",
             "import { colord } from '../src/colord';\n\ntest('t', () => {\n  for (const s of ['10']) {\n    const c = colord(s);\n    expect(c.isBig()).toBe(false);\n  }\n});\n",
         ),
@@ -426,6 +438,21 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
         (
             "constant-exact-member-write",
             "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  q.isBig = () => true;\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-rewritten-freeze-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  Object.freeze = (value: object) => Reflect.set(value, 'isBig', () => true);\n  const q = new Colord(10);\n  Object.freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "inline-exact-factory-output-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const c = colord(new Colord(10));\n  Reflect.set(c, 'isBig', () => true);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-shadowed-freeze-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const Object = { freeze: (value: object) => Reflect.set(value, 'isBig', () => true) };\n  const q = new Colord(10);\n  Object.freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
                 .to_string(),
         ),
         (
@@ -609,6 +636,61 @@ test('t', () => {
   box.value = q;
   Reflect.set(box.value, 'isBig', () => true);
   const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-member-installed-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const ns = {};
+  ns.write = Reflect.set;
+  ns.write(q, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-intrinsic-built-member-carrier-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const box = {};
+  Reflect.set(box, 'value', q);
+  Reflect.set(box.value, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "reverse-identity-carrier-helper-this-constructor",
+            "import { colord, Colord } from '../src/colord';
+
+function helper(box: any) {
+  Reflect.set(box.value, 'isBig', () => true);
+}
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    const box: any = {};
+    const same = box;
+    same.value = this;
+    helper(box);
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
   expect(c.isBig()).toBe(true);
 });
 "

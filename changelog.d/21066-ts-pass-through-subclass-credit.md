@@ -3,21 +3,24 @@
   expression instead of matching text. Inputs that cannot pass `instanceof`
   (literals, object and array literals, arithmetic, resolved constants and
   literal-array loop items) keep credit, as do exact fresh instances and
-  subclasses shown to inherit the member unchanged; overriding subclasses,
-  prototype/object mutation shapes, and composed expressions that can yield
-  them do not, and neither do unresolved helper/import calls or objects
-  overridden through an identity alias or member carrier by a direct,
-  destructuring-projected (declaration or assignment), dynamically spelled,
-  global-object or namespace/member-aliased mutation intrinsic, including one
-  installed by member assignment, a statically spread target, or a
-  `call`/`apply`/immediate-`bind` invocation.
-  Constructors are likewise opaque when
-  `this`, or a nested, destructured, or member-assigned value that can carry
-  it, reaches an
-  unproven call, construction or tagged template; freezing intrinsics keep
-  their narrow exception only while neither a freeze-member assignment nor a
-  mutation-intrinsic write to their namespace may have rewritten them.
-  File-level pass-through input facts are shared across tests,
-  and mutation-intrinsic aliases resolve to a fixed point so repeated
-  test-local names do not scan cubically. One safe factory call no longer
-  credits an assertion whose own receiver is overriding (#21066).
+  subclasses shown to inherit the member unchanged. A resolved object input
+  keeps that credit only while its identity is confined to exact aliases,
+  pass-through factory outputs, member projections, assertion observations,
+  or established read-only/freezing intrinsics; escape into any other call,
+  construction, assignment, container, return, throw, yield or tagged
+  template fails closed without enumerating member-installed intrinsics,
+  intrinsically built carriers, or unknown namespace/helper spellings one by
+  one. Fresh inline inputs also refuse conservatively when a bound factory
+  output in the same environment is written or escapes. Statically
+  destructured non-mutating intrinsics such as `keys` and
+  `freeze` keep precision, while dynamic and container projections stay
+  opaque. Subclass constructors are opaque immediately when bare `this`
+  appears outside direct member reads/writes or an established statement-level
+  freezing intrinsic, including reverse object-identity carrier aliases.
+  Overriding subclasses, prototype/object mutation shapes, composed
+  expressions that can yield them, unresolved helper/import calls, and
+  overridden object constants do not receive credit. File-level pass-through
+  input facts are shared across tests, and alias resolution stays
+  fixed-point bounded so repeated test-local names do not scan cubically.
+  One safe factory call no longer credits an assertion whose own receiver is
+  overriding (#21066).

@@ -4494,32 +4494,43 @@ the masker.
     Parentheses, `as`, `satisfies`, non-null and type assertions are
     transparent; a singly initialized immutable constant, a file-level
     constant, a loop over a literal array, and a nested owner factory call are
-    resolved the same way. A resolved constant whose object is written at the
-    asserted member or `__proto__`, through a computed member, or through a
-    reflective/object mutation intrinsic, whether the write names the constant
-    or an identity alias or an imperatively built member carrier, whether the
-    intrinsic is direct, projected by a destructuring declaration or
-    assignment, dynamically spelled or reached through the global object or a
-    small namespace/member alias (including one installed by member
-    assignment), and whether it is invoked directly, through
-    `call`/`apply` or an immediate `bind`, or with a statically spread
-    target, is not an immutable
-    control and refuses. A top-level
+    resolved the same way. A resolved object constant keeps credit only while
+    its identity stays in established positions: an exact identifier alias, the
+    output alias of an owner pass-through factory whose own input is safe, a
+    member projection, the factory's pass-through position, a test assertion
+    observation, or a read-only/freezing `Object`/`Reflect` intrinsic
+    established after local namespace and destructuring aliases resolve. When
+    the input is a fresh inline construction rather than a named local, a
+    write or escape of a bound factory output in the same environment refuses
+    that input shape conservatively because no input binding can carry the
+    output identity back to the argument. Statically named non-mutating
+    destructured members (`freeze`, `keys`, and
+    the other read-only intrinsics) keep that precision; dynamic, rest,
+    array and container projections do not. If the object or an identity
+    alias reaches any other call, construction, assignment, container,
+    return, throw, yield or tagged template, credit refuses without
+    enumerating the aliasing shape: member-installed mutation intrinsics,
+    intrinsically built member carriers, unknown helpers and unresolved
+    namespace spellings are all non-established in the same way. A direct member
+    or intrinsic write at the asserted member or `__proto__` also refuses.
+    A top-level
     test-file `extends` chain is followed
     under the same member and opacity rules as a source-file subclass, so
     `class Quiet extends Colord {}` keeps credit while `class Loud extends
-    Colord { isBig() { ... } }` refuses. A constructor that hands `this`,
-    or any value that can carry it, to an unproven call, construction or
-    tagged template is opaque, whether the instance is a direct argument,
-    nested inside another expression, or followed through a small local
-    destructuring, identifier alias, or imperatively assigned member-carrier
-    chain. Freezing intrinsics are the
+    Colord { isBig() { ... } }` refuses. In a subclass constructor or other
+    class code, `this` is confined to direct member reads/writes and a
+    statement-level established freezing intrinsic. Any other bare `this` --
+    stored in a variable, property, array or object, returned, thrown,
+    yielded, placed in a template, or passed to another call, construction
+    or tagged template -- makes the class opaque immediately; reverse
+    object-identity aliases such as `same = box; same.value = this` need no
+    carrier fixed point because the member write already contains the bare
+    escape. Freezing intrinsics are the
     narrow exception only when their `Object`/`Reflect` root is unshadowed,
     their exact member spelling is used, no assignment in the file writes a
     `freeze`/`seal`/`preventExtensions` member through any object spelling,
     and no mutation intrinsic in the file may write either intrinsic
-    namespace: an unresolved helper can install the member wherever that
-    helper is declared. A logical
+    namespace. A logical
     or conditional branch that can yield an overriding or unresolved object
     refuses; `Object.create`, `Object.assign`, `Object.setPrototypeOf`, a
     chained construction and a spread that makes the pass-through position

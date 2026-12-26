@@ -6,8 +6,13 @@
 //! instance established to inherit the changed member. Everything else is
 //! judged from the node, never from a lexical prefix. A small immutable-value
 //! environment covers the usual test shapes: direct constants, loops over a
-//! literal array, and `forEach` callbacks. An opaque call or unresolved value
-//! can yield any object, so it does not receive pass-through credit.
+//! literal array, and `forEach` callbacks. A resolved object keeps credit only
+//! while its identity is confined to exact aliases, pass-through factory
+//! outputs, member projections, assertion observations, or established
+//! read-only intrinsics; any other call, construction, assignment, container,
+//! return, throw, yield or tagged template fails closed. An opaque call or
+//! unresolved value can yield any object, so it does not receive pass-through
+//! credit.
 
 use super::parse::parse_on_worker;
 use super::{TypeScriptOwner, TypeScriptTest, bounded_read, read_source_text, source_type_for};
@@ -70,7 +75,8 @@ pub(super) struct EnvironmentLayer {
     intrinsic_mutations: HashSet<String>,
     intrinsic_namespace_mutated: bool,
     identity_aliases: HashMap<String, HashSet<String>>,
-    member_carriers: HashMap<String, HashSet<String>>,
+    escaped_bindings: HashSet<String>,
+    factory_output_bindings: HashSet<String>,
 }
 
 /// One test's input facts: the expensive file-level scan shared for the run,
@@ -134,34 +140,31 @@ impl InputEnvironment {
         false
     }
 
-    fn carrier_may_carry(&self, carrier: &str, name: &str, seen: &mut HashSet<String>) -> bool {
-        if !seen.insert(carrier.to_string()) {
-            return false;
-        }
-        for layer in [Some(&self.body), self.file.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            for (carrier_root, carried_names) in &layer.member_carriers {
-                if !self.bindings_may_alias(carrier, carrier_root) {
-                    continue;
-                }
-                for carried in carried_names {
-                    if self.bindings_may_alias(carried, name)
-                        || self.carrier_may_carry(carried, name, seen)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+    fn mutation_root_may_be(&self, name: &str, root: &str) -> bool {
+        root == UNKNOWN_MUTATION_ROOT || self.bindings_may_alias(name, root)
     }
 
-    fn mutation_root_may_be(&self, name: &str, root: &str) -> bool {
-        root == UNKNOWN_MUTATION_ROOT
-            || self.bindings_may_alias(name, root)
-            || self.carrier_may_carry(root, name, &mut HashSet::new())
+    fn binding_escapes(&self, name: &str) -> bool {
+        self.any_layer(|layer| {
+            layer
+                .escaped_bindings
+                .iter()
+                .any(|escaped| self.bindings_may_alias(escaped, name))
+        })
+    }
+
+    /// Whether any bound pass-through factory output is written or escapes.
+    /// Inline inputs have no local input binding whose aliases can carry that
+    /// fact back to the argument, so they share this deliberately conservative
+    /// file/body fact; an unrelated compromised output can withhold credit,
+    /// never grant it.
+    fn factory_output_compromised(&self, member_name: &str) -> bool {
+        self.any_layer(|layer| {
+            layer.factory_output_bindings.iter().any(|output| {
+                self.binding_escapes(output)
+                    || self.binding_mutation_can_override(output, member_name)
+            })
+        })
     }
 
     fn binding_mutation_can_override(&self, name: &str, member_name: &str) -> bool {
@@ -197,7 +200,7 @@ pub(super) fn input_is_safe(
     factories: &[(String, Option<usize>)],
     argument: &str,
 ) -> bool {
-    let environment = input_environment(test, workspace_root);
+    let environment = input_environment(test, workspace_root, factories);
     let allocator = Allocator::default();
     let Ok(expression) =
         Parser::new(&allocator, argument.trim(), SourceType::ts()).parse_expression()
@@ -213,20 +216,32 @@ pub(super) fn input_is_safe(
     // An opaque call, unresolved identifier or otherwise unknown expression
     // can yield any object. The file-local presence or absence of subclass
     // syntax does not bound that value, so only a resolved safe input keeps
-    // credit.
+    // credit. A fresh inline instance has no input binding through which a
+    // later write to the pass-through output can reach it, so those inputs
+    // also refuse when any bound factory output in the same environment is
+    // compromised. That is conservative across independent tests but never
+    // credits a mutated output identity.
     match expression_safety(&expression, context, 0) {
-        InputSafety::Safe => true,
+        InputSafety::Safe => {
+            !(object_constructing_expression(&expression)
+                && environment.factory_output_compromised(owner.name.as_str()))
+        }
         InputSafety::Unknown | InputSafety::Unsafe => false,
     }
 }
 
-fn input_environment(test: &TypeScriptTest, workspace_root: Option<&Path>) -> InputEnvironment {
+fn input_environment(
+    test: &TypeScriptTest,
+    workspace_root: Option<&Path>,
+    factories: &[(String, Option<usize>)],
+) -> InputEnvironment {
     // The file scan includes every byte of the test file, so it is memoized
     // for the analysis run. The body scan is intentionally per test: it is the
     // part whose answer differs between registrations in that file.
     let file = super::related_tests::memoized_pass_through_file_environment(
         workspace_root,
         &test.file,
+        factories,
         || {
             let source = workspace_root
                 .and_then(|root| {
@@ -237,23 +252,33 @@ fn input_environment(test: &TypeScriptTest, workspace_root: Option<&Path>) -> In
                 .and_then(super::decode_source_bytes)
                 .map(bounded_read::normalize_crlf)
                 .or_else(|| read_source_text(&test.file));
-            source
-                .as_deref()
-                .and_then(|source| scan_file_environment(&test.file, source))
+            source.as_deref().and_then(|source| {
+                scan_file_environment_with_factories(&test.file, source, factories)
+            })
         },
     );
-    let body = scan_body_environment(&test.file, &test.body_text).unwrap_or_default();
+    let body = scan_body_environment(&test.file, &test.body_text, factories).unwrap_or_default();
     InputEnvironment { file, body }
 }
 
+#[cfg(test)]
 pub(super) fn scan_file_environment(file: &Path, source: &str) -> Option<EnvironmentLayer> {
+    scan_file_environment_with_factories(file, source, &[])
+}
+
+fn scan_file_environment_with_factories(
+    file: &Path,
+    source: &str,
+    factories: &[(String, Option<usize>)],
+) -> Option<EnvironmentLayer> {
     let source_owned = source.to_string();
+    let factories = factories.to_vec();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
-        let mut scan = BindingScan::default();
+        let mut scan = BindingScan::for_factories(&factories);
         scan.visit_program(&parsed.program);
         let mut candidates = Vec::new();
         for statement in &parsed.program.body {
@@ -265,14 +290,19 @@ pub(super) fn scan_file_environment(file: &Path, source: &str) -> Option<Environ
     .flatten()
 }
 
-fn scan_body_environment(file: &Path, source: &str) -> Option<EnvironmentLayer> {
+fn scan_body_environment(
+    file: &Path,
+    source: &str,
+    factories: &[(String, Option<usize>)],
+) -> Option<EnvironmentLayer> {
     let source_owned = source.to_string();
+    let factories = factories.to_vec();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
-        let mut scan = BindingScan::default();
+        let mut scan = BindingScan::for_factories(&factories);
         scan.visit_program(&parsed.program);
         let mut candidates = Vec::new();
         for statement in test_callback_statements(&parsed.program.body) {
@@ -533,6 +563,58 @@ fn higher_order_mutation_invocation(
     None
 }
 
+/// A call whose callee cannot be classified until local namespace and
+/// non-mutating intrinsic aliases are resolved. The argument identity reads
+/// are escapes unless the callee is one of the established read-only
+/// intrinsics below.
+#[derive(Clone, Debug)]
+enum DeferredCallee {
+    Binding(String),
+    Member {
+        object_reads: Vec<String>,
+        method: Option<String>,
+    },
+    Opaque,
+}
+
+#[derive(Clone, Debug)]
+struct DeferredCallEscape {
+    callee: DeferredCallee,
+    argument_reads: Vec<String>,
+}
+
+/// Destructured names whose projection may carry unknown namespace
+/// capability. A statically named non-mutating intrinsic (`keys`, `freeze`,
+/// and the other read-only entries) is precise: it is not treated as a
+/// possible mutation intrinsic merely because it came from a destructuring.
+/// Dynamic keys, rest projections, arrays and nested containers stay opaque.
+fn opaque_destructured_binding_names(pattern: &BindingPattern<'_>) -> Vec<String> {
+    match pattern {
+        BindingPattern::ObjectPattern(object) => {
+            let mut names = Vec::new();
+            for property in &object.properties {
+                let precise_read_only = property
+                    .key
+                    .static_name()
+                    .is_some_and(|key| nonmutating_method_name(key.as_ref()));
+                if !precise_read_only {
+                    names.extend(super::owners::binding_pattern_names(&property.value));
+                }
+            }
+            if let Some(rest) = &object.rest {
+                names.extend(super::owners::binding_pattern_names(&rest.argument));
+            }
+            names
+        }
+        BindingPattern::AssignmentPattern(assignment) => {
+            opaque_destructured_binding_names(&assignment.left)
+        }
+        BindingPattern::BindingIdentifier(_) | BindingPattern::ArrayPattern(_) => {
+            super::owners::binding_pattern_names(pattern)
+        }
+    }
+}
+
 #[derive(Default)]
 struct BindingScan {
     bindings: HashMap<String, usize>,
@@ -543,14 +625,20 @@ struct BindingScan {
     potential_namespace_intrinsic_mutations: Vec<(Vec<String>, Option<String>, String)>,
     potential_higher_order_intrinsic_mutations: Vec<(Vec<String>, Vec<String>, String)>,
     destructured_intrinsic_candidates: Vec<(String, String, String)>,
+    potential_read_intrinsic_candidates: Vec<(String, String, String)>,
     /// Names introduced through object/array destructuring rather than an
     /// exact identifier binding. Their container projections are opaque:
     /// when the source may be a mutation namespace, the projected value may
     /// carry one of that namespace's mutation intrinsics.
     destructured_bindings: HashSet<String>,
     identity_aliases: HashMap<String, HashSet<String>>,
-    member_value_reads: Vec<(String, Vec<String>)>,
     binding_expression_spans: HashMap<String, Vec<(u32, u32)>>,
+    escaped_bindings: HashSet<String>,
+    deferred_call_escapes: Vec<DeferredCallEscape>,
+    assertion_spans: Vec<(u32, u32)>,
+    member_receiver_uses: Vec<(String, (u32, u32))>,
+    factory_spellings: Vec<(String, Option<usize>)>,
+    factory_output_bindings: HashSet<String>,
 }
 
 impl BindingScan {
@@ -569,10 +657,16 @@ impl BindingScan {
             potential_namespace_intrinsic_mutations,
             potential_higher_order_intrinsic_mutations,
             destructured_intrinsic_candidates,
+            potential_read_intrinsic_candidates,
             destructured_bindings,
             identity_aliases,
-            member_value_reads,
             binding_expression_spans,
+            mut escaped_bindings,
+            deferred_call_escapes,
+            assertion_spans,
+            member_receiver_uses,
+            factory_spellings: _,
+            factory_output_bindings,
         } = self;
         let mut initializers = HashMap::new();
         for candidate in candidates {
@@ -600,38 +694,43 @@ impl BindingScan {
             })
             .collect();
         let needs_mutation_binding_resolution = !destructured_intrinsic_candidates.is_empty()
+            || !potential_read_intrinsic_candidates.is_empty()
+            || !deferred_call_escapes.is_empty()
             || !potential_namespace_intrinsic_mutations.is_empty()
             || !potential_higher_order_intrinsic_mutations.is_empty()
             || (resolve_direct_mutation_roots && !intrinsic_mutations.is_empty())
             || potential_intrinsic_mutations
                 .iter()
                 .any(|(callee, _)| binding_expressions.contains_key(callee));
-        let (namespace_bindings, mut intrinsic_bindings) = if needs_mutation_binding_resolution {
+        let (mut namespace_bindings, mut intrinsic_bindings) = if needs_mutation_binding_resolution
+        {
             mutation_binding_sets(&binding_expressions, &destructured_bindings)
         } else {
             (HashSet::new(), HashSet::new())
         };
+        // A runtime binding of an intrinsic root means the apparent namespace
+        // spelling is not the global intrinsic object. Nested/type-only false
+        // positives only withhold credit; trusting the shadow would grant it.
+        for root in ["Object", "Reflect", "globalThis"] {
+            if bindings.contains_key(root) {
+                namespace_bindings.remove(root);
+            }
+        }
         for (local, object, method) in destructured_intrinsic_candidates {
             if mutation_method_name(&method) && namespace_bindings.contains(&object) {
                 intrinsic_bindings.insert(local);
             }
         }
-        loop {
-            let newly_resolved: Vec<String> = identity_aliases
-                .iter()
-                .filter(|(name, targets)| {
-                    !intrinsic_bindings.contains(*name)
-                        && targets
-                            .iter()
-                            .any(|target| intrinsic_bindings.contains(target))
-                })
-                .map(|(name, _)| name.clone())
-                .collect();
-            if newly_resolved.is_empty() {
-                break;
+        propagate_capability_aliases(&mut intrinsic_bindings, &identity_aliases);
+
+        let mut read_intrinsic_bindings = HashSet::new();
+        for (local, object, method) in potential_read_intrinsic_candidates {
+            if nonmutating_method_name(&method) && namespace_bindings.contains(&object) {
+                read_intrinsic_bindings.insert(local);
             }
-            intrinsic_bindings.extend(newly_resolved);
         }
+        propagate_capability_aliases(&mut read_intrinsic_bindings, &identity_aliases);
+
         let mut intrinsic_mutations = intrinsic_mutations;
         for (callee, root) in potential_intrinsic_mutations {
             if intrinsic_bindings.contains(&callee) {
@@ -664,17 +763,52 @@ impl BindingScan {
                 || root == "Reflect"
                 || namespace_bindings.contains(root)
         });
-        let mut member_carriers: HashMap<String, HashSet<String>> = HashMap::new();
-        for (root, reads) in member_value_reads {
-            member_carriers.entry(root).or_default().extend(reads);
+        let namespace_read_intrinsics_rewritten = intrinsic_namespace_mutated
+            || member_writes.iter().any(|(root, writes)| {
+                namespace_bindings.contains(root)
+                    && writes.iter().any(|write| {
+                        write
+                            .as_deref()
+                            .is_none_or(|name| name == "__proto__" || nonmutating_method_name(name))
+                    })
+            });
+
+        for escape in deferred_call_escapes {
+            let established_read_only = !namespace_read_intrinsics_rewritten
+                && match escape.callee {
+                    DeferredCallee::Binding(name) => read_intrinsic_bindings.contains(&name),
+                    DeferredCallee::Member {
+                        object_reads,
+                        method,
+                    } => {
+                        method.as_deref().is_some_and(nonmutating_method_name)
+                            && object_reads
+                                .iter()
+                                .any(|object| namespace_bindings.contains(object))
+                    }
+                    DeferredCallee::Opaque => false,
+                };
+            if !established_read_only {
+                escaped_bindings.extend(escape.argument_reads);
+            }
         }
+        for (name, span) in member_receiver_uses {
+            let observed = assertion_spans
+                .iter()
+                .any(|(start, end)| span.0 >= *start && span.1 <= *end);
+            if !observed {
+                escaped_bindings.insert(name);
+            }
+        }
+
         EnvironmentLayer {
             initializers,
             member_writes,
             intrinsic_mutations,
             intrinsic_namespace_mutated,
             identity_aliases,
-            member_carriers,
+            escaped_bindings,
+            factory_output_bindings,
         }
     }
 
@@ -700,19 +834,24 @@ impl BindingScan {
             let Some(key) = property.key.static_name() else {
                 continue;
             };
-            if !mutation_method_name(key.as_ref()) {
-                continue;
-            }
             let value = match &property.value {
                 BindingPattern::AssignmentPattern(default) => &default.left,
                 value => value,
             };
             if let BindingPattern::BindingIdentifier(identifier) = value {
-                self.destructured_intrinsic_candidates.push((
-                    identifier.name.to_string(),
-                    object.to_string(),
-                    key.as_ref().to_string(),
-                ));
+                if mutation_method_name(key.as_ref()) {
+                    self.destructured_intrinsic_candidates.push((
+                        identifier.name.to_string(),
+                        object.to_string(),
+                        key.as_ref().to_string(),
+                    ));
+                } else if nonmutating_method_name(key.as_ref()) {
+                    self.potential_read_intrinsic_candidates.push((
+                        identifier.name.to_string(),
+                        object.to_string(),
+                        key.as_ref().to_string(),
+                    ));
+                }
             }
         }
     }
@@ -729,18 +868,124 @@ impl BindingScan {
             .push((span.start, span.end));
     }
 
+    fn for_factories(factories: &[(String, Option<usize>)]) -> Self {
+        Self {
+            factory_spellings: factories.to_vec(),
+            ..Self::default()
+        }
+    }
+
+    fn record_identity_alias(&mut self, name: &str, target: &str) {
+        self.identity_aliases
+            .entry(name.to_string())
+            .or_default()
+            .insert(target.to_string());
+        self.identity_aliases
+            .entry(target.to_string())
+            .or_default()
+            .insert(name.to_string());
+    }
+
     fn record_binding_expression(&mut self, name: &str, expression: &Expression<'_>) {
         self.record_binding_value(name, expression);
         if let Expression::Identifier(target) = transparent_expression(expression) {
-            self.identity_aliases
-                .entry(name.to_string())
-                .or_default()
-                .insert(target.name.to_string());
-            self.identity_aliases
-                .entry(target.name.to_string())
-                .or_default()
-                .insert(name.to_string());
+            self.record_identity_alias(name, target.name.as_str());
         }
+    }
+
+    /// The object identity an established pass-through factory forwards when its
+    /// pass-through input is a local identifier (possibly through nested
+    /// pass-through factories). Any other value is a fresh or unknown object.
+    fn factory_identity_source(&self, expression: &Expression<'_>, depth: usize) -> Option<String> {
+        if depth >= 8 {
+            return None;
+        }
+        let Expression::CallExpression(call) = transparent_expression(expression) else {
+            return None;
+        };
+        let name = expression_path_name(call.callee.get_inner_expression())?;
+        let (_, parameter) = self
+            .factory_spellings
+            .iter()
+            .find(|(spelling, _)| spelling == &name)?;
+        let parameter = (*parameter)?;
+        let argument = call
+            .arguments
+            .get(parameter)
+            .and_then(|argument| argument.as_expression())?;
+        match transparent_expression(argument) {
+            Expression::Identifier(identifier) => Some(identifier.name.to_string()),
+            nested @ Expression::CallExpression(_) => {
+                self.factory_identity_source(nested, depth + 1)
+            }
+            // A freshly constructed inline input has no local name. The exact
+            // output binding still needs to be known as a pass-through output
+            // so a later write or escape can refuse that input shape
+            // conservatively; one shared anonymous root never grants credit.
+            _ => Some("<anonymous-factory-input>".to_string()),
+        }
+    }
+
+    /// Record a simple binding or destructured projection that may be a
+    /// non-mutating `Object`/`Reflect` intrinsic. The candidate is resolved
+    /// only after namespace aliases reach their fixed point in `finish`.
+    fn record_read_intrinsic_candidate(&mut self, local: &str, expression: &Expression<'_>) {
+        let Some((object, Some(method))) = member_access_parts(transparent_expression(expression))
+        else {
+            return;
+        };
+        if !nonmutating_method_name(&method) {
+            return;
+        }
+        if let Expression::Identifier(object) = transparent_expression(object) {
+            self.potential_read_intrinsic_candidates.push((
+                local.to_string(),
+                object.name.to_string(),
+                method,
+            ));
+        }
+    }
+
+    /// Mark the object identities in `expression` as escaped, except roots
+    /// used only for a member read (`input.size` does not hand `input` to the
+    /// container or callee receiving that property value).
+    fn record_expression_escape(&mut self, expression: &Expression<'_>) {
+        self.escaped_bindings
+            .extend(expression_escape_reads(expression));
+    }
+
+    fn record_argument_escape(&mut self, argument: &Argument<'_>) {
+        if let Argument::SpreadElement(spread) = argument {
+            self.record_expression_escape(&spread.argument);
+        } else if let Some(expression) = argument.as_expression() {
+            self.record_expression_escape(expression);
+        }
+    }
+
+    fn deferred_argument_reads(arguments: &[Argument<'_>]) -> Vec<String> {
+        let mut reads = Vec::new();
+        for argument in arguments {
+            if let Argument::SpreadElement(spread) = argument {
+                reads.extend(expression_escape_reads(&spread.argument));
+            } else if let Some(expression) = argument.as_expression() {
+                reads.extend(expression_escape_reads(expression));
+            }
+        }
+        reads.sort();
+        reads.dedup();
+        reads
+    }
+
+    fn factory_pass_through_parameter(
+        &self,
+        call: &oxc_ast::ast::CallExpression<'_>,
+    ) -> Option<usize> {
+        let name = expression_path_name(call.callee.get_inner_expression())?;
+        let (_, parameter) = self
+            .factory_spellings
+            .iter()
+            .find(|(spelling, _)| spelling == &name)?;
+        *parameter
     }
 }
 
@@ -756,11 +1001,21 @@ impl<'a> Visit<'a> for BindingScan {
         if let Some(init) = &declarator.init {
             if let Some(name) = super::owners::binding_identifier_name(&declarator.id) {
                 self.record_binding_expression(name, init);
+                self.record_read_intrinsic_candidate(name, init);
+                if let Some(source) = self.factory_identity_source(init, 0) {
+                    self.record_identity_alias(name, &source);
+                    self.factory_output_bindings.insert(name.to_string());
+                } else if !matches!(transparent_expression(init), Expression::Identifier(_)) {
+                    self.record_expression_escape(init);
+                }
             } else {
                 for name in super::owners::binding_pattern_names(&declarator.id) {
-                    self.destructured_bindings.insert(name.clone());
                     self.record_binding_value(&name, init);
                 }
+                for name in opaque_destructured_binding_names(&declarator.id) {
+                    self.destructured_bindings.insert(name);
+                }
+                self.record_expression_escape(init);
             }
             if let BindingPattern::ObjectPattern(pattern) = &declarator.id
                 && let Expression::Identifier(object) = transparent_expression(init)
@@ -776,17 +1031,28 @@ impl<'a> Visit<'a> for BindingScan {
             if let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(identifier) =
                 &assignment.left
             {
-                self.record_binding_expression(identifier.name.as_str(), &assignment.right);
+                let name = identifier.name.as_str();
+                self.record_binding_expression(name, &assignment.right);
+                self.record_read_intrinsic_candidate(name, &assignment.right);
+                if let Some(source) = self.factory_identity_source(&assignment.right, 0) {
+                    self.record_identity_alias(name, &source);
+                    self.factory_output_bindings.insert(name.to_string());
+                } else if !matches!(
+                    transparent_expression(&assignment.right),
+                    Expression::Identifier(_)
+                ) {
+                    self.record_expression_escape(&assignment.right);
+                }
             } else {
                 for name in super::owners::assignment_target_names(&assignment.left) {
                     self.destructured_bindings.insert(name.clone());
                     self.record_binding_value(&name, &assignment.right);
                 }
+                self.record_expression_escape(&assignment.right);
             }
             for root in super::owners::assignment_target_member_root_names(&assignment.left) {
                 self.record_binding_value(&root, &assignment.right);
-                self.member_value_reads
-                    .push((root, expression_identifier_reads(&assignment.right)));
+                self.record_expression_escape(&assignment.right);
             }
         }
         walk::walk_assignment_expression(self, assignment);
@@ -816,7 +1082,100 @@ impl<'a> Visit<'a> for BindingScan {
                     .push((object_reads, method, root));
             }
         }
+
+        if let Some((object, _)) = member_access_parts(callee) {
+            self.member_receiver_uses
+                .extend(member_object_identifier_uses(object));
+            if let Some(source) = self.factory_identity_source(object, 0) {
+                let span = object.span();
+                self.member_receiver_uses
+                    .push((source, (span.start, span.end)));
+            }
+        }
+        let span = call.span();
+        if is_expect_chain(callee) {
+            self.assertion_spans.push((span.start, span.end));
+        } else if let Some(pass_through) = self.factory_pass_through_parameter(call) {
+            for (index, argument) in call.arguments.iter().enumerate() {
+                if index != pass_through {
+                    self.record_argument_escape(argument);
+                }
+            }
+        } else {
+            let deferred_callee = match transparent_expression(callee) {
+                Expression::Identifier(identifier) => {
+                    DeferredCallee::Binding(identifier.name.to_string())
+                }
+                expression => {
+                    if let Some((object, method)) = member_access_parts(expression) {
+                        DeferredCallee::Member {
+                            object_reads: expression_identifier_reads(object),
+                            method,
+                        }
+                    } else {
+                        DeferredCallee::Opaque
+                    }
+                }
+            };
+            let argument_reads = Self::deferred_argument_reads(&call.arguments);
+            if !argument_reads.is_empty() {
+                self.deferred_call_escapes.push(DeferredCallEscape {
+                    callee: deferred_callee,
+                    argument_reads,
+                });
+            }
+        }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_new_expression(&mut self, new: &oxc_ast::ast::NewExpression<'a>) {
+        for argument in &new.arguments {
+            self.record_argument_escape(argument);
+        }
+        walk::walk_new_expression(self, new);
+    }
+
+    fn visit_tagged_template_expression(
+        &mut self,
+        tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+    ) {
+        for expression in &tagged.quasi.expressions {
+            self.record_expression_escape(expression);
+        }
+        walk::walk_tagged_template_expression(self, tagged);
+    }
+
+    fn visit_return_statement(&mut self, statement: &oxc_ast::ast::ReturnStatement<'a>) {
+        if let Some(argument) = &statement.argument {
+            self.record_expression_escape(argument);
+        }
+        walk::walk_return_statement(self, statement);
+    }
+
+    fn visit_throw_statement(&mut self, statement: &oxc_ast::ast::ThrowStatement<'a>) {
+        self.record_expression_escape(&statement.argument);
+        walk::walk_throw_statement(self, statement);
+    }
+
+    fn visit_yield_expression(&mut self, expression: &oxc_ast::ast::YieldExpression<'a>) {
+        if let Some(argument) = &expression.argument {
+            self.record_expression_escape(argument);
+        }
+        walk::walk_yield_expression(self, expression);
+    }
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        if arrow.expression {
+            for statement in &arrow.body.statements {
+                if let Statement::ExpressionStatement(expression_statement) = statement {
+                    self.record_expression_escape(&expression_statement.expression);
+                }
+            }
+        }
+        walk::walk_arrow_function_expression(self, arrow);
     }
 
     fn visit_simple_assignment_target(
@@ -904,6 +1263,145 @@ fn expression_identifier_reads(expression: &Expression<'_>) -> Vec<String> {
     visitor.identifiers
 }
 
+/// Identifier uses in the object chain of a member access. `input.size` reads
+/// a property but does not hand `input` itself to the surrounding expression;
+/// bare or computed-index uses are deliberately not included here.
+fn member_object_identifier_uses(expression: &Expression<'_>) -> Vec<(String, (u32, u32))> {
+    match transparent_expression(expression) {
+        Expression::Identifier(identifier) => {
+            let span = identifier.span();
+            vec![(identifier.name.to_string(), (span.start, span.end))]
+        }
+        Expression::StaticMemberExpression(member) => member_object_identifier_uses(&member.object),
+        Expression::ComputedMemberExpression(member) => {
+            member_object_identifier_uses(&member.object)
+        }
+        Expression::PrivateFieldExpression(member) => member_object_identifier_uses(&member.object),
+        Expression::ChainExpression(chain) => match &chain.expression {
+            oxc_ast::ast::ChainElement::StaticMemberExpression(member) => {
+                member_object_identifier_uses(&member.object)
+            }
+            oxc_ast::ast::ChainElement::ComputedMemberExpression(member) => {
+                member_object_identifier_uses(&member.object)
+            }
+            oxc_ast::ast::ChainElement::PrivateFieldExpression(member) => {
+                member_object_identifier_uses(&member.object)
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Identifier reads whose value may be handed onward as object identity. A
+/// root used only as the object of a member projection is excluded; every
+/// other read is conservatively treated as object flow.
+fn expression_escape_reads(expression: &Expression<'_>) -> Vec<String> {
+    #[derive(Default)]
+    struct Visitor {
+        reads: Vec<(String, (u32, u32))>,
+        member_object_spans: HashSet<(u32, u32)>,
+    }
+
+    impl Visitor {
+        fn exclude_member_object(&mut self, object: &Expression<'_>) {
+            self.member_object_spans.extend(
+                member_object_identifier_uses(object)
+                    .into_iter()
+                    .map(|(_, span)| span),
+            );
+        }
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_identifier_reference(
+            &mut self,
+            identifier: &oxc_ast::ast::IdentifierReference<'a>,
+        ) {
+            let span = identifier.span();
+            self.reads
+                .push((identifier.name.to_string(), (span.start, span.end)));
+        }
+
+        fn visit_function(
+            &mut self,
+            _function: &oxc_ast::ast::Function<'a>,
+            _flags: oxc_syntax::scope::ScopeFlags,
+        ) {
+            // A closure body is not object flow at the point the closure value
+            // is built or passed. The program scan walks that body separately,
+            // so a call inside it still contributes its own escape facts.
+        }
+
+        fn visit_arrow_function_expression(
+            &mut self,
+            _arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
+            // Same boundary as a function expression: captures are not the
+            // object escaping into the receiver of the closure value itself.
+        }
+
+        fn visit_static_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::StaticMemberExpression<'a>,
+        ) {
+            self.exclude_member_object(&member.object);
+            walk::walk_static_member_expression(self, member);
+        }
+
+        fn visit_computed_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+        ) {
+            self.exclude_member_object(&member.object);
+            walk::walk_computed_member_expression(self, member);
+        }
+
+        fn visit_private_field_expression(
+            &mut self,
+            member: &oxc_ast::ast::PrivateFieldExpression<'a>,
+        ) {
+            self.exclude_member_object(&member.object);
+            walk::walk_private_field_expression(self, member);
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_expression(expression);
+    let mut reads: Vec<String> = visitor
+        .reads
+        .into_iter()
+        .filter(|(_, span)| !visitor.member_object_spans.contains(span))
+        .map(|(name, _)| name)
+        .collect();
+    reads.sort();
+    reads.dedup();
+    reads
+}
+
+/// `true` for a test assertion chain rooted at `expect`. Method receivers
+/// inside that chain are observations for the oracle; calls nested in its
+/// arguments are still scanned on their own.
+fn is_expect_chain(expression: &Expression<'_>) -> bool {
+    match transparent_expression(expression) {
+        Expression::Identifier(identifier) => identifier.name == "expect",
+        Expression::StaticMemberExpression(member) => is_expect_chain(&member.object),
+        Expression::ComputedMemberExpression(member) => is_expect_chain(&member.object),
+        Expression::CallExpression(call) => is_expect_chain(&call.callee),
+        Expression::ChainExpression(chain) => match &chain.expression {
+            oxc_ast::ast::ChainElement::CallExpression(call) => is_expect_chain(&call.callee),
+            oxc_ast::ast::ChainElement::StaticMemberExpression(member) => {
+                is_expect_chain(&member.object)
+            }
+            oxc_ast::ast::ChainElement::ComputedMemberExpression(member) => {
+                is_expect_chain(&member.object)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn member_access_parts<'a>(
     expression: &'a Expression<'a>,
 ) -> Option<(&'a Expression<'a>, Option<String>)> {
@@ -942,6 +1440,52 @@ fn mutation_method_name(name: &str) -> bool {
     MUTATION_INTRINSICS
         .iter()
         .any(|(_, method)| *method == name)
+}
+
+/// Intrinsics established not to install or replace an instance member. The
+/// freezing/sealing entries alter extensibility only; they are retained so a
+/// deliberately frozen exact instance keeps the positive control.
+fn nonmutating_method_name(name: &str) -> bool {
+    matches!(
+        name,
+        "freeze"
+            | "seal"
+            | "preventExtensions"
+            | "keys"
+            | "hasOwn"
+            | "getOwnPropertyNames"
+            | "getOwnPropertySymbols"
+            | "getOwnPropertyDescriptor"
+            | "getOwnPropertyDescriptors"
+            | "getPrototypeOf"
+            | "is"
+            | "isExtensible"
+            | "isFrozen"
+            | "isSealed"
+            | "ownKeys"
+    )
+}
+
+/// Grow an intrinsic-capability seed set through exact object-identity
+/// aliases. The alias map is symmetric, but walking directed edges keeps this
+/// linear in the number of alias facts at each fixed-point step.
+fn propagate_capability_aliases(
+    bindings: &mut HashSet<String>,
+    identity_aliases: &HashMap<String, HashSet<String>>,
+) {
+    loop {
+        let newly_resolved: Vec<String> = identity_aliases
+            .iter()
+            .filter(|(name, targets)| {
+                !bindings.contains(*name) && targets.iter().any(|target| bindings.contains(target))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if newly_resolved.is_empty() {
+            break;
+        }
+        bindings.extend(newly_resolved);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1130,6 +1674,32 @@ fn mutation_binding_sets(
     (namespace_bindings, intrinsic_bindings)
 }
 
+/// `true` when a pass-through input expression can itself construct or yield
+/// an instance rather than naming a local input binding. Those expressions
+/// need the conservative factory-output check above because mutations of the
+/// output binding cannot be tied back to a named input object.
+fn object_constructing_expression(expression: &Expression<'_>) -> bool {
+    match transparent_expression(expression) {
+        Expression::NewExpression(_) | Expression::CallExpression(_) => true,
+        Expression::LogicalExpression(logical) => {
+            object_constructing_expression(&logical.left)
+                || object_constructing_expression(&logical.right)
+        }
+        Expression::ConditionalExpression(conditional) => {
+            object_constructing_expression(&conditional.consequent)
+                || object_constructing_expression(&conditional.alternate)
+        }
+        Expression::SequenceExpression(sequence) => sequence
+            .expressions
+            .last()
+            .is_some_and(object_constructing_expression),
+        Expression::AssignmentExpression(assignment) => {
+            object_constructing_expression(&assignment.right)
+        }
+        _ => false,
+    }
+}
+
 fn expression_safety(
     expression: &Expression<'_>,
     context: InputContext<'_>,
@@ -1210,9 +1780,10 @@ fn expression_safety(
 }
 
 fn initializer_safety(name: &str, context: InputContext<'_>, depth: usize) -> InputSafety {
-    if context
-        .environment
-        .binding_mutation_can_override(name, context.member_name)
+    if context.environment.binding_escapes(name)
+        || context
+            .environment
+            .binding_mutation_can_override(name, context.member_name)
     {
         return InputSafety::Unsafe;
     }
