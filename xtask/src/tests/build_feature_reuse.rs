@@ -200,6 +200,7 @@ fn linux_facade_features_keep_language_boundaries() -> Result<(), String> {
             &["--all-features"],
             &[
                 "default",
+                "go-identity-preview",
                 "lang-perl",
                 "lang-python",
                 "lang-rust",
