@@ -13580,7 +13580,8 @@ the flag is present.
 The ledger is a `quality-gate-exceptions` TOML file: a dated, auditable list
 of named temporary burndown exceptions. Header fields: `schema_version = 1`,
 `policy = "quality-gate-exceptions"`, optional `owner`, `status`
-(default `"active"`), `updated`, and `due_review = "warn" | "fail"`
+(`"active"` or `"final"`, default `"active"`; any other value is a load
+error, #21197), `updated`, and `due_review = "warn" | "fail"`
 (default `"fail"`, fail-closed). An optional `[requirements] required_active`
 list names exception ids that MUST be active. Each `[[exception]]` requires
 `id`, `kind`, `scope`, `owner`, `reason`, `final_target`, `evidence`,
