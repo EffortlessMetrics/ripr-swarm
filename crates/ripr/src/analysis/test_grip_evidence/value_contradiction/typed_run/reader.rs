@@ -11,6 +11,7 @@ use super::lists;
 use super::locals;
 use super::parsing::wanted_type;
 use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
+use super::written;
 use crate::analysis::syntax::{
     parse_clean_expression, parse_clean_source_file, parse_clean_source_file_memoized,
 };
@@ -187,6 +188,8 @@ pub(super) enum Expression {
     Digits(IntType, Box<Expression>, Box<Expression>),
     /// The operands of `println!` or `log::debug!`.
     Dropped(Vec<Expression>),
+    /// `format!`: the parts of the text, and the operands.
+    Written(Vec<written::Part>, Vec<Expression>),
     /// `panic!` and the like.
     Panic,
     /// `whole[start..end]`, and whether the end belongs to it.
@@ -1847,6 +1850,9 @@ impl Reader<'_, '_> {
             }
             return Some(Expression::Dropped(self.all(operands, depth)?));
         }
+        if name == "format" {
+            return self.written(operands, depth);
+        }
         let first = self.boxed(operands.next(), depth)?;
         let negated = match name.as_str() {
             "assert" | "debug_assert" => return Some(Expression::Assert(first)),
@@ -1857,6 +1863,37 @@ impl Reader<'_, '_> {
         let second = self.boxed(operands.next(), depth)?;
         let compared = Expression::Compare(CmpOp::Eq { negated }, first, second);
         Some(Expression::Assert(Box::new(compared)))
+    }
+
+    /// `format!("{a}-{}", b)`. An operand with a name of its own (`x = 1`),
+    /// which parses as an assignment, is not read.
+    fn written(
+        &mut self,
+        operands: impl Iterator<Item = ast::Expr>,
+        depth: usize,
+    ) -> Option<Expression> {
+        let mut operands: Vec<_> = operands.collect();
+        let named = |operand: &ast::Expr| {
+            let ast::Expr::BinExpr(operand) = operand else {
+                return false;
+            };
+            matches!(operand.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+        };
+        if operands.is_empty() || operands.iter().any(named) {
+            return None;
+        }
+        let ast::Expr::Literal(format) = operands.remove(0) else {
+            return None;
+        };
+        let Data::Text(format) = constant(&format)? else {
+            return None;
+        };
+        let (parts, names) = written::parts(&format, operands.len())?;
+        let mut values = self.all(operands.into_iter(), depth)?;
+        for name in names {
+            values.push(self.expression(&parse_clean_expression(&name)?, depth)?);
+        }
+        Some(Expression::Written(parts, values))
     }
 
     /// `matches!(value, pattern if guard)`, as the `match` it stands for.

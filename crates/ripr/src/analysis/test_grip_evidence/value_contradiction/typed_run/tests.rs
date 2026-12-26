@@ -318,6 +318,58 @@ fn a_text_method_gives_what_the_standard_library_gives() {
     }
 }
 
+/// Each style of `format!` beside the text the macro gives here.
+#[test]
+fn a_format_gives_what_the_macro_gives() {
+    macro_rules! formats {
+        ($($format:literal, $n:ident, $s:ident, $c:ident;)+) => {[$((
+            concat!("format!(\"", $format, "\", n = n)"),
+            format!($format, $n, $s, $c),
+        )),+]};
+    }
+    let (n, s, c) = (-7i32, "aé\"b", 'x');
+    let rows = formats! {
+        "{}|{}|{}", n, s, c;
+        "{0}{0}|{1}|{2}", n, s, c;
+        "{{{}}}{}{}", n, s, c;
+        "{:?}|{:?}|{:?}", n, s, c;
+        "{:4}|{:6}|{:3}", n, s, c;
+        "{:<4}|{:>6}|{:^3}", n, s, c;
+        "{:04}|{:.2}|{}", n, s, c;
+        "{:^5}|{:>5.3}|{:>2}", n, s, c;
+        "{:>05}|{:<5.1}|{:<2}", n, s, c;
+    };
+    let run = |call: &str| {
+        let owner = format!("fn f(n: i32, s: &str, c: char) -> String {{ {call} }}");
+        let program = Program::read(&owner, &Context::alone(), &[])?;
+        let operands = vec![
+            Data::Int(n.into(), None),
+            Data::Text(s.to_string()),
+            Data::Char(c),
+        ];
+        Machine::owner_at(&program, operands)
+    };
+    for (call, expected) in rows {
+        let call = call.replace("n = n", "n, s, c");
+        assert_eq!(run(&call), Some(Data::Text(expected)), "{call}");
+    }
+    let named = Some(Data::Text(format!("{n}{s}{c}{n:>3}")));
+    assert_eq!(run("format!(\"{n}{s}{c}{n:>3}\")"), named);
+    // Styles, operands and spellings that are not read.
+    for call in [
+        "format!(\"{:+4}\", n)",
+        "format!(\"{:x}\", n)",
+        "format!(\"{:#?}\", n)",
+        "format!(\"{:*>4}\", n)",
+        "format!(\"{:1$}\", n, 4)",
+        "format!(\"{:04}\", s)",
+        "format!(\"{k}\", k = n)",
+        "format!(\"{:5?}\", n)",
+    ] {
+        assert_eq!(run(call), None, "{call}");
+    }
+}
+
 /// Each list method beside the standard library's.
 #[test]
 fn a_list_method_gives_what_the_standard_library_gives() {

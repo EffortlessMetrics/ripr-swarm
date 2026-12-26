@@ -36,6 +36,7 @@ mod parsing;
 mod reader;
 mod texts;
 mod values;
+mod written;
 
 use super::{InvisibilityReason, Value, code_name_tokens, owner_name_rebinds_in_test};
 use crate::analysis::RustIndex;

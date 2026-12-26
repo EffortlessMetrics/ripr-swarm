@@ -70,6 +70,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod text_exits;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
@@ -6192,6 +6193,10 @@ enum ReturnPathGate {
     /// literal, a parameter/computed exit (which may alias `<lit>` under
     /// some input), a `?`, or a nested-closure return refuses (fail closed).
     EarlyScalar { literal: String },
+    /// #21786: the changed tail computes a text, and every early `return`
+    /// gives one of these fixed texts. The pinned value must be a fixed text
+    /// that is none of them, which only the tail can have returned.
+    AfterFixedTexts(Vec<String>),
     /// The pinned value must start with this constructor. `Head("Err")`
     /// comes only from an early `return Err(..)`, and like `EarlyHead` it
     /// refuses an owner file that binds `Ok` or `Err` as a value.
@@ -7363,6 +7368,19 @@ impl OwnerReturnPin {
                 .get(&owner.file)
                 .is_none_or(|facts| source_binds_value_name(&facts.source, name))
         }) {
+            return None;
+        }
+        // #21786: the early exits' `String::new()` is the standard one, and
+        // no call around the changed part returns one text for both versions.
+        if matches!(path, ReturnPathGate::AfterFixedTexts(_))
+            && (index
+                .files()
+                .get(&owner.file)
+                .is_none_or(|facts| source_binds_type_name(&facts.source, "String"))
+                || probe.before.as_deref().is_none_or(|before| {
+                    value_collapse::changed_part_may_collapse(&probe.expression, before)
+                }))
+        {
             return None;
         }
         // #17872: a value-collapsing call around the changed part of the
@@ -11299,6 +11317,8 @@ impl ReturnPathGate {
             Self::EarlyScalar { literal } => {
                 super::boundary_pairing::same_scalar_literal(expected.trim(), literal)
             }
+            Self::AfterFixedTexts(others) => text_exits::fixed_text(expected)
+                .is_some_and(|expected| others.iter().all(|other| other != expected)),
             Self::ErrVariant {
                 qualifier, variant, ..
             } => {
@@ -12673,6 +12693,11 @@ fn return_path_gate_from(
         return Some(ReturnPathGate::EarlyScalar {
             literal: changed.to_string(),
         });
+    }
+    // #21786: early exits that return fixed texts leave every other text to
+    // the tail.
+    if tail_is_changed && let Some(others) = text_exits::early_texts(body, inner, inner_text) {
+        return Some(ReturnPathGate::AfterFixedTexts(others));
     }
     let (head, other) = if constructor_call_span(changed, "Ok").is_some() {
         ("Ok", "Err")

@@ -590,11 +590,25 @@ fn format_owner_tail_line_reads_only_a_plain_format_tail() {
             Some(2),
             "{body}"
         );
+        // #21786: statements before the tail.
+        let body = format!(
+            "fn calculate() -> String {{\n    let x = 1;\n    if x > 2 {{ return String::new(); }}\n    {expression}\n}}"
+        );
+        assert_eq!(
+            format_owner_tail_line(&constant_owner(&body), expression),
+            Some(4),
+            "{body}"
+        );
     }
     for (body, expression) in [
-        // A statement before the tail.
+        // One branch of the tail.
         (
-            "fn calculate() -> String {\n    let _x = 1;\n    format!(\"{}\", x)\n}",
+            "fn calculate() -> String {\n    if x > 1 {\n        format!(\"{}\", x)\n    } else {\n        String::new()\n    }\n}",
+            "format!(\"{}\", x)",
+        ),
+        // A `format!` that a local holds.
+        (
+            "fn calculate() -> String {\n    let y = format!(\"{}\", x);\n    y\n}",
             "format!(\"{}\", x)",
         ),
         // A path-qualified, bracketed or other macro.

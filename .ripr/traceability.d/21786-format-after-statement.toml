@@ -1,0 +1,12 @@
+# A returned `format!` after other statements, run on both versions (#21786).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/format_after_statement_21786.rs::a_returned_format_after_a_statement_is_credited",
+  "crates/ripr/tests/format_after_statement_21786.rs::a_text_that_agrees_on_both_versions_earns_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/text_exits.rs",
+  "crates/ripr/src/analysis/classify/propagation_witness.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/typed_run/written.rs",
+]

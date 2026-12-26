@@ -1309,6 +1309,13 @@ general combinator, callback or mutation adequacy.
    an unbounded macro, or a conditionally-evaluated changed value refuses
    the pin. A pin whose expected value is a sibling exit's literal does not
    confirm the changed exit's probe: only the pin at `<lit>` observes it.
+   A changed tail that computes a text beside early returns that each give
+   a fixed text (`"a"`, `"a".to_string()`, `.to_owned()`, `.into()`,
+   `String::from("a")`, `String::new()`) is pinned by an expected fixed text
+   that none of them returns (#21786). An early return that computes its
+   text, a literal with an escape, a `?`, a file that declares or imports a
+   `String`, and a call around the changed part that may give one value for
+   both versions refuse it.
    A zero-fee `return 0;` beside a parameter or computed tail keeps the
    existing under-credit, since a passing pin at `0` there never proves the
    changed exit ran (boundary-input evaluation remains a later authority).
@@ -2016,12 +2023,14 @@ its directory is gated.
 
 `format_tail_witness` in `classify/propagation_witness.rs` completes a
 DirectReturn witness for a `return_value` probe whose changed expression is
-the owner's whole body, one `format!("literal", args..)` tail (or a lone
+the owner's tail, one `format!("literal", args..)` (or a lone
 `format!("literal")`, whose format may capture identifiers, `"{name}"`), on the
 probe's line, matching the owner's local return-value sink. `format!`
 evaluates each argument once and writes it into the `String` it returns (an
 unused argument does not compile), so the changed argument reaches the
-return with nothing in between, as a constant tail does. Only the bare
+return with nothing in between, as a constant tail does. Statements may stand
+before the tail (#21786): they decide what it reads or whether it runs, not
+where its text goes. Only the bare
 `format!` with parentheses, a string-literal format and arguments free of
 macros, closures, blocks, branches, loops, `?`, `return`, `break`,
 `continue`, `.await` and `yield`; the owner's file must hold no binding site
@@ -6156,7 +6165,9 @@ gives it. A decimal function whose result depends on the platform, such as
 a pattern and in `matches!` too, and `Box`, `Rc` and `Arc` as the value they
 hold (#21660). `println!` and the macros of `log` and `tracing` count for the
 values they take, `panic!` gives no answer where it is reached, and a cut
-`[a..b]` and `std::time::Duration` are read (#21662). So are the `from` of a `From`, unless
+`[a..b]` and `std::time::Duration` are read (#21662). `format!` is read with
+`{}`, `{name}`, `{0}`, `{:?}`, a width, an alignment and zeros for numbers,
+characters, `bool` and text, and a precision for text (#21786). So are the `from` of a `From`, unless
 a test uses `into` on the type, a type with lifetimes, a constant of the body,
 `let .. else` and a `Cow` text (#21671), and `mut self`, a constant of the
 type's own `impl`, an `into()` inside `Ok`, `Err` or `Some`, and an
