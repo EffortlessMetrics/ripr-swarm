@@ -702,9 +702,14 @@ impl ReExportIndex {
                             chain_names: names.iter().cloned().collect(),
                         }),
                         closure: frame.closure,
-                        commonjs_whole: exported.commonjs_whole,
+                        commonjs_whole: false,
                         object_property: None,
                         exported_class: exported.exported_class.clone(),
+                    };
+                    // How a test binds the entry follows its own export (#20609).
+                    let entry = TypeScriptModuleEntry {
+                        commonjs_whole: exported.commonjs_whole,
+                        ..entry
                     };
                     best.insert(key, entry.clone());
                     if best.len() > MAX_CROSS_MODULE_ENTRIES {
