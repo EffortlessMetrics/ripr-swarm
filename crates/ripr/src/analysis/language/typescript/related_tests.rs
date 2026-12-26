@@ -7080,12 +7080,13 @@ fn owner_member_replaced_on_any_object(test: &TypeScriptTest, owner: &TypeScript
     let names_owner = |member: &str| {
         member == "*" || member == owner.name || (owner.exported_as_default && member == "default")
     };
-    test.function_replacements_in_file
-        .iter()
-        .any(|entry| match entry.rsplit_once('.') {
-            None => names_owner(entry),
-            Some((_, member)) => names_owner(member),
-        })
+    test.function_replacements_in_file.iter().any(|entry| {
+        super::function_replacement::table_write_may_replace(entry, owner)
+            || match entry.rsplit_once('.') {
+                None => names_owner(entry),
+                Some((_, member)) => names_owner(member),
+            }
+    })
 }
 
 /// The specifier of an initializer that is exactly `require("<path>")` (or
@@ -8018,6 +8019,10 @@ fn heuristic_relation(
                             .iter()
                             .any(|replacement| {
                                 replacement == "*"
+                                    || super::function_replacement::table_write_may_replace(
+                                        replacement,
+                                        owner,
+                                    )
                                     || replacement == key
                                     || replacement.split_once('.').is_some_and(|(local, member)| {
                                         local == import.local && (member == "*" || member == key)

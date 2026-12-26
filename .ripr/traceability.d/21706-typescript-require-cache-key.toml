@@ -1,0 +1,21 @@
+# Registers the module-table key reading (#21706) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/function_replacement_tests.rs::module_table_entries_carry_the_readable_key",
+  "crates/ripr/tests/javascript_owner_double_object_assign.rs::a_table_write_under_an_unrelated_key_stays_exposed",
+  "crates/ripr/tests/javascript_owner_double_object_assign.rs::a_table_key_that_may_name_the_owner_module_withholds_the_relation",
+]
+fixtures = [
+  "fixtures/typescript_require_cache_unrelated_key",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/function_replacement.rs::replaced_function_member_names",
+  "crates/ripr/src/analysis/language/typescript/function_replacement.rs::table_write_may_replace",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_require_cache_unrelated_key",
+]
