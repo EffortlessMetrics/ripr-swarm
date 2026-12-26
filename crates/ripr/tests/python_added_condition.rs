@@ -252,6 +252,22 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
             ));
         }
     }
+    // The added body changes the function for every input: a `yield` makes
+    // it a generator, a bound name shadows the builtin the old code reads.
+    for body in [
+        "        yield -1\n",
+        "        sum = limit\n",
+        "        import math\n",
+    ] {
+        let new =
+            format!("def f(values, limit=0):\n    if limit > 2:\n{body}    return sum(values)\n");
+        let class = header_class(OLD, &new, DIRECT)?;
+        if class != "exposed" {
+            return Err(format!(
+                "the body changes the whole function ({body:?}): {class}"
+            ));
+        }
+    }
     // Prose in a docstring is no import statement.
     let class = header_class(
         OLD,

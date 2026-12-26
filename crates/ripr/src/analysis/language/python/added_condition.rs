@@ -32,6 +32,9 @@
 //!   keep its name. A helper, a fixture, another function, an alias, a
 //!   renamed import, `partial`, `getattr` or a test with a weaker assertion
 //!   may pass an input no row holds;
+//! - the added body holds no `yield`, no compound statement or `import`,
+//!   and binds only a parameter or a name the function spells nowhere else:
+//!   anything more changes the function for inputs that never enter the arm;
 //! - the owner is a module-level function. A method runs under names this
 //!   scan never reads: a base class or a protocol calls it.
 //!
@@ -224,6 +227,83 @@ pub(super) fn owner_named_only_in_tests<'s>(
     true
 }
 
+/// Whether the added body changes what the function does for an input that
+/// never enters it. A `yield` makes the function a generator; a name the
+/// body binds becomes a local of the whole function, so a read of the module
+/// or builtin of that name elsewhere raises `UnboundLocalError`. Both fail a
+/// test whatever the condition says. Only plain statements that bind a
+/// parameter, or a name the function spells nowhere else, are let through.
+fn added_body_changes_the_rest(owner: &PythonOwner, source: &str, header_index: usize) -> bool {
+    const REFUSED: [&str; 16] = [
+        "yield", "import", "del", "global", "nonlocal", "for", "with", "while", "try", "match",
+        "def", "class", "lambda", "async", "await", "except",
+    ];
+    let all: Vec<&str> = source.lines().collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let Some(header) = all.get(header_index) else {
+        return true;
+    };
+    let body_end = all
+        .iter()
+        .enumerate()
+        .skip(header_index + 1)
+        .find(|(_, line)| !line.trim().is_empty() && indent(line) <= indent(header))
+        .map_or(all.len(), |(index, _)| index);
+    let body = header_index + 1..body_end;
+    let owner_lines = owner.start_line.saturating_sub(1)..owner.end_line.min(all.len());
+    let is_parameter = |name: &str| {
+        owner
+            .parameters
+            .iter()
+            .any(|parameter| parameter.name == name)
+    };
+    for line in all.get(body.clone()).unwrap_or(&[]) {
+        if line.contains(":=") || REFUSED.iter().any(|word| mentions(line, word) > 0) {
+            return true;
+        }
+        // The targets of an assignment: the text before a `=` that is no
+        // part of a comparison.
+        let bytes = line.as_bytes();
+        let Some(at) = (0..bytes.len()).find(|&at| {
+            bytes[at] == b'='
+                && bytes.get(at + 1) != Some(&b'=')
+                && !matches!(
+                    at.checked_sub(1).map(|before| bytes[before]),
+                    Some(b'=' | b'!' | b'<' | b'>')
+                )
+        }) else {
+            continue;
+        };
+        let targets = line[..at].trim_end_matches(|ch: char| "+-*/%&|^@<>".contains(ch));
+        for target in targets.split([',', '=']) {
+            let name = target.trim().trim_matches(['(', ')', '[', ']', '*', ' ']);
+            let plain =
+                !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+            if !plain {
+                // An attribute, an item or a call keyword: no new local, or
+                // not a shape this reads.
+                if name.contains(['.', '[']) {
+                    continue;
+                }
+                return true;
+            }
+            if is_parameter(name) {
+                continue;
+            }
+            let named_elsewhere = owner_lines.clone().any(|index| {
+                !body.contains(&index)
+                    && all
+                        .get(index)
+                        .is_some_and(|other| mentions(other, name) > 0)
+            });
+            if named_elsewhere {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether every mention of the owner in a test is one of the calls `rows`
 /// read. A test without a strong row, an alias, `partial`, `getattr` or a
 /// second call on the line may run the owner with an input no row holds.
@@ -282,6 +362,9 @@ pub(super) fn python_added_condition_gap(
     let lines = super::line_index::line_index(owner_source);
     let header_index = header_line.checked_sub(1)?;
     let condition = header_condition(lines.line(header_index)?.trim())?.to_string();
+    if added_body_changes_the_rest(owner, owner_source, header_index) {
+        return None;
+    }
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
@@ -309,7 +392,26 @@ pub(super) fn python_added_condition_gap(
     let grouped = disjuncts
         .iter()
         .flat_map(|disjunct| super::guard_atoms::split_top_level(disjunct, " and "))
-        .any(|operand| operand.contains(" and ") || operand.contains(" or "));
+        .any(|operand| {
+            // Words inside a string literal are no operators.
+            let mut quote = None;
+            let code: String = operand
+                .chars()
+                .map(|ch| match quote {
+                    Some(open) if ch == open => {
+                        quote = None;
+                        ch
+                    }
+                    Some(_) => '_',
+                    None if ch == '"' || ch == '\'' => {
+                        quote = Some(ch);
+                        ch
+                    }
+                    None => ch,
+                })
+                .collect();
+            code.contains(" and ") || code.contains(" or ")
+        });
     if grouped {
         return None;
     }

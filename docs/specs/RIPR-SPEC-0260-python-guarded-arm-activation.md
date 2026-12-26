@@ -417,7 +417,7 @@ alias, a renamed import, `partial`, `getattr` or a test with a weaker
 assertion may pass an input no row holds, so each of them keeps the
 existing verdict. Every operand Python evaluates must be read, in its
 short-circuit order: an operand that cannot be read may raise, which a test
-notices. A grouped `and` / `or` inside an operand is not read. `X` is read with the guard
+notices. A grouped `and` / `or` inside an operand is not read. An added body that holds a `yield`, an `import` or a compound statement, or binds a name the function spells elsewhere that is not a parameter, changes the function for every input and keeps the existing verdict. `X` is read with the guard
 rule's own condition reader, so a parameter rebound before the header, a
 call, or a non-literal row leaves it undecided.
 
