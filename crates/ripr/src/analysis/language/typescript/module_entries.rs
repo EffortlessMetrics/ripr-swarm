@@ -1675,7 +1675,7 @@ fn bound_from_this(code: &str, rest: &str) -> bool {
 /// does not declare (`this.valueOf()` returns the instance), or a receiver
 /// `NAME.call(this` / `NAME.apply(this` unless the body binds `NAME` from
 /// `this` (`const handler = this["$" + type]`).
-fn hands_this_out(code: &str) -> bool {
+pub(super) fn hands_this_out(code: &str) -> bool {
     code.match_indices("this").any(|(idx, _)| {
         if !word_at(code, idx, "this") || code[..idx].ends_with('.') {
             return false;
@@ -1707,9 +1707,7 @@ fn hands_this_out(code: &str) -> bool {
         else {
             return true;
         };
-        let start = callee
-            .rfind(|ch: char| !is_javascript_identifier_char(ch))
-            .map_or(0, |offset| offset + 1);
+        let start = callee.trim_end_matches(is_javascript_identifier_char).len();
         let callee = &callee[start..];
         callee.is_empty()
             || callee.starts_with(|ch: char| ch.is_ascii_digit())

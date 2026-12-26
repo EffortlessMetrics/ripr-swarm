@@ -1242,8 +1242,8 @@ fn helper_parameter_owner_bound(
     for (at, _) in masked.match_indices('(') {
         let head = masked[..at].trim_end().trim_end_matches('!');
         let start = head
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |index| index + 1);
+            .trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .len();
         let name = &head[start..];
         if !name.is_empty()
             && head[..start].chars().next_back().is_none_or(|ch| ch != '.')
@@ -1402,8 +1402,8 @@ fn has_module_qualified_call(text: &str) -> bool {
     masked.match_indices("::").any(|(at, _)| {
         let before = &masked[..at];
         let qualifier_start = before
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |index| index + 1);
+            .trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .len();
         let after = &masked[at + 2..];
         let name_len = after
             .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
@@ -6919,9 +6919,22 @@ fn has_word(text: &str, word: &str) -> bool {
 /// binding after the assertion also refuses the sibling exclusion. Closure
 /// parameters and `for`/`match` binders are not read here.
 pub(in crate::analysis) fn test_body_shadows_owner(test: &TestSummary, owner: &str) -> bool {
+    use crate::analysis::body_memo::BodyMemo;
     use crate::analysis::extract::ShadowAuthority;
-    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
-    ShadowAuthority::LexicalMaskedBody.body_shadows_callee_at_line(&masked, owner, usize::MAX)
+    thread_local! {
+        static LEXICAL_SHADOWS: BodyMemo<bool> = const { BodyMemo::new() };
+    }
+    let lexical = LEXICAL_SHADOWS.with(|memo| {
+        memo.get_or_read(&test.body, owner, || {
+            let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+            ShadowAuthority::LexicalMaskedBody.body_shadows_callee_at_line(
+                &masked,
+                owner,
+                usize::MAX,
+            )
+        })
+    });
+    lexical
         || ShadowAuthority::ParserBodyFacts {
             nested_fn_names: &test.nested_fn_names,
             let_bindings: &test.let_bindings,

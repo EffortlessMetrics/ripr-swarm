@@ -1,4 +1,5 @@
 pub(crate) use ripr_contract::analysis::cancellation;
+mod body_memo;
 pub(crate) mod canonical_gap;
 #[cfg(test)]
 mod classification_properties;

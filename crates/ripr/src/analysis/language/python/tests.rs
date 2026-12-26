@@ -13694,3 +13694,14 @@ fn global_declarations_are_read_from_the_owner_scope_only() -> Result<(), String
     );
     Ok(())
 }
+
+/// #17514: a wide space in front of an operand still ends the operand.
+#[test]
+fn a_comparison_operand_is_read_after_a_wide_space() {
+    let text = "x\u{3000}limit < n";
+    let at = text.find('<').unwrap_or_default();
+    assert_eq!(
+        super::discriminators::comparison_operand_before(text, at),
+        super::discriminators::comparison_operand_before("x limit < n", 8)
+    );
+}
