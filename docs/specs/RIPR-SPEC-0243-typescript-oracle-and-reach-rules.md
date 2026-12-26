@@ -5025,7 +5025,8 @@ keys); do not take the next number.
 
 - #20484 (push into the returned array):
   `crates/ripr/tests/typescript_returned_array_push.rs`, fixture
-  `typescript_returned_array_push_unentered`.
+  `typescript_returned_array_push_unentered` and
+  `typescript_returned_array_push_var_rebinding`.
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
   `readonly string[]` parameter, an edit to the separator
