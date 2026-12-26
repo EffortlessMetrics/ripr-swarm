@@ -432,10 +432,14 @@ one changed raise only (#12952); the general class-only table row stays weak.
    line. The whole statement is then read from the owner's source: when no
    literal `match=` pattern of the strong related tests can match its message,
    and each can match another `raise` of the owner's own body, or misses the
-   old message as well, the edit is `weakly_exposed`. A test that reached the
-   statement would see its message, so each assertion observes another raise.
-   A test whose every owner call is established to reach the statement (the reach
-   proof of #17016 below) keeps the existing verdict: the new message fails it.
+   old message as well, the edit is `weakly_exposed`. A pattern that the old
+   message may satisfy fails on the new one when the test reaches the
+   statement, so an edit loses credit to it only when every owner call of the
+   test is read to miss the statement. A reach that cannot be read keeps the
+   existing verdict. An added `raise` has no old message, and a test that
+   passed before it ended in another `raise`; there an unread reach is
+   `weakly_exposed` too, unless the assertion's own calls are read to reach the
+   statement or to miss every other `raise` the pattern can match.
    The conditions on the class, the enclosing blocks and the test's own code
    are those above. A pattern that may match across an interpolated value, a
    pattern no readable raise of the owner answers, an assertion without

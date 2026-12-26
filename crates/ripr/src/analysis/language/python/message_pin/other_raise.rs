@@ -19,13 +19,20 @@
 //! that reach it, and a test that reached it would see its message and fail.
 //! So when no `match=` pattern of the related tests can match that message,
 //! and each can match another `raise` of the function, or neither the old nor
-//! the new message, the edit earns no credit. A test whose every call is
-//! established to reach the changed `raise` keeps its credit: the new message fails it.
+//! the new message, the edit earns no credit.
+//!
+//! A pattern that the old message satisfied is different: the new message
+//! fails a test that reaches the changed `raise`. Credit is then withheld only
+//! where every call of the test is read to miss that `raise`. An added `raise`
+//! has no old message, so a test of the version before it ended in another
+//! `raise`; there credit is also withheld where the reach is not read, unless
+//! every `raise` the pattern matches is read to be missed.
 //!
 //! The whole statement is read from the owner's source. Its class has to keep
 //! its message, no `try` or `with` of the owner may enclose it, and the tests
 //! may not translate it. Anything else keeps the reading it had.
 
+use super::super::guard_activation;
 use super::*;
 use rustpython_parser::ast::Ranged;
 
@@ -46,22 +53,22 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
     if !message.text.chars().any(char::is_alphanumeric) {
         return None;
     }
-    let others: Vec<&str> = raises
+    let others: Vec<(usize, &str)> = raises
         .iter()
         .filter(|raise| raise.first != changed.first)
-        .filter_map(|raise| raise.message.as_ref())
-        .map(|message| message.text.as_str())
+        .filter_map(|raise| Some((raise.first, raise.message.as_ref()?.text.as_str())))
         .collect();
     let before = old_line_text
         .and_then(|old| old_message(source, owner, line, old, changed))
         .filter(|before| before != message && before.holes == message.holes);
 
     let mut patterns: Vec<String> = Vec::new();
+    let mut reach_unread = false;
     let candidates = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle());
     for candidate in candidates {
-        let mut reaches: Option<bool> = None;
+        let mut missed: Option<bool> = None;
         for assertion in &candidate.test.assertions {
             if !focus.admits(assertion) {
                 continue;
@@ -80,19 +87,28 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
                 pattern_is_literal(&pattern)
                     && pattern_reading(&pattern, text) == PatternReading::MissesText
             };
-            let elsewhere = pattern_is_literal(&pattern) && others.iter().any(|text| !misses(text));
+            let answering: Vec<usize> = others
+                .iter()
+                .filter(|(_, text)| pattern_is_literal(&pattern) && !misses(text))
+                .map(|(first, _)| *first)
+                .collect();
             let never = before.as_ref().is_some_and(|before| misses(&before.text));
-            if !misses(&message.text) || !(elsewhere || never) {
+            if !misses(&message.text) || (answering.is_empty() && !never) {
                 return None;
             }
-            // A test established to reach the changed `raise` reads its message, so
-            // the new one fails it, whatever another raise says (#17016).
-            if !never
-                && *reaches.get_or_insert_with(|| {
-                    every_call_reaches(owner, source, changed.first, candidate, focus)
-                })
-            {
-                return None;
+            let calls_miss =
+                |first: usize| every_call_misses(owner, source, first, candidate, focus);
+            // The pattern may have matched before the edit, so a test that
+            // reaches the changed `raise` notices the new message (#17016).
+            if !never && !*missed.get_or_insert_with(|| calls_miss(changed.first)) {
+                let added = old_line_text.is_none();
+                if !added
+                    || block_reaches(owner, source, changed.first, candidate, assertion, focus)
+                    || answering.iter().all(|first| calls_miss(*first))
+                {
+                    return None;
+                }
+                reach_unread = true;
             }
             if !patterns.contains(&pattern) {
                 patterns.push(pattern);
@@ -108,16 +124,69 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
     }
     let shown = shown_message(&message.text);
     let patterns: Vec<String> = patterns.iter().map(|text| format!("`{text}`")).collect();
+    let patterns = patterns.join(", ");
+    let (reach, answer) = if reach_unread {
+        ("is read to reach", "another raise can answer it")
+    } else {
+        ("reaches", "it observes a different raise")
+    };
     Some(MessagePinGap {
         action: "Add a test that reaches this `raise` and matches its message.",
         discriminator: format!("message {shown:?}"),
         reason: format!(
-            "no strong related error assertion reaches this `{}`: its message is {shown:?}, and every literal message pattern ({}) needs another one, so it observes a different raise",
+            "no strong related error assertion {reach} this `{}`: its message is {shown:?}, and every literal message pattern ({patterns}) needs another one, so {answer}",
             changed.exception,
-            patterns.join(", ")
         ),
         matches_neither_only: true,
     })
+}
+
+/// Whether every call of the test is read to end without the `raise` at
+/// `raise_line`. A call that is not read may reach it.
+fn every_call_misses(
+    owner: &PythonOwner,
+    source: &str,
+    raise_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    !owner_bound_to_local(owner, &candidate.test.body_text)
+        && guard_activation::python_guarded_arm_gap(
+            owner,
+            source,
+            raise_line,
+            std::slice::from_ref(candidate),
+            focus,
+        )
+        .is_some()
+}
+
+/// Whether every call in the block of `assertion` is read to reach the `raise`
+/// at `raise_line`. A call of the test outside the block raises nothing.
+fn block_reaches(
+    owner: &PythonOwner,
+    source: &str,
+    raise_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    assertion: &PythonAssertion,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let end = assertion
+        .exception_body_end
+        .unwrap_or(assertion.gate_text.len());
+    let height = assertion
+        .gate_text
+        .get(..end)
+        .map_or(1, |block| block.lines().count().max(1));
+    !owner_bound_to_local(owner, &candidate.test.body_text)
+        && guard_activation::python_calls_between_enter_line(
+            owner,
+            source,
+            raise_line,
+            candidate,
+            assertion.line..assertion.line + height,
+            focus,
+        )
 }
 
 /// Whether `str()` of the raised exception is its message. A module that uses

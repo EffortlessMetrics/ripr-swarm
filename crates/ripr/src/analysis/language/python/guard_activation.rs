@@ -132,7 +132,7 @@ pub(super) fn missing_branch_input(
         if old_type != new_type || old_message == new_message {
             return None;
         }
-        let conditions = entered_if_conditions(owner, source, line)?;
+        let conditions = entered_if_conditions(owner, source, line, false)?;
         let [(guard_line, condition)] = conditions.as_slice() else {
             return None;
         };
@@ -555,7 +555,7 @@ pub(super) fn python_line_entered_by_every_call(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> bool {
-    let Some(conditions) = entered_if_conditions(owner, owner_source, changed_line) else {
+    let Some(conditions) = entered_if_conditions(owner, owner_source, changed_line, false) else {
         return false;
     };
     let constants = unrebound_constants(owner, related_candidates);
@@ -583,6 +583,42 @@ pub(super) fn python_line_entered_by_every_call(
                 ) == Some(true)
         })
     })
+}
+
+/// Whether the calls that `candidate` writes on `lines` are read to enter
+/// every plain `if` around `raise_line`. The guards are read as the exclusion
+/// reader reads them (`not x`, `x is None`), so this only keeps a credit that
+/// another rule would withhold; it grants none.
+pub(super) fn python_calls_between_enter_line(
+    owner: &PythonOwner,
+    owner_source: &str,
+    raise_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    lines: std::ops::Range<usize>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let Some(conditions) = entered_if_conditions(owner, owner_source, raise_line, true) else {
+        return false;
+    };
+    let candidates = std::slice::from_ref(candidate);
+    let constants = unrebound_constants(owner, candidates);
+    let (mut rows, gaps) =
+        super::boundary::strong_owner_call_rows_as_written(owner, &constants, candidates, focus);
+    rows.retain(|row| lines.contains(&row.line));
+    !gaps
+        && !rows.is_empty()
+        && rows.iter().all(|row| {
+            conditions.iter().all(|(condition_line, condition)| {
+                super::guard_atoms::guard_condition_holds(
+                    owner,
+                    condition,
+                    *condition_line,
+                    row,
+                    &constants,
+                    owner_source,
+                ) == Some(true)
+            })
+        })
 }
 
 /// Guard entry is useful only while an explicit later write has not replaced
@@ -655,11 +691,13 @@ fn guarded_channel_retained(
 
 /// The plain `if` conditions enclosing `changed_line`, outermost first, when
 /// nothing between the owner header and the line can stop it running once
-/// they hold. `None` for any other enclosing or preceding shape.
+/// they hold. `None` for any other enclosing or preceding shape. A condition
+/// that ends in a bare name is read only with `bare_tests`.
 fn entered_if_conditions(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
+    bare_tests: bool,
 ) -> Option<Vec<(usize, String)>> {
     let lines: Vec<&str> = owner_source.lines().collect();
     let changed_index = changed_line.checked_sub(1)?;
@@ -673,7 +711,8 @@ fn entered_if_conditions(
     if changed.trim().is_empty() || leading_whitespace(changed) == 0 {
         return None;
     }
-    let ends = super::guard_credit::safe_prefix_line_ends(owner, owner_source, changed_index)?;
+    let ends =
+        super::guard_credit::prefix_line_ends(owner, owner_source, changed_index, bare_tests)?;
     // Python expands tabs and resets indentation on form-feed. Only code
     // indentation matters; comments and string interiors cannot add ancestors.
     let body_start = owner_body_start(owner_source, owner);
