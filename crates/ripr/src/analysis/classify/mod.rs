@@ -91,6 +91,7 @@ mod owner_prelude;
 mod owner_shape;
 mod owner_value;
 mod owner_value_sink;
+mod panic_text_change;
 mod pinned_shape;
 mod poll_helper;
 mod propagation_witness;
@@ -283,6 +284,9 @@ pub(in crate::analysis) use owner_value_sink::{
     helper_tuple_projection_masks_kept_component, owner_field_value_flow,
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
+};
+pub(in crate::analysis) use panic_text_change::{
+    PANIC_TEXT_NEXT_STEP, PanicTextChange, panic_text_change,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
