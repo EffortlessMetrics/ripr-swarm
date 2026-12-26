@@ -21564,6 +21564,86 @@
       ]
     },
     {
+      "id": "rust_glob_beside_included_twin_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/glob_beside_included_twin",
+      "vector": "a_pasted_file_declares_an_item_of_the_owners_name_beside_the_glob_that_imports_it",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_glob_beside_macro_written_twin_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/glob_beside_macro_written_twin",
+      "vector": "a_local_macro_writes_an_item_of_the_owners_name_beside_the_glob_that_imports_it",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_glob_beside_written_helpers_return_value_control",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/glob_beside_written_helpers",
+      "vector": "pasted_and_macro_written_helpers_of_other_names_leave_the_globbed_owner_call_credited",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_module_reach_include_spaced_shadow",
       "language": "rust",
       "tier": "pure",

@@ -858,6 +858,91 @@ wrong credits.
      `an_out_of_line_super_glob_pins_past_the_declaring_parent`,
      `an_out_of_line_super_use_pins_past_the_declaring_parent`,
      `an_out_of_line_super_glob_refuses_past_a_parent_twin`).
+     The library's name at the head of a `use` may be bound to
+     something the scope table does not show (#21514). The reading
+     withholds only on what this workspace's source spells, and leaves
+     everything it cannot follow as it was read before. When the scope
+     declares a module of that name, or the scope or the test body
+     imports one by a path this workspace resolves (`use common::fx;`
+     beside `mod common { pub mod fx .. }`, through `self`, `super` and
+     `crate`, across files, also a helper file that several targets
+     mount, and through further imports and globs for a bounded number
+     of steps), the `use` refuses when that module hands out another
+     item of the owner's name: a constant, static, tuple struct or unit
+     struct declared there, or a re-export or glob that leads to one in
+     this workspace (an explicit re-export, a function of the name, or
+     anything that binds the name under a `cfg` or `cfg_attr` shadows a
+     glob beside it; a function
+     counts only under another name). For a longer path
+     (`use fx::math::scale;`) the module it ends in is the one asked,
+     and a path this reading cannot follow keeps the library. A module that holds no such item
+     keeps the library, so a module that forwards the real function
+     keeps its pin. Only what the importing module can see counts, by
+     the item's visibility (`pub(crate)`, `pub(super)`, `pub(in ..)`,
+     private from the module itself and its descendants). A module,
+     import or item under `cfg` or `cfg_attr` is not read, except
+     `cfg(all())` and, inside one crate, `cfg(test)`. A body import
+     counts only when written in the body's own block, and any `use`
+     or `extern crate` there that binds the name, read or not and under
+     whatever attribute, shadows the module scope's binding unless it
+     is shown to lead to such an item (also a function of the name,
+     which leaves the module's binding in force for the compiler: a
+     look-alike beside it stays credited). A module that a glob brings to
+     the scope (`use super::*;`) is read like an imported one, unless
+     the scope writes `extern crate` of the library or an import of the
+     name under a `cfg`. An import of a
+     function, constant or macro of the name keeps the library, a plain
+     path through another crate stays unread, and so do a module whose
+     file the index does not hold and a `crate::` path in a file that
+     several targets mount.
+     The `use` also refuses when the name is bound to another crate's
+     item through `self` (`use helper::fx::{self};`) or under a raw
+     alias, to another crate (`use helper as r#fx;`), or by
+     `extern crate other as fx;` among the top-level items of the file
+     or the target root, under no `cfg` (`extern crate self as fx;` is
+     the library). A first
+     line the compiler reads as an inner `cfg` or `cfg_attr` and the
+     parser as a shebang (`#!/**/[cfg(any())]`), in the test's file or a
+     file that mounts it, refuses the tests, whatever the predicate; a
+     doc comment keeps the line a shebang. `r#cfg` and `r#cfg_attr` are
+     read as `cfg` and `cfg_attr`, and are never taken as always on
+     (`a_library_name_bound_to_something_else_is_not_the_library`,
+     `a_first_line_the_compiler_reads_as_an_attribute_is_not_a_shebang`,
+     `a_cfg_under_its_raw_spelling_is_a_cfg`).
+     A bare call that a module glob delivers (`use fx::*;`) also refuses
+     when an item-position macro call in that module writes another
+     value of the owner's name where the scope table does not show it
+     (#21514): an `include!` (also `std::` and `core::`) of one plain
+     string literal whose file, read inside the repository, parses and
+     declares at its top level a static, constant, function, tuple
+     struct or unit struct of the name, or a call of a `macro_rules!`
+     that has one definition in the calling file and the files below
+     it, when it has one arm whose expansion parses as plain items and
+     declares such an item, and when that definition is shown to be in
+     textual scope at the call: among the calling file's own items
+     before the call, or among the items of a file that a top-level
+     `#[macro_use] mod` under no `cfg` in the calling file mounts
+     before the call. A definition that a file above brings into scope
+     does not withhold, since another target may compile the calling
+     file without it. A definition spelled in a pasted file or inside
+     another macro counts as a further definition of the name. A written
+     item whose own text names the owner by a path
+     (`fn scale(n: u32) -> u32 { fx::scale(n) }`) may hand the call on and
+     does not withhold. A test
+     whose body also names the owner as the last segment of a path
+     (`fx::scale(2)`, `use fx::scale as real;`) keeps its reading.
+     Pastes and such macro calls inside the pasted file or expansion
+     are followed for a bounded number of steps; a paste an expansion
+     writes starts from the caller's file. Nothing else withholds: a
+     computed path, an unreadable file, an expansion with
+     metavariables, a macro with several arms or several definitions, a
+     definition under `cfg`, in a file with an inner `cfg` or outside a
+     module's own items, a macro name that the calling file imports,
+     aliases or may take from `#[macro_use] extern crate`, a module
+     named like the call's first segment, a macro of another crate, an
+     imported item (`use`) in the pasted text, and every call,
+     definition or declaration under `cfg` or `cfg_attr` read as before
+     (`an_item_written_beside_a_glob_takes_the_name`).
    - A path call `a::b::name(..)` (#6974) names the same free function only
      when the path resolves to exactly the module that declares the owner.
      There an explicit `fn name` takes the value name from every glob, and
