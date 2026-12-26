@@ -269,6 +269,14 @@ pub(crate) fn enclosing_conditions(
                 if stack.last().is_none_or(|block| block.switch.is_none()) {
                     let head = last_statement_start(&masked_chars, segment_start..at);
                     if head != segment_start {
+                        for piece in line_statements(&masked_chars[segment_start..head]) {
+                            prior_exits.statement(
+                                &mut stack,
+                                &masked_chars,
+                                &original,
+                                segment_start + piece.start..segment_start + piece.end,
+                            );
+                        }
                         chain = None;
                         segment_start = head;
                     }
@@ -322,11 +330,24 @@ pub(crate) fn enclosing_conditions(
     // exclusions.
     // A braceless head guards one statement, not a whole line: a line that
     // holds a second statement (`a = 1; b = 2;`) is left unguarded.
+    // #21149: statements before the line that end at their line break are
+    // read as the `;` branch reads them, and only the open text that
+    // directly precedes the line (a braceless head) stays pending.
     if stack.last().is_none_or(|block| block.switch.is_none()) {
-        let head = last_statement_start(&masked_chars, segment_start..target);
-        if head != segment_start {
-            chain = None;
-            segment_start = head;
+        let line_end = masked_chars[target..]
+            .iter()
+            .position(|c| *c == '\n')
+            .map_or(masked_chars.len(), |at| target + at);
+        for piece in line_statements(&masked_chars[segment_start..line_end]) {
+            let (start, end) = (segment_start + piece.start, segment_start + piece.end);
+            if end > target {
+                if start != segment_start {
+                    chain = None;
+                    segment_start = start.min(target);
+                }
+                break;
+            }
+            prior_exits.statement(&mut stack, &masked_chars, &original, start..end);
         }
     }
     let mut pending: String = masked_chars[segment_start..target].iter().collect();
@@ -378,7 +399,29 @@ pub(crate) fn enclosing_conditions(
 const LINE_HEADS: [&str; 5] = ["if", "else", "for", "while", "switch"];
 /// Words that leave the statement open at a line end, so the next line
 /// continues it.
-const OPEN_ENDS: [&str; 16] = [
+const OPEN_ENDS: [&str; 38] = [
+    "const",
+    "let",
+    "var",
+    "function",
+    "class",
+    "import",
+    "export",
+    "from",
+    "type",
+    "interface",
+    "enum",
+    "namespace",
+    "declare",
+    "abstract",
+    "static",
+    "get",
+    "set",
+    "extends",
+    "implements",
+    "as",
+    "satisfies",
+    "keyof",
     "else",
     "do",
     "return",
@@ -458,13 +501,95 @@ fn last_statement_start(masked: &[char], span: std::ops::Range<usize>) -> usize 
         if before.trim().is_empty() {
             return whole;
         }
-        return if ends_statement(before) {
-            span.start + start
-        } else {
-            whole
-        };
+        if ends_statement(before) {
+            return span.start + start;
+        }
+        // `if (a)` or `else` on the line above makes this head that arm's
+        // body, so the statement starts further up. Anything else leaves
+        // the span whole.
+        if !continues_head(before) {
+            return whole;
+        }
     }
     whole
+}
+
+/// Whether masked text ends in `else` or in the `)` of an `if` head, so a
+/// control head on the next line is the arm's one-statement body.
+fn continues_head(before: &str) -> bool {
+    if let Some(rest) = before.strip_suffix("else") {
+        return !rest.ends_with(|c: char| is_identifier_char(c) || c == '.');
+    }
+    closing_callee(before) == Some("if")
+}
+
+/// The word before the `(` that the closing `)` of `before` matches.
+fn closing_callee(before: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut open = None;
+    for (at, c) in before.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    open = Some(at);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let callee = before[..open?].trim_end();
+    let word_start = callee
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_identifier_char(*c))
+        .last()
+        .map_or(callee.len(), |(at, _)| at);
+    Some(&callee[word_start..])
+}
+
+/// #21149: the statements of `text` that end at a line break, as ranges
+/// into `text`. A break splits only at bracket depth zero, where the text
+/// so far ends a statement ([`ends_statement`]) and the next line starts
+/// with a name that is not a binary keyword operator. Every other break
+/// stays inside its piece, so an unreadable run is one coarse piece.
+fn line_statements(text: &[char]) -> Vec<std::ops::Range<usize>> {
+    let mut pieces = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (at, c) in text.iter().enumerate() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '\n' if depth == 0 => {
+                let before: String = text[start..at].iter().collect();
+                let next: String = text[at + 1..]
+                    .iter()
+                    .skip_while(|c| c.is_whitespace())
+                    .take_while(|c| is_identifier_char(**c))
+                    .collect();
+                let starts_name = next
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'));
+                if starts_name
+                    && !matches!(
+                        next.as_str(),
+                        "in" | "of" | "instanceof" | "as" | "satisfies" | "is" | "extends"
+                    )
+                    && ends_statement(before.trim_end())
+                {
+                    pieces.push(start..at);
+                    start = at + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    pieces.push(start..text.len());
+    pieces
 }
 
 /// Whether masked text that ends at a line break ends a statement there.
@@ -486,37 +611,10 @@ fn ends_statement(before: &str) -> bool {
     }
     match last {
         ']' | '\'' | '"' | '`' => true,
-        ')' => {
-            let mut depth = 0usize;
-            let mut open = None;
-            for (at, c) in before.char_indices().rev() {
-                match c {
-                    ')' => depth += 1,
-                    '(' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            open = Some(at);
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let Some(open) = open else {
-                return false;
-            };
-            let callee = before[..open].trim_end();
-            let word_start = callee
-                .char_indices()
-                .rev()
-                .take_while(|(_, c)| is_identifier_char(*c))
-                .last()
-                .map_or(callee.len(), |(at, _)| at);
-            let word = &callee[word_start..];
-            // `foo()` and `a.b()` are calls; `(a, b)` alone, or a control
-            // head, is not known to end a statement.
-            !word.is_empty() && !PAREN_HEADS.contains(&word)
-        }
+        // `foo()` and `a.b()` are calls; `(a, b)` alone, or a control
+        // head, is not known to end a statement.
+        ')' => closing_callee(before)
+            .is_some_and(|word| !word.is_empty() && !PAREN_HEADS.contains(&word)),
         _ => false,
     }
 }
@@ -1716,7 +1814,20 @@ impl EntryScope {
         let text = strip_comments(prefix);
         let mut scope = Self::default();
         let statements = split_top_level(&text, ";").unwrap_or_else(|| vec![text.as_str()]);
-        for statement in statements {
+        // #21149: a statement may also end at its line break. Each such
+        // piece must be an inert declaration of its own, so a write on the
+        // next line is never read as part of a declaration above it.
+        let statements: Vec<String> = statements
+            .into_iter()
+            .flat_map(|statement| {
+                let chars: Vec<char> = statement.chars().collect();
+                line_statements(&chars)
+                    .into_iter()
+                    .map(|piece| chars[piece].iter().collect::<String>())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for statement in &statements {
             let statement = statement.trim();
             if statement.is_empty() {
                 continue;

@@ -1128,6 +1128,14 @@ fn first_level_guard_reads_members_and_derived_locals_after_inert_declarations()
             "{ kind: 'a' }",
         ),
         (
+            "derived-without-semicolons",
+            "x: any",
+            "  const n = x && x.kind\n  let m = 3\n  let scratch: number\n",
+            "n === 'a'",
+            "{ kind: 'b' }",
+            "{ kind: 'a' }",
+        ),
+        (
             "derived-typeof",
             "x: any",
             "  const v: unknown = x.value;\n",
@@ -1217,6 +1225,30 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             "asi-write",
             "opts: any",
             "  const n = opts.kind\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-typed-write",
+            "opts: any",
+            "  let scratch: number\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-bare-write",
+            "opts: any",
+            "  let scratch\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-alias-write",
+            "opts: any",
+            "  const o = opts\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-call",
+            "opts: any",
+            "  let scratch: number\n  Object.assign(opts, { kind: 'a' })\n",
             "{ kind: 'b' }",
         ),
         (

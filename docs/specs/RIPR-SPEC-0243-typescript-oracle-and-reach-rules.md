@@ -5767,9 +5767,13 @@ keys); do not take the next number.
   comma, `=>`, a regex literal, a parenthesized expression or the head of
   another `if`, `for`, `while`, `with`, `switch` or `catch` leaves the
   segment whole, which reads no condition as before. Statements inside a
-  `switch` clause still share a segment. The earlier statements then count
-  as code before the guard, so a write to a guard input in them keeps the
-  existing verdict. `semicolon_free_statements_read_the_same_conditions`
+  `switch` clause still share a segment. A head directly under an `if (..)`
+  or `else` line starts at that line. The earlier statements then count
+  as code before the guard: each one that ends at its line break (the next
+  line starts with a name) is read as a statement of its own, so an early
+  `if (c) return` is counted as it is with a semicolon, a write to a guard
+  input keeps the existing verdict, and a declaration followed by a write
+  on the next line is two statements, never one declaration. `semicolon_free_statements_read_the_same_conditions`
   compares each guard source with its semicolon-free copy line by line,
   `a_line_break_that_leaves_a_statement_open_reads_nothing` holds the
   refusals, `a_guard_after_a_semicolon_free_statement_is_read` is the

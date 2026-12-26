@@ -698,6 +698,9 @@ fn semicolon_free_statements_read_the_same_conditions() {
         "function run(a, b) {\n  const names = [a, b];\n  const text = 'x';\n  if (a &&\n    b) {\n    a = 1;\n  }\n  return a;\n}\n",
         "function run(qty, s) {\n  let total = qty * 10;\n  if (s === 'H' && qty > 1) {\n    log(total);\n    total = total / 2;\n  }\n  return total;\n}\n",
         "function run(items, flag) {\n  let n = 0;\n  for (const item of items) {\n    n += item;\n  }\n  if (flag) {\n    n = 0;\n  }\n  return n;\n}\n",
+        // An early return and a loop that is a braceless arm's body.
+        "function run(xs, skip) {\n  let t = 0;\n  if (skip) return 0;\n  if (xs.length > 0)\n    for (const x of xs) {\n      t += x;\n    }\n  return t;\n}\n",
+        "function run(a, skip) {\n  let t = 0;\n  log(a);\n  if (skip) return 0;\n  if (a === 1) {\n    t = 2;\n  }\n  return t;\n}\n",
     ];
     let mut guarded = 0;
     for source in sources {
