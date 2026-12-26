@@ -1508,8 +1508,14 @@ fn outcome_step(work: &Path, bin: &Path, format: &str, output: &str) -> TestResu
     Ok((run, fs::read_to_string(&summary).unwrap_or_default()))
 }
 
+/// The leading `decoy` object holds a `kind` and a `finding_count` that a
+/// reader not anchored on `analysis_outcome` would pick up.
 const INCOMPLETE_JSON: &str = r#"{
   "schema_version": "0.2",
+  "decoy": {
+    "kind": "wrong_kind",
+    "finding_count": 77
+  },
   "analysis_outcome": {
     "analysis_complete": false,
     "outcome": {
@@ -1530,15 +1536,17 @@ fn an_incomplete_json_report_is_not_summarized_as_a_clean_run() -> TestResult {
     assert!(
         summary.contains(
             "**Analysis incomplete (`analysis_incomplete`): this is not a clean result.** \
-             The report lists 0 finding(s)"
+             The report names what was not analyzed under `limitations`; \
+             the analysis recorded 0 finding(s)."
         ),
         "{summary}"
     );
     assert!(!summary.contains("Analysis complete"), "{summary}");
+    assert!(!summary.contains("wrong_kind"), "{summary}");
     assert!(
         run.text().contains(
-            "::warning title=ripr check analysis incomplete::The json report says the analysis \
-             was incomplete (analysis_incomplete); this is not a clean result."
+            "::warning title=ripr check did not examine everything::The json report says the \
+             analysis was incomplete (analysis_incomplete); this is not a clean result."
         ),
         "{}",
         run.text()
@@ -1548,40 +1556,102 @@ fn an_incomplete_json_report_is_not_summarized_as_a_clean_run() -> TestResult {
 
 #[test]
 fn an_incomplete_one_line_sarif_report_is_not_summarized_as_a_clean_run() -> TestResult {
-    let report = r#"{"version":"2.1.0","runs":[{"properties":{"analysis_complete":false,"analysis_outcome":{"claim_boundary":"static","counts":{"finding_count":3},"kind":"analysis_incomplete","limitations":[]},"run_status":"incomplete"},"results":[{"kind":"review","properties":{"finding_count":9}}]}]}"#;
+    let report = r#"{"version":"2.1.0","runs":[{"tool":{"kind":"wrong_kind","finding_count":77},"properties":{"analysis_complete":false,"analysis_outcome":{"claim_boundary":"static","counts":{"finding_count":3},"kind":"analysis_incomplete","limitations":[]},"run_status":"incomplete"},"results":[{"kind":"review","properties":{"finding_count":9}}]}]}"#;
     let (run, summary) = machine_summary("incomplete-sarif", "sarif-compact", report)?;
     assert!(
         summary.contains(
             "**Analysis incomplete (`analysis_incomplete`): this is not a clean result.** \
-             The report lists 3 finding(s)"
+             The report names what was not analyzed under `limitations`; \
+             the analysis recorded 3 finding(s) (SARIF `results` can list fewer)."
         ),
         "{summary}"
     );
     assert!(
-        run.text()
-            .contains("::warning title=ripr check analysis incomplete::The sarif-compact report"),
+        run.text().contains(
+            "::warning title=ripr check did not examine everything::The sarif-compact report"
+        ),
         "{}",
         run.text()
     );
     Ok(())
 }
 
-#[test]
-fn a_complete_json_report_states_its_outcome_and_finding_count() -> TestResult {
-    let report = INCOMPLETE_JSON
+fn complete_json(kind: &str, findings: u32) -> String {
+    INCOMPLETE_JSON
         .replace(
             "\"analysis_complete\": false",
             "\"analysis_complete\": true",
         )
-        .replace("analysis_incomplete", "complete_with_findings")
-        .replace("\"finding_count\": 0", "\"finding_count\": 4");
+        .replace("analysis_incomplete", kind)
+        .replace(
+            "\"finding_count\": 0",
+            &format!("\"finding_count\": {findings}"),
+        )
+}
+
+#[test]
+fn a_complete_json_report_states_its_outcome_and_finding_count() -> TestResult {
+    let report = complete_json("complete_with_findings", 4);
     let (run, summary) = machine_summary("complete-json", "json", &report)?;
     assert!(
-        summary
-            .contains("Analysis complete (`complete_with_findings`): 4 finding(s) in the report."),
+        summary.contains(
+            "Analysis complete (`complete_with_findings`): the analysis recorded 4 finding(s)."
+        ),
         "{summary}"
     );
     assert!(!summary.contains("incomplete"), "{summary}");
+    assert!(!summary.contains("only part"), "{summary}");
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+    Ok(())
+}
+
+/// A bounded document holds fewer findings than the analysis recorded, so
+/// the count must not read as the report's content.
+#[test]
+fn a_bounded_json_report_says_it_holds_only_part_of_the_findings() -> TestResult {
+    let report = complete_json("complete_with_findings", 4).replace(
+        "\"limitations\":",
+        "\"document_complete\": false,\n      \"limitations\":",
+    );
+    assert!(report.contains("\"document_complete\": false"), "{report}");
+    let (_, summary) = machine_summary("bounded-json", "json", &report)?;
+    assert!(
+        summary.contains(
+            "the analysis recorded 4 finding(s), and the report holds only part of them \
+             (`\"document_complete\": false`)."
+        ),
+        "{summary}"
+    );
+    Ok(())
+}
+
+/// An empty diff or a docs-only diff is a complete analysis of nothing; it
+/// must not read as "0 findings, all clear".
+#[test]
+fn a_run_with_nothing_to_examine_is_not_summarized_as_a_clean_run() -> TestResult {
+    let (run, summary) = machine_summary("no-scope", "json", &complete_json("no_scope", 0))?;
+    assert!(
+        summary.contains(
+            "**Nothing was examined (`no_scope`): zero findings here is not a clean result.**"
+        ),
+        "{summary}"
+    );
+    assert!(!summary.contains("Analysis complete"), "{summary}");
+    assert!(
+        run.text().contains(
+            "::warning title=ripr check did not examine everything::The json report says ripr \
+             had nothing to check (no_scope); zero findings is not a clean result."
+        ),
+        "{}",
+        run.text()
+    );
+
+    let report = complete_json("no_behavioral_candidates", 0);
+    let (run, summary) = machine_summary("docs-only", "json", &report)?;
+    assert!(
+        summary.contains("**Nothing was examined (`no_behavioral_candidates`):"),
+        "{summary}"
+    );
     assert!(!run.text().contains("::warning"), "{}", run.text());
     Ok(())
 }
