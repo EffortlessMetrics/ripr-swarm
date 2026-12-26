@@ -476,7 +476,7 @@ fn a_library_name_bound_to_something_else_is_not_the_library() -> Result<(), Str
     )?;
     // A forward under a `cfg` shadows the look-alike's glob where it is kept.
     for attribute in [
-        "#[cfg_attr(unix, allow(unused_imports))]",
+        "#[cfg_attr(unix, doc(hidden))]",
         "#[cfg(any(unix, windows))]",
         "#[cfg(not(feature = \"mock\"))]",
     ] {
