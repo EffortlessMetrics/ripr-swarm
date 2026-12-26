@@ -152,7 +152,8 @@ pub(crate) fn entry_is_witnessed(
     let Some(root) = workspace_root else {
         return false;
     };
-    if rebinds_any(root, &original.file, &classes) {
+    // A CommonJS export in the owner's module can replace the owner itself.
+    if rebinds_any(root, &original.file, &classes, &["module", "exports"]) {
         return false;
     }
     let Some(needs) = original.source_text.as_deref().and_then(|source| {
@@ -197,7 +198,7 @@ pub(crate) fn entry_is_witnessed(
             return false;
         }
         let test = candidate.test;
-        if rebinds_any(root, &test.file, &classes) {
+        if rebinds_any(root, &test.file, &classes, &[]) {
             return false;
         }
         let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
@@ -420,11 +421,17 @@ impl PinnedObject {
     }
 }
 
-/// Whether `file` declares, imports or assigns any of `names`, at any depth.
-/// An unreadable or unparsed file may.
-fn rebinds_any(root: &Path, file: &Path, names: &[String]) -> bool {
+/// Whether `file` declares, imports or assigns any of `names`, or reads any
+/// of `refused`, at any depth. An unreadable or unparsed file may.
+fn rebinds_any(
+    root: &Path,
+    file: &Path,
+    names: &[String],
+    refused: &'static [&'static str],
+) -> bool {
     struct Rebinds<'n> {
         names: &'n [String],
+        refused: &'n [&'n str],
         found: bool,
     }
     impl Rebinds<'_> {
@@ -435,6 +442,13 @@ fn rebinds_any(root: &Path, file: &Path, names: &[String]) -> bool {
     impl<'a> Visit<'a> for Rebinds<'_> {
         fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
             self.see(&identifier.name);
+        }
+
+        fn visit_identifier_reference(
+            &mut self,
+            identifier: &oxc_ast::ast::IdentifierReference<'a>,
+        ) {
+            self.found |= self.refused.contains(&identifier.name.as_str());
         }
 
         fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
@@ -463,6 +477,7 @@ fn rebinds_any(root: &Path, file: &Path, names: &[String]) -> bool {
         }
         let mut rebinds = Rebinds {
             names: &names,
+            refused,
             found: false,
         };
         rebinds.visit_program(&parsed.program);
