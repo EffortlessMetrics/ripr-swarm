@@ -324,6 +324,7 @@ mod constructor_store;
 mod dataclass_default;
 mod deleted_lines;
 mod derived_expectation;
+mod direct_none;
 mod doctest_eval;
 mod doctest_tests;
 pub(crate) use doctest_tests::PythonDoctestInputs;
