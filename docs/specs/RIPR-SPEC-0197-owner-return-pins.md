@@ -925,7 +925,10 @@ wrong credits.
      before the call. A definition that a file above brings into scope
      does not withhold, since another target may compile the calling
      file without it. A definition spelled in a pasted file or inside
-     another macro counts as a further definition of the name. A test
+     another macro counts as a further definition of the name. A written
+     item whose own text names the owner by a path
+     (`fn scale(n: u32) -> u32 { fx::scale(n) }`) may hand the call on and
+     does not withhold. A test
      whose body also names the owner as the last segment of a path
      (`fx::scale(2)`, `use fx::scale as real;`) keeps its reading.
      Pastes and such macro calls inside the pasted file or expansion

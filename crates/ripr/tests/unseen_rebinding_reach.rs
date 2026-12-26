@@ -798,6 +798,21 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
             "#[cfg(any())]\n#[must_use]\npub static scale: fn(u32) -> u32 = |n| n * 5;\n",
         ),
         (
+            "pasted wrapper that calls the function",
+            true,
+            "pub fn scale(n: u32) -> u32 { fx::scale(n) }\n",
+        ),
+        (
+            "pasted static that holds the function",
+            true,
+            "#[doc(hidden)]\npub static scale: fn(u32) -> u32 = fx::scale;\n",
+        ),
+        (
+            "pasted item that names the function in a comment",
+            false,
+            "/// Not fx::scale.\npub fn scale(n: u32) -> u32 { n * 5 }\n",
+        ),
+        (
             "pasted file that pastes one declaring the name",
             false,
             "include!(\"deep.in\");\n",
