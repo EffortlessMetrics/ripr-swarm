@@ -5644,6 +5644,39 @@ fn analyze_related_assertions(
                 owner_pinned,
                 owner_bound,
             );
+            // #21840: a name the assertion spells only in what it passes the
+            // owner (`V::new(1, u64::MAX).next()`) belongs to the test's own
+            // input, not to the changed line's `Some(V::new(self.a, b))`.
+            // Drop such tokens and ask again; every later question starts
+            // from the tokens that are left.
+            let read_tokens = if has_token_match {
+                tokens_outside_owner_inputs(
+                    &assertion_context,
+                    &probe.expression,
+                    &assertion.text,
+                    override_owner.as_ref().and_then(|owner| owner.impl_type()),
+                    return_admission.owner_is_free_function,
+                )
+            } else {
+                None
+            };
+            let probe_tokens = read_tokens.as_deref().unwrap_or(probe_tokens);
+            let assertion_context = RevealMatchContext {
+                probe_tokens,
+                ..assertion_context
+            };
+            if read_tokens.is_some() {
+                has_token_match = assertion_matches_probe_detail_with_literals(
+                    &assertion_context,
+                    assertion,
+                    assertion_count,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                    owner_pinned,
+                    owner_bound,
+                )
+                .1;
+            }
             // #18943: name the refusal only when the shared token is what the
             // proximity-only test lost; an assertion that never named the
             // changed expression keeps the generic unconfirmed wording.
@@ -7300,6 +7333,7 @@ mod helper_literal_argument;
 mod twin_resolve;
 mod use_tree;
 
+mod owner_call_inputs;
 mod owner_selected_expected;
 
 #[cfg(kani)]
@@ -8194,15 +8228,17 @@ fn owner_call_literals(text: &str, owner: &str) -> Vec<String> {
 /// through its leading operator. Operators are read with rustfmt spacing, and
 /// comments and string contents are masked first.
 fn is_arithmetic_value(expression: &str) -> bool {
+    has_spaced_operator(expression, &[" + ", " - ", " * ", " / ", " % "])
+        && !has_spaced_operator(expression, &RELATIONAL_OPERATORS)
+}
+
+const RELATIONAL_OPERATORS: [&str; 6] = [" > ", " < ", " >= ", " <= ", " == ", " != "];
+
+/// Whether `expression` holds one of `operators` outside strings and comments.
+fn has_spaced_operator(expression: &str, operators: &[&str]) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(expression);
     let padded = format!(" {} ", masked.trim());
-    let arithmetic = [" + ", " - ", " * ", " / ", " % "]
-        .iter()
-        .any(|operator| padded.contains(operator));
-    let relational = [" > ", " < ", " >= ", " <= ", " == ", " != "]
-        .iter()
-        .any(|operator| padded.contains(operator));
-    arithmetic && !relational
+    operators.iter().any(|operator| padded.contains(operator))
 }
 
 /// #18046: the tokens that spell the value a changed arithmetic expression
@@ -8228,6 +8264,65 @@ fn literal_value_tokens(expression: &str) -> Vec<String> {
     super::value_transfer::fold_literal_integer(text)
         .map(|folded| extract_identifier_tokens(&folded))
         .unwrap_or_default()
+}
+
+/// #21840: the probe tokens left for a value probe once those the assertion
+/// names only in the inputs of an owner call are dropped, or `None` when it
+/// names none that way.
+///
+/// An input may still name a behavior the changed line has, so these stay:
+/// the owner's parameters and locals (#5830), an operand literal (#18046),
+/// and, for a changed comparison, the constant or number that is its boundary
+/// (`over(LIMIT)` beside `x > LIMIT`).
+fn tokens_outside_owner_inputs(
+    context: &RevealMatchContext,
+    expression: &str,
+    assertion_text: &str,
+    impl_type: Option<&str>,
+    free: bool,
+) -> Option<Vec<String>> {
+    if !matches!(
+        context.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) {
+        return None;
+    }
+    let owner = owner_call_inputs::Callee {
+        name: context.owner_callee?,
+        impl_type,
+        free,
+    };
+    let outside = owner_call_inputs::without_owner_call_inputs(assertion_text, owner);
+    if outside == assertion_text {
+        return None;
+    }
+    let compares = has_spaced_operator(expression, &RELATIONAL_OPERATORS);
+    let value = expression.trim();
+    let value = ["Some(", "Ok("]
+        .iter()
+        .find_map(|wrapper| value.strip_prefix(wrapper)?.strip_suffix(')'))
+        .unwrap_or(value);
+    let spelled_values = literal_value_tokens(value);
+    let input_only = |token: &String| {
+        let number = token.starts_with(|ch: char| ch.is_ascii_digit());
+        let stays = if number {
+            compares || !spelled_values.contains(token)
+        } else {
+            context.owner_scoped_tokens.contains(token)
+                || compares && super::argument_fold::is_const_like(token)
+        };
+        !stays
+            && contains_as_whole_word(assertion_text, token)
+            && !contains_as_whole_word(&outside, token)
+    };
+    context.probe_tokens.iter().any(input_only).then(|| {
+        context
+            .probe_tokens
+            .iter()
+            .filter(|token| !input_only(token))
+            .cloned()
+            .collect()
+    })
 }
 
 /// Returns `(matched, has_token_match)`.
