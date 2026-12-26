@@ -250,7 +250,11 @@ fn leaf_addition_that_links_a_withheld_file_rebuilds_like_fresh() -> Result<(), 
             .collect()
     };
     let core = load(&files)?;
-    let cached = crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+    let cached = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &core,
+        &[],
+    )?;
     assert!(
         outside(&cached.index, HAY),
         "premise: withheld before the addition"
@@ -264,8 +268,11 @@ fn leaf_addition_that_links_a_withheld_file_rebuilds_like_fresh() -> Result<(), 
     let target = load(&all)?;
     let reused =
         crate::analysis::facts::reuse_cached_index_with_loaded_files(cached, &root, &target, &[])?;
-    let fresh =
-        crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &target, &[])?;
+    let fresh = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &target,
+        &[],
+    )?;
     let _ = fs::remove_dir_all(&root);
     assert!(
         !outside(&fresh.index, HAY),
@@ -289,8 +296,11 @@ fn leaf_addition_that_only_mentions_a_withheld_file_rebuilds_like_fresh() -> Res
             })
             .collect()
     };
-    let cached =
-        crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &load(&files)?, &[])?;
+    let cached = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &load(&files)?,
+        &[],
+    )?;
     assert!(outside(&cached.index, HAY), "premise: withheld before");
     // A bare mention links nothing, but it is doubt: the file is kept.
     fs::write(root.join("src/note.rs"), "// see rust-library.rs\n")
@@ -300,8 +310,11 @@ fn leaf_addition_that_only_mentions_a_withheld_file_rebuilds_like_fresh() -> Res
     let target = load(&all)?;
     let reused =
         crate::analysis::facts::reuse_cached_index_with_loaded_files(cached, &root, &target, &[])?;
-    let fresh =
-        crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &target, &[])?;
+    let fresh = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &target,
+        &[],
+    )?;
     let _ = fs::remove_dir_all(&root);
     assert!(!outside(&fresh.index, HAY), "premise: a mention is doubt");
     assert_eq!(outside(&reused.index, HAY), outside(&fresh.index, HAY));
