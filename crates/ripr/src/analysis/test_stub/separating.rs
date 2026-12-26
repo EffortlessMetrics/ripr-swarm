@@ -610,6 +610,7 @@ impl Question<'_> {
                 .into_iter()
                 .flat_map(|at| [at.checked_sub(1), at.checked_add(1)])
                 .flatten()
+                .filter(|value| *value >= pair.left.range().0)
                 .any(|value| pair.op.holds(value, limit) != old(value))
         {
             return None;
