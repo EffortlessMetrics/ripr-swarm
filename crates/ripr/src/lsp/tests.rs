@@ -22163,6 +22163,68 @@ fn resolved_findings_name_only_a_new_or_changed_test() -> Result<(), String> {
         .related_tests
         .push(related("discounts above the boundary", 17));
     assert_eq!(named(&gap, &two_added)?, None);
+
+    // One test can carry several rows. An unchanged two-assertion test is
+    // never named, whichever of its rows the witness picks.
+    let mut two_rows = gap.clone();
+    let mut second = related("leaves small totals", 6);
+    second.oracle = Some("expect(...).toEqual(...)".to_string());
+    second.oracle_strength = OracleStrength::Weak;
+    two_rows.related_tests.insert(0, second);
+    let mut two_rows_exposed = two_rows.clone();
+    two_rows_exposed.class = ExposureClass::Exposed;
+    assert_eq!(named(&two_rows, &two_rows_exposed)?, None);
+    // One added test with two rows is still exactly one new test.
+    let mut added_two_rows = exposed.clone();
+    added_two_rows
+        .related_tests
+        .push(related("keeps price at the boundary", 11));
+    let mut extra = related("keeps price at the boundary", 12);
+    extra.oracle = Some("expect(...).toEqual(...)".to_string());
+    added_two_rows.related_tests.push(extra);
+    assert_eq!(
+        named(&gap, &added_two_rows)?.as_deref(),
+        Some("keeps price at the boundary")
+    );
+
+    // An added test that only sits near the change (proximity alone), or
+    // whose row records a miss, is not credited; the strengthened existing
+    // test beside it is.
+    let mut nearby = related("smoke", 30);
+    nearby.relation_reason = Some(crate::domain::RelationReason::SameTestFile);
+    assert!(
+        nearby
+            .relation_reason
+            .is_some_and(|reason| reason.is_proximity_only())
+    );
+    let mut with_nearby = exposed.clone();
+    with_nearby.related_tests.push(nearby);
+    assert_eq!(named(&gap, &with_nearby)?, None);
+    assert_eq!(
+        named(&weak_before, &with_nearby)?.as_deref(),
+        Some("leaves small totals")
+    );
+
+    // A bounded row list can hide a test, so "new" is not provable.
+    let mut bounded = one_added.clone();
+    bounded.related_tests_matched_total = Some(9);
+    assert_eq!(named(&gap, &bounded)?, None);
+
+    // Several new tests and the witness picks one of them: that one is named.
+    let mut old_misses = gap.clone();
+    old_misses.related_tests[0].relation_reason = Some(crate::domain::RelationReason::SameTestFile);
+    let mut several = old_misses.clone();
+    several.class = ExposureClass::Exposed;
+    several
+        .related_tests
+        .push(related("keeps price at the boundary", 11));
+    several
+        .related_tests
+        .push(related("discounts above the boundary", 17));
+    assert_eq!(
+        named(&old_misses, &several)?.as_deref(),
+        Some("keeps price at the boundary")
+    );
     Ok(())
 }
 
