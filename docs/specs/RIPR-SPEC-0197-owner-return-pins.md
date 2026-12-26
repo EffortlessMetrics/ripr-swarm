@@ -905,7 +905,8 @@ wrong credits.
      - a glob re-export (`pub use rates::*;`) that names the owner's own
        module, when it is the only glob import of its module, no import
        there binds the name, and the module holds no macro call, `include!`
-       or macro definition. A written item takes a name from a glob, and a
+       or macro definition and no item with an attribute or derive that may
+       be a macro. A written item takes a name from a glob, and a
        second glob may supply the name when the first cannot hand over a
        private owner;
      - a path call that walks module by module to a module that hands over
@@ -938,7 +939,14 @@ wrong credits.
      attribute written in any way but `#[path = ".."]` or
      `#[path = r".."]`. A path call is not read when the test body holds a
      `use`, a `mod` or an `extern`, and `use twin::rates::{self};` counts as
-     an import of `rates`. A test the rules above already credit keeps its
+     an import of `rates`. An attribute macro or a custom derive may write
+     an item or replace the one it sits on, so the reading is not taken when
+     any item of the test's file carries one, or when one sits on a `use` or
+     `mod` of a module the path enters. Compiler built-ins, the known test
+     harness attributes and the standard derives are not counted, unless the
+     file, the owner's file or the owner's crate root imports their name from
+     elsewhere; every other attribute or derive is, `#[derive(Serialize)]`
+     included. A test the rules above already credit keeps its
      credit whatever this reading says.
      Pinned by `crates/ripr/tests/free_module_path_reach.rs`.
    - A method call `recv.name(..)` names only a function with a `self`

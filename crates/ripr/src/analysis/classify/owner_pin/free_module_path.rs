@@ -15,6 +15,8 @@ use super::{
     split_glob_prefix, test_crate_binds_root, use_statement_binds_name, whole_word_offsets,
 };
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::attributes_preserve_body;
+use crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
 use std::path::{Path, PathBuf};
@@ -67,7 +69,135 @@ fn plain_path_value(text: &str) -> bool {
     })
 }
 
+/// The direct items of the module `stack` of `file`, or none when the path
+/// of inline modules is not unique.
+fn direct_items(file: &ast::SourceFile, stack: &[String]) -> Option<Vec<ast::Item>> {
+    let mut level = file.syntax().clone();
+    for segment in stack {
+        let mut named = level
+            .children()
+            .filter_map(ast::Module::cast)
+            .filter(|module| {
+                module.name().is_some_and(|name| {
+                    let text = name.text().to_string();
+                    text.strip_prefix("r#").unwrap_or(&text) == segment
+                })
+            });
+        let (Some(module), None) = (named.next(), named.next()) else {
+            return None;
+        };
+        level = module.item_list()?.syntax().clone();
+    }
+    Some(level.children().filter_map(ast::Item::cast).collect())
+}
+
+/// Whether the attribute may replace the item it sits on or write another
+/// one beside it. A compiler built-in, a known test harness and a standard
+/// derive do not. Any other attribute or derive may be a macro, and so may a
+/// known name that one of the `sources` imports from somewhere else.
+fn attribute_may_write_items(attribute: &ast::Attr, sources: &[&str]) -> bool {
+    let text = attribute.syntax().text().to_string();
+    if !attributes_preserve_body([text.as_str()]) && !attribute_preserves_entry_items(&text) {
+        return true;
+    }
+    // Only a derive or a `cfg_attr` names other macros in its arguments.
+    let head = text.find(['(', '=', ']']).map_or(&*text, |at| &text[..at]);
+    let names = if ["derive", "cfg_attr"]
+        .iter()
+        .any(|name| head.contains(name))
+    {
+        &*text
+    } else {
+        head
+    };
+    let words: Vec<&str> = names
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    sources.iter().any(|source| {
+        flattened_use_paths(source).iter().any(|import| {
+            let path = import.path.trim_start_matches("::");
+            let last = path.rsplit("::").next().unwrap_or(path);
+            let bound = import.alias.as_deref().unwrap_or(last);
+            let known = ["std::", "core::", "alloc::"]
+                .iter()
+                .any(|root| path.starts_with(root))
+                || attributes_preserve_body([format!("#[{path}]").as_str()]);
+            words.contains(&bound.trim_start_matches("r#"))
+                && (!known || import.alias.is_some())
+                && path.contains("::")
+        })
+    })
+}
+
 impl FreeOwnerBinding<'_> {
+    /// The text of `file` and of the owner's own files, whose imports may
+    /// give an attribute or derive name to a macro.
+    fn sources_that_name_attributes<'index>(
+        &self,
+        file: &Path,
+        index: &'index RustIndex,
+    ) -> Vec<&'index str> {
+        let owner_root = composed_root(self.owner_file, index);
+        [file, owner_root.as_path(), self.owner_file.as_path()]
+            .into_iter()
+            .filter_map(|path| index.files().get(path))
+            .map(|facts| -> &str { &facts.data().source })
+            .collect()
+    }
+
+    /// Whether an attribute or derive on an item directly in the module
+    /// `stack` of `file` may be a macro. With `any_item` unset, only the
+    /// `use` and `mod` items are read: an item a macro writes beside a named
+    /// import of the same name does not compile, so only a macro on the
+    /// import itself can change what it names.
+    pub(super) fn attribute_may_write_in_module(
+        &self,
+        file: &Path,
+        stack: &[String],
+        any_item: bool,
+        index: &RustIndex,
+    ) -> bool {
+        let Some(facts) = index.files().get(file) else {
+            return true;
+        };
+        let source: &str = &facts.data().source;
+        if !source.contains('#') {
+            return false;
+        }
+        let Some(items) =
+            parse_clean_source_file(source).and_then(|parse| direct_items(&parse.tree(), stack))
+        else {
+            return true;
+        };
+        let sources = self.sources_that_name_attributes(file, index);
+        items
+            .iter()
+            .filter(|item| any_item || matches!(item, ast::Item::Use(_) | ast::Item::Module(_)))
+            .flat_map(|item| item.attrs())
+            .any(|attribute| attribute_may_write_items(&attribute, &sources))
+    }
+
+    /// Whether an attribute or derive on any item of the test's file may be
+    /// a macro. It could write an import, a module or a value of a name the
+    /// test spells, or replace the test itself.
+    fn test_file_attribute_may_write(&self, file: &Path, index: &RustIndex) -> bool {
+        let Some(facts) = index.files().get(file) else {
+            return true;
+        };
+        let Some(parse) = parse_clean_source_file(&facts.data().source) else {
+            return true;
+        };
+        let sources = self.sources_that_name_attributes(file, index);
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Item::cast)
+            .flat_map(|item| item.attrs())
+            .any(|attribute| attribute_may_write_items(&attribute, &sources))
+    }
+
     /// This binding with the #21350 routes switched on.
     pub(super) fn following(&self) -> Self {
         Self {
@@ -81,7 +211,8 @@ impl FreeOwnerBinding<'_> {
 
     /// Whether the #21350 routes may be read for `test` at all. They rest
     /// on the written imports, so nothing may write another one unseen: no
-    /// macro call or `include!` among the items of the test's file, and no
+    /// macro call, `include!`, attribute macro or custom derive among the
+    /// items of the test's file, and no
     /// first line the compiler may read as an attribute that removes the
     /// test's file, the owner's file or a module above it.
     pub(super) fn followed_reading_admits(
@@ -134,13 +265,16 @@ impl FreeOwnerBinding<'_> {
                     scope.macro_calls.is_empty() && scope.conditional_uses.is_empty()
                 })
             })
+            && !self.test_file_attribute_may_write(&test.file, index)
     }
 
     /// Whether no build drops or replaces the module `stack` of `file`: the
     /// file and every file that mounts it carry no `cfg`, and each inline
     /// module on `stack` is the only one of its name there and carries no
-    /// attribute that names `cfg`.
+    /// attribute that names `cfg` or may be a macro. No macro attribute sits
+    /// on a `use` or `mod` item of the module either.
     pub(super) fn followed_module_is_plain(
+        &self,
         file: &Path,
         stack: &[String],
         index: &RustIndex,
@@ -153,6 +287,7 @@ impl FreeOwnerBinding<'_> {
         if !starts_plainly(source)
             || syntax.file_cfg_gated(index, file)
             || mask_comments_and_strings(source).contains("r#cfg")
+            || self.attribute_may_write_in_module(file, stack, false, index)
         {
             return false;
         }
@@ -162,8 +297,11 @@ impl FreeOwnerBinding<'_> {
         let Some(parse) = parse_clean_source_file(source) else {
             return false;
         };
-        let names_cfg =
-            |attribute: ast::Attr| attribute.syntax().text().to_string().contains("cfg");
+        let sources = self.sources_that_name_attributes(file, index);
+        let names_cfg = |attribute: ast::Attr| {
+            attribute.syntax().text().to_string().contains("cfg")
+                || attribute_may_write_items(&attribute, &sources)
+        };
         let mut level = parse.tree().syntax().clone();
         for segment in stack {
             let mut named = level
@@ -256,7 +394,11 @@ impl FreeOwnerBinding<'_> {
         let Some(test_root) = roots.root(scope_file, index) else {
             return true;
         };
-        let key = (test_root, format!("followed {first}"));
+        let owner_root = composed_root(self.owner_file, index);
+        let key = (
+            test_root,
+            format!("followed {first} for {}", owner_root.display()),
+        );
         if let Some(known) = syntax.path_memo.borrow().test_crate_binds.get(&key) {
             return *known;
         }
@@ -266,7 +408,6 @@ impl FreeOwnerBinding<'_> {
                 || file_renames_to(source, &raw)
                 || Self::source_binds_module_name(source, first)
         };
-        let owner_root = composed_root(self.owner_file, index);
         let rebound = index
             .files()
             .get(&owner_root)
@@ -380,12 +521,13 @@ impl FreeOwnerBinding<'_> {
         let [glob] = globs.as_slice() else {
             return false;
         };
-        // A macro or an `include!` in the module may write an item of the
+        // A macro, a derive or an `include!` in the module may write an item of the
         // name, and an item takes the name from a glob.
         if !bindings.is_empty()
             || target.conditional_uses.contains(glob)
             || !target.macro_calls.is_empty()
             || !target.macro_defs.is_empty()
+            || self.attribute_may_write_in_module(context.file, context.stack, true, index)
         {
             return false;
         }

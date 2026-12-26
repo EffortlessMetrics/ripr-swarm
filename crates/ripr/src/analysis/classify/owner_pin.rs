@@ -10652,8 +10652,17 @@ impl FreeOwnerBinding<'_> {
         }
         let use_path = reexports[0];
         // #21350: a build may drop a conditional re-export, and then a glob
-        // or a macro beside it may supply the name.
-        if self.follow && module.conditional_uses.contains(use_path) {
+        // or a macro beside it may supply the name. An attribute macro may
+        // rewrite the re-export itself.
+        if self.follow
+            && (module.conditional_uses.contains(use_path)
+                || self.attribute_may_write_in_module(
+                    parent_scope.file,
+                    parent_scope.stack,
+                    false,
+                    index,
+                ))
+        {
             return None;
         }
         let stripped = use_path.path.strip_prefix("::").unwrap_or(&use_path.path);
@@ -10723,7 +10732,7 @@ impl FreeOwnerBinding<'_> {
             child.push(segment.to_string());
             if scopes.scope_with_stack(&child).is_some() {
                 stack = child;
-                if self.follow && !Self::followed_module_is_plain(&file, &stack, index, syntax) {
+                if self.follow && !self.followed_module_is_plain(&file, &stack, index, syntax) {
                     return None;
                 }
                 continue;
@@ -10736,7 +10745,7 @@ impl FreeOwnerBinding<'_> {
                 }
                 file = next;
                 stack = Vec::new();
-                if self.follow && !Self::followed_module_is_plain(&file, &stack, index, syntax) {
+                if self.follow && !self.followed_module_is_plain(&file, &stack, index, syntax) {
                     return None;
                 }
                 continue;
@@ -10758,7 +10767,7 @@ impl FreeOwnerBinding<'_> {
             )?;
             file = next_file;
             stack = next_stack;
-            if self.follow && !Self::followed_module_is_plain(&file, &stack, index, syntax) {
+            if self.follow && !self.followed_module_is_plain(&file, &stack, index, syntax) {
                 return None;
             }
         }
@@ -10799,8 +10808,7 @@ impl FreeOwnerBinding<'_> {
         ) {
             return false;
         }
-        if self.follow
-            && !Self::followed_module_is_plain(&target_file, &target_stack, index, syntax)
+        if self.follow && !self.followed_module_is_plain(&target_file, &target_stack, index, syntax)
         {
             return false;
         }

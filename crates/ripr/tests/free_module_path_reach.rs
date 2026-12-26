@@ -391,6 +391,148 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
     )
 }
 
+/// `m` holds macros that write a value or an import of the function's name.
+const MACRO_CRATE: &str = r#"extern crate proc_macro;
+use proc_macro::TokenStream;
+fn beside(item: TokenStream, text: &str) -> TokenStream {
+    let mut out: TokenStream = text.parse().unwrap_or_default();
+    out.extend(item);
+    out
+}
+#[proc_macro_attribute]
+pub fn twin(_: TokenStream, item: TokenStream) -> TokenStream {
+    beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;")
+}
+#[proc_macro_attribute]
+pub fn imp(_: TokenStream, item: TokenStream) -> TokenStream {
+    beside(item, "use fx::tw::scale;")
+}
+#[proc_macro_attribute]
+pub fn swap(_: TokenStream, _: TokenStream) -> TokenStream {
+    "pub use tw::scale;".parse().unwrap_or_default()
+}
+#[proc_macro_derive(Twin)]
+pub fn derive_twin(_: TokenStream) -> TokenStream {
+    "pub static scale: fn(u32) -> u32 = |n| n * 5;".parse().unwrap_or_default()
+}
+#[proc_macro_derive(Other)]
+pub fn derive_other(_: TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+#[proc_macro_derive(Debug)]
+pub fn derive_debug(item: TokenStream) -> TokenStream {
+    derive_twin(item)
+}
+"#;
+
+#[test]
+fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<(), String> {
+    let manifest = format!("{CARGO_TOML}[dependencies]\nm = {{ path = \"m\" }}\n");
+    let macro_manifest = "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\nproc-macro = true\n";
+    let more = [
+        ("Cargo.toml", manifest.as_str()),
+        ("m/Cargo.toml", macro_manifest),
+        ("m/src/lib.rs", MACRO_CRATE),
+        ("src/tw.rs", TWIN),
+    ];
+    let glob = "mod rates;\npub mod tw;\npub use rates::*;\n";
+    let named = "mod rates;\npub mod tw;\npub use rates::scale;\n";
+    let import = "use fx::scale;";
+    // (case, library root, test file items, call, credited)
+    let cases: [(&str, String, &str, &str, bool); 12] = [
+        (
+            "attribute macro beside a glob re-export",
+            format!("{glob}#[m::twin]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "derive macro beside a glob re-export",
+            format!("{glob}#[derive(m::Twin)]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "conditional attribute macro beside a glob re-export",
+            format!("{glob}#[cfg_attr(all(), m::twin)]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "derive macro imported under a standard name",
+            format!("{glob}use m::Debug;\n#[derive(Debug)]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "attribute macro beside a glob in a module",
+            "mod rates;\npub mod tw;\npub mod api {\n    pub use crate::rates::*;\n    #[m::twin]\n    pub struct Z;\n}\n".to_string(),
+            "",
+            "fx::api::scale(2)",
+            false,
+        ),
+        (
+            "attribute macro on the re-export",
+            "mod rates;\npub mod tw;\n#[m::swap]\npub use rates::scale;\n".to_string(),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "attribute macro in the test file",
+            glob.to_string(),
+            "use fx::*;\n#[m::imp]\nstruct Z;",
+            "scale(2)",
+            false,
+        ),
+        (
+            "derive macro in the test file",
+            glob.to_string(),
+            "use fx::*;\n#[derive(m::Twin)]\nstruct Z;",
+            "scale(2)",
+            false,
+        ),
+        (
+            "standard derives and lints beside a glob re-export",
+            format!("{glob}use std::fmt::Debug;\n#[allow(dead_code)]\n#[derive(Clone, Debug)]\npub struct Z;\npub fn d(_: &dyn Debug) {{}}\n"),
+            import,
+            "scale(2)",
+            true,
+        ),
+        (
+            "standard derives and lints in the test file",
+            glob.to_string(),
+            "use fx::scale;\n#[allow(dead_code)]\n#[derive(Clone, Debug)]\nstruct Z;",
+            "scale(2)",
+            true,
+        ),
+        (
+            // Rust refuses an item of the re-export's name beside it, so
+            // the derive cannot take the name.
+            "derive macro beside a named re-export",
+            format!("{named}#[derive(m::Other)]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            true,
+        ),
+        (
+            "attribute macro in another module of the library",
+            format!("{glob}pub mod deep {{\n    #[m::twin]\n    pub struct Z;\n}}\n"),
+            import,
+            "scale(2)",
+            true,
+        ),
+    ];
+    for (case, lib, items, call, credited) in cases {
+        confirm(case, credited, reading(&lib, items, call, &more)?)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_test_main_already_credits_keeps_its_credit() -> Result<(), String> {
     // The function is in the crate root file, which the older rules read. A
