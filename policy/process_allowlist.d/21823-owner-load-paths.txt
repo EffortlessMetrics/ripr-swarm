@@ -1,0 +1,2 @@
+crates/ripr/src/analysis/language/typescript/owner_load_paths.rs|child_process|1|analysis|text searched for in analyzed sources; no process is started
+crates/ripr/src/analysis/language/typescript/tests/literal_arm_return_tests.rs|child_process|1|analysis|analyzed fixture source; no process is started
