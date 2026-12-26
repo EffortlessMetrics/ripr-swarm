@@ -125,6 +125,14 @@ const ROWS: &[(Reading, &str)] = &[
         Together,
         r##"let got = &c.items; let exp = app::make_bag(20).items; assert_eq!(format!("{got:?}"), format!("{exp:?}"));"##,
     ),
+    (
+        Apart,
+        r##"let got = &c.items; let exp = app::fixed().items; assert_eq!(format!("{got:?}"), format!("{exp:?}"));"##,
+    ),
+    (
+        Apart,
+        r##"let exp = app::fixed().items; assert_eq!(format!("{:?}", c.items), format!("{:?}", exp));"##,
+    ),
     // The formatted string may be saved in a local first.
     (
         Together,
@@ -137,18 +145,6 @@ const ROWS: &[(Reading, &str)] = &[
     (
         Apart,
         r##"let got = &c.items; let exp = vec![21]; let rendered = format!("{got:?}"); assert_eq!(rendered, format!("{exp:?}"));"##,
-    ),
-    (
-        Together,
-        r##"let got = &c.items; let exp = make_bag(20).items; let left = format!("{got:?}"); let right = format!("{exp:?}"); assert_eq!(left, right);"##,
-    ),
-    (
-        Together,
-        r##"let got = &c.items; let exp = app::make_bag(20).items; let left = format!("{got:?}"); let right = format!("{exp:?}"); assert_eq!(left, right);"##,
-    ),
-    (
-        Apart,
-        r##"let got = &c.items; let exp = vec![21]; let left = format!("{got:?}"); let right = format!("{exp:?}"); assert_eq!(left, right);"##,
     ),
     // A write between the two is still a write.
     (

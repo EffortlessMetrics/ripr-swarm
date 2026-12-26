@@ -257,7 +257,10 @@ rebinding of the parameter in the helper, or a second body under the helper's
 name keeps the refusal (#20007). `X.contains(ARGS)` with the same argument
 text on both sides is one more lossy reader, and
 `format!("{got:?}")` prints the local `got` as `format!("{:?}", got)` does,
-with that local then read as its initializer (#20422). A view that hands out
+with that local then read as its initializer (#20422). The operands are judged
+with the local as written too, so reading its initializer can only add a
+refusal; a local bound to a call through a module path stays a local, and one
+operand that is a saved `format!` string is read the same way. A view that hands out
 the whole collection (`X.to_vec()`, `X[..]`, `X.as_slice()`,
 `X.iter().collect::<Vec<_>>()`) comes off either side on its own, so
 `&c.items[..]` against `make_bag(20).items` is judged as the plain comparison;
