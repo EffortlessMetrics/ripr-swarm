@@ -224,7 +224,7 @@ fn the_deepest_read_and_run_fit_a_small_stack() -> Result<(), String> {
 
 /// `use m::x;` in a block hides the `x` of the block around it.
 #[test]
-fn an_import_in_a_test_is_read_only_for_types() -> Result<(), String> {
+fn an_imported_name_is_not_read_as_a_local() -> Result<(), String> {
     let context = Context::alone();
     let program = Program::read("fn f() -> i32 { 1 }", &context, &[]).ok_or("the owner is read")?;
     for (import, read) in [
@@ -234,11 +234,11 @@ fn an_import_in_a_test_is_read_only_for_types() -> Result<(), String> {
         ("use m::{Row, x};", false),
         ("use m::Row as x;", false),
         ("use m::*;", false),
-        ("use m::{self};", false),
+        ("use m::{self};", true),
         ("#[cfg(any())] use m::Row;", false),
     ] {
         let test = format!("fn t() {{ let x = 1; {{ {import} assert_eq!(x, 1); }} }}");
-        let found = program.read_test(&test, &context).is_some();
+        let found = program.read_test(("t", &test), None, &context).is_some();
         assert_eq!(found, read, "{import}");
     }
     Ok(())

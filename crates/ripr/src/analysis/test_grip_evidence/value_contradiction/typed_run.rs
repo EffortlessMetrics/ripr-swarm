@@ -20,6 +20,7 @@
 
 mod context;
 mod grid;
+mod imports;
 mod machine;
 mod reader;
 mod values;
@@ -29,6 +30,7 @@ use crate::analysis::RustIndex;
 use crate::analysis::facts::{FunctionSummary, TestSummary};
 use context::Context;
 use grid::separation_grid;
+use imports::Imports;
 use machine::Machine;
 use ra_ap_syntax::AstNode;
 use reader::{Program, Type};
@@ -101,9 +103,15 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     let mut called = false;
     let mut asserted = false;
     let mut same_values = true;
-    for body in bodies {
+    for (test, body) in tests.iter().zip(bodies) {
+        let imports = Imports::of(test, owner, &context, index);
+        let file = index.files().get(&test.file).map(|file| file.data());
+        let file = file
+            .as_ref()
+            .zip(imports.as_ref())
+            .map(|(file, imports)| (&*file.source, imports));
         let returned = |program: &Program| {
-            let test = program.read_test(body, &context)?;
+            let test = program.read_test((&test.name, body), file, &context)?;
             Machine::passing_test(program, &test)
         };
         let ((new, asserts), (old, _)) = (returned(&current.1)?, returned(&baseline.1)?);
