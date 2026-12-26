@@ -1790,10 +1790,21 @@ impl TsOutDirMap {
 }
 
 /// Workspace-relative, `/`-separated form of a config directory (`./build`,
-/// `build/` → `build`; `.` → empty). `None` for an absolute, drive/UNC or
+/// `build/` → `build`; `.` → empty; `${configDir}/build` → `build`, which in a
+/// project's own config is its directory). `None` for an absolute, drive/UNC or
 /// `..`-bearing path.
 pub(super) fn normalize_config_dir(raw: &str) -> Option<String> {
     let raw = raw.replace('\\', "/");
+    // `tsc` reads the variable in any case.
+    let raw = match raw.split_at_checked("${configDir}".len()) {
+        Some((variable, below))
+            if variable.eq_ignore_ascii_case("${configDir}")
+                && (below.is_empty() || below.starts_with('/')) =>
+        {
+            below.trim_start_matches('/').to_string()
+        }
+        _ => raw,
+    };
     if raw.starts_with('/') || raw.contains(':') || !is_safe_relative(Path::new(&raw)) {
         return None;
     }

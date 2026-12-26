@@ -3,7 +3,7 @@
 //! configuration leaves one candidate (#21707).
 
 use super::*;
-use crate::analysis::language::typescript::{ts_unique_tempdir, ts_write_file};
+use crate::analysis::language::typescript::tests::{ts_unique_tempdir, ts_write_file};
 
 const INFERRED: &str = r#"{"include":["src"],"compilerOptions":{"outDir":"dist"}}"#;
 
@@ -31,7 +31,7 @@ fn ambiguous(sources: &[&str]) -> BuildOutput {
 
 #[test]
 fn unset_root_dir_ties_the_one_possible_source() -> Result<(), String> {
-    let cases: [(&str, &[(&str, &str)], &str, &str); 8] = [
+    let cases: [(&str, &[(&str, &str)], &str, &str); 9] = [
         (
             "file",
             &[("tsconfig.json", INFERRED), ("src/index.ts", "")],
@@ -100,6 +100,18 @@ fn unset_root_dir_ties_the_one_possible_source() -> Result<(), String> {
             "dist/core",
             "lib/core",
         ),
+        (
+            "config-dir",
+            &[
+                (
+                    "tsconfig.json",
+                    r#"{"include":["${configDir}/src"],"compilerOptions":{"outDir":"${configDir}/dist"}}"#,
+                ),
+                ("src/index.ts", ""),
+            ],
+            "dist/index.js",
+            "src/index",
+        ),
         // No `include`: every file, less what `exclude` names.
         (
             "exclude",
@@ -142,6 +154,50 @@ fn unset_root_dir_ties_the_one_possible_source() -> Result<(), String> {
 }
 
 #[test]
+fn a_build_script_is_followed_to_tsc() -> Result<(), String> {
+    for scripts in [
+        r#""build":"npm run compile && npm run copy","compile":"tsc","copy":"cp a b""#,
+        r#""build":"run-s build:*","build:js":"tsc","build:docs":"typedoc""#,
+        r#""build":"node after.js","prebuild":"tsc -p .""#,
+        r#""test":"tsc && node --test dist""#,
+    ] {
+        let package = format!(r#"{{"scripts":{{{scripts}}}}}"#);
+        let files = [
+            ("tsconfig.json", INFERRED),
+            ("package.json", package.as_str()),
+            ("src/index.ts", ""),
+        ];
+        assert_eq!(
+            locate("followed", &files, "dist/index.js")?,
+            source("src/index"),
+            "{scripts}"
+        );
+    }
+    Ok(())
+}
+
+/// An input that imports a file above the package moves `rootDir` there.
+#[test]
+fn a_source_above_the_package_is_a_candidate() -> Result<(), String> {
+    let files = [
+        ("packages/a/package.json", "{}"),
+        ("packages/a/tsconfig.json", INFERRED),
+        ("packages/a/src/main.ts", "import '../../../shared/util.js'"),
+        ("packages/a/shared/util.ts", ""),
+        ("shared/util.ts", ""),
+    ];
+    assert_eq!(
+        locate("above", &files, "packages/a/dist/shared/util.js")?,
+        ambiguous(&["packages/a/shared/util.ts", "shared/util.ts"])
+    );
+    assert_eq!(
+        locate("above", &files, "packages/a/dist/packages/a/src/main.js")?,
+        source("packages/a/src/main")
+    );
+    Ok(())
+}
+
+#[test]
 fn unset_root_dir_with_two_candidates_or_unknown_inputs_is_not_tied() -> Result<(), String> {
     let unknown = || BuildOutput::Unmapped(UnmappedCause::InputsUnknown);
     let other = |script: &str, tool: &str| {
@@ -151,7 +207,158 @@ fn unset_root_dir_with_two_candidates_or_unknown_inputs_is_not_tied() -> Result<
         })
     };
     let index = ("src/index.ts", "");
-    let cases: [(&str, Vec<(&str, &str)>, BuildOutput); 11] = [
+    let scripts = |scripts: &str| format!(r#"{{"scripts":{{{scripts}}}}}"#);
+    let nested_config = scripts(r#""build":"tsc -p config/tsconfig.json""#);
+    let type_check = scripts(r#""build":"rollup -c","typecheck":"tsc""#);
+    let types_only = scripts(r#""build":"rollup -c","build:types":"tsc""#);
+    let same_script = scripts(r#""build":"tsc && rollup -c""#);
+    let unknown_tool = scripts(r#""build":"node ./scripts/make.js""#);
+    let elsewhere = scripts(r#""build":"cd packages/a && tsc""#);
+    let by_name = scripts(r#""build":"npm run tsc","tsc":"tsc -p tsconfig.esm.json""#);
+    let references = scripts(r#""build":"tsc -b --verbose packages/a""#);
+    let lint = scripts(r#""build":"node build.mjs","tsc":"tsc","test":"tsc && node --test""#);
+    let no_emit = r#"{"include":["src"],"compilerOptions":{"outDir":"dist","noEmit":true}}"#;
+    let declarations =
+        r#"{"compilerOptions":{"outDir":"dist","rootDir":"src","emitDeclarationOnly":true}}"#;
+    let explicit = r#"{"compilerOptions":{"outDir":"dist","rootDir":"src"}}"#;
+    let local_base = r#"{"extends":"./base","include":["src"],"exclude":[],"compilerOptions":{"outDir":"dist"}}"#;
+    let cases: Vec<(&str, Vec<(&str, &str)>, BuildOutput)> = vec![
+        (
+            "nested-config",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &nested_config),
+                index,
+            ],
+            other("build", "tsc -p config/tsconfig.json"),
+        ),
+        (
+            "type-check",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &type_check),
+                index,
+            ],
+            other("build", "rollup"),
+        ),
+        (
+            "types-only",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &types_only),
+                index,
+            ],
+            other("build", "rollup"),
+        ),
+        (
+            "same-script",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &same_script),
+                index,
+            ],
+            other("build", "rollup"),
+        ),
+        (
+            "unknown-tool",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &unknown_tool),
+                index,
+            ],
+            other("build", "node ./scripts/make.js"),
+        ),
+        (
+            "elsewhere",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &elsewhere),
+                index,
+            ],
+            other("build", "tsc in another directory"),
+        ),
+        (
+            "by-name",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &by_name),
+                index,
+            ],
+            other("tsc", "tsc -p tsconfig.esm.json"),
+        ),
+        (
+            "references",
+            vec![
+                ("tsconfig.json", INFERRED),
+                ("package.json", &references),
+                index,
+            ],
+            other("build", "tsc -b packages/a"),
+        ),
+        (
+            "tsc-outside-the-build",
+            vec![("tsconfig.json", INFERRED), ("package.json", &lint), index],
+            other("build", "node build.mjs"),
+        ),
+        (
+            "explicit-bundler",
+            vec![
+                ("tsconfig.json", explicit),
+                ("package.json", &type_check),
+                index,
+            ],
+            other("build", "rollup"),
+        ),
+        (
+            "no-emit",
+            vec![("tsconfig.json", no_emit), index],
+            BuildOutput::Unmapped(UnmappedCause::NoJavaScript { option: "noEmit" }),
+        ),
+        (
+            "declarations",
+            vec![("tsconfig.json", declarations), index],
+            BuildOutput::Unmapped(UnmappedCause::NoJavaScript {
+                option: "emitDeclarationOnly",
+            }),
+        ),
+        // The base decides where output goes.
+        (
+            "base-root-dir",
+            vec![
+                ("tsconfig.json", local_base),
+                ("base.json", r#"{"compilerOptions":{"rootDir":"."}}"#),
+                index,
+            ],
+            unknown(),
+        ),
+        (
+            "base-missing",
+            vec![("tsconfig.json", local_base), index],
+            unknown(),
+        ),
+        (
+            "composite",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{"include":["src"],"compilerOptions":{"outDir":"dist","composite":true}}"#,
+                ),
+                index,
+            ],
+            BuildOutput::Unmapped(UnmappedCause::NoSource),
+        ),
+        (
+            "directory-named-like-a-file",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{"include":["src/v1.0"],"compilerOptions":{"outDir":"dist"}}"#,
+                ),
+                ("src/v1.0/index.ts", ""),
+                index,
+            ],
+            unknown(),
+        ),
         (
             "shared-name",
             vec![("tsconfig.json", INFERRED), index, ("src/index.mjs", "")],
@@ -307,8 +514,12 @@ fn tshy_output_ties_to_src() -> Result<(), String> {
         ),
         (
             "dist/commonjs/browser/index.js",
+            BuildOutput::Unmapped(UnmappedCause::NoSource),
+        ),
+        (
+            "dist/commonjs/deno/index.js",
             BuildOutput::Unmapped(UnmappedCause::UnlistedDialect {
-                directory: "dist/commonjs/browser".to_string(),
+                directory: "dist/commonjs/deno".to_string(),
             }),
         ),
         (
@@ -316,6 +527,8 @@ fn tshy_output_ties_to_src() -> Result<(), String> {
             BuildOutput::Unmapped(UnmappedCause::NoSource),
         ),
         ("test/index.js", BuildOutput::NotBuildOutput),
+        // Not a directory tshy writes: the project's own `tsc` layout answers.
+        ("dist/src/index.js", source("src/index")),
     ] {
         assert_eq!(locate("tshy", &files, joined)?, expected, "{joined}");
     }
@@ -323,7 +536,28 @@ fn tshy_output_ties_to_src() -> Result<(), String> {
 }
 
 #[test]
-fn config_globs_match_as_tsc_reads_them() {
+fn include_selects_only_what_tsc_surely_compiles() {
+    for (entry, path, expected) in [
+        ("src", "src/a/b.ts", true),
+        ("./", "src/a.ts", true),
+        ("src/a.ts", "src/a.ts", true),
+        // `tsc` takes a last part with a dot for a file, never a directory.
+        ("src/v1.0", "src/v1.0/a.ts", false),
+        // An entry that ends in `**` selects nothing.
+        ("src/**", "src/a.ts", false),
+        ("**", "a.ts", false),
+        ("packages/*/src", "packages/a/src/b/c.ts", true),
+        ("src/*", "src/a/b.ts", false),
+        ("${configDir}/src", "src/a.ts", true),
+        ("${other}/src", "src/a.ts", false),
+        ("../src", "src/a.ts", false),
+    ] {
+        assert_eq!(include_selects(entry, path), expected, "{entry} {path}");
+    }
+}
+
+#[test]
+fn exclude_globs_match_as_tsc_reads_them() {
     for (pattern, path, expected) in [
         ("src", "src/a/b.ts", Some(true)),
         ("./src/", "src/a.ts", Some(true)),
@@ -334,8 +568,10 @@ fn config_globs_match_as_tsc_reads_them() {
         ("**/*.test.ts", "x/y/a.test.ts", Some(true)),
         ("**/*.test.ts", "x/a.ts", Some(false)),
         ("src/a?.ts", "src/ab.ts", Some(true)),
+        ("a*b*c.ts", "axbybzc.ts", Some(true)),
+        ("a*b*c.ts", "axcyb.ts", Some(false)),
         ("../src", "src/a.ts", None),
-        ("${configDir}/src", "src/a.ts", None),
+        ("${configDir}/src", "src/a.ts", Some(true)),
     ] {
         assert_eq!(glob_matches(pattern, path), expected, "{pattern} {path}");
     }
@@ -343,7 +579,12 @@ fn config_globs_match_as_tsc_reads_them() {
 
 #[test]
 fn loaded_paths_marks_pieced_paths_and_skips_types() {
-    let read = |text: &str| loaded_paths(text);
+    let read = |text: &str| -> Vec<(String, bool)> {
+        loaded_paths(text)
+            .into_iter()
+            .map(|load| (load.path, load.pieced))
+            .collect()
+    };
     assert_eq!(read("require(\"\" + \"..\")"), [("..".to_string(), true)]);
     assert_eq!(
         read("import('../di' + 'st/x')"),
@@ -355,4 +596,30 @@ fn loaded_paths_marks_pieced_paths_and_skips_types() {
     );
     assert_eq!(read("import type A from \"../dist/a\""), []);
     assert_eq!(read("require(\"\" + name)"), []);
+    assert_eq!(read("import { type A, type B } from '../dist/a'"), []);
+    assert_eq!(read("let a: typeof import('../dist/a')"), []);
+    assert_eq!(
+        read("import { type A, b } from '../dist/a'"),
+        [("../dist/a".to_string(), false)]
+    );
+}
+
+#[test]
+fn a_load_in_a_comment_or_string_is_not_reported() -> Result<(), String> {
+    let root = ts_unique_tempdir("untied-load")?;
+    ts_write_file(&root.join("src/x.ts"), "")?;
+    let load = "require(\"../dist/x\")";
+    let read = |text: &str| {
+        untied_load_in(&root, Path::new("test/helper.ts"), text).map(|(path, _, _)| path)
+    };
+    let found = [
+        read(load),
+        read(&format!("// {load}\n")),
+        read(&format!("/* {load} */ const \u{e9} = `{load}`\n")),
+        read(&format!("// {load}\nexport const x = {load}\n")),
+    ];
+    let _ = std::fs::remove_dir_all(&root);
+    let path = Some("../dist/x".to_string());
+    assert_eq!(found, [path.clone(), None, None, path]);
+    Ok(())
 }

@@ -293,10 +293,10 @@ fn untied_build_output_names_its_cause() -> Result<(), String> {
     )?;
     assert_eq!(finding.class, ExposureClass::NoStaticPath);
     assert_eq!(
-        finding.missing,
-        [
+        finding.missing.first().map(String::as_str),
+        Some(
             "1 test file loads build output ripr could not tie to a source file, so a test may reach `f` unseen: `test/v.test.js` loads `../dist/index.js`, and it could have been built from `src/index.ts` or `index.ts`."
-        ]
+        )
     );
     assert!(
         finding
@@ -333,7 +333,10 @@ fn helper_that_pieces_the_build_path_together_is_named() -> Result<(), String> {
     let sentence = "`spec/a.spec.ts` loads `..` through `spec/f.ts`, and `spec/f.ts` builds the path from string pieces, which ripr does not follow.";
     let finding = build_import_finding("build-helper", &files)?;
     assert_eq!(finding.class, ExposureClass::NoStaticPath);
-    assert!(finding.missing[0].starts_with("1 test file loads"), "{finding:?}");
+    assert!(
+        finding.missing[0].starts_with("1 test file loads"),
+        "{finding:?}"
+    );
     assert!(finding.missing[0].ends_with(sentence), "{finding:?}");
 
     files.extend([("spec/b.spec.ts", plain), ("spec/c.spec.ts", plain)]);

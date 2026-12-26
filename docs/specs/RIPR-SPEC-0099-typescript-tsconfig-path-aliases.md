@@ -439,19 +439,25 @@ import that no source file answers names the directory's `index`.
   is tied to a source only when exactly one of those directories holds a file
   that could emit it (JavaScript files count when `allowJs` is on or could be
   inherited). A file that `exclude` may name is not a sure input; leaving one
-  out only adds candidates. No mapping is made when an `include` or `exclude`
-  could come from a base config, when no input is certain, or when the
-  package scripts build with a bundler or another project file and none runs
-  `tsc` on this config.
+  out only adds candidates. An input can import a file above the package, so
+  the ancestors go up to the workspace root; `composite` leaves only the
+  package directory. No mapping is made when an `include` or `exclude` could
+  come from a base config, when a local base sets `rootDir` or another option
+  that decides where output goes, or when no input is certain. None is made
+  either when the package's `build` script (followed through the scripts it
+  runs by name), or without one any script, does not run `tsc` on this config.
 - tshy (`package.json` has a `tshy` object). `dist/esm/<p>` and
   `dist/commonjs/<p>`, each optionally below a configured dialect directory,
   come from `src/<p>`. An import whose source has an override for that build
   (`<p>-cjs.cts`, `<p>-<dialect>.ts`) is not tied.
+- With `rootDir` set as before, except that no mapping is made when the build
+  runs a known bundler, or under `noEmit`, `emitDeclarationOnly` or `outFile`,
+  where `tsc` writes no such file.
 - A package below the workspace root is read through its own `tsconfig.json`
   and `package.json`.
 
 A source that shares its path without the extension with another file is not
-tied in the first two layouts, because a module is identified that way.
+tied without `rootDir` or under tshy, because a module is identified that way.
 
 When a test file, or a module it imports directly, loads build output that is
 not tied to a source file, a `no_static_path` finding of the same package names
@@ -460,6 +466,7 @@ cause replaces the ordinary next step when the test imports the changed name
 from that output or at least half of the package's test files load such output;
 otherwise it is added to the missing summary. A path put together from string
 literals (`require("" + "..")`) is reported this way and is never followed.
+Type-only imports, comments and strings are not loads.
 
 ### Disclosure limitation scope
 
