@@ -6138,6 +6138,28 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     word_occurrences(&source, &owner.name) == 1 + exported
 }
 
+/// [`owner_module_names_owner_once`] with comments left out of the count
+/// (#20478), read from the parsed module so comment markers inside strings,
+/// templates and regexes stay counted. An unparsed module counts as before.
+fn owner_module_names_owner_once_outside_comments(owner: &TypeScriptOwner, root: &Path) -> bool {
+    if owner_module_names_owner_once(owner, root) {
+        return true;
+    }
+    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)
+        .map(super::bounded_read::normalize_crlf)
+    else {
+        return false;
+    };
+    let Some(code) = super::comment_whitespace_only::without_comments(&owner.file, &source) else {
+        return false;
+    };
+    let exported = super::owner_export_line::owner_export_line_mentions(&code, &owner.name);
+    word_occurrences(&code, &owner.name) == 1 + exported
+}
+
 /// #17978: [`owner_module_names_owner_once`] for an owner that shares its
 /// name with a property: `price(item)` that reads `item.price`, typed
 /// `item: { price: number }`. A property key in an object literal or object
@@ -11281,23 +11303,76 @@ pub(crate) fn classify_resolved_owner(
 ) -> Option<Finding> {
     // #17532: a module mock applies only to its own test file (and setup
     // files), so the `mocked_module` limit is file-scoped in `mock_scope`.
-    super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
-        classify_resolved_owner_once(
-            file,
+    // #20478: a changed `throw` behind an unchanged one-line guard is read
+    // through the braced spelling of the same owner, by the same rules. The
+    // finding names the `throw` statement, as for that spelling.
+    // Only a lone replacement: with more edits the guard-entry rule drops
+    // earlier exits, and the braced reading would credit calls that leave.
+    let braced = context
+        .single_line_replacement
+        .then(|| {
+            super::one_line_guard_throw::braced_guard_throw(owner, line, line_text, old_line_text)
+        })
+        .flatten();
+    let classify = |line_text: &str,
+                    old_line_text: Option<&str>,
+                    owner: &TypeScriptOwner,
+                    ast_shape: Option<TypeScriptProbeShape>| {
+        super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
+            classify_resolved_owner_once(
+                file,
+                line,
+                line_text,
+                old_line_text,
+                owner,
+                owners,
+                context,
+                all_tests,
+                sources,
+                workspace_root,
+                reexport_index,
+                alias_map,
+                alias_unavailable,
+                ast_shape.clone(),
+            )
+        })
+    };
+    let Some(view) = braced else {
+        return classify(line_text, old_line_text, owner, ast_shape);
+    };
+    // The AST shape of the one line is the guard's; the statement's own text
+    // names its shape.
+    let finding = classify(
+        &view.statement,
+        Some(&view.old_statement),
+        &view.owner,
+        None,
+    );
+    let unproven_credit = finding
+        .as_ref()
+        .is_some_and(|finding| finding.class == ExposureClass::Exposed)
+        && !super::one_line_guard_throw::entry_is_witnessed(
+            &view,
+            owner,
             line,
             line_text,
-            old_line_text,
-            owner,
-            owners,
-            context,
-            all_tests,
-            sources,
-            workspace_root,
-            reexport_index,
+            &context.related_candidates,
             alias_map,
-            alias_unavailable,
-            ast_shape.clone(),
-        )
+            workspace_root,
+        );
+    if unproven_credit {
+        return classify(line_text, old_line_text, owner, ast_shape);
+    }
+    // #11034: the condition shares the changed line and does run, so an
+    // unentered one-line guard is reported for its `throw`, not its line.
+    finding.map(|mut finding| {
+        for note in &mut finding.missing {
+            *note = note.replace(
+                "The changed line never runs",
+                "The changed throw never runs",
+            );
+        }
+        finding
     })
 }
 
@@ -14031,7 +14106,15 @@ fn classify_resolved_owner_once(
         && context
             .removed_throw_candidates
             .iter()
-            .all(|removed| old_line_text.is_some_and(|old| old.trim() == removed))
+            // A one-line guard's removed line is read as its `throw`
+            // statement (#20478), as `old_line_text` is then.
+            .all(|removed| {
+                old_line_text.is_some_and(|old| {
+                    old.trim() == removed
+                        || super::one_line_guard_throw::guarded_throw_statement(file, removed)
+                            == Some(old)
+                })
+            })
         // Only a test that calls the owner itself: through an exported
         // wrapper (`ModuleEntryCall`) the wrapper's own unchanged throws can
         // fire first with a message that contains the pinned one.
@@ -15294,8 +15377,9 @@ fn ts_excluded_guard_inputs(
         (owner.params.clone(), defaults, Vec::new())
     };
     // A recursive or re-exported owner can be re-entered with another input.
+    // A comment cannot re-enter it, so comments do not count here.
     if let Some(root) = context.workspace_root
-        && !owner_module_names_owner_once(owner, root)
+        && !owner_module_names_owner_once_outside_comments(owner, root)
         && !owner_module_names_owner_once_beside_properties(owner, root, &params)
     {
         return None;

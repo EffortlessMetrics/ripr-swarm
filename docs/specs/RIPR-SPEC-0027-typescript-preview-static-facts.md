@@ -793,6 +793,65 @@ boundary without changing the guards (#4104 E):
   length, an asynchronous modifier, a spread or a computed cell gives no
   such credit. `crates/ripr/tests/typescript_inline_array_return.rs` checks
   the braced control and the guarded form.
+- **One-line guarded throw** (#20478): when a replacement line keeps an
+  `else`-less `if (<condition>)` byte for byte and changes only the `throw`
+  it runs (bare, or alone in a one-statement block), the line is classified as
+  the braced spelling of the same owner: family `error_path`, the same oracle,
+  payload, other-throw-site and guard-entry rules, and the finding names the
+  `throw` statement. The `if` must be alone on its line in a function body or
+  block of the owner, the diff must replace that one line of the file, and the
+  guard-entry rule must be able to read the guard (it does not read non-ASCII
+  owner source). An `else` on either line, a brace-less parent, a `case` list,
+  template or comment text, a changed condition and a one-line
+  `Promise.reject` arm keep their previous reading.
+  The one-line form is stricter than the braced form. It keeps `exposed` only
+  when all of these hold, and otherwise the line keeps its previous reading.
+  - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
+    string literal and no other argument.
+  - `X` on both sides is one of `Error`, `TypeError`, `RangeError`,
+    `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
+    whose first argument is the message. Neither the owner's module nor the
+    test file declares, imports or assigns that name anywhere, and the owner's
+    module does not use `module` or `exports`.
+  - Exactly one of the decoded message and the class differs. A quote,
+    semicolon, spacing, parenthesis, escape or `new`-only respelling, a
+    `cause` or other argument edit, and an edit of both message and class give
+    no credit.
+  - The owner is a declared function or a block-bodied arrow function, neither
+    `async` nor a generator, every parameter is a plain identifier (no
+    destructuring, default, rest or `this`), and no function declaration in
+    the body reuses a parameter name.
+  - The `if` is a direct statement of the body. Before it there are only
+    `const` / `let` declarations of plain names initialized from literals or
+    plain reads of parameters and earlier such names, and `else`-less `if`
+    statements that return or throw.
+  - The changed condition and every earlier one hold only: parameter names;
+    string, number, boolean and `null` literals; `===`, `!==`, `!`, `&&`,
+    `||`, parentheses and `typeof <parameter>`; `<`, `<=`, `>`, `>=` between a
+    number literal and either a parameter whose argument is a number literal or
+    a `.length`; and `<parameter>.length` when its argument is a string or
+    array literal.
+  - One related exact error assertion calls the owner, and nothing else, with
+    literal arguments that provably make the changed condition hold and take
+    no earlier exit. The call is wrapped in `() => ...`, or in an `async`
+    arrow for a rejection matcher.
+  - That same assertion passes on exactly one of the old and new errors:
+    - a string payload is a substring of the message;
+    - a class payload names one of the built-ins above and is read as
+      `instanceof`, so it must tell the old class from the new one (`Error`,
+      `Object` and any other class earn nothing);
+    - a chai class and string payload needs both;
+    - a `toThrow` regex is anchored plain text equal to the message;
+    - a `node:assert` regex is plain text tested against `Name: message`;
+    - a `toThrow` object holds `message` alone;
+    - a `node:assert`, AVA or `toMatchObject` expectation is a built-in
+      `new X("...")` or an object with only literal `name`, `message` and
+      `instanceOf` keys.
+
+  Receiver calls, methods, `const` function expressions and variable arguments
+  are not read. A comment naming the owner does not count as a second use in
+  the guard-entry rule, for either spelling.
+  `crates/ripr/tests/typescript_inline_guard_throw.rs` checks these rules.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a

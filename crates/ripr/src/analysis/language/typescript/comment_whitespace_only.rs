@@ -115,6 +115,28 @@ pub(crate) fn multiline_construct_lines(file: &Path, source: &str) -> Option<Vec
     .flatten()
 }
 
+/// `source` with every comment the parser reports cut to one space. `None`
+/// when the file does not parse or the worker refuses it.
+pub(crate) fn without_comments(file: &Path, source: &str) -> Option<String> {
+    parse_on_worker(file, source, |file, source, allocator| {
+        let ret = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
+        if !ret.errors.is_empty() || ret.panicked {
+            return None;
+        }
+        let mut code = String::with_capacity(source.len());
+        let mut at = 0usize;
+        for comment in &ret.program.comments {
+            code.push_str(source.get(at..comment.span.start as usize)?);
+            code.push(' ');
+            at = comment.span.end as usize;
+        }
+        code.push_str(source.get(at..)?);
+        Some(code)
+    })
+    .ok()
+    .flatten()
+}
+
 struct Collector {
     spans: Vec<(u32, u32)>,
 }

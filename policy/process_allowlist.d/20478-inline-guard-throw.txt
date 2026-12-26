@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_inline_guard_throw.rs|Command::new|1|typescript-preview|#20478: integration test runs the worktree-built ripr binary against an isolated temp TypeScript fixture and a literal diff to prove the one-line guarded throw reading and its refusals; no shell, network, or user-repository mutation.
