@@ -347,7 +347,7 @@ fn revalidate_for_verification(
         },
     )?;
     let packet_path = root.join(&packet_artifact.path);
-    let packet_bytes = std::fs::read(&packet_path).map_err(|error| {
+    let packet_bytes = crate::bounded_input::read_regular_bytes(&packet_path).map_err(|error| {
         format!(
             "python repair verification: read retained packet {} failed: {error}",
             packet_path.display()
@@ -402,12 +402,13 @@ fn revalidate_for_verification(
     // durable attempt, the binding artifact chain, the patch, the packet,
     // and the resulting head.
     let apply_record_path = root.join(APPLY_RECORD_COMPAT_PATH);
-    let apply_text = std::fs::read_to_string(&apply_record_path).map_err(|error| {
-        format!(
-            "python repair verification: read apply record {} failed: {error}",
-            apply_record_path.display()
-        )
-    })?;
+    let apply_text =
+        crate::bounded_input::read_regular_input(&apply_record_path).map_err(|error| {
+            format!(
+                "python repair verification: read apply record {} failed: {error}",
+                apply_record_path.display()
+            )
+        })?;
     let apply_value: Value = serde_json::from_str(&apply_text).map_err(|error| {
         format!(
             "python repair verification: apply record {} is not well-formed JSON: {error}",
@@ -535,7 +536,7 @@ fn load_baseline(
     )?;
     let path = root.join(&artifact.path);
     let bytes =
-        std::fs::read(&path).map_err(|error| format!("read {} failed: {error}; check that the file exists and is readable, then rerun the verify phase", path.display()))?;
+        crate::bounded_input::read_regular_bytes(&path).map_err(|error| format!("read {} failed: {error}; check that the file exists and is readable, then rerun the verify phase", path.display()))?;
     if sha256_hex(&bytes) != artifact.sha256.trim_start_matches("sha256:") {
         return Err(
             "python repair verification refuses the attempt: the edit-cage baseline binding failed; the retained baseline no longer matches its recorded digest, so start a new attempt with `ripr agent repair --phase before --seam-id <id>` (repeating the original `--root` and any `--python-repair-trust-manifest`, `--python-repair-trust-attempt`, `--edit-authorized` and `--edit-authority <identity>` flags)"
@@ -1633,7 +1634,7 @@ pub(crate) fn run_verification_phase(options: VerificationOptions<'_>) -> Result
     let (after_snapshot_sha256, after_run_status) = write_after_verification_snapshot(&root)?;
     let after_value: Value = {
         let path = root.join(AFTER_VERIFICATION_SNAPSHOT_REL);
-        let bytes = std::fs::read(&path)
+        let bytes = crate::bounded_input::read_regular_bytes(&path)
             .map_err(|error| format!("read {} failed: {error}; check that the file exists and is readable, then rerun the verify phase", path.display()))?;
         serde_json::from_slice(&bytes).map_err(|error| {
             format!(
@@ -1642,12 +1643,13 @@ pub(crate) fn run_verification_phase(options: VerificationOptions<'_>) -> Result
         })?
     };
     let before_value: Value = {
-        let bytes = std::fs::read(&revalidated.before_snapshot_path).map_err(|error| {
-            format!(
-                "read retained before snapshot {} failed: {error}",
-                revalidated.before_snapshot_path.display()
-            )
-        })?;
+        let bytes = crate::bounded_input::read_regular_bytes(&revalidated.before_snapshot_path)
+            .map_err(|error| {
+                format!(
+                    "read retained before snapshot {} failed: {error}",
+                    revalidated.before_snapshot_path.display()
+                )
+            })?;
         serde_json::from_slice(&bytes).map_err(|error| {
             format!(
                 "python repair verification: the before snapshot is not well-formed JSON: {error}"

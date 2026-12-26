@@ -4763,12 +4763,13 @@ fn run_agent_repair_phase(
                     store: store_ref,
                 },
             )?;
-            let rendered = std::fs::read_to_string(&receipt_path).map_err(|error| {
-                format!(
-                    "read verification receipt {} failed: {error}",
-                    crate::output::path::human_path(&receipt_path)
-                )
-            })?;
+            let rendered =
+                crate::bounded_input::read_regular_input(&receipt_path).map_err(|error| {
+                    format!(
+                        "read verification receipt {} failed: {error}",
+                        crate::output::path::human_path(&receipt_path)
+                    )
+                })?;
             if json {
                 print!("{rendered}");
             } else {
@@ -4956,7 +4957,7 @@ fn repair_after_summary_lines(
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
     ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
-    match std::fs::read_to_string(receipt_path) {
+    match crate::bounded_input::read_regular_input(receipt_path) {
         Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, ended),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
