@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod inserted_guard;
 pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
@@ -309,6 +310,8 @@ impl PythonBoundaryEvidence {
 /// `if x != 5:`, or `if x is None:`), leaving the caller's
 /// existing classification untouched. `relational_operators` still skips
 /// `==`/`!=` so returned equalities stay return-value probes.
+/// `inserted_guard` is the 1-based line of the changed header when the diff
+/// inserts its whole arm (`inserted_guard.rs`).
 pub(super) fn python_boundary_evidence(
     line_text: &str,
     old_line_text: Option<&str>,
@@ -316,6 +319,7 @@ pub(super) fn python_boundary_evidence(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    inserted_guard: Option<usize>,
 ) -> Option<PythonBoundaryEvidence> {
     let mut evidence = boundary_evidence_from_test_calls(
         line_text,
@@ -324,6 +328,7 @@ pub(super) fn python_boundary_evidence(
         owner_source,
         related_candidates,
         focus,
+        inserted_guard,
     )?;
     // "No test call sits on the boundary" covers the test calls only. An
     // owner that runs again inside one of them (recursion, a function of its
@@ -359,6 +364,7 @@ fn boundary_evidence_from_test_calls(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    inserted_guard: Option<usize>,
 ) -> Option<PythonBoundaryEvidence> {
     let condition = predicate_condition(line_text);
     if let Some(source) = owner_source
@@ -369,6 +375,7 @@ fn boundary_evidence_from_test_calls(
             source,
             related_candidates,
             focus,
+            inserted_guard,
         )
     {
         return Some(read);
@@ -953,6 +960,28 @@ fn boundary_evidence_from_test_calls(
             observed_values,
             reason,
         });
+    }
+    // The boundary of a strict comparison does not enter the arm it guards, so
+    // for an arm the change inserts it runs the old code (#21929).
+    if let (Some(line), Some(source)) = (inserted_guard, owner_source)
+        && old_line_text.is_none()
+        && !equality_gate
+        && let Some(verdict) = inserted_guard::evidence(
+            line,
+            source,
+            owner,
+            &inserted_guard::Calls {
+                rows: &observed_rows,
+                gaps,
+                setup_side: setup_side.as_deref(),
+                constants: &constants,
+                related: related_candidates,
+            },
+            observed_values.clone(),
+            &mut record_observed,
+        )
+    {
+        return Some(verdict.with_calls(observed_calls));
     }
     let mut same_result = false;
     for row in &rows {

@@ -1,0 +1,423 @@
+//! Public-API cases for an `if` a change inserts with its whole body, whose
+//! comparison is strict (#21929).
+//!
+//! `if v < 0: return 0` does not run for `v == 0`, so a test at the boundary
+//! passes on both versions. The finding asks for an input that enters the arm
+//! and only a call with one clears it. Each `exposed` row's test passes on the
+//! new file and stops passing on the old one; each `weakly_exposed` row's test
+//! passes on both, unless the row says otherwise.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+#![cfg(feature = "lang-python")]
+
+use ripr::app::{CheckInput, Mode, OutputFormat, check_workspace_with_config, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-python-inserted-guard-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The guard owns only a directory this call created, and owns it
+        // before anything is written inside.
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
+        Ok(scratch)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        std::fs::write(self.0.join(name), text).map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One hunk that turns `before` into `after`.
+fn diff(before: &str, after: &str) -> String {
+    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - head;
+    let tail = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let removed: String = old[head..old.len() - tail]
+        .iter()
+        .map(|line| format!("-{line}\n"))
+        .collect();
+    let added: String = new[head..new.len() - tail]
+        .iter()
+        .map(|line| format!("+{line}\n"))
+        .collect();
+    let context: String = old[..head]
+        .iter()
+        .map(|line| format!(" {line}\n"))
+        .collect();
+    format!(
+        "diff --git a/guard.py b/guard.py\n--- a/guard.py\n+++ b/guard.py\n@@ -1,{} +1,{} @@\n{context}{removed}{added}",
+        old.len() - tail,
+        new.len() - tail,
+    )
+}
+
+/// The first predicate finding for the edit `before` -> `after`, with `tests` as the
+/// body of one test function.
+fn finding(before: &str, after: &str, tests: &str) -> Result<Value, String> {
+    let scratch = Scratch::create()?;
+    scratch.write("guard.py", after)?;
+    scratch.write("tests/__init__.py", "")?;
+    let body: String = tests.lines().map(|line| format!("    {line}\n")).collect();
+    scratch.write(
+        "tests/test_guard.py",
+        &format!("import pytest\nfrom guard import pick\n\n\ndef test_pick():\n{body}"),
+    )?;
+    scratch.write("change.diff", &diff(before, after))?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            mode: Mode::Fast,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    let findings = json["findings"].as_array().ok_or("missing findings")?;
+    // The inserted header is the first changed line; its body may test too.
+    findings
+        .iter()
+        .filter(|finding| finding["probe"]["family"] == "predicate")
+        .min_by_key(|finding| finding["probe"]["line"].as_u64())
+        .cloned()
+        .ok_or_else(|| format!("expected a predicate finding: {json}"))
+}
+
+/// The class, and the input the finding asks for (empty when it names none).
+fn read(finding: &Value) -> (&str, &str) {
+    (
+        finding["classification"].as_str().unwrap_or(""),
+        finding["activation"]["missing_discriminators"][0]["value"]
+            .as_str()
+            .unwrap_or(""),
+    )
+}
+
+/// `pick(parameters)` without and with `guard` above its last line.
+struct Edit<'a> {
+    parameters: &'a str,
+    setup: &'a str,
+    guard: &'a str,
+    rest: &'a str,
+}
+
+const PLAIN: Edit<'static> = Edit {
+    parameters: "count",
+    setup: "",
+    guard: "if count < 0:\n    return 0",
+    rest: "return count * 2",
+};
+
+impl Edit<'_> {
+    fn finding(&self, tests: &str) -> Result<Value, String> {
+        let file = |parts: &[&str]| {
+            let body: String = parts
+                .iter()
+                .flat_map(|part| part.lines())
+                .map(|line| format!("    {line}\n"))
+                .collect();
+            format!(
+                "import logging\n\nlogger = logging.getLogger(__name__)\nLIMIT = 100\nTABLE = {{}}\n\n\ndef pick({}):\n{body}",
+                self.parameters
+            )
+        };
+        finding(
+            &file(&[self.setup, self.rest]),
+            &file(&[self.setup, self.guard, self.rest]),
+            tests,
+        )
+    }
+
+    fn reads(&self, name: &str, tests: &str, expected: (&str, &str)) -> Result<(), String> {
+        let found = self.finding(tests)?;
+        assert_eq!(read(&found), expected, "{name}: {}", found["missing"]);
+        Ok(())
+    }
+}
+
+const EXPOSED: (&str, &str) = ("exposed", "");
+
+fn weak(asked: &str) -> (&str, &str) {
+    ("weakly_exposed", asked)
+}
+
+#[test]
+fn the_boundary_of_a_strict_inserted_guard_neither_clears_nor_is_asked_for() -> Result<(), String> {
+    for (guard, asked, blind, entering) in [
+        ("if count < 0:", "count == -1", ["50", "0"], ["-1", "-7"]),
+        (
+            "if count > 100:",
+            "count == 101",
+            ["50", "100"],
+            ["101", "900"],
+        ),
+        ("if 0 > count:", "count == -1", ["50", "0"], ["-1", "-7"]),
+        ("if count > 1.5:", "count == 2", ["1", "1.5"], ["2", "1.75"]),
+        (
+            "if count > LIMIT:",
+            "count == 101",
+            ["50", "100"],
+            ["101", "900"],
+        ),
+    ] {
+        let text = format!("{guard}\n    return 7");
+        let edit = Edit {
+            guard: &text,
+            ..PLAIN
+        };
+        for input in blind {
+            edit.reads(
+                guard,
+                &format!("assert pick({input}) == {input} * 2"),
+                weak(asked),
+            )?;
+        }
+        for input in entering {
+            edit.reads(guard, &format!("assert pick({input}) == 7"), EXPOSED)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inclusive_or_moved_or_wrapping_guard_keeps_the_boundary() -> Result<(), String> {
+    let inclusive = Edit {
+        guard: "if count <= 0:\n    return 7",
+        ..PLAIN
+    };
+    inclusive.reads(
+        "inclusive, away",
+        "assert pick(50) == 100",
+        weak("count == 0"),
+    )?;
+    inclusive.reads("inclusive, at", "assert pick(0) == 7", EXPOSED)?;
+    // `not (count < 0)` holds at the boundary.
+    let negated = Edit {
+        guard: "if not (count < 0):\n    return 7",
+        ..PLAIN
+    };
+    negated.reads("negated", "assert pick(0) == 7", EXPOSED)?;
+    // The old code ran for every input; at the boundary the new one skips it.
+    let old = "def pick(count):\n    out = [count]\n    out.append(9)\n    return out\n";
+    let new = "def pick(count):\n    out = [count]\n    if count > 0:\n        out.append(9)\n    return out\n";
+    let at = finding(old, new, "assert pick(0) == [0]")?;
+    assert_eq!(read(&at), EXPOSED);
+    let past = finding(old, new, "assert pick(3) == [3, 9]")?;
+    assert_eq!(read(&past), weak("count == 0"));
+    // An `else` that is new too runs for the boundary value.
+    let both = finding(
+        "def pick(count):\n    return count * 2\n",
+        "def pick(count):\n    if count < 0:\n        return 0\n    else:\n        return count * 2 + 1\n",
+        "assert pick(0) == 1",
+    )?;
+    assert_eq!(read(&both), EXPOSED);
+    Ok(())
+}
+
+#[test]
+fn an_inserted_elif_is_read_like_an_if() -> Result<(), String> {
+    let old = "def pick(count):\n    if count == 5:\n        return 1\n    else:\n        return count * 2\n";
+    let new = "def pick(count):\n    if count == 5:\n        return 1\n    elif count < 0:\n        return 7\n    else:\n        return count * 2\n";
+    for (tests, expected) in [
+        ("assert pick(0) == 0", weak("count == -1")),
+        ("assert pick(3) == 6", weak("count == -1")),
+        ("assert pick(-1) == 7", EXPOSED),
+    ] {
+        assert_eq!(read(&finding(old, new, tests)?), expected, "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_an_earlier_branch_takes_is_no_witness() -> Result<(), String> {
+    let edit = Edit {
+        parameters: "flag, count",
+        setup: "if flag:\n    return 1",
+        ..PLAIN
+    };
+    edit.reads("taken", "assert pick(True, -1) == 1", weak("count < 0"))?;
+    edit.reads("passed", "assert pick(False, -1) == 0", EXPOSED)?;
+    edit.reads("away", "assert pick(False, 3) == 6", weak("count == -1"))?;
+    // The nearest value is one an earlier branch returns for.
+    let edit = Edit {
+        setup: "if count == 9:\n    return 1",
+        guard: "if count < 10:\n    return 7",
+        ..PLAIN
+    };
+    edit.reads(
+        "nearest taken",
+        "assert pick(50) == 100",
+        weak("count == 8"),
+    )
+}
+
+#[test]
+fn the_rest_of_the_condition_must_hold_too() -> Result<(), String> {
+    let edit = Edit {
+        parameters: "count, flag",
+        guard: "if count < 0 and flag:\n    return 0",
+        ..PLAIN
+    };
+    edit.reads(
+        "flag off",
+        "assert pick(-1, False) == -2",
+        weak("count < 0 and flag"),
+    )?;
+    edit.reads("flag on", "assert pick(-1, True) == 0", EXPOSED)?;
+    edit.reads("away", "assert pick(3, True) == 6", weak("count == -1"))
+}
+
+#[test]
+fn two_compared_parameters_are_asked_for_by_the_condition() -> Result<(), String> {
+    let edit = Edit {
+        parameters: "count, floor",
+        guard: "if count < floor:\n    return 7",
+        ..PLAIN
+    };
+    edit.reads("equal", "assert pick(3, 3) == 6", weak("count < floor"))?;
+    edit.reads("above", "assert pick(4, 3) == 8", weak("count < floor"))?;
+    edit.reads("below", "assert pick(2, 3) == 7", EXPOSED)
+}
+
+#[test]
+fn an_entered_arm_the_result_does_not_show_earns_no_credit() -> Result<(), String> {
+    for (name, guard) in [
+        (
+            "a log line",
+            "if count < 0:\n    logger.warning(\"negative\")",
+        ),
+        ("an unread local", "if count < 0:\n    seen = True"),
+        ("a module table", "if count < 0:\n    TABLE[\"n\"] = 7"),
+    ] {
+        let edit = Edit { guard, ..PLAIN };
+        edit.reads(name, "assert pick(-1) == -2", weak(""))?;
+    }
+    let nested = Edit {
+        parameters: "count, strict",
+        guard: "if count < 0:\n    if strict:\n        raise ValueError(\"negative\")",
+        ..PLAIN
+    };
+    nested.reads("a nested raise", "assert pick(-1, False) == -2", weak(""))?;
+    // A changed parameter, a grown local and an exception all show.
+    let clamp = Edit {
+        guard: "if count < 0:\n    count = 7",
+        ..PLAIN
+    };
+    clamp.reads("a changed parameter", "assert pick(-1) == 14", EXPOSED)?;
+    let grown = Edit {
+        setup: "out = [count]",
+        guard: "if count < 0:\n    out.append(9)",
+        rest: "return out",
+        ..PLAIN
+    };
+    grown.reads("a grown local", "assert pick(-1) == [-1, 9]", EXPOSED)?;
+    let raises = Edit {
+        guard: "if count < 0:\n    raise ValueError(\"negative\")",
+        ..PLAIN
+    };
+    raises.reads(
+        "an exception",
+        "with pytest.raises(ValueError, match=\"negative\"):\n    pick(-1)",
+        EXPOSED,
+    )
+}
+
+#[test]
+fn an_input_both_versions_answer_alike_is_neither_asked_for_nor_credited() -> Result<(), String> {
+    // `pick(0)` is 0 with and without the guard.
+    let edit = Edit {
+        guard: "if count < 1:\n    return 0",
+        ..PLAIN
+    };
+    edit.reads("away", "assert pick(5) == 10", weak("count == -1"))?;
+    edit.reads("alike", "assert pick(0) == 0", weak("count == -1"))?;
+    edit.reads("different", "assert pick(-1) == 0", EXPOSED)?;
+    // Clamping to -1 changes nothing for -1.
+    let clamp = Edit {
+        guard: "if count < 0:\n    count = -1",
+        ..PLAIN
+    };
+    clamp.reads(
+        "clamped alike",
+        "assert pick(-1) == -2",
+        weak("count == -2"),
+    )?;
+    clamp.reads("clamped", "assert pick(-5) == -2", EXPOSED)
+}
+
+#[test]
+fn a_stored_attribute_needs_a_test_that_names_it() -> Result<(), String> {
+    let edit = Edit {
+        parameters: "box, count",
+        guard: "if count < 0:\n    box.low = True",
+        ..PLAIN
+    };
+    edit.reads("not named", "assert pick(None, -1) == -2", weak(""))
+}
+
+#[test]
+fn a_length_guard_needs_only_a_length_that_enters_it() -> Result<(), String> {
+    let edit = Edit {
+        parameters: "items",
+        guard: "if len(items) > 3:\n    return 7",
+        rest: "return len(items)",
+        ..PLAIN
+    };
+    edit.reads(
+        "bound",
+        "assert pick([1, 2, 3]) == 3",
+        weak("len(items) == 4"),
+    )?;
+    edit.reads("below", "assert pick([1]) == 1", weak("len(items) == 4"))?;
+    edit.reads("above", "assert pick([1, 2, 3, 4]) == 7", EXPOSED)
+}
+
+/// No strong assertion was read, so the ask comes from the guard alone.
+#[test]
+fn a_weak_assertion_is_asked_for_an_entering_input_too() -> Result<(), String> {
+    PLAIN.reads("weak", "assert pick(3)", weak("count == -1"))
+}
+
+#[test]
+fn only_the_call_an_assertion_reads_can_enter_the_arm() -> Result<(), String> {
+    PLAIN.reads(
+        "discarded",
+        "pick(-1)\nassert pick(3) == 6",
+        weak("count == -1"),
+    )?;
+    let loose = PLAIN.finding("assert pick(-1) is not None\nassert pick(3) == 6")?;
+    assert_eq!(read(&loose).0, "weakly_exposed", "{}", loose["missing"]);
+    Ok(())
+}

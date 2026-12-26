@@ -1,0 +1,21 @@
+# An inserted strict guard is witnessed by an input that enters it (#21929).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_inserted_guard.rs::the_boundary_of_a_strict_inserted_guard_neither_clears_nor_is_asked_for",
+  "crates/ripr/tests/python_inserted_guard.rs::an_inclusive_or_moved_or_wrapping_guard_keeps_the_boundary",
+  "crates/ripr/tests/python_inserted_guard.rs::an_inserted_elif_is_read_like_an_if",
+  "crates/ripr/tests/python_inserted_guard.rs::a_call_an_earlier_branch_takes_is_no_witness",
+  "crates/ripr/tests/python_inserted_guard.rs::the_rest_of_the_condition_must_hold_too",
+  "crates/ripr/tests/python_inserted_guard.rs::two_compared_parameters_are_asked_for_by_the_condition",
+  "crates/ripr/tests/python_inserted_guard.rs::an_entered_arm_the_result_does_not_show_earns_no_credit",
+  "crates/ripr/tests/python_inserted_guard.rs::an_input_both_versions_answer_alike_is_neither_asked_for_nor_credited",
+  "crates/ripr/tests/python_inserted_guard.rs::only_the_call_an_assertion_reads_can_enter_the_arm",
+  "crates/ripr/tests/python_inserted_guard.rs::a_stored_attribute_needs_a_test_that_names_it",
+  "crates/ripr/tests/python_inserted_guard.rs::a_length_guard_needs_only_a_length_that_enters_it",
+  "crates/ripr/tests/python_inserted_guard.rs::a_weak_assertion_is_asked_for_an_entering_input_too",
+]
+fixtures = [
+  "fixtures/python_inserted_guard_boundary_input",
+  "fixtures/python_inserted_guard_entering_input",
+]

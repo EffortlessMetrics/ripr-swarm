@@ -194,6 +194,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) sole_line_replacement: bool,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
+    /// The changed line is the header of an `if` / `elif` arm the diff
+    /// inserts whole (`boundary/inserted_guard.rs`, #21929).
+    pub(super) inserted_guard: bool,
     /// The complete unpaired literal case that contains this probe, on its own side.
     pub(super) whole_match_arm: Option<super::match_alternatives::WholeArmEdit>,
     /// The current per-file import check used the raw workspace write view
@@ -1967,6 +1970,7 @@ fn classify_change_for_owner_inner<'a>(
                     owner_source,
                     candidates,
                     &focus,
+                    no_behavior.inserted_guard.then_some(line),
                 )
             };
             let evidence = read(&related_candidates);
@@ -3686,6 +3690,7 @@ fn classify_change_for_owner_inner<'a>(
             owner_source,
             &related_candidates,
             &focus,
+            no_behavior.inserted_guard.then_some(line),
         )
     })
     .flatten();
@@ -3779,7 +3784,13 @@ fn classify_change_for_owner_inner<'a>(
                             value: value.clone(),
                             reason: gap.reason.clone(),
                             flow_sink: flow_sink.clone(),
-                            shape: DiscriminatorShape::Boundary,
+                            // An inserted strict guard can name its condition
+                            // (`a < b`), which is no equality (#21929).
+                            shape: if no_behavior.inserted_guard && !value.contains(" == ") {
+                                DiscriminatorShape::Other
+                            } else {
+                                DiscriminatorShape::Boundary
+                            },
                             drafted_boundary: None,
                         })
                 })
@@ -4010,6 +4021,26 @@ fn classify_change_for_owner_inner<'a>(
             // The line's own shape would name a returned value, a call effect
             // or a boundary; `missing` already asks for the exception (#20284).
             Vec::new()
+        } else if let Some(asked) = owner_source
+            .filter(|_| no_behavior.inserted_guard && matches!(family, ProbeFamily::Predicate))
+            .and_then(|source| {
+                super::boundary::inserted_guard::asked_input(
+                    line,
+                    source,
+                    owner,
+                    &related_candidates,
+                )
+            })
+        {
+            // The boundary of an inserted strict guard does not enter it
+            // (#21929).
+            vec![MissingDiscriminatorFact::equality_spelled(
+                asked,
+                format!(
+                    "changed predicate at line {line} is a guard this change adds; a test needs an input that enters it"
+                ),
+                flow_sink.clone(),
+            )]
         } else {
             python_missing_discriminators(
                 &family,

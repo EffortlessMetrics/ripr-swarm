@@ -24,6 +24,8 @@
 //! give its length different results. An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
+//! When the diff inserts the whole arm and the comparison is strict, the length
+//! at the bound runs the old code, so only one that enters is needed (#21929).
 //!
 //! Static evidence only: this counts literals, it does not run the test.
 
@@ -207,6 +209,9 @@ struct LengthGuard {
     /// A step above the condition may raise (`int(x)`, `n += 1`), so a test
     /// that expects an exception may never get to the condition.
     may_raise_first: bool,
+    /// The diff inserts the whole arm and its comparison is strict, so the
+    /// length at the bound runs the old code (`inserted_guard.rs`, #21929).
+    entering_is_enough: bool,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -326,6 +331,7 @@ impl LengthGuard {
             old,
             earlier,
             may_raise_first,
+            entering_is_enough: false,
         })
     }
 
@@ -386,7 +392,10 @@ impl LengthGuard {
                 let Some(enters) = candidates.into_iter().find(entered) else {
                     return Reading::Nothing;
                 };
-                if self.reached(self.new.bound) && !seen.contains(&self.new.bound) {
+                if !self.entering_is_enough
+                    && self.reached(self.new.bound)
+                    && !seen.contains(&self.new.bound)
+                {
                     Reading::Lacks(self.new.bound)
                 } else if !seen.iter().any(entered) {
                     Reading::Lacks(enters)
@@ -402,7 +411,8 @@ impl LengthGuard {
             Some(old) => self.splits(old, length),
             None => {
                 self.reached(length)
-                    && (length == self.new.bound || self.new.holds(length) == Some(true))
+                    && ((length == self.new.bound && !self.entering_is_enough)
+                        || self.new.holds(length) == Some(true))
             }
         }
     }
@@ -426,7 +436,7 @@ enum Reading {
 /// earlier statement can leave the owner in any other way (an `else` or
 /// nested arm, an `assert`, a loop), because no result then tells whether a
 /// call gets past it.
-fn condition_on_line<'a>(
+pub(super) fn condition_on_line<'a>(
     body: &'a [Stmt],
     line: usize,
     text: &SourceText<'_>,
@@ -525,7 +535,10 @@ fn is_plain_copy(value: &Expr, names: &[&str]) -> bool {
 
 /// Whether the test that makes the call may expect or handle an exception: it
 /// holds a `with` or `try` block, or names a `raises` check.
-fn expects_an_exception(row: &CallRow, related_candidates: &[PythonRelatedCandidate<'_>]) -> bool {
+pub(super) fn expects_an_exception(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
     related_candidates
         .iter()
         .map(|candidate| candidate.test)
@@ -704,11 +717,15 @@ pub(super) fn evidence(
     source: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    inserted_guard: Option<usize>,
 ) -> Option<PythonBoundaryEvidence> {
     if !line_text.contains("len") {
         return None;
     }
-    let guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    guard.entering_is_enough = old_line_text.is_none()
+        && inserted_guard
+            .is_some_and(|line| super::inserted_guard::entering_is_enough(line, source, owner));
     let constants = unrebound_constants(owner, related_candidates);
     let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
@@ -768,6 +785,10 @@ pub(super) fn evidence(
         let reason = match &guard.old {
             Some(_) => format!(
                 "A strong related test call passes `{}` with a length for which the old and the new condition give different results",
+                guard.parameter
+            ),
+            None if guard.entering_is_enough => format!(
+                "A strong related test call passes `{}` with a length for which the added `{condition}` holds",
                 guard.parameter
             ),
             None => format!(
