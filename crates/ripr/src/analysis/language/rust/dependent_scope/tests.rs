@@ -832,7 +832,7 @@ fn batched_composition_notes_match_one_note_per_file() -> Result<(), String> {
 /// #21723: the admission core is the one index the main build extends, so
 /// it must carry its parsed copy; a reach index is read as built and must
 /// not. Without the copy the main build falls back to a fresh build on
-/// every narrowed run.
+/// every narrowed run that admits a file.
 #[test]
 fn the_admission_core_keeps_its_parsed_copy_and_a_reach_index_does_not() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!(

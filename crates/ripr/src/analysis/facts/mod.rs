@@ -265,11 +265,11 @@ fn files_match_index(cached: &build::CachedRustIndex, files: &[(PathBuf, Vec<u8>
 
 /// Reuse an already-built cached index as the index for `files` (#8547):
 /// files whose indexed source still matches the loaded bytes are kept
-/// as-is, new or changed files are parsed through the file-fact cache and
-/// inserted, files no longer in the list are removed, and the shared
-/// post-parse phases re-run once over the merged index. When nothing
-/// changed, parsed facts are returned without another build or post-parse
-/// pass. Run-scoped manifest/export authority and dependent query memos are
+/// as-is, added files are parsed through the file-fact cache into the core
+/// as parsed, and the shared post-parse phases run once over the merged
+/// index (#21723). A dropped or changed file, or a core without its parsed
+/// copy, builds fresh. When nothing changed, the index is returned without
+/// another build or post-parse pass. Run-scoped manifest/export authority and dependent query memos are
 /// refreshed because auxiliary inputs need not be among the indexed files.
 #[cfg(test)]
 pub(crate) fn reuse_cached_index_with_loaded_files(
@@ -333,12 +333,9 @@ fn reuse_cached_index(
     // Rust bytes. Rebuild the post-parse authority from cached raw facts; do
     // not reuse a formerly admitted or formerly refused property generation.
     // Within one run (`same_run`) the configuration cannot have moved, and the
-    // post-process below regenerates every property-test fact from the merged
-    // index: the style normalizer drops generated tests (they have no parsed
-    // function), the proptest and bolero producers clear and rebuild their
-    // receipts, and a property macro already lifted from
-    // `unresolved_property_macros` is only ever lifted again. So the extended
-    // result equals a fresh build without re-decoding the fact cache.
+    // extension below starts from the parsed core and runs every pass once
+    // over the merged index, so it equals a fresh build without re-decoding
+    // the fact cache.
     if !same_run
         && (!cached.index.proptest_receipts.is_empty()
             || !cached.index.bolero_receipts.is_empty()
