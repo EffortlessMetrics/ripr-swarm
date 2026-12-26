@@ -172,6 +172,8 @@ fn lexical_joins_keep_comments_and_string_contents_distinct() -> Check {
     );
     let missed = render_check(&report, &OutputFormat::MissedTxt)?;
     assert!(missed.contains(preview), "{missed}");
+    let agent = render_check(&report, &OutputFormat::Agent)?;
+    assert!(agent.contains(preview), "{agent}");
     Ok(())
 }
 
