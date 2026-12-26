@@ -64,7 +64,7 @@ pub(super) fn summary(repos: &[&RepoRun]) -> Value {
     let missed = exposed("missed");
     let total = missed + exposed("caught");
     json!({
-        "claim_boundary": "For complete checks, count each mutant at most once under the first matching static class in table order, across all owners on the mutated lines. Caught and missed are mutation-tool outcomes. This diagnostic leaves strict agreement and recall unchanged.",
+        "claim_boundary": "For complete checks, count each mutant at most once under the first matching static class in table order, across all owners on the mutated lines. Caught and missed are the normalized mutation-tool outcomes in this section. This diagnostic leaves strict agreement and recall unchanged.",
         "class_order": ORDER,
         "classified": classified,
         "from_ambiguous_verdict": from_ambiguous,
@@ -121,7 +121,7 @@ pub(super) fn markdown(best: &Value) -> String {
         },
     );
     out.push_str(&format!(
-        "\nThe missed share among mutants with any `exposed` finding is {share}.\n\n**All recorded misses** {} (including those without a class).\n",
+        "\nThe missed share among mutants with any `exposed` finding is {share}.\n\n**Records with outcome `missed` in this section** {} (including those without a class).\n",
         metric["missed_total"]
     ));
     out

@@ -3154,6 +3154,9 @@ fn synthetic_markdown(report: &Value, key: &str, title: &str) -> String {
                 .map_or_else(|| "n/a".to_string(), |rate| format!("{:.1}%", rate * 100.0)),
         ));
     }
+    if let Some(best) = section.get("best_class") {
+        out.push_str(&best_class::markdown(best));
+    }
     out.push_str(&genre_cross_tab_markdown(
         section.get("outcomes_by_disposition_and_genre"),
         "Outcomes by disposition and genre",
@@ -3173,9 +3176,6 @@ fn synthetic_markdown(report: &Value, key: &str, title: &str) -> String {
         for row in rows.as_array().into_iter().flatten() {
             out.push_str(&format!("- **{verdict}** {}\n", example_line(row)));
         }
-    }
-    if let Some(best) = section.get("best_class") {
-        out.push_str(&best_class::markdown(best));
     }
     out
 }

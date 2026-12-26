@@ -7,6 +7,17 @@ use synthetic_diff::{
     DEFAULT_MAX_MUTANTS, LanguageProfile, MutationSource, PYTHON, RUST, TYPESCRIPT, score_mutants,
 };
 
+fn assert_diff_headings(md: &str, title: &str) {
+    // Both tables belong to the route, before the separate genre sections.
+    let mut headings = md
+        .lines()
+        .skip_while(|line| !line.starts_with(title))
+        .skip(1)
+        .filter(|line| line.starts_with('#'));
+    assert_eq!(headings.next(), Some("### Strict join by class and owner"));
+    assert_eq!(headings.next(), Some("### Best class on the mutated lines"));
+}
+
 fn check(path: &str, line: u64, tokens: &[&str]) -> Value {
     json!({
         "analysis_outcome": {"analysis_complete": true},
@@ -109,6 +120,7 @@ fn rust_missed_mixed_mutant_stays_ambiguous_but_shows_the_false_credit() -> Resu
     assert_eq!(rows[1]["best_class"], "exposed");
     assert_eq!(rows[1]["outcome"], "missed");
     let md = spot_check_markdown(&report);
+    assert_diff_headings(&md, "## Rust diff-mode verdicts");
     assert!(md.contains("| `ambiguous_verdict` | 1 |"));
     assert!(md.contains("| `exposed` | 0 | 1 |"));
     Ok(())
@@ -230,9 +242,11 @@ fn stryker_counts_mutants_once_and_keeps_both_denominators() -> Result<(), Strin
         })
     );
     let md = spot_check_markdown(&report);
-    assert!(md.contains("### Best class"));
+    assert_diff_headings(&md, "## Synthetic-diff verdicts");
     assert!(md.contains("with any `exposed` finding is 2 of 5 (40.0%)."));
-    assert!(md.contains("**All recorded misses** 6 (including those without a class)."));
+    assert!(md.contains(
+        "**Records with outcome `missed` in this section** 6 (including those without a class)."
+    ));
     assert!(md.contains(concat!(
         "| Static class | Caught | Missed |\n| --- | --- | --- |\n",
         "| `exposed` | 3 | 2 |\n",
@@ -253,7 +267,10 @@ const PY_MISSED: &str = "survived"; // ripr-allow: static-language: Python mutat
 
 #[test]
 fn mutmut_keeps_missing_diffs_outside_both_views() -> Result<(), String> {
-    let dump = [PY_DIFF, ""]
+    // The raw status is the same for all three rows. The adapter records
+    // one as missed, one without a diff and one as unlocatable.
+    let stale = PY_DIFF.replace("return x > 1", "return x > 42");
+    let dump = [PY_DIFF, "", &stale]
         .iter()
         .enumerate()
         .map(|(i, diff)| {
@@ -269,9 +286,22 @@ fn mutmut_keeps_missing_diffs_outside_both_views() -> Result<(), String> {
         report["repos"][0]["mutation_tool"]["records_without_diff"][PY_MISSED],
         1
     );
+    assert_eq!(report["repos"][0]["mutation_tool"]["records"], 3);
     let section = &report["synthetic_diff_verdict"];
-    assert_eq!(section["records_total"], 1);
-    assert_eq!(section["excluded"], json!({"ambiguous_verdict":1}));
+    assert_eq!(section["records_total"], 2);
+    assert_eq!(
+        section["excluded"],
+        json!({"ambiguous_verdict":1, "unscoreable_outcome":1})
+    );
+    assert_eq!(
+        section["outcomes_by_disposition_and_grip_class"]["unscoreable_outcome"]["no_joined_seam"]
+            ["unlocatable_diff"],
+        1
+    );
+    assert_eq!(
+        section["best_class"]["excluded"],
+        json!({"unscoreable_outcome":1})
+    );
     assert_eq!(
         section["best_class"]["exposed_on_missed"],
         json!({

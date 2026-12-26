@@ -236,8 +236,10 @@ In `best_class.exposed_on_missed`, divide `missed_with_exposed` by
 `mutants_with_exposed` (caught plus missed with at least one observed
 `exposed` finding). The resulting `share_of_exposed` is null, rendered
 as n/a, when that denominator is zero. `missed_total` separately counts
-all recorded misses in the section, including unjoined and unsampled
-mutants. An unchecked mutant has no observed class.
+the records whose normalized outcome in this section is `missed`, including
+unjoined and unsampled mutants. An unchecked mutant has no observed class.
+A mutmut edit that cannot be located keeps its `unlocatable_*` outcome
+even if the raw tool status would otherwise map to `missed`.
 
 `classified` plus the counts in `best_class.excluded` equals the section's
 `records_total`. The JSONL row for each diff mutant adds `best_class`

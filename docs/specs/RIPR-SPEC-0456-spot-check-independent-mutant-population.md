@@ -94,8 +94,9 @@ record through their counts and exclusions.
 
 The missed share among mutants carrying any `exposed` finding divides the
 missed count in that row by its caught plus missed counts. A zero denominator
-gives no rate. Report all recorded misses separately, including those with
-no class. These outcomes come from the mutation tool. Class selection
+gives no rate. Separately count records with the normalized mutation-tool
+outcome `missed` in that section, including those with no class. A mutmut
+edit with an `unlocatable_*` outcome remains excluded. Class selection
 changes no strict score, claim family, Rust span join or recall denominator.
 
 ## Required Evidence
