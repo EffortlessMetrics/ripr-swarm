@@ -7342,6 +7342,38 @@ fn boundary_discriminator_is_faithful_or_withheld() {
 }
 
 #[test]
+fn a_field_value_discriminator_names_a_value_or_nothing() {
+    let value =
+        |line: &str| typescript_missing_discriminator_value(&ProbeFamily::FieldConstruction, line);
+    // The comma that ends a default in a parameter list is not the value's.
+    assert_eq!(
+        value("  intervalMs = 2000,").as_deref(),
+        Some("intervalMs == 2000")
+    );
+    assert_eq!(
+        value("  this.total = 3;").as_deref(),
+        Some("this.total == 3")
+    );
+    // No test asserts that a name equals a function's source text.
+    for line in [
+        "  const onEnter = () => (hovering.value = false)",
+        "  onLeave = async (event) => event.stop();",
+        "  handler = event => event.stop();",
+        "  handler = function (event) { return 1 }",
+    ] {
+        assert_eq!(value(line), None, "{line}");
+    }
+    assert_eq!(
+        value("  names = rows.map((row) => row.name);").as_deref(),
+        Some("names == rows.map((row) => row.name)")
+    );
+    assert_eq!(
+        value("  names = (rows ?? []).map(row => row.name);").as_deref(),
+        Some("names == (rows ?? []).map(row => row.name)")
+    );
+}
+
+#[test]
 fn boundary_discriminator_reads_the_condition_of_a_one_line_guard_statement() {
     // `if (cond) return x;` is the same boundary as the braced form; the
     // statement after the closing paren must not leak into the right operand.
