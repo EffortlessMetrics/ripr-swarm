@@ -1179,7 +1179,13 @@ pub(super) fn module_attribute_writes(
                 .as_ref()
                 .map(|module| module.to_string())
                 .unwrap_or_default();
-            for alias in &import.names {
+            // A star import names its source module only: `*` as a module
+            // would stand for every module and withhold every test's client.
+            for alias in import
+                .names
+                .iter()
+                .filter(|alias| alias.name.as_str() != "*")
+            {
                 modules.push(alias.name.to_string());
                 modules.push(format!("{source}.{}", alias.name));
             }

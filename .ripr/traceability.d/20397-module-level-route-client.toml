@@ -10,10 +10,13 @@ tests = [
   "crates/ripr/src/analysis/language/python/route_identity_tests.rs::a_fixture_body_does_not_borrow_the_test_modules_client",
   "crates/ripr/src/analysis/language/python/route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client",
   "crates/ripr/src/analysis/language/python/route_identity_tests.rs::a_module_client_another_file_imports_stays_unidentified",
+  "crates/ripr/src/analysis/language/python/route_identity_tests.rs::a_relative_import_of_the_client_class_stays_unidentified",
+  "crates/ripr/src/analysis/language/python/repo_module_identity_tests.rs::given_module_level_route_client_when_repo_mode_then_not_exposed",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/route_client.rs",
   "crates/ripr/src/analysis/language/python/related_tests.rs",
   "crates/ripr/src/analysis/language/python/module_constants.rs",
+  "crates/ripr/src/analysis/language/python/repo/evidence.rs",
   "crates/ripr/src/analysis/language/python/fixtures.rs",
 ]

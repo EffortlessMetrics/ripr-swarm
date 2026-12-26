@@ -1094,6 +1094,9 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
     }
     let stable = |name: &str| !rebound.iter().any(|other| other == name);
     let mut imported: Vec<(&str, &str, &str)> = Vec::new();
+    // Names bound by a relative import: `from .fastapi.testclient import
+    // TestClient` is a package-local module, not the library (#20397 review).
+    let mut relative: Vec<&str> = Vec::new();
     // Imports and constructions, blanked out of the text the spellings are
     // read from.
     let mut accounted: Vec<(usize, usize)> = Vec::new();
@@ -1108,6 +1111,9 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
                 for alias in &import.names {
                     let bound = alias.asname.as_ref().unwrap_or(&alias.name);
                     imported.push((bound.as_str(), module, alias.name.as_str()));
+                    if import.level.is_some_and(|level| level.to_u32() > 0) {
+                        relative.push(bound.as_str());
+                    }
                 }
                 accounted.push(span);
             }
@@ -1132,6 +1138,7 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
                 let library = imported.iter().any(|&(bound, module, symbol)| {
                     bound == class.id.as_str()
                         && bound == symbol
+                        && !relative.contains(&bound)
                         && match symbol {
                             "TestClient" => {
                                 matches!(module, "fastapi.testclient" | "starlette.testclient")

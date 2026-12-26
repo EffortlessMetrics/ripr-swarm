@@ -3674,7 +3674,8 @@ rival. The reading applies only when all of the following hold:
 - the statement is a top-level `NAME = TestClient(APP)` (or an annotated
   assignment) whose class is `TestClient` imported under that name from
   `fastapi.testclient` or `starlette.testclient`, or `AsyncClient` from
-  `httpx` over an application;
+  `httpx` over an application, by an absolute import (a relative
+  `from .fastapi.testclient import TestClient` is a package-local module);
 - `NAME`, the class and `APP` (or its no-argument factory) are each bound
   once in the module, the class by a top-level `from` import and `APP` by the
   import the pair is read against;
@@ -3693,7 +3694,8 @@ rival. The reading applies only when all of the following hold:
 - no other workspace file imports the test module, at top level, inside a
   function or block, or by text (`import_module("...")`, `__import__`; a
   name that is not a literal counts as any module): such a file holds the
-  client object and can change it without naming an attribute;
+  client object and can change it without naming an attribute. A star import
+  counts for its source module only;
 - no fixture the test names as a parameter, and no autouse fixture in its
   module, its conftest chain or a module they import, may patch the client or
   the application (the route-client fixture rule of #19385), and every
@@ -3705,7 +3707,8 @@ write to the application made outside the test module and its fixtures (a
 statement of a conftest or another module) is not seen, as for a client built
 in the test body. A fixture reached only through `usefixtures` or through
 another fixture's request is not read either, the same as for a
-fixture-built client.
+fixture-built client. The repository scan attaches no fixture definitions,
+so it reads no module-level client.
 
 Tests: `route_identity_tests.rs::a_module_level_client_identifies_the_application`,
 `route_identity_tests.rs::a_replaceable_module_level_client_stays_unidentified`,
@@ -3714,8 +3717,10 @@ Tests: `route_identity_tests.rs::a_module_level_client_identifies_the_applicatio
 `route_identity_tests.rs::a_module_level_client_does_not_widen_the_path_or_verb`,
 `route_identity_tests.rs::a_fixture_body_does_not_borrow_the_test_modules_client`,
 `route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client`
+`route_identity_tests.rs::a_module_client_another_file_imports_stays_unidentified`,
+`route_identity_tests.rs::a_relative_import_of_the_client_class_stays_unidentified`
 and
-`route_identity_tests.rs::a_module_client_another_file_imports_stays_unidentified`.
+`repo_module_identity_tests.rs::given_module_level_route_client_when_repo_mode_then_not_exposed`.
 
 ## String Method Chain Amendment (#17798)
 

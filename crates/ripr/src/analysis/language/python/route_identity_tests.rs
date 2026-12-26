@@ -1273,9 +1273,18 @@ fn module_relation_across_files(
     test: &str,
     conftest: &str,
 ) -> Result<Option<PythonRelationKind>, String> {
+    module_relation_beside(test, "tests/conftest.py", conftest)
+}
+
+/// The same with the other file at `path`.
+fn module_relation_beside(
+    test: &str,
+    path: &str,
+    source: &str,
+) -> Result<Option<PythonRelationKind>, String> {
     let files = [
         ("app/a.py", OWN_APP),
-        ("tests/conftest.py", conftest),
+        (path, source),
         ("tests/test_items.py", test),
     ];
     let (owners, mut tests) = super::fixtures_tests::workspace(&files);
@@ -1314,6 +1323,7 @@ fn a_module_client_another_file_imports_stays_unidentified() -> Result<(), Strin
         "import importlib\n\nimportlib.import_module(\"tests.test_items\").client.__init__(None)\n",
         "__import__(\"tests.test_items\")\n",
         "import importlib\n\nNAME = \"tests.\" + \"test_items\"\nimportlib.import_module(NAME)\n",
+        "from tests.test_items import *\n",
     ] {
         assert_ne!(
             module_relation_across_files(&test, conftest)?,
@@ -1326,6 +1336,36 @@ fn a_module_client_another_file_imports_stays_unidentified() -> Result<(), Strin
         module_relation_across_files(&test, "from tests import helpers\nimport tests\n")?,
         IDENTIFIED
     );
+    // Nor is a star import of another module in another test file, at top
+    // level or in a block: `*` names no module. (In a conftest a star import
+    // hides fixtures, which withholds the client on its own.)
+    for other in [
+        "from legacy.defaults import *\n",
+        "try:\n    from legacy.defaults import *\nexcept ImportError:\n    pass\n",
+    ] {
+        assert_eq!(
+            module_relation_beside(&test, "tests/test_other.py", other)?,
+            IDENTIFIED,
+            "{other}"
+        );
+    }
+    assert_ne!(
+        module_relation_beside(
+            &test,
+            "tests/test_other.py",
+            "from tests.test_items import *\n"
+        )?,
+        IDENTIFIED
+    );
+    Ok(())
+}
+
+#[test]
+fn a_relative_import_of_the_client_class_stays_unidentified() -> Result<(), String> {
+    // `from .fastapi.testclient import TestClient` is a package-local module.
+    let test = module_client("client = TestClient(app)")
+        .replace("from fastapi.testclient", "from .fastapi.testclient");
+    assert_ne!(module_relation(&test, "")?, IDENTIFIED);
     Ok(())
 }
 
