@@ -68,7 +68,7 @@ fn read_entry(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("inspect {}: {error}", path.display())),
     }
-    fs::read(path)
+    crate::bounded_input::read_cache_file(path)
         .map(Some)
         .map_err(|error| format!("read {}: {error}", path.display()))
 }

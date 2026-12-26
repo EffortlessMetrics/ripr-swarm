@@ -111,8 +111,15 @@ impl Context {
 /// ordered, so grants and provenance are byte-identical across runs.
 pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: &Path) {
     let mut execution_parents = BTreeMap::new();
-    let module_edges = resolved_module_edges(index, workspace_root, &mut execution_parents);
+    let mut unresolved_declaration = false;
+    let module_edges = resolved_module_edges(
+        index,
+        workspace_root,
+        &mut execution_parents,
+        &mut unresolved_declaration,
+    );
     index.execution_module_parents = Some(execution_parents);
+    index.unresolved_module_declaration = unresolved_declaration;
     // #20044 row 3: keep each unindexed fragment's text on the index. Its
     // namings are its includer's, so the unseen-reach scan can tell that a
     // function the fragment calls (through a nested block-level `#[path]`)
@@ -1250,6 +1257,7 @@ fn resolved_module_edges(
     index: &RustIndex,
     workspace_root: &Path,
     execution_parents: &mut BTreeMap<PathBuf, Vec<SourceRoleProvenanceEdge>>,
+    unresolved_declaration: &mut bool,
 ) -> BTreeMap<PathBuf, Result<ModuleEdge, &'static str>> {
     let mut candidates: ModuleDeclarationOwnerCandidates = BTreeMap::new();
     let mut ambiguous: BTreeSet<PathBuf> = BTreeSet::new();
@@ -1400,7 +1408,9 @@ fn resolved_module_edges(
                 DeclarationTargets::Unresolvable => {
                     // Dynamic, conditional, or out-of-repository `#[path]`
                     // targets grant nothing; there is no child identity to
-                    // attach provenance to.
+                    // attach provenance to. The unseen child may mount
+                    // indexed files, so they cannot read as orphans (#18314).
+                    *unresolved_declaration = true;
                 }
                 DeclarationTargets::Ambiguous(children) => {
                     ambiguous.extend(children);
