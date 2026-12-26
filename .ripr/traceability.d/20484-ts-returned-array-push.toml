@@ -1,0 +1,9 @@
+# Registers the returned-array push witness and its withholding controls
+# (#20484).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_returned_array_push.rs::an_exact_return_assertion_observes_a_push_into_the_returned_array",
+  "crates/ripr/tests/typescript_returned_array_push.rs::an_assertion_that_cannot_tell_the_versions_apart_earns_no_credit",
+  "crates/ripr/tests/typescript_returned_array_push.rs::a_push_outside_the_returned_array_earns_no_credit",
+]

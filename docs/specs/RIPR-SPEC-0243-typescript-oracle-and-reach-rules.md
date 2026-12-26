@@ -4625,6 +4625,84 @@ the masker.
     the relation readers do not reparse the body. A callback passed by
     reference is not read.
 
+### Push into the returned array (#20484)
+
+A changed `<name>.push(..)` or `<name>.unshift(..)` statement is a call
+effect, so the effect-family observation guard reads an assertion on the
+owner's return value as observing something else. When `<name>` is the array
+the owner returns, that assertion does observe it. The adapter does not infer
+this from the shape alone: it evaluates the old and the new owner body on the
+literal arguments of the asserted call, and confirms the observation only when
+the assertion's literal expected value equals exactly one of the two results.
+
+Required, all together:
+
+- the owner is a free function or a `const` arrow with plain identifier
+  parameters (no default, rest or destructuring), not `async` and not a
+  generator;
+- the diff replaces one line, the changed statement is a `push` / `unshift`
+  on a top-level `const` array literal, and the body's last statement returns
+  that name;
+- the edit is an edit of code: the old side is the diff's removed line byte
+  for byte (only a trailing carriage return is dropped), the module parses
+  with either line, on neither side does the line start or end inside a
+  string, template literal, regular expression, JSX text or comment, and both
+  owner bodies hold the same statement kinds on the same lines apart from
+  those that start on the changed line;
+- the whole owner body, run or not, holds only `const` / `let` declarations,
+  expression statements, `if`, blocks, `for...of`, `continue`, `break` and
+  `return`: no `var`, function or class (declared or expression), label,
+  assignment, update, destructuring, `arguments` or `eval`, and no name that
+  shadows or repeats a visible binding or the owner's name;
+- the owner module binds the owner's name once, at top level, as the changed
+  function declaration or `const` arrow, and never writes it (including as a
+  destructuring-assignment target), and never references `exports` or
+  `module`;
+- a strong `toEqual`, `toStrictEqual`, `deepStrictEqual` or (for a primitive
+  result) `toBe` assertion reads a call of the owner imported from its module,
+  directly or through a local the test body names only in its declaration and
+  that assertion;
+- the assertion is a direct statement of its `test` / `it` callback body, with
+  no earlier statement there that can `return` or `throw`, and that callback
+  takes no parameter (a test context can skip the test);
+- every argument and the expected value are literals (ASCII strings, numbers,
+  booleans, `null`, arrays of these);
+- both bodies evaluate completely in the bounded evaluator, which reads
+  literals, locals, boolean conditions, `push` / `unshift`, the owner's own
+  recursive call and a short list of string and array methods, within step,
+  depth, length and stored-item and stored-byte budgets. Copying the result
+  out of the evaluator is charged once per reference to a shared array.
+
+Anything else grants nothing: a free name, another call, a thrown or
+`undefined` value, a spent budget, a `.not` / `.resolves` / `.rejects` chain or
+a test file that replaces a modeled method. A test file grants nothing when
+its code:
+
+- names `skip`, `extend` or `arguments` as an identifier, property or literal
+  computed key, or indexes `this`;
+- uses `expect` other than as a call or `expect.<helper>` (`any`, `anything`,
+  `arrayContaining`, `objectContaining`, `stringContaining`, `stringMatching`,
+  `closeTo`, `assertions`, `hasAssertions`, `soft`, `not`), or imports it under
+  another name;
+- binds `test`, `it`, `describe`, `expect`, `assert` or `deepStrictEqual`
+  itself, other than by `import` or `require`;
+- registers a `before*` / `after*` / `aroundEach` hook with anything but inline
+  callbacks that take no parameter and numbers, or names a hook other than by
+  calling it;
+- uses `process` other than as `process.<member>` with a member that is not
+  `exit`, `abort`, `reallyExit` or `kill`, or imports from `process`;
+- imports a relative module only for its effects (`import "./setup"`).
+
+Nor does a test file whose text names `addEqualityTesters` or
+`addSnapshotSerializer`, or a test file or owner module whose text (comments
+and strings included) names `prototype`, `__proto__`, `eval` or `Function(`.
+A changed push that no asserted input reaches, a length-only or partial
+assertion and an edit that leaves the returned value alone therefore keep
+their earlier reading. The rule reads only this effect; it does not change the
+recursive-owner boundary guard. Not read: methods of a class, `forEach` and
+other callbacks, object or field results, module-level constants, and matchers
+redefined or tests skipped by a runner setup file or an imported helper.
+
 ### Loop-count witness among module siblings (#18313)
 
 The bounded node:test retry-loop count witness reads the exact retry owner
@@ -5092,6 +5170,10 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #20484 (push into the returned array):
+  `crates/ripr/tests/typescript_returned_array_push.rs`, fixture
+  `typescript_returned_array_push_unentered` and
+  `typescript_returned_array_push_var_rebinding`.
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
   `readonly string[]` parameter, an edit to the separator
@@ -6340,6 +6422,10 @@ keys); do not take the next number.
   production `check` output.
 
 ## Implementation Mapping
+
+- #20484: `returned_array_effect.rs` owns the bounded evaluator and the
+  credited assertions; `classifier.rs` confirms only those in the
+  effect-family observation guard.
 
 - #10157: `call_removal_guard.rs` owns parsed receiver/order witnesses;
   `classifier.rs` admits only its additional call-deletion credit.

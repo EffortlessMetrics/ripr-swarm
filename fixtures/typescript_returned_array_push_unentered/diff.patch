@@ -1,0 +1,12 @@
+diff --git a/src/path.ts b/src/path.ts
+--- a/src/path.ts
++++ b/src/path.ts
+@@ -2,7 +2,7 @@ export function toPath(s: string): string[] {
+   const result: string[] = [];
+   for (const part of s.split(".")) {
+     if (part.startsWith("[")) {
+-      result.push(...toPath(part.slice(1, -1)));
++      result.push(part.slice(1, 3));
+       continue;
+     }
+     result.push(part);

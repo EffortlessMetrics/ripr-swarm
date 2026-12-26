@@ -1,0 +1,11 @@
+diff --git a/src/build.ts b/src/build.ts
+--- a/src/build.ts
++++ b/src/build.ts
+@@ -2,6 +2,6 @@ export function build(a: string): string[] {
+   const result: string[] = [];
+   for (var a of ["z"]) {
+   }
+-  result.push(a);
++  result.push("z");
+   return result;
+ }
