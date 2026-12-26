@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
+  "crates/ripr/tests/tuple_agreeing_operand_19602.rs::an_owner_written_on_one_line_reads_its_operands",
   "crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs::a_pinned_integer_neither_version_returns_is_not_a_pin",
   "crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs::a_whole_value_pin_under_a_hand_written_equality_keeps_the_pin",
   "crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs::a_bare_integer_pin_without_the_projection_keeps_the_pin",

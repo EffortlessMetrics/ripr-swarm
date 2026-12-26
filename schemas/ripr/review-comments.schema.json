@@ -726,6 +726,22 @@
           "type": "integer",
           "minimum": 1
         },
+        "fully_judged_changed_functions": {
+          "description": "The changed production functions whose span holds no seam counted in static_limited_omitted_seams and overlaps no function that holds one. The inline-comment plan reads it to tell whether an unjudged seam can sit in the function a posted comment is on (#20321). Present only beside static_limited_omitted_seams, and only when at least one such function has a resolved span; absence establishes nothing.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "owner", "start_line", "end_line"],
+            "properties": {
+              "file": { "type": "string", "minLength": 1 },
+              "owner": { "type": "string", "minLength": 1 },
+              "start_line": { "type": "integer", "minimum": 1 },
+              "end_line": { "type": "integer", "minimum": 1 }
+            }
+          }
+        },
         "strongly_gripped_omitted_seams": {
           "description": "The part of omitted_by_policy whose class is strongly_gripped (configured off, the default, or visible but not a gap). ripr evaluated these seams and found a discriminating test, so baseline diff does not count them as dropped: when they are the only policy omissions, an absent baseline entry in an analyzed file reads as resolved (#18050). Present only when at least one such seam was omitted.",
           "type": "integer",

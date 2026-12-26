@@ -1,5 +1,6 @@
 //! Change classifier for the TypeScript preview adapter.
 
+mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
@@ -3022,7 +3023,7 @@ fn test_file_names_owner_outside_test_bodies(
 ) -> Option<bool> {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let mut source = super::bounded_read::normalize_crlf(super::decode_source_bytes(
+    let file_text = super::bounded_read::normalize_crlf(super::decode_source_bytes(
         crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
     )?);
     let bodies: Vec<&str> = sibling_tests
@@ -3032,14 +3033,11 @@ fn test_file_names_owner_outside_test_bodies(
         .collect();
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding a call there; refuse instead.
-    if source.matches(test.body_text.as_str()).count() != 1
-        || bodies.iter().any(|body| source.matches(body).count() != 1)
-    {
+    if file_text.matches(test.body_text.as_str()).count() != 1 {
         return None;
     }
-    for body in bodies {
-        source = source.replace(body, "");
-    }
+    // #20787: blanked once per file and body set, not once per test.
+    let source = blanked_bodies::blanked_test_file(&test.file, &file_text, &bodies, false)?;
     Some(word_occurrences(&source, name) > 0)
 }
 
@@ -6399,17 +6397,15 @@ fn test_file_names_owner_only_outside(
     };
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
-    if file_text.matches(test.body_text.as_str()).count() != 1
-        || bodies
-            .iter()
-            .any(|body| file_text.matches(body).count() != 1)
-    {
+    if file_text.matches(test.body_text.as_str()).count() != 1 {
         return false;
     }
-    let mut source = super::static_require_binding::after_strict_directive(&file_text).to_owned();
-    for body in bodies {
-        source = source.replace(body, "");
-    }
+    // #20787: blanked once per file and body set, not once per test.
+    let Some(blanked) = blanked_bodies::blanked_test_file(&test.file, &file_text, &bodies, true)
+    else {
+        return false;
+    };
+    let mut source = blanked.to_string();
     for text in inert_text {
         if source.matches(text.as_str()).count() != 1 {
             return false;
@@ -6480,6 +6476,9 @@ fn test_file_names_owner_only_outside(
     {
         return false;
     }
+    // A suite title names nothing at run time (`describe('priceFor', ...)`,
+    // `describe(priceFor.name, ...)`), so it is not an owner reference.
+    outside_lines.retain(|line| describe_title_line(line.trim()).is_none());
     let outside = outside_lines.join("\n");
     !outside.contains("require(")
         && !outside.contains("import(")
@@ -6612,17 +6611,25 @@ fn is_inert_outside_line(line: &str) -> bool {
             None => true,
         };
     }
-    let Some(rest) = trimmed.strip_prefix("describe(") else {
-        return false;
+    describe_title_line(trimmed).is_some()
+}
+
+/// The title of a line that is exactly `describe(<title>, () => {`, where
+/// the title is a quoted string, a bare name or that name's `.name`.
+fn describe_title_line(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix("describe(")?;
+    let title_end = match rest.chars().next()? {
+        quote @ ('\'' | '"') => rest[1..].find(quote)? + 2,
+        _ => rest.find(',')?,
     };
-    let Some(quote) = rest.chars().next().filter(|ch| matches!(ch, '\'' | '"')) else {
-        return false;
-    };
-    let Some(name_end) = rest[1..].find(quote) else {
-        return false;
-    };
-    let tail = rest[1 + name_end + 1..].trim();
-    matches!(tail, ", () => {" | ", function () {" | ", function() {")
+    let (title, tail) = rest.split_at(title_end);
+    let names_a_value = || is_bare_identifier(title.strip_suffix(".name").unwrap_or(title));
+    ((title.starts_with(['\'', '"']) || names_a_value())
+        && matches!(
+            tail.trim(),
+            ", () => {" | ", function () {" | ", function() {"
+        ))
+    .then_some(title)
 }
 
 /// The test body's `const` integer constant names when the body is closed:
@@ -14674,6 +14681,7 @@ fn ts_apply_post_ladder_rules(
             .and_then(|old| ts_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
+            context.single_line_replacement,
             context.owner,
             context.candidates,
             context.all_tests,
@@ -14697,6 +14705,7 @@ fn ts_apply_post_ladder_rules(
         .and_then(|old| ts_operand_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
+            context.single_line_replacement,
             context.owner,
             context.candidates,
             context.all_tests,
@@ -14725,6 +14734,7 @@ fn ts_apply_post_ladder_rules(
         )
     }) && ts_comparison_witness(
         &edit,
+        context.single_line_replacement,
         context.owner,
         context.candidates,
         context.all_tests,
@@ -19025,9 +19035,23 @@ pub(crate) fn no_static_path_missing(owner: &TypeScriptOwner) -> String {
             owner.name
         ),
         _ => format!(
-            "No statically linked test call to `{}(` was established; inspect existing test calls and their import/export paths.",
-            owner.name
+            "No statically linked test call to {} was established; inspect existing test calls and their import/export paths.",
+            called_owner(owner)
         ),
+    }
+}
+
+/// How a test's call names `owner`: `` `name(` ``. An unnamed default export
+/// has no name of its own, and a test imports it under any name, so there is
+/// no `default(` call to look for (#20570).
+fn called_owner(owner: &TypeScriptOwner) -> String {
+    if owner.name == "default" {
+        format!(
+            "the default export of `{}`",
+            crate::analysis::stable_display_path_text(&owner.file)
+        )
+    } else {
+        format!("`{}(`", owner.name)
     }
 }
 
@@ -19153,13 +19177,14 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
             let entries = exported_entry_names(owner);
             if !entries.is_empty() {
                 return format!(
-                    "TypeScript preview advisory: no statically linked test calls `{}(` or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
-                    owner.name, entries
+                    "TypeScript preview advisory: no statically linked test calls {} or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                    called_owner(owner),
+                    entries
                 );
             }
             format!(
-                "TypeScript preview advisory: no statically linked test calls `{}(`; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
-                owner.name
+                "TypeScript preview advisory: no statically linked test calls {}; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                called_owner(owner)
             )
         }
     }

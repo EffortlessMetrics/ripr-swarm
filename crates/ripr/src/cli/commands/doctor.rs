@@ -331,14 +331,10 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // The shared styling policy (ADR 0029), env-driven on this surface:
     // doctor's status glyphs are ripr-owned line starts.
     let screen = {
-        use std::io::IsTerminal as _;
         let choice = std::env::var("RIPR_COLOR")
             .map(|value| crate::output::style::ColorChoice::parse(&value))
             .unwrap_or_default();
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         crate::output::style::style_human_report(&screen, enabled)
     };
     println!("{screen}");
@@ -3160,6 +3156,7 @@ fn run_exporter_probe(
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {
     let mut command = std::process::Command::new(candidate);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command.args(args);
     crate::git::collect_output_with_deadline_and_limit(
         command,

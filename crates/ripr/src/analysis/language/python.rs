@@ -441,6 +441,7 @@ mod source_facts;
 mod table_readers;
 mod table_reads;
 mod table_rows;
+mod uncredited_membership;
 mod value_helpers;
 #[cfg(test)]
 use discriminators::{
@@ -996,7 +997,7 @@ struct PythonTest {
     fixture_defs: Vec<PythonFixtureDef>,
     /// Same-file value helpers the body calls by bare name (#15350); filled
     /// by `value_helpers.rs` and read only as reach-only relations.
-    value_helpers: Vec<value_helpers::PythonValueHelper>,
+    value_helpers: Vec<std::sync::Arc<value_helpers::PythonValueHelper>>,
     /// Source text of each same-module function and same-class method the
     /// body calls by bare name or through `self.`, followed through their
     /// own such calls (#19495): a helper can replace the owner method on a
@@ -1215,10 +1216,11 @@ struct PythonAssertion {
     /// other owner; `owner_exact.rs` re-reads it as an exact pin per finding
     /// whose owner is `f` (#9814).
     owner_exact_callee: Option<String>,
-    /// Set for `self.assertTrue/assertFalse/assertIs(..)` whose class visibly
-    /// keeps unittest's own methods (`oracles/stock_receivers.rs`). A class
-    /// that may have its asserts replaced leaves it false, so the #17344
-    /// on-boundary read never trusts such a call (#17880).
+    /// Set for `self.assertTrue/assertFalse/assertIs/assertIn/assertNotIn(..)`
+    /// whose class visibly keeps unittest's own methods
+    /// (`oracles/stock_receivers.rs`). A class that may have its asserts
+    /// replaced leaves it false, so the #17344 on-boundary read and the
+    /// #17435 membership read only trust a stock call (#17880).
     #[serde(default)]
     stock_unittest_receiver: bool,
 }

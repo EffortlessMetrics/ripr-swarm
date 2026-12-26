@@ -242,6 +242,10 @@ pub(super) fn generated_github_actions_workflow() -> String {
     generated_workflow_for_version(env!("CARGO_PKG_VERSION"))
 }
 
+pub(super) fn is_generated_gitlab_ci(path: &std::path::Path) -> bool {
+    gitlab_ci::is_generated_gitlab_ci(path)
+}
+
 pub(super) fn generated_gitlab_ci_yaml() -> String {
     gitlab_ci::generated_gitlab_ci_yaml()
 }

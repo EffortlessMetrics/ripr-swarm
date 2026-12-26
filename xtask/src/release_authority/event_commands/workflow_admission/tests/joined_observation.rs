@@ -16,6 +16,7 @@ use crate::release_authority::{parse_utc_seconds, sha256_hex};
 mod completion_journal;
 mod crates_io_start;
 mod github_job;
+mod reserved_probe;
 mod retained_capture;
 mod start_journal;
 
@@ -59,8 +60,15 @@ fn observations(
     case: &Case,
     include_start: bool,
 ) -> Result<(RecordInputs, WorkflowObservation), String> {
-    let packet = parsed(&case.packet_draft)?;
-    let canonical = seal(&case.packet_draft)?;
+    observations_of(&case.packet_draft, include_start)
+}
+
+fn observations_of(
+    packet_draft: &serde_json::Value,
+    include_start: bool,
+) -> Result<(RecordInputs, WorkflowObservation), String> {
+    let packet = parsed(packet_draft)?;
+    let canonical = seal(packet_draft)?;
     let body = render_comment(&packet, &canonical);
     let locator = Locator {
         repository_id: packet.repository_id,
@@ -69,7 +77,7 @@ fn observations(
         comment_id: 8001,
         body_sha256: sha256_hex(body.as_bytes()),
     };
-    let bindings = bindings(&case.packet_draft)?;
+    let bindings = bindings(packet_draft)?;
     let envelope = Envelope::derive(&packet, &locator)?;
     let (tag, tag_bytes, expected_tag_object, remote) = if packet.event_ref.is_some() {
         let bytes = tag_object_bytes(&packet, &envelope)?;
