@@ -49,9 +49,10 @@
       "additionalProperties": false,
       "required": ["status", "detail", "entries_not_honored"],
       "properties": {
-        "status": { "enum": ["entries_not_honored", "not_checked"] },
+        "status": { "enum": ["entries_not_honored", "entries_removed_on_base", "not_checked"] },
         "detail": { "type": "string" },
         "entries_not_honored": { "type": "array", "items": { "type": "string" } },
+        "entries_removed_on_base": { "type": "array", "items": { "type": "string" } },
         "base": { "type": "string" }
       }
     },

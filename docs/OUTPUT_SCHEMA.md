@@ -13171,10 +13171,14 @@ Field contract:
 - `baseline_change` - additive (#21193), present only when there is something to
   say about the `--baseline` file. `status` is `entries_not_honored` (items
   added or edited since the base revision were ignored, also listed in
-  `warnings`; `base` is that commit and `entries_not_honored` their identities)
-  or `not_checked` (the baseline waived a candidate but could not be compared
+  `warnings`; `base` is that commit and `entries_not_honored` their identities),
+  `entries_removed_on_base` (nothing was ignored, but some entries were honored
+  only because the merge base still carries them) or `not_checked` (the baseline waived a candidate but could not be compared
   with the base revision; `entries_not_honored` is empty). `detail` is the
   sentence printed on stderr and under `Baseline change` in Markdown.
+  `entries_removed_on_base`, present only when not empty under either compared
+  status, lists identities honored from the merge base that the base revision
+  no longer carries; it adds no warning and changes no verdict.
 - `analysis_scope` - additive (#9301). The candidate source's `analysis_scope`
   copied verbatim: from the `--pr-guidance` review-comments document, or the
   `gap_ledger_artifact` scope for `--gap-ledger`, or `rust_workspace_complete`

@@ -273,8 +273,13 @@ candidate input records the evaluated base and head (`run_receipt` on PR
 guidance) and the base commit is readable, a baseline item is honored only if
 the baseline at the base revision, or at its merge base with the head, already
 carries every identity the item joins on. Either copy that can be read is
-enough. The base copy is looked up under the configured path first, then with
-its directory resolved. Other items are ignored for this
+enough. The base copy is looked up under the configured path, following the
+symlinks that revision's tree records, and only then under the path the
+worktree resolves it to. When the base has nothing there and the head commits
+the file, or puts a submodule or an outward link in the way, no item is honored.
+An item honored only on the merge-base copy is listed in
+`baseline_change.entries_removed_on_base` without a warning
+(`status: "entries_removed_on_base"` when nothing was ignored). Other items are ignored for this
 evaluation, so the gaps they name are new. This covers committed and uncommitted
 edits, and a baseline file the base revision did not have. Metadata such as
 `review` is not an identity. The decision reports

@@ -288,7 +288,8 @@ under `Baseline change`. A pull request that only adds or rewrites entries (a
 first baseline, or `--migrate-legacy-identities`) reads `advisory` with that
 list and is not blocked for it, because it changes no code. Merge it on its own,
 then code pull requests honor the entries. Removing entries and editing `review`
-metadata are not flagged. When the gate cannot read a base copy (a gap ledger
+metadata are not flagged. An entry the base branch removed after the pull
+request branched is still honored from the merge base, and the decision names it. When the gate cannot read a base copy (a gap ledger
 input, a base commit missing from a shallow checkout, a baseline that is not
 committed), it uses the file as given. It says `not checked` only if that file
 then waived a candidate; review the baseline diff yourself in that case. `ripr baseline diff` does not make this comparison.

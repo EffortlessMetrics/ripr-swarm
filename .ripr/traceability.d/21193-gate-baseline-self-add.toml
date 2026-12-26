@@ -8,7 +8,8 @@ tests = [
   "crates/ripr/tests/gate_baseline_self_add.rs::an_encoded_base_copy_is_still_compared",
   "crates/ripr/tests/gate_baseline_self_add.rs::a_moved_base_branch_is_compared_at_its_tip_and_merge_base",
   "crates/ripr/tests/gate_baseline_self_add.rs::a_redirected_baseline_directory_is_compared_under_its_configured_name",
-  "crates/ripr/tests/gate_baseline_self_add.rs::a_symlinked_base_baseline_is_reported_as_not_checked",
+  "crates/ripr/tests/gate_baseline_self_add.rs::a_retargeted_base_link_is_compared_with_the_base_baseline",
+  "crates/ripr/tests/gate_baseline_self_add.rs::a_base_link_out_of_the_repository_is_reported_as_not_checked",
 ]
 code = [
   "crates/ripr/src/output/gate/baseline_change.rs",

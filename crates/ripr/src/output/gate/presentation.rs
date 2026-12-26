@@ -51,8 +51,8 @@ pub(crate) fn render_gate_decision_json(report: &GateDecisionReport) -> Result<S
     {
         object.insert("analysis_scope".to_string(), scope.clone());
     }
-    // Additive (#21193): present only when baseline entries were not honored
-    // or the comparison with the base revision was not possible.
+    // Additive (#21193): present only when baseline entries differ from the
+    // base revision's or the comparison was not possible.
     if let Some(change) = &report.baseline_change
         && let Some(object) = document.as_object_mut()
     {
@@ -65,6 +65,14 @@ pub(crate) fn render_gate_decision_json(report: &GateDecisionReport) -> Result<S
             && let Some(value) = value.as_object_mut()
         {
             value.insert("base".to_string(), Value::String(base.clone()));
+        }
+        if !change.removed_on_base.is_empty()
+            && let Some(value) = value.as_object_mut()
+        {
+            value.insert(
+                "entries_removed_on_base".to_string(),
+                json!(change.removed_on_base),
+            );
         }
         object.insert("baseline_change".to_string(), value);
     }
