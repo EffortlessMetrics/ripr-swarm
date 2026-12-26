@@ -178,6 +178,11 @@ pub(super) fn collect_owners_from_statements(
                 {
                     owner.class_facts.plain = plain;
                     owner.class_facts.no_bases = no_bases;
+                    if owner.class_facts.closed_method
+                        && !super::module_callees::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.closed_method = false;
+                    }
                     if owner.class_facts.constructs_own_class
                         && !super::module_callees::scope_binds_once(&class.body, &owner.name)
                     {
@@ -792,6 +797,16 @@ fn owner_from_function(
         Vec::new()
     };
     let may_yield = term_facts.may_yield();
+    let closed_method = context.class_context.is_some()
+        && !is_async
+        && !may_yield
+        && super::closed_rival::is_closed_method(
+            args,
+            body,
+            context.imports,
+            binding_only && decorators.len() <= 1,
+            !matches!(decorators.as_slice(), [only] if only == "staticmethod"),
+        );
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
         && super::owner_method_result::constructs_own_class(args, body, is_async, may_yield);
@@ -844,6 +859,7 @@ fn owner_from_function(
         class_facts: super::related_tests::PythonClassFacts {
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
+            closed_method,
             constructs_own_class,
             constructs_own_class_on_every_path,
             returns_only_class: if context.class_context.is_none() {

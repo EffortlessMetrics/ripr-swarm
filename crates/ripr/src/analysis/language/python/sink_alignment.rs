@@ -1989,6 +1989,12 @@ pub(super) fn sink_alignment_and_rows(
         }
         _ => false,
     };
+    // The test runs the method only on another class, whose own code produced
+    // the asserted value, so a delta token in the assertion is coincidence.
+    let runs_on_another_class = |unit: &AlignmentUnit<'_>| {
+        unit.test
+            .is_some_and(|test| super::closed_rival::runs_only_a_closed_rival(test, owner))
+    };
     // Free-function module identity: a non-method owner's bare function-name token
     // credits `direct` only when the test holding the assertion imports it from
     // the owner's module. A same-named free function imported from a different
@@ -2477,7 +2483,10 @@ pub(super) fn sink_alignment_and_rows(
         // Gate the changed-sink-token path with the same free-function module
         // identity as the direct/alias paths: a same-named free function from a
         // different module must not credit `exposed` via this sibling branch
-        // either (the #1249 every-branch lesson). Method owners are unaffected.
+        // either (the #1249 every-branch lesson). For a method owner the
+        // credit is withheld only from a test that provably never runs the
+        // owner (`closed_rival`): a wrapper class, a fixture or any other
+        // receiver this reader cannot close over keeps it.
         (
             "changed_sink_token",
             "strong_oracle_observes_changed_sink_token",
@@ -2491,7 +2500,8 @@ pub(super) fn sink_alignment_and_rows(
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
                     && gates_ok(unit)
-                    && (method_owner_identity(unit) || free_fn_module_identity(unit))
+                    && (free_fn_module_identity(unit)
+                        || (method_owner_identity(unit) && !runs_on_another_class(unit)))
             },
         ),
         (

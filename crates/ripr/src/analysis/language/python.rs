@@ -374,6 +374,7 @@ use classify::{
 };
 mod bound_receiver_guard;
 mod call_variant;
+mod closed_rival;
 mod closure_argument;
 mod compound_atom_boundary;
 mod connective_swap;

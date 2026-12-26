@@ -38,6 +38,18 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// method of the class: a copy per method made the pass quadratic in
     /// class size in memory (pandas `DataFrame`, #10914).
     pub(in crate::analysis::language::python) methods: std::sync::Arc<Vec<String>>,
+    /// For a class-body function: its result comes from its own arguments and
+    /// nothing else (`closed_rival::is_closed_method`), and the class body
+    /// binds its name once. Set at extraction; `false` when unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) closed_method: bool,
+    /// For a method owner: the workspace classes that define this method name
+    /// in closed form, the owner's own among them. Shared by every method of
+    /// the name. Filled per run and never stored; empty when unknown, which
+    /// keeps the changed-token credit.
+    #[serde(skip)]
+    pub(in crate::analysis::language::python) closed_rivals:
+        std::sync::Arc<Vec<super::super::closed_rival::ClosedRival>>,
     /// Whether the class's `__enter__` is a bare `return self`.
     pub(in crate::analysis::language::python) enter_returns_self: bool,
     /// The class has no decorators, metaclass or other class keywords, a body
@@ -327,6 +339,15 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
                 .and_then(|methods| methods.get(&owner.name))
         {
             owner.class_facts.dunder_entries = entries.clone();
+        }
+    }
+    // Reads the class's method names filled above.
+    let rivals = super::super::closed_rival::closed_rivals(owners);
+    for owner in owners.iter_mut() {
+        if !owner.class_path.is_empty()
+            && let Some(classes) = rivals.get(&owner.name)
+        {
+            owner.class_facts.closed_rivals = std::sync::Arc::clone(classes);
         }
     }
 }
