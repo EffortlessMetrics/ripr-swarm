@@ -1312,9 +1312,16 @@ verify=complete|outcome=O|findings=N|exposed=N
   never vouches for an unasserted call to another). The vouching test is
   matched by its full identity (file, name and start line), and the
   vouching finding must itself be candidate-current, non-preview and not
-  withheld. A finding whose related-test rows were packed past the bounded
-  list (`related_tests_total` above the rows listed) never completes, since
-  a dropped row could be weak. The listed counts must reconcile to the full summary. `limits`
+  withheld. When the run knows which lines its diff added, the vouching
+  test of a candidate-current finding must also be one the diff adds (its
+  start line is an added line, #20302), unless another finding reads
+  `exposed` at the same owner, file and line; a test added by the diff may
+  vouch through an ungraded (`unknown`) row as well. A finding whose
+  related-test rows were packed past the bounded
+  list (`related_tests_total` above the rows listed) never completes on
+  tests that predate the diff, since a dropped row could be weak; an added
+  exact test is the strengthening such a row would ask for, so it
+  completes. The listed counts must reconcile to the full summary. `limits`
   lists those classes in vocabulary order. It upgrades no finding: the limits
   stay unproven, and `no_static_path`, `weakly_exposed` and
   `reachable_unrevealed` findings always refuse. It is projected
@@ -1370,6 +1377,22 @@ verify=complete|outcome=O|findings=N|exposed=N
   no missing discriminator of its own and only `missing` lines the field row
   also carries (#14713). The field row is kept, and
   `next=` names the first printed row.
+- `open=ripr cannot tell from reading the code whether a test notices this
+  change, and it sees no test added by this diff that calls the changed
+  function directly; ...` (#20302) replaces the untraced-limit `stop=` while a
+  candidate-current, non-preview `static_unknown`, `infection_unknown` or
+  `propagation_unknown`
+  finding with no named static limit sits on a function that ripr sees no
+  added test reach. An added test that goes through a local helper or a
+  `macro_rules!` macro may not be seen; a direct call is. Each such finding is
+  listed first and counted in `unconfirmed_gaps=`; its class, stages and `limits=` count are unchanged.
+  Once an added test reaches the function the line is gone, whatever that
+  test asserts, and `verify=` alone says whether the loop may finish. When
+  `verify=complete_with_limits` accepts the limits, the terminal reads
+  `stop=a test calls the changed function and asserts exact values, ...;
+  these rows are analyzer limits, so finish and report them` instead of
+  naming a co-located test as the route. A run without a changed-line index
+  prints neither line.
 - `unconfirmed_gaps=U` follows `gaps=` (#13803) when the report lists gap
   records the static evidence cannot confirm, so the header never reads
   `gaps=0` alone beside a listed gap. It counts every finding on the path
@@ -2322,8 +2345,9 @@ classes are:
 - two given flags that cannot be used together (for example `ripr context
   --json --base main --diff a.diff`, or `ripr rerun --json --changed-test
   tests/a.rs --gap-ledger ledger.json`), as `conflicting_flags` with one of
-  the conflicting flags as `token`; outside `check`, whose conflicts keep
-  their own check refusal (#14925);
+  the conflicting flags as `token` (#14925); `check` types two diff sources
+  this way (`--worktree`, `--committed`, `--diff`, `--candidate-tree`;
+  #20519), and its other conflicts keep their own check refusal;
 - a malformed number caught by the CLI's shared numeric parsers (for example
   `context --max-related-tests zz` or `check --timeout zz`), as
   `invalid_value` with the typed value as `token` (#11979); an empty entry in
@@ -4432,8 +4456,10 @@ disclosed.
 
 Gitignored dependency and build-output trees are not listed (#13597): a path
 with a `node_modules`, `.venv`, `venv`, `site-packages`, `bower_components` or
-`vendor` component, or whose first component is `dist` or `build`, is omitted
-from this array and from the human and GitHub notes. The list is therefore
+`vendor` component, or whose first component is `dist` or `build`, is omitted,
+as is a coverage report (`lcov-report`, `htmlcov` or `.nyc_output` anywhere, or
+a root `coverage`) and a root `dist-<name>` directory (#20453). They are left
+out of this array and from the human and GitHub notes. The list is therefore
 not a complete inventory of ignored routed files; those trees are still
 excluded from analysis. A gitignored file whose first five lines carry a
 generator marker in a comment (`@generated`, `DO NOT EDIT` beside the word
@@ -5364,7 +5390,11 @@ Field contract:
   holds no Rust source, the public projection is `limited` with `run_status`
   `limited_diff_first_preview` and a `limited_reason` naming the language,
   never a clean `0 actionable`; when the root holds Rust source the Rust
-  verdict stands and the list discloses the skipped languages.
+  verdict stands and the list discloses the skipped languages. Two more
+  zero-seam roots are `limited` (#20380): `limited_no_analyzable_source` when
+  the root holds no source ripr analyzes, and `limited_unparsed_rust` when at
+  least one Rust file did not parse. Rust source that parses and holds no
+  seam keeps `0 actionable`.
 - `analysis_complete` — (v0.8) nullable Boolean derived from the typed
   diff-scoped `analysis_outcome`; `false` means the badge is not a clean
   result even when its finding count is zero, while `null` means the badge is
@@ -5585,6 +5615,15 @@ and how to analyze the rest, and its `properties` hold `seams_analyzed`,
 the `seam_evidence_limited` entries follow it in the same invocation. No result
 or rule is added. A run under the limit and
 within the results bound emits no `invocations`.
+
+Repo formats list no TypeScript, JavaScript or Python seams, so a root that
+holds such files, no Rust source and no seam says so (#20511): `repo-sarif` and `repo-sarif-compact` declare
+`language_diff_first` in `tool.driver.notifications`, add one warning-level
+`toolExecutionNotifications` entry per language, and add the matching
+`typescript_diff_first` or `python_diff_first` entry to
+`runs[0].properties.limitations[]` with the file count and `repair_route`.
+`run_status` stays `complete`, as in `repo-exposure-json`, and no result or
+rule is added.
 
 When a diff-scoped `sarif` or `sarif-compact` run is incomplete (its
 `runs[0].properties.analysis_outcome.kind` is `partial_with_limitations`,
@@ -10787,6 +10826,12 @@ mismatch into the markdown receipt's Inputs head line and the review
 receipt's `reviewer_may_believe` section, so a JSON-consuming driver sees
 the mismatch in-band instead of only on stderr (#6031).
 
+When the two snapshots record different ripr versions, or are repo-exposure
+files with different format numbers (ripr 0.10 wrote `0.3` and no version), the
+markdown Inputs list, `reviewer_may_believe` and stderr say that the movement
+may come from the ripr change and not from a test change. The comparison still
+runs.
+
 For check-output snapshots, `seam_id` is the canonical gap ID. A Python or
 TypeScript preview gap that moves from `weakly_exposed` to `exposed` is rendered as
 `weakly_gripped -> strongly_gripped` with `gap_movement = "closed"`. This is
@@ -13289,7 +13334,13 @@ Field contract:
   ever inferred from a different field. The copied producer values mirror
   the producer's receipt verbatim (`base_sha`, `head_sha`, `root_identity`,
   `reusable_cache_identity`) so a `pr-ledger record --base/--head` assertion
-  can be cross-checked against what the gate actually consumed. The block
+  can be cross-checked against what the gate actually consumed. When the
+  receipt says the files it read are not the `head_sha` commit, or were not
+  compared with it, `producer_subject` also carries `worktree_limitation`
+  (`worktree_differs_from_head` or `worktree_head_unverified`) and the
+  decision's `warnings` say so, which keeps the status off `pass` (#19107). A
+  receipt with a `null` `reusable_cache_identity` and neither limitation reads
+  as `worktree_head_unverified`. The field is absent otherwise. The block
   has no timestamp: identical evaluations stay byte-identical, and staleness
   is carried by the content hashes and producer SHAs.
 - `policy.mode` - effective gate mode after config and CLI precedence.
