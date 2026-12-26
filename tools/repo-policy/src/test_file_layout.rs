@@ -12,9 +12,12 @@ const PACKAGE: &str = "crates/ripr/";
 /// `ripr` integration test programs a build may link separately. Each links
 /// the whole library again, about 250 MB; 690 of them came within about 9 GB
 /// of filling a merge run's disk, where the failure is a linker crash that
-/// names no cause. With every PR queued on 2026-12-25 merged there are 85.
-/// Raise this only with a measurement of the disk a merge run has left.
-pub const SEPARATE_TEST_PROGRAM_LIMIT: usize = 150;
+/// names no cause. With every PR queued on 2026-12-26 merged there are 158: a
+/// branch written before the suites existed adds its file as a program.
+/// Raise this only with a measurement of the disk a merge run has left. The
+/// first run with the suites (51978335558) left 94 GB free with 77 programs,
+/// so 250 of them still leave about 50 GB.
+pub const SEPARATE_TEST_PROGRAM_LIMIT: usize = 250;
 
 /// Names Cargo builds as their own program: each `tests/<name>.rs` and
 /// `tests/<name>/main.rs` without a `test = false` line in the manifest.
@@ -249,16 +252,16 @@ mod tests {
 
     #[test]
     fn the_limit_itself_passes_and_one_more_is_refused_with_the_fix() {
-        assert_eq!(separate_program_violation(&test_files(150), ""), None);
-        let refused = separate_program_violation(&test_files(151), "").unwrap_or_default();
-        assert!(refused.starts_with("151 files in"), "{refused}");
-        assert!(refused.contains("the limit is 150"), "{refused}");
+        assert_eq!(separate_program_violation(&test_files(250), ""), None);
+        let refused = separate_program_violation(&test_files(251), "").unwrap_or_default();
+        assert!(refused.starts_with("251 files in"), "{refused}");
+        assert!(refused.contains("the limit is 250"), "{refused}");
         assert!(
             refused.contains("add your new test files to their suite"),
             "{refused}"
         );
         let member = "  { name = \"case_0\", path = \"tests/case_0.rs\", test = false },\n";
-        assert_eq!(separate_program_violation(&test_files(151), member), None);
+        assert_eq!(separate_program_violation(&test_files(251), member), None);
     }
 
     fn unpackaged(parent: &str, child: &str, manifest: &str) -> Result<Vec<String>, String> {
