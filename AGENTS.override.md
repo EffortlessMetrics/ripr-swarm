@@ -22,8 +22,8 @@ itself, shared by every provider that reads it (Codex and ZCode); this override
 file carries only Codex-specific framing.
 
 A candidate that appears ready moves through `review-pr` before `finish-pr` may
-arm merge. Reading automated comments, seeing no unresolved threads, or seeing
-green CI is remote triage, not the substantive current-head review.
+enqueue the PR. Reading automated comments, seeing no unresolved threads, or
+seeing green CI is remote triage, not the substantive current-head review.
 
 Do not route Codex through `.claude/skills/**`; Claude has its own complete
 provider tree under `CLAUDE.md` and `.claude/skills/**`.

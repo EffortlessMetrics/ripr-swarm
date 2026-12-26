@@ -2658,6 +2658,70 @@ impl Bucket {
     Ok(())
 }
 
+/// #20654: the boundary condition goes only on an input the boundary names
+/// as a whole identifier. `n` and `d` are letters of `bound`, and `limit` is
+/// a field of `cfg` here, not the parameter.
+#[test]
+fn boundary_condition_is_not_attached_by_substring() -> Result<(), String> {
+    const SOURCE: &str = "pub struct Cfg {
+    pub limit: u64,
+}
+
+pub fn f(n: &str, d: &str, cfg: &Cfg, limit: &str, bound: &str, k: &str) -> usize {
+    if k.len() <= bound.len() + cfg.limit as usize { n.len() + d.len() + limit.len() } else { 0 }
+}
+";
+    const COMPARISON: &str = "k.len() <= bound.len() + cfg.limit as usize";
+    let seam = seam_at(
+        "src/lib.rs",
+        SOURCE,
+        COMPARISON,
+        SeamKind::PredicateBoundary,
+        boundary(COMPARISON),
+    )?;
+    let stub = rust_test_stub(&seam, None, SOURCE, None).map_err(|r| r.reason().to_string())?;
+    for named in ["k", "bound", "cfg"] {
+        assert!(
+            stub.fill_ins
+                .iter()
+                .any(|fill_in| fill_in.starts_with(&format!("ripr: choose `{named}` so that "))),
+            "`{named}` is in the boundary: {:?}",
+            stub.fill_ins
+        );
+    }
+    for other in ["n", "d", "limit"] {
+        assert!(
+            stub.fill_ins
+                .iter()
+                .any(|fill_in| fill_in == &format!("ripr: choose `{other}`")),
+            "`{other}` cannot affect the boundary: {:?}",
+            stub.fill_ins
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn names_input_needs_a_whole_identifier_that_is_not_a_field() {
+    assert!(names_input("k <= bound", "k"));
+    assert!(names_input("k <= bound", "bound"));
+    assert!(names_input("self.tokens == n", "n"));
+    assert!(names_input("x.len() > 3", "x"));
+    assert!(names_input("(a+b)>c", "b"));
+    assert!(!names_input("k <= bound", "n"));
+    assert!(!names_input("k <= bound", "d"));
+    assert!(!names_input("k <= bound", "boun"));
+    assert!(!names_input("cfg.limit > 3", "limit"));
+    assert!(!names_input("limit_max > 3", "limit"));
+    assert!(!names_input("k <= bound", ""));
+    assert!(names_input("cfg.limit > limit", "limit"));
+    assert!(names_input("(0..n).contains(&k)", "n"));
+    assert!(names_input("(0..=n).contains(&k)", "n"));
+    assert!(!names_input("a.n > 3", "n"));
+    assert!(names_input("größe > 3", "größe"));
+    assert!(!names_input("größe > 3", "gr"));
+}
+
 #[test]
 fn unsized_mut_reference_parameters_bind_an_owned_stand_in() {
     assert_eq!(
@@ -4887,11 +4951,19 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         )?;
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-        assert!(
-            stub.text.contains("let rate: u32 = 10_000;"),
-            "{}",
-            stub.text
-        );
+        // #20286: a `mut` parameter reassigned before the comparison, a
+        // `let rate = ..` rebinding and a non-standard macro call naming
+        // `rate` (which could rebind it) leave no boundary value of the parameter's own,
+        // so `rate` stays a fill-in there.
+        let rate_line = if ["mut rate", "let rate", "zero!(rate"]
+            .iter()
+            .any(|form| source.contains(form))
+        {
+            "let rate: u32 = todo!("
+        } else {
+            "let rate: u32 = 10_000;"
+        };
+        assert!(stub.text.contains(rate_line), "{source}\n{}", stub.text);
         // The expected value always stays the developer's to write.
         assert!(
             stub.text.contains(if source.contains("-> Unit {") {
@@ -5115,5 +5187,66 @@ fn placed_file_edition_reads_the_owning_member_and_inherited_editions() -> Resul
         pointed.path(),
         Path::new("nested/plain/tests/new.rs")
     ));
+    Ok(())
+}
+
+/// #20286: a boundary input is written only where the compared name still
+/// holds the parameter's value, and a constant the owner declares in its
+/// own body stays a fill-in. The plain owner keeps its derived input.
+#[test]
+fn boundary_input_needs_the_parameter_itself_at_the_comparison() -> Result<(), String> {
+    let module = |body: &str| {
+        format!(
+            "pub fn over(amount: u32) -> u32 {{\n{body}}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn works() {{\n        assert!(over(1) < 2);\n    }}\n}}\n"
+        )
+    };
+    let derived = |source: &str, needle: &str| -> Result<Vec<String>, String> {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(&needle.replace(">=", "==")),
+        )?;
+        rust_test_stub(&seam, None, source, None)
+            .map(|stub| stub.derived_inputs)
+            .map_err(|refusal| refusal.reason().to_string())
+    };
+    let plain = module("    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&plain, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "the plain parameter keeps its boundary input"
+    );
+    let checked = module("    debug_assert!(amount > 0);\n    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&checked, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "a standard assertion that only reads the parameter keeps it"
+    );
+    for (label, body, needle) in [
+        (
+            "rebound",
+            "    let amount = amount * 2;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "mutated",
+            "    let mut amount = amount;\n    amount += 7;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "local constant",
+            "    const LIMIT: u32 = 100;\n    if amount >= LIMIT { 1 } else { 0 }\n",
+            "amount >= LIMIT",
+        ),
+    ] {
+        let source = module(body);
+        let inputs = derived(&source, needle)?;
+        assert!(
+            !inputs.iter().any(|input| input.starts_with("amount = ")),
+            "{label}: no boundary input for `amount`, got {inputs:?}"
+        );
+    }
     Ok(())
 }
