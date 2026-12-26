@@ -25,7 +25,7 @@ const CHECK_ROUTE: &str = "run `ripr check --candidate-tree HEAD --format json >
 /// What a whole-repository check says about gaps that are not open.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct WholeCheckFacts {
-    /// Ids whose every finding is `exposed`.
+    /// Ids whose every finding is `exposed`, with a finding for every entry.
     exposed_gap_ids: BTreeSet<String>,
     /// Ids with a finding ripr could not classify and none that is a gap.
     unjudged_gap_ids: BTreeSet<String>,
@@ -79,7 +79,8 @@ pub(crate) fn prepare_current(
                 .is_some_and(Value::is_string)
         })
         .collect::<Vec<_>>();
-    let mut unclaimed = baseline_gap_counts(baseline_json);
+    let entries_per_id = baseline_gap_counts(baseline_json);
+    let mut unclaimed = entries_per_id.clone();
     let mut open = BTreeSet::new();
     let mut unrecorded_gap = None;
     for decision in &decisions {
@@ -102,6 +103,7 @@ pub(crate) fn prepare_current(
         unrecorded_gap,
         ..WholeCheckFacts::default()
     };
+    let mut exposed = BTreeMap::<String, usize>::new();
     for finding in check
         .get("findings")
         .and_then(Value::as_array)
@@ -124,14 +126,21 @@ pub(crate) fn prepare_current(
             continue;
         };
         if class == Some("exposed") {
-            facts.exposed_gap_ids.insert(id);
+            *exposed.entry(id).or_default() += 1;
         } else {
             facts.unjudged_gap_ids.insert(id);
         }
     }
-    for id in &facts.unjudged_gap_ids {
-        facts.exposed_gap_ids.remove(id);
-    }
+    // Two entries can share an id. If one of their gaps is `exposed` and the
+    // other was renamed, the one finding does not answer for both.
+    facts.exposed_gap_ids = exposed
+        .into_iter()
+        .filter(|(id, count)| {
+            !facts.unjudged_gap_ids.contains(id)
+                && *count >= entries_per_id.get(id).copied().unwrap_or(0)
+        })
+        .map(|(id, _)| id)
+        .collect();
     // A file is only gone if this root is the checkout the run read.
     let root_is_the_checkout = facts
         .files_with_findings

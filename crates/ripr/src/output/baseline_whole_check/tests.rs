@@ -251,6 +251,17 @@ fn a_missing_id_stays_while_an_unlisted_finding_may_be_the_same_gap() -> Result<
             shrunk.warnings
         );
     }
+    // Two entries share an id: one gap is fixed, the other has a new id.
+    let current = check(
+        Some("b1"),
+        vec![finding("exposed", "gap:old", FILE, 3), twin()],
+    );
+    let shrunk = shrink(
+        &baseline(Some("b1"), vec![gap("gap:old"), gap("gap:old")]),
+        &current,
+    )?;
+    assert_eq!(shrunk.kept, ["gap:old", "gap:old"]);
+
     // With every other gap listed, and the unclassified one elsewhere, it is gone.
     let current = check(
         Some("b1"),
