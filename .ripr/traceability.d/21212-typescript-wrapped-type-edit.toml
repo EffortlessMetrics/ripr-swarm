@@ -1,0 +1,11 @@
+# Registers the wrapped type edit tests and fixture (#21212) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/type_only_lines/tests.rs::a_line_inside_a_wrapped_type_holds_no_behavior",
+  "crates/ripr/src/analysis/language/typescript/type_only_lines/tests.rs::a_line_that_may_hold_code_is_not_type_only",
+  "crates/ripr/src/analysis/language/typescript/type_only_lines/tests.rs::an_edit_counts_as_a_type_change_only_when_both_versions_are_types",
+]
+fixtures = [
+  "fixtures/typescript_wrapped_type_edit",
+]

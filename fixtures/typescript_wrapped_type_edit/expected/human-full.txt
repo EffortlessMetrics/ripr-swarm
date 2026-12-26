@@ -1,0 +1,214 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_wrapped_type_edit/input
+config: <cwd>/fixtures/typescript_wrapped_type_edit/input/ripr.toml
+
+Summary: 3 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 2 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 7 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+WARNING src/options.ts:11
+  id: probe:src_options.ts:typescript_preview:33d11b04
+
+Changed
+  after:      wait: 2,
+
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  typescript:src/options.ts::defaults
+
+Language
+  language: typescript
+  status: preview
+  owner kind: module_function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_context
+  repair packet ready: false
+  why not actionable: no trusted related test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  missing fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/options.ts:11 (typescript_preview_probe) source=probe:src_options.ts:typescript_preview:33d11b04 owner=defaults
+
+Static exposure
+  no_static_path (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach no: 0 related test(s) found for owner `defaults`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation no: Strongest extracted oracle kind: `unknown` (rank 0)
+  - discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands
+  - local flow reaches constructed field: wait: 2, (line 11)
+
+Weakness
+  - No trusted TypeScript module-initializer observer for `defaults`. Direct `expect(IMPORTED_CONST)...` and `expect(namespace.EXPORT)...` observers are supported, but helper-derived values, shadowed aliases, dynamic initialization, and non-expect references stay advisory in preview
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: defaults
+  owner kind: module_function
+  changed behavior: field_construction changed at src/options.ts:11: `wait: 2,`
+  oracle: unknown (none)
+  suggested assertion shape: Add an exact field/object assertion for the constructed value.
+  repair packet ready: false
+  why not actionable: no trusted related test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: no trusted related test or observer is available for a bounded TypeScript repair route
+  next capability needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  TypeScript preview advisory: module initializer observer is missing context; add a direct `expect(IMPORTED_CONST).toBe(...)` or `expect(namespace.EXPORT).toEqual(...)` observer when safe, and keep helper-derived or dynamic initialization evidence advisory
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_wrapped_type_edit/input --diff <cwd>/fixtures/typescript_wrapped_type_edit/diff.patch --mode fast probe:src_options.ts:typescript_preview:33d11b04
+  ripr context --root <cwd>/fixtures/typescript_wrapped_type_edit/input --diff <cwd>/fixtures/typescript_wrapped_type_edit/diff.patch --mode fast --at probe:src_options.ts:typescript_preview:33d11b04
+
+NOTE src/options.ts:11
+  id: probe:src_options.ts:typescript_preview:7006707e
+
+Changed
+  before:     maxWait: 0,
+  expr:       maxWait: 0,
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 12)
+
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  typescript:src/options.ts::defaults
+
+Language
+  language: typescript
+  status: preview
+  owner kind: module_function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_context
+  repair packet ready: false
+  why not actionable: no trusted related test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  missing fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/options.ts:11 (typescript_preview_probe) source=probe:src_options.ts:typescript_preview:7006707e owner=defaults
+
+Static exposure
+  no_static_path (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach no: 0 related test(s) found for owner `defaults`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation no: Strongest extracted oracle kind: `unknown` (rank 0)
+  - discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands
+  - local flow reaches constructed field: maxWait: 0, (line 11)
+
+Weakness
+  - No trusted TypeScript module-initializer observer for `defaults`. Direct `expect(IMPORTED_CONST)...` and `expect(namespace.EXPORT)...` observers are supported, but helper-derived values, shadowed aliases, dynamic initialization, and non-expect references stay advisory in preview
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_wrapped_type_edit/input --diff <cwd>/fixtures/typescript_wrapped_type_edit/diff.patch --mode fast probe:src_options.ts:typescript_preview:7006707e
+  ripr context --root <cwd>/fixtures/typescript_wrapped_type_edit/input --diff <cwd>/fixtures/typescript_wrapped_type_edit/diff.patch --mode fast --at probe:src_options.ts:typescript_preview:7006707e
+
+INFO src/options.ts:15
+  id: probe:src_options.ts:typescript_preview:0b486a26
+
+Changed
+  after:      return Math.max(options.wait - now, 1);
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  typescript:src/options.ts::remaining
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: already_observed
+  category: strong_oracle_observed
+  repair packet ready: false
+  why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
+  evidence needed: none for a repair packet; retain strong related-test evidence as non-actionable context
+  raw evidence: src/options.ts:15 (typescript_preview_probe) source=probe:src_options.ts:typescript_preview:0b486a26 owner=remaining
+
+Static exposure
+  exposed (info, confidence 0.60)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `remaining`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator yes: Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
+  - local flow reaches returned value: return Math.max(options.wait - now, 1); (line 15)
+  - related test tests/options.test.ts:4 counts down uses strong exact value oracle: expect(...).toBe(...)
+
+Weakness
+  - Related test reaches `remaining` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: remaining
+  owner kind: function
+  changed behavior: return_value changed at src/options.ts:15: `return Math.max(options.wait - now, 1);`
+  related test: tests/options.test.ts:4 counts down
+  oracle: exact_value (strong)
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  repair packet ready: false
+  why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  next capability needed: none for a repair packet; retain strong related-test evidence as non-actionable context
+
+Next step
+  TypeScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_wrapped_type_edit/input --diff <cwd>/fixtures/typescript_wrapped_type_edit/diff.patch --mode fast probe:src_options.ts:typescript_preview:0b486a26
+  ripr context --root <cwd>/fixtures/typescript_wrapped_type_edit/input --diff <cwd>/fixtures/typescript_wrapped_type_edit/diff.patch --mode fast --at probe:src_options.ts:typescript_preview:0b486a26
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

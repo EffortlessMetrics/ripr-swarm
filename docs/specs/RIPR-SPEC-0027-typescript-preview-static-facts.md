@@ -525,7 +525,13 @@ uses decorators keep their probe: under `emitDecoratorMetadata` decorated
 parameter and return types are emitted as runtime metadata. Return types, parameter and variable annotations, optional
 markers, generic parameter lists, and `this` parameters are ignored. Type
 syntax inside an expression (`as`, `satisfies`, generic call arguments) and
-multi-line signature fragments are not compared and keep their probe.
+multi-line signature fragments are not compared this way and keep their probe,
+except as the next paragraph says.
+
+The same holds for a line inside a type that is wrapped over several lines
+(`Omit<`, the key list, `>`), when the whole line belongs to an erased type both
+before and after the change. A file with a decorator, and a file of which either
+version does not parse, keep the finding.
 
 The opening line of a new function, method, or arrow owner (an added line with
 no removed counterpart, starting an owner whose span holds another added,
