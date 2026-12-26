@@ -1967,6 +1967,47 @@ fn a_push_to_the_default_branch_compares_with_the_commit_before_the_push() -> Te
     Ok(())
 }
 
+/// A force push can leave `before` naming a commit the remote no longer
+/// has. No fetch brings it back, so the step compares with the default
+/// branch itself and says so, instead of failing with fetch advice (#20404).
+#[test]
+fn a_push_whose_before_commit_is_gone_compares_with_the_default_branch() -> TestResult {
+    let root = scratch("push-before-gone")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let work = shallow_default_clone(&root)?;
+    let before = "1111111111111111111111111111111111111111";
+    assert!(
+        !git_succeeds(&work, &["cat-file", "-e", &format!("{before}^{{commit}}")])?,
+        "fixture must not hold the commit before the push"
+    );
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REF", "refs/heads/main"),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", before),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        run.text().contains(
+            "::warning::could not fetch the commit before this push; a force push can remove \
+             it, so this run compares with origin/main and has nothing to check"
+        ),
+        "{}",
+        run.text()
+    );
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() -> TestResult {
     // #17884: a manual run on a feature branch and a merge queue group have
