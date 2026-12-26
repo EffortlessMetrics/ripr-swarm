@@ -96,6 +96,9 @@ fn exposed(extra: &str, asserting: &str) -> Result<bool, String> {
 /// Asserts `root` only: it passes whatever `half` returns.
 const OTHER: &str = "#[test]\nfn other() {\n    assert_eq!(root(127, 15), 1);\n}\n";
 
+const THROUGH_SHOWN: &str =
+    "#[test]\nfn through() {\n    let root = shown(8);\n    assert_eq!(root, 4);\n}\n";
+
 const CALLS_HALF: &str = "#[macro_export]\nmacro_rules! imp {\n    ($x:expr) => {\n        $crate::half($x)\n    };\n}\n";
 
 #[test]
@@ -146,6 +149,54 @@ fn a_test_whose_own_path_holds_the_macro_keeps_its_credit() -> Result<(), String
             "macro_rules! generate {\n    ($name:ident) => {\n        pub fn $name(x: i8) -> i8 {\n            half(x)\n        }\n    };\n}\ngenerate!(shown);\n"
                 .to_string(),
             "#[test]\nfn through() {\n    let root = shown(8);\n    assert_eq!(root, 4);\n}\n",
+        ),
+        (
+            "the test has the name of the function it calls",
+            format!("{CALLS_HALF}\npub fn through(x: i8) -> i8 {{\n    imp!(x)\n}}\n"),
+            "#[test]\nfn through() {\n    let root = roots::through(8);\n    assert_eq!(root, 4);\n}\n",
+        ),
+        (
+            "a function that invokes it is passed as a value",
+            format!("{CALLS_HALF}\npub fn one(x: i8) -> i8 {{\n    imp!(x)\n}}\n\npub fn shown(x: i8) -> i8 {{\n    Some(x).map(one).unwrap_or(0)\n}}\n"),
+            THROUGH_SHOWN,
+        ),
+        (
+            "the test passes the function that invokes it",
+            format!("{CALLS_HALF}\npub fn run(f: impl Fn(i8) -> i8) -> i8 {{\n    f(8)\n}}\n\npub fn one(x: i8) -> i8 {{\n    imp!(x)\n}}\n"),
+            "#[test]\nfn through() {\n    let root = run(one);\n    assert_eq!(root, 4);\n}\n",
+        ),
+        (
+            "a table holds the function that invokes it",
+            format!("{CALLS_HALF}\nfn one(x: i8) -> i8 {{\n    imp!(x)\n}}\n\npub const TABLE: [fn(i8) -> i8; 1] = [one];\n"),
+            "#[test]\nfn through() {\n    let root = TABLE[0](8);\n    assert_eq!(root, 4);\n}\n",
+        ),
+        (
+            "the macro's caller names the constant it declares",
+            "macro_rules! generate {\n    ($name:ident) => {\n        pub const $name: fn(i8) -> i8 = half;\n    };\n}\ngenerate!(SHOWN);\n"
+                .to_string(),
+            "#[test]\nfn through() {\n    let root = SHOWN(8);\n    assert_eq!(root, 4);\n}\n",
+        ),
+        (
+            "the macro is used under another name",
+            format!("{CALLS_HALF}\nmod inner {{\n    use crate::imp as other;\n    pub fn shown(x: i8) -> i8 {{\n        other!(x)\n    }}\n}}\npub use inner::shown;\n"),
+            THROUGH_SHOWN,
+        ),
+        (
+            "std runs the trait method that invokes it",
+            format!("{CALLS_HALF}\npub struct Parsed(pub i8);\nimpl std::str::FromStr for Parsed {{\n    type Err = ();\n    fn from_str(text: &str) -> Result<Parsed, ()> {{\n        Ok(Parsed(imp!(text.len() as i8)))\n    }}\n}}\n\npub fn open(text: &str) -> i8 {{\n    text.parse::<Parsed>().map(|parsed| parsed.0).unwrap_or(0)\n}}\n"),
+            "#[test]\nfn through() {\n    let root = open(\"12345678\");\n    assert_eq!(root, 4);\n}\n",
+        ),
+        (
+            "a function the macro declares is passed as a value",
+            "macro_rules! generate {\n    () => {\n        pub fn one(x: i8) -> i8 {\n            half(x)\n        }\n    };\n}\ngenerate!();\n\npub fn shown(x: i8) -> i8 {\n    Some(x).map(one).unwrap_or(0)\n}\n"
+                .to_string(),
+            THROUGH_SHOWN,
+        ),
+        (
+            "std runs the trait method the macro declares",
+            "macro_rules! generate {\n    ($t:ident) => {\n        impl std::str::FromStr for $t {\n            type Err = ();\n            fn from_str(text: &str) -> Result<$t, ()> {\n                Ok($t(half(text.len() as i8)))\n            }\n        }\n    };\n}\npub struct Parsed(pub i8);\ngenerate!(Parsed);\n\npub fn open(text: &str) -> i8 {\n    text.parse::<Parsed>().map(|parsed| parsed.0).unwrap_or(0)\n}\n"
+                .to_string(),
+            "#[test]\nfn through() {\n    let root = open(\"12345678\");\n    assert_eq!(root, 4);\n}\n",
         ),
     ] {
         if !exposed(&extra, asserting)? {
