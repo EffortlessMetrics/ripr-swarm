@@ -18715,7 +18715,7 @@ fn once_bound_owner_call<'a>(
         if in_text == 0 {
             continue;
         }
-        let whole_operand = is_plain_macro(&other.text, "assert_eq")
+        let whole_operand = reads_operands(&other.text, "assert_eq")
             && assertion_comparison_operands(&other.text).is_some_and(|operands| {
                 operands
                     .iter()
@@ -18739,7 +18739,7 @@ fn once_bound_owner_call<'a>(
             && !reviewed
             && READ_ONLY_ASSERTION_MACROS
                 .iter()
-                .any(|macro_name| is_plain_macro(&other.text, macro_name));
+                .any(|macro_name| reads_operands(&other.text, macro_name));
         if !(whole_operand || read_only) || other.line <= let_line {
             return None;
         }
@@ -18790,6 +18790,12 @@ fn once_bound_owner_call<'a>(
         return None;
     }
     let_initializer(binding)
+}
+
+/// Whether `text` is one plain `macro_name!` invocation, whose operands may
+/// build a list with `vec!` (#21785): it reads what it names.
+fn reads_operands(text: &str, macro_name: &str) -> bool {
+    is_plain_macro(text, macro_name) || is_assert_eq_over(text, macro_name, "vec")
 }
 
 /// Whether `text` is one plain `assert!(lhs == rhs)` (RIPR-SPEC-0197

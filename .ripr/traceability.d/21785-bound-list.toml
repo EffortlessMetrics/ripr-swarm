@@ -1,0 +1,10 @@
+# A bound list compared with `vec![..]` (#21785).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/bound_list_21785.rs::a_bound_list_compared_with_vec_is_an_exact_check",
+  "crates/ripr/tests/bound_list_21785.rs::a_list_that_cannot_tell_the_versions_apart_earns_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]

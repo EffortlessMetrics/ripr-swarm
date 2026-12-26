@@ -739,7 +739,13 @@ wrong credits.
    (`{ use super::*; assert_eq!(b, 12); }`) may put another `b` in scope.
    Residuals: a generic parameter or a macro-generated item named like the
    primitive in the owner's file, and a non-std glob import bringing such a
-   type into it. An expected operand naming a `let` whose initializer mentions
+   type into it. A result built from such scalars, `String`, `&str`, `Option`,
+   `Result`, `Vec` and tuples has the same exception (#21782). A test that
+   binds the name again has one variable per `let`, and an assertion reads
+   the one in scope at its line; a second binding that is an inner block's,
+   shares the assertion's line or reads the name in its value still refuses
+   (#21783). A nested `vec![..]` in the assertion changes none of this
+   (#21785). An expected operand naming a `let` whose initializer mentions
    the owner, directly or through further `let`s, compares the owner with
    itself and is refused, and so is one naming a value ripr cannot trace
    to a simple `let` (`let (same, _) = (f(4), 0);`). This binding scan runs
@@ -2893,8 +2899,8 @@ Where an operand `owner(..).unwrap()` counts, a name that stands for the same
 payload counts too: `let Ok(v) = owner(..) else { panic!() };` in the test's
 own block, the one completing `Ok(v)` arm of `match owner(..)`, and `if let
 Ok(v) = owner(..)` whose `else` is a bare `panic!`, `todo!`, `unimplemented!`
-or `unreachable!`. The name is plain, no other pattern of the test binds it and
-the test mentions it only in the comparison. An `else` that returns, prints or
+or `unreachable!`. The name is plain, and the local rules of rule 1 above decide
+where else the test may mention or bind it. An `else` that returns, prints or
 does nothing lets the test pass without the check and earns nothing.
 
 ### Decimal in an inline receiver (#21780)
