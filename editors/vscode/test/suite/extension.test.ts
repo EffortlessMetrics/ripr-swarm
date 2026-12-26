@@ -1303,6 +1303,33 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('copyContext copies TypeScript repair instructions without LSP fallback', async () => {
+    const relativePath = 'src/typescript-repair-instructions.ts';
+    const uri = workspaceFileUri(relativePath);
+    const context = createControllerTestContext({});
+    try {
+      await writeWorkspaceFile(relativePath, 'export const repairTarget = 1;\n');
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await context.controller.start();
+      await context.controller.copyContext({
+        label: 'typescript_repair_packet',
+        finding_id: 'probe:src_price.ts:typescript_preview:580eed06',
+        packet: '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      });
+
+      // The finding id must not send this down the context-packet route.
+      assert.deepStrictEqual(context.client.requests, []);
+      assert.deepStrictEqual(context.clipboardWrites, [
+        '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      ]);
+    } finally {
+      await context.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  });
+
   test('copyContext never copies an empty static-limit note and says so', async () => {
     // copyContext refuses with a repair-actions message unless an active
     // workspace file exists, so open one like the neighbouring copy tests do.

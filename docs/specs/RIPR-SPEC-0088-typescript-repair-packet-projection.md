@@ -233,10 +233,16 @@ Authority: preview advisory only
 
 ### LSP code action
 
-A new code action `"Copy TypeScript repair instructions for an AI agent"` is added when the
-diagnostic's `data.preview_actionability.repair_packet_ready == true`. It
-copies the same verify/receipt/edit-surface payload to the clipboard (via the
-existing `COPY_CONTEXT_COMMAND` mechanism).
+A new code action `"Copy TypeScript repair instructions for an AI agent (advisory)"` is added when the
+diagnostic's `data.preview_actionability.repair_packet_ready == true`. The LSP
+diagnostic producer publishes the validated `typescript_repair_packet` (the same
+value as the check JSON field) in `data` exactly when the finding has a ready
+packet, and the action builds its clipboard text from that packet: changed code,
+missing check, related test, edit surface, assertion shape, must-not-change
+list, verify command and receipt command. It uses the existing
+`COPY_CONTEXT_COMMAND` mechanism; the text rides in the target's `packet` field.
+`ripr: Start Current Repair` runs this action for a TypeScript finding that has
+no gap or seam record.
 
 ### Route-quality inputs
 
@@ -271,9 +277,9 @@ separate projection step. This is additive — the field already exists in
   `forbidden_files_for_gap_record`) — no forks.
 - The JSON field `typescript_repair_packet` is built from the same `GapRecord`,
   not a parallel TypeScript-only structure.
-- The LSP hover/action surfaces read from `preview_actionability` (already in
-  diagnostic data) and from the projected `GapRecord` — no new LSP protocol
-  changes.
+- The LSP hover/action surfaces read from `preview_actionability` and
+  `typescript_repair_packet` (both in diagnostic data, produced from the
+  projected `GapRecord`) — no new LSP protocol changes.
 
 ---
 
