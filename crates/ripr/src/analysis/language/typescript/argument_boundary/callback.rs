@@ -40,7 +40,7 @@ struct Scripts {
     test: Option<String>,
 }
 
-// #17986 withdraws credit only on proven exclusion. For new callback
+// #17986 withdraws credit only on clear exclusion. For new callback
 // credit, a declared script must actually select this file. A preload
 // can replace strictEqual, and a directory can run only its index.js.
 fn selects(script: &str, relative: &str) -> bool {
@@ -83,7 +83,7 @@ fn commonjs_selection(root: &Path, file: &Path, test: &Path) -> Option<bool> {
     let mut selected = None;
     for dir in file.parent()?.ancestors() {
         let manifest = dir.join("package.json");
-        // Ascend only past proven absence. A closer symlink, unsupported
+        // Ascend only if the file is absent. A closer symlink, unsupported
         // object or failed metadata read cannot establish the package type.
         if related_tests::import_file_present(root, &manifest)? {
             let text = bounded_read::read_small_source(root, &manifest)?;

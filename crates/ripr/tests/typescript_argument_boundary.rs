@@ -71,6 +71,21 @@ fn findings(before: &str, tests: &str) -> Result<Vec<Value>, Box<dyn Error>> {
     check(root, "src/ops.ts", before, &after)
 }
 
+fn run_check(root: &std::path::Path, diff: &[&str]) -> Result<Value, Box<dyn Error>> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--root", "."])
+        .args(diff)
+        .arg("--json")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 fn check(
     root: &std::path::Path,
     path: &str,
@@ -90,16 +105,7 @@ fn check(
         }
     }
     fs::write(root.join("diff.patch"), patch)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(["check", "--root", ".", "--diff", "diff.patch", "--json"])
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout)?;
+    let report = run_check(root, &["--diff", "diff.patch"])?;
     let rows = report["findings"]
         .as_array()
         .ok_or("missing findings")?
@@ -502,20 +508,7 @@ fn removed_shadow(committed: bool, nested: bool) -> Result<(), Box<dyn Error>> {
         if stage {
             git(&["add", "-u"])?;
         }
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(root)
-            .args([
-                "check",
-                "--root",
-                ".",
-                "--base",
-                "HEAD^",
-                "--committed",
-                "--json",
-            ])
-            .output()?;
-        assert!(output.status.success(), "{:?}", output.stderr);
-        let report: Value = serde_json::from_slice(&output.stdout)?;
+        let report = run_check(root, &["--base", "HEAD^", "--committed"])?;
         let rows = report["findings"].as_array().ok_or("missing findings")?;
         let row = rows
             .iter()
