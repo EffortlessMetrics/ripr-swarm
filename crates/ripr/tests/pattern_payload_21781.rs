@@ -123,6 +123,10 @@ fn a_pattern_the_test_can_pass_without_earns_nothing() -> Result<(), String> {
             RESULT,
             "match f(\"4\") {\n    Ok(v) if v > 0 => assert_eq!(v, 12),\n    _ => panic!(),\n}",
         ),
+        (
+            OPTION,
+            "let Some(v) = f(\"x\") else { panic!(\"{}\", std::process::exit(0)) };\nassert_eq!(v, 12);",
+        ),
         // The name stands for another value.
         (
             OPTION,

@@ -11252,6 +11252,8 @@ fn diverges_by_macro(expression: &ast::Expr) -> bool {
                                     | SyntaxKind::CONTINUE_KW
                                     | SyntaxKind::QUESTION
                             )
+                                // `std::process::exit(0)`, after which the test passes.
+                                || token.text() == "exit"
                         })
                 })
         }
