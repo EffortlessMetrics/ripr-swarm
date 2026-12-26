@@ -226,6 +226,16 @@ fn a_constant_that_the_diff_moves_is_not_read() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn the_smaller_of_two_plain_numbers_hides_a_changed_choice() -> Result<(), String> {
+    let lib =
+        "pub fn price(n: u32) -> u32 {\n    let r = if n > 2 { 4 } else { 9 };\n    r.min(n)\n}\n";
+    let change = ("n > 8", "n > 2");
+    assert!(exposed(lib, change, "assert_eq!(price(6), 4);")?);
+    assert!(!exposed(lib, change, "assert_eq!(price(3), 3);")?);
+    Ok(())
+}
+
 // #21486: an owner with an early `return`, a `let` or a loop.
 
 const EARLY: &str = "pub fn f(a: i32, n: i32) -> i32 {
@@ -279,6 +289,92 @@ fn a_test_on_which_they_differ_keeps_its_credit() -> Result<(), String> {
     ] {
         let lib = owner.replace("CHANGED", FIVE.1);
         assert!(exposed(&lib, FIVE, assertion)?, "{lib}{assertion}");
+    }
+    Ok(())
+}
+
+// #21580: a test that builds the receiver with a constructor.
+
+const SET: &str = "#[derive(Default)]
+pub struct Set { len: usize, rows: Vec<u8> }
+
+impl Set {
+    pub fn empty() -> Set {
+        Set { len: 0, rows: Vec::new() }
+    }
+
+    pub fn one() -> Self {
+        Self::with(1)
+    }
+
+    fn with(len: usize) -> Self {
+        Self { len, ..Self::default() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len <= 1
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+pub fn measure(set: Set, b: usize) -> usize {
+    set.len + b
+}
+";
+
+#[test]
+fn a_constructor_the_file_declares_is_evaluated() -> Result<(), String> {
+    let empty = ("len == 0", "len <= 1");
+    let measure = ("set.len * b", "set.len + b");
+    for (change, test, credited) in [
+        (
+            empty,
+            "let subject: Set = Set::empty();\n    let actual = subject.is_empty();\n    assert_eq!(actual, true);",
+            false,
+        ),
+        (
+            empty,
+            "let subject = Set::one();\n    assert_eq!(subject.is_empty(), true);",
+            true,
+        ),
+        // The owner takes the record.
+        (measure, "assert_eq!(measure(Set::empty(), 0), 0);", false),
+        (measure, "assert_eq!(measure(Set::one(), 5), 6);", true),
+        // What `clear` leaves behind is not read.
+        (
+            empty,
+            "let mut subject = Set::one();\n    subject.clear();\n    assert_eq!(subject.is_empty(), true);",
+            true,
+        ),
+    ] {
+        assert_eq!(exposed(SET, change, test)?, credited, "{test}");
+    }
+    Ok(())
+}
+
+/// The constructor that runs is not certain, or not the same on both versions.
+#[test]
+fn a_constructor_the_file_leaves_open_is_not_read() -> Result<(), String> {
+    let test = "let subject = Set::empty();\n    assert_eq!(subject.is_empty(), true);";
+    let change = ("len == 0", "len <= 1");
+    assert!(!exposed(SET, change, test)?);
+    for (from, to) in [
+        // The function is written beside the changed line.
+        (
+            "    }\n\n    pub fn one() -> Self {\n        Self::with(1)\n    }\n\n    fn with(len: usize) -> Self {\n        Self { len, ..Self::default() }\n    }\n\n    pub fn is_empty(&self) -> bool {\n        self.len <= 1\n    }",
+            "    }\n    pub fn is_empty(&self) -> bool { self.len <= 1 }",
+        ),
+        (
+            "Set { len: 0, rows: Vec::new() }\n",
+            "std::convert::identity(Set { len: 0, rows: Vec::new() })\n",
+        ),
+    ] {
+        let lib = SET.replace(from, to);
+        assert_ne!(lib, SET);
+        assert!(exposed(&lib, change, test)?, "{lib}");
     }
     Ok(())
 }

@@ -6109,7 +6109,9 @@ The run reads `let`, assignments to a local or a part of it, `if`, `if let`,
 `continue`, `return`, `?` except on an error, integer casts and `from`,
 the operators, shared references, and a short list of standard methods. It
 calls the owner, a method of its own type included, and in the owner the
-functions of its module. A constant, function or struct counts only when the
+functions of its module, and in both an associated function that the owner's
+file declares, such as a constructor (#21580). A constant, function or struct
+counts only when the
 file declares the name once, no `cfg` stands on it, and the diff touches
 neither its lines nor the ones beside them.
 

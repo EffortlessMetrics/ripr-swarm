@@ -24,9 +24,14 @@ const PLAIN_ATTRIBUTES: [&str; 8] = [
 pub(super) struct Record {
     shape: Rc<Shape>,
     fields: Vec<(String, ast::Type)>,
+    derives_default: bool,
 }
 
 impl Record {
+    pub(super) fn derives_default(&self) -> bool {
+        self.derives_default
+    }
+
     pub(super) fn shape(&self) -> Rc<Shape> {
         Rc::clone(&self.shape)
     }
@@ -139,6 +144,40 @@ impl<'s> Context<'s> {
         Some(function)
     }
 
+    /// The function `name` that the `impl` blocks of the record type `ty`
+    /// declare once. Of the traits only `Default` is known to give no other.
+    pub(super) fn associated(&self, ty: &str, name: &str) -> Option<ast::Fn> {
+        self.record(ty)?;
+        let mut found = self
+            .file
+            .as_ref()?
+            .syntax()
+            .descendants()
+            .filter_map(ast::Impl::cast)
+            .filter(|block| {
+                block
+                    .self_ty()
+                    .is_some_and(|held| held.syntax().text() == ty)
+            })
+            .filter_map(|block| Some((block.assoc_item_list()?, block)))
+            .flat_map(|(items, block)| items.assoc_items().map(move |item| (item, block.clone())))
+            .filter_map(|(item, block)| match item {
+                ast::AssocItem::Fn(function) if named(&function, name) => Some((function, block)),
+                _ => None,
+            });
+        let (function, block) = found.next()?;
+        let of_no_trait = block
+            .trait_()
+            .is_none_or(|held| held.syntax().text() == "Default");
+        let settled = found.next().is_none() && of_no_trait && block.attrs().next().is_none();
+        // The diff may change another function of the block, the owner itself.
+        (settled
+            && plain(&function)
+            && module_of(block.syntax()) == self.module
+            && !self.touched(function.syntax()))
+        .then_some(function)
+    }
+
     pub(super) fn record(&self, name: &str) -> Option<Record> {
         let item = self.only::<ast::Struct>(name)?;
         self.settled(item.syntax(), true)?;
@@ -202,6 +241,7 @@ impl<'s> Context<'s> {
                 derives_clone: derives("Clone"),
             }),
             fields,
+            derives_default: derives("Default"),
         })
     }
 

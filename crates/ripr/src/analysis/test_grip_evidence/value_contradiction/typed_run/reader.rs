@@ -21,7 +21,14 @@ const MAX_FUNCTIONS: usize = 16;
 /// An owner and the functions it calls, the owner first.
 pub(super) struct Program {
     pub(super) functions: Vec<Function>,
+    names: Vec<String>,
     pub(super) unlinked: Unlinked,
+}
+
+/// A test, and the functions it calls that its program does not hold.
+pub(super) struct Test {
+    pub(super) body: Block,
+    pub(super) functions: Vec<Function>,
 }
 
 pub(super) struct Function {
@@ -120,8 +127,8 @@ pub(super) enum Pattern {
     Variant(&'static str, Option<Box<Pattern>>),
 }
 
-/// The functions read so far; a name keeps its place while its body is read,
-/// so a function may call itself.
+/// The functions read so far, `Row::new` for an associated one; a name keeps
+/// its place while its body is read, so a function may call itself.
 #[derive(Default)]
 struct Library {
     names: Vec<String>,
@@ -139,18 +146,26 @@ impl Program {
             .descendants()
             .find_map(ast::Fn::cast)?;
         let mut library = Library::default();
-        read_function(&owner, context, &mut library, MAX_DEPTH)?;
+        read_function(
+            &owner,
+            context.self_type(),
+            context,
+            &mut library,
+            MAX_DEPTH,
+        )?;
         let mut texts = vec![text, context.source()];
         texts.extend(also);
         Some(Self {
             functions: library.functions.into_iter().collect::<Option<_>>()?,
+            names: library.names,
             unlinked: Unlinked::over(&texts),
         })
     }
 
-    /// The body of a test that calls this program's owner and no other
-    /// function. `None` when anything in it is not read.
-    pub(super) fn read_test(&self, text: &str, context: &Context<'_>) -> Option<Block> {
+    /// A test that calls this program's owner, and no other function but the
+    /// associated ones of the owner's file. `None` when anything in it is not
+    /// read.
+    pub(super) fn read_test(&self, text: &str, context: &Context<'_>) -> Option<Test> {
         let parse = parse_clean_source_file(text)?;
         let test = parse
             .tree()
@@ -160,22 +175,32 @@ impl Program {
         if test.async_token().is_some() || test.param_list()?.params().next().is_some() {
             return None;
         }
+        // The program's functions keep their places; those read here follow.
+        let known = self.names.len();
         let mut library = Library {
-            names: vec![context.owner().to_string()],
-            functions: Vec::new(),
+            names: self.names.clone(),
+            functions: (0..known).map(|_| None).collect(),
         };
-        Reader {
+        let body = Reader {
             context,
+            self_type: None,
             library: &mut library,
             in_test: true,
         }
-        .block(&test.body()?, MAX_DEPTH)
+        .block(&test.body()?, MAX_DEPTH)?;
+        let functions = library.functions.into_iter().skip(known);
+        Some(Test {
+            body,
+            functions: functions.collect::<Option<_>>()?,
+        })
     }
 }
 
-/// Reads `function` into `library` and returns its place there.
+/// Reads `function`, of `self_type` when it is an associated one, into
+/// `library` and returns its place there.
 fn read_function(
     function: &ast::Fn,
+    self_type: Option<&str>,
     context: &Context<'_>,
     library: &mut Library,
     depth: usize,
@@ -188,10 +213,15 @@ fn read_function(
         return None;
     }
     let place = library.names.len();
-    library.names.push(function.name()?.text().to_string());
+    let name = function.name()?.text().to_string();
+    library.names.push(match self_type {
+        Some(ty) if place > 0 => format!("{ty}::{name}"),
+        _ => name,
+    });
     library.functions.push(None);
     let mut reader = Reader {
         context,
+        self_type,
         library,
         in_test: false,
     };
@@ -203,7 +233,7 @@ fn read_function(
         if receiver.mut_token().is_some() || receiver.ty().is_some() {
             return None;
         }
-        let ty = Type::Record(context.self_type()?.to_string());
+        let ty = Type::Record(self_type?.to_string());
         parameters.push((Some("self".to_string()), ty));
     }
     for parameter in list.params() {
@@ -229,17 +259,21 @@ fn read_function(
 
 /// The declared type, a shared reference as what it points to. `None` for
 /// `&mut`, and for the 128-bit integers, whose results an `i128` does not hold.
-pub(super) fn declared(ty: &ast::Type, context: &Context<'_>) -> Option<Type> {
+pub(super) fn declared(
+    ty: &ast::Type,
+    self_type: Option<&str>,
+    context: &Context<'_>,
+) -> Option<Type> {
     Some(match ty {
         ast::Type::RefType(reference) if reference.mut_token().is_some() => return None,
-        ast::Type::RefType(reference) => declared(&reference.ty()?, context)?,
-        ast::Type::ParenType(inner) => declared(&inner.ty()?, context)?,
+        ast::Type::RefType(reference) => declared(&reference.ty()?, self_type, context)?,
+        ast::Type::ParenType(inner) => declared(&inner.ty()?, self_type, context)?,
         ast::Type::PathType(path) => {
             let name = path.syntax().text().to_string();
             match name.as_str() {
                 "bool" => Type::Bool,
                 "str" | "String" => Type::Text,
-                "Self" => Type::Record(context.self_type()?.to_string()),
+                "Self" => Type::Record(self_type?.to_string()),
                 name if IntType::named(name).is_some() => Type::Int(IntType::named(name)?),
                 "u128" | "i128" => return None,
                 name if context.record(name).is_some() => Type::Record(name.to_string()),
@@ -252,6 +286,8 @@ pub(super) fn declared(ty: &ast::Type, context: &Context<'_>) -> Option<Type> {
 
 struct Reader<'a, 'c> {
     context: &'a Context<'c>,
+    /// The type of the `impl` around the function.
+    self_type: Option<&'a str>,
     library: &'a mut Library,
     /// Assertions are read in a test, and no function but the owner is.
     in_test: bool,
@@ -259,7 +295,7 @@ struct Reader<'a, 'c> {
 
 impl Reader<'_, '_> {
     fn declared(&self, ty: &ast::Type) -> Option<Type> {
-        declared(ty, self.context)
+        declared(ty, self.self_type, self.context)
     }
 
     fn block(&mut self, block: &ast::BlockExpr, depth: usize) -> Option<Block> {
@@ -512,7 +548,7 @@ impl Reader<'_, '_> {
     fn record_name(&self, path: &ast::Path) -> Option<String> {
         let name = path.segment()?.name_ref()?.text().to_string();
         if name == "Self" {
-            return self.context.self_type().map(str::to_string);
+            return self.self_type.map(str::to_string);
         }
         Some(name)
     }
@@ -583,6 +619,13 @@ impl Reader<'_, '_> {
                     return Some(Expression::Typed(Type::Text, argument(&mut arguments)?));
                 }
             }
+            if arguments.is_empty() && name == "new" {
+                match qualifier.as_str() {
+                    "Vec" => return Some(Expression::Array(Vec::new())),
+                    "String" => return Some(Expression::Constant(Data::Text(String::new()))),
+                    _ => {}
+                }
+            }
         }
         if qualifier.is_none() {
             if let Some(variant) = prelude_variant(&name) {
@@ -591,7 +634,7 @@ impl Reader<'_, '_> {
                     .is_empty()
                     .then(|| Expression::Variant(variant, Some(Box::new(payload))));
             }
-            if let Some(declaration) = self.context.record(&name) {
+            if let Some(declaration) = self.context.record(&self.record_name(&path)?) {
                 // `Meters(3)`, by position.
                 let fields = arguments
                     .into_iter()
@@ -604,29 +647,45 @@ impl Reader<'_, '_> {
                 return Some(Expression::Record(declaration.shape(), fields, None));
             }
         }
-        let place = if name == self.context.owner() {
-            // `crate::m::f(..)`, or `Row::f(..)` for an associated function.
-            let last = qualifier
-                .as_deref()
-                .map(|qualifier| qualifier.rsplit("::").next().unwrap_or(qualifier).trim());
-            let of_self = last.is_some_and(|last| {
-                self.context.self_type() == Some(last)
-                    || !self.in_test && last == "Self" && self.context.self_type().is_some()
-            });
-            let free = self.context.self_type().is_none() && last.is_none_or(starts_lower);
-            if !of_self && !free {
-                return None;
-            }
+        // `crate::m::f(..)`, or `Row::f(..)` for an associated function.
+        let holder = match qualifier.as_deref() {
+            Some(path) => match path.rsplit("::").next().unwrap_or(path).trim() {
+                "Self" => Some(self.self_type?),
+                last => Some(last),
+            },
+            None => None,
+        };
+        let of_the_owner = match self.context.self_type() {
+            Some(ty) => holder == Some(ty),
+            None => holder.is_none_or(starts_lower),
+        };
+        let place = if name == self.context.owner() && of_the_owner {
             0
+        } else if let Some(ty) = holder {
+            let known = format!("{ty}::{name}");
+            match self.library.names.iter().position(|name| *name == known) {
+                Some(place) => place,
+                None => match self.context.associated(ty, &name) {
+                    Some(function) => {
+                        read_function(&function, Some(ty), self.context, self.library, depth)?
+                    }
+                    None if name == "default" && arguments.is_empty() => {
+                        let ty = Type::Record(ty.to_string());
+                        let value = super::example(&ty, self.context, true, super::MAX_INPUTS)?;
+                        return Some(Expression::Constant(value));
+                    }
+                    None => return None,
+                },
+            }
         } else {
-            if self.in_test || qualifier.is_some() {
+            if self.in_test {
                 return None;
             }
             match self.library.names.iter().position(|known| *known == name) {
                 Some(place) => place,
                 None => {
                     let function = self.context.function(&name)?;
-                    read_function(&function, self.context, self.library, depth)?
+                    read_function(&function, None, self.context, self.library, depth)?
                 }
             }
         };
