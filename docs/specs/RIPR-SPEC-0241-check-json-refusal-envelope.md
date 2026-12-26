@@ -134,7 +134,7 @@ Without a JSON request stdout stays empty.
 - `crates/ripr/tests/cli_smoke.rs::argv_usage_errors_without_json_request_keep_stdout_empty`
 - `crates/ripr/tests/cli_smoke/check_artifact_stdin.rs::python_stdin_artifact_refusal_preserves_named_recovery`
 - `crates/ripr/tests/cli_smoke/check_artifact_stdin.rs::javascript_stdin_artifact_refusal_preserves_named_recovery`
-- `crates/ripr/src/cli/commands/check.rs::config_load_refusal_without_any_config_entry_falls_back`
+- `crates/ripr/src/cli/commands/check_tests.rs::config_load_refusal_without_any_config_entry_falls_back`
 
 ## Implementation Mapping
 
@@ -181,9 +181,9 @@ probe observes.
 - `crates/ripr/tests/cli_smoke.rs::check_json_omitted_base_git_timeout_names_timeout_identity`
 - `crates/ripr/tests/cli_smoke.rs::check_json_bound_subject_config_timeout_names_timeout_identity`
 - `crates/ripr/src/config/tests.rs::candidate_config_error_timeout_renders_the_timeout_diagnostic`
-- `crates/ripr/src/analysis/diff/load.rs::core_error_for_git_root_probe_matches_the_legacy_messages`
+- `crates/ripr/src/analysis/diff/load/tests.rs::core_error_for_git_root_probe_matches_the_legacy_messages`
   (extended with the `TimedOut` arm)
-- `crates/ripr-contract/src/domain/git_candidate.rs::error_display_names_each_failure_class`
+- `crates/ripr-contract/src/domain/git_candidate/tests.rs::error_display_names_each_failure_class`
   (extended with the `ExecutionTimedOut` case)
 
 ## Implementation Mapping (Amendment #6956)
@@ -265,13 +265,13 @@ all renderers.
 - `crates/ripr/tests/cli_smoke.rs::check_badge_json_refusal_emits_the_degraded_badge`
 - `crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_refusal_emits_the_refused_envelope`
 - `crates/ripr/tests/cli_smoke.rs::check_agent_seam_packets_json_refusal_emits_the_refused_envelope`
-- `crates/ripr/src/output/limited_check.rs::refusal_envelope_names_the_artifact_ledger_and_seam_identities`
-- `crates/ripr/src/output/limited_check.rs::sibling_refusal_envelope_omits_mode_and_base_when_unsupplied`
-- `crates/ripr/src/output/sarif.rs::refusal_sarif_is_a_schema_valid_run_with_the_typed_notification`
-- `crates/ripr/src/output/github.rs::refusal_renders_one_workflow_command_error_with_identity_and_route`
+- `crates/ripr/src/output/limited_check/tests.rs::refusal_envelope_names_the_artifact_ledger_and_seam_identities`
+- `crates/ripr/src/output/limited_check/tests.rs::sibling_refusal_envelope_omits_mode_and_base_when_unsupplied`
+- `crates/ripr/src/output/sarif/tests.rs::refusal_sarif_is_a_schema_valid_run_with_the_typed_notification`
+- `crates/ripr/src/output/github/tests.rs::refusal_renders_one_workflow_command_error_with_identity_and_route`
 - `crates/ripr/src/output/badge/tests.rs::refusal_badge_summary_applies_the_degraded_state_convention`
-- `crates/ripr/src/output/repo_exposure.rs::refusal_document_keeps_the_format_contract_with_zeroed_metrics`
-- `crates/ripr/src/output/agent_seam_packets.rs::refusal_document_keeps_the_packet_envelope_with_no_packets`
+- `crates/ripr/src/output/repo_exposure/tests.rs::refusal_document_keeps_the_format_contract_with_zeroed_metrics`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::refusal_document_keeps_the_packet_envelope_with_no_packets`
 
 ## Implementation Mapping (Amendment #7331, #7332)
 
@@ -496,7 +496,7 @@ refused run. Each now renders its own refusal document from the same
 - `crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::json_family_refusals_keep_the_scope_guard_identity`
 - `crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::check_findings_json_refusal_is_rejected_as_a_verify_artifact`
 - `crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::refused_exposure_summary_keeps_the_normal_summary_shape`
-- `crates/ripr/src/output/repo_seams.rs::refusal_tests::refusal_json_escapes_the_message`
+- `crates/ripr/src/output/repo_seams/refusal_tests.rs::refusal_json_escapes_the_message`
 - `crates/ripr/tests/cli_smoke.rs::check_refusal_sweep_every_machine_format_prints_a_document`
 
 ## Implementation Mapping (Amendment #14499)
@@ -533,8 +533,8 @@ unchanged, and the plain spelling keeps stdout empty.
 - `crates/ripr/tests/task_first_facade.rs::typed_facade_refusals_under_json_write_code_and_disposition`
 - `crates/ripr/tests/task_first_facade.rs::repair_and_continue_json_keep_refusals_prose_and_usage_errors_cli_refusal`
 - `crates/ripr/tests/cli_smoke.rs::agent_repair_before_requires_effective_cargo_build_directory_ignore`
-- `crates/ripr/src/app/task_first.rs::tests::cli_refusal_schema_names_every_refusal_code_and_disposition`
-- `crates/ripr/src/app/task_first.rs::tests::split_stderr_line_inverts_message_with_stderr_line_for_every_code`
+- `crates/ripr/src/app/task_first/tests.rs::cli_refusal_schema_names_every_refusal_code_and_disposition`
+- `crates/ripr/src/app/task_first/tests.rs::split_stderr_line_inverts_message_with_stderr_line_for_every_code`
 
 ## Implementation Mapping (Amendment #14931)
 
@@ -559,7 +559,7 @@ Every other refusal omits `choices`.
 
 - `crates/ripr/tests/task_first_facade.rs::typed_facade_refusals_under_json_write_code_and_disposition`
 - `crates/ripr/tests/task_first_facade.rs::continue_two_attempts_requires_explicit_selection`
-- `crates/ripr/src/output/refusal.rs::tests::choices_render_total_items_and_only_a_differing_powershell_line`
+- `crates/ripr/src/output/refusal/tests.rs::choices_render_total_items_and_only_a_differing_powershell_line`
 
 ## Implementation Mapping (Amendment #14980)
 

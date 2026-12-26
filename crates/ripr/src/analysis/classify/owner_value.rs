@@ -50,6 +50,8 @@ enum Outcome {
     Some(i128),
     /// `Err(..)`: the payload is not evaluated.
     Err,
+    /// The scalar payload of the one requested and authenticated enum variant.
+    SelectedErr(i128),
     None,
 }
 
@@ -320,6 +322,7 @@ enum Ret {
     Plain(Expr),
     Ok(Expr),
     Some(Expr),
+    SelectedErr(Expr),
     Err,
     None,
 }
@@ -361,6 +364,7 @@ struct Parser<'a> {
     tokens: &'a [Token],
     at: usize,
     parameters: &'a [String],
+    selected_err: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> Parser<'a> {
@@ -730,7 +734,10 @@ impl<'a> Parser<'a> {
             .then_some(Cond::Empty(position))
     }
 
-    /// A signed integer, a signed float, `true`, `false` or a plain string.
+    /// A signed integer, a signed float, `true`, `false`, a plain string, or
+    /// owned text built from one (#20724): `"a".to_string()`, `.to_owned()`,
+    /// `.into()`, `String::from("a")` and `String::new()`. Whether `String`
+    /// is the standard one is the owner-level check's question.
     fn str_literal(&mut self) -> Option<Ret> {
         let negative = self.eat_sym("-");
         let token = self.peek()?.clone();
@@ -750,9 +757,41 @@ impl<'a> Parser<'a> {
             Token::Ident(word) if !negative && (word == "true" || word == "false") => {
                 Some(Ret::Lit(Lit::Bool(word == "true")))
             }
-            Token::Str(content) if !negative => Some(Ret::Lit(Lit::Str(content))),
+            Token::Str(content) if !negative => {
+                if self.eat_sym(".") && !self.owning_method() {
+                    return None;
+                }
+                Some(Ret::Lit(Lit::Str(content)))
+            }
+            Token::Ident(word) if !negative && word == "String" => {
+                if !(self.eat_sym(":") && self.eat_sym(":")) {
+                    return None;
+                }
+                let content = if self.eat_ident("new") {
+                    self.eat_sym("(").then(String::new)?
+                } else {
+                    if !(self.eat_ident("from") && self.eat_sym("(")) {
+                        return None;
+                    }
+                    let Some(Token::Str(content)) = self.peek().cloned() else {
+                        return None;
+                    };
+                    self.at += 1;
+                    content
+                };
+                self.eat_sym(")").then_some(Ret::Lit(Lit::Str(content)))
+            }
             _ => None,
         }
+    }
+
+    /// The call after `"text".` that builds the same text as a `String`.
+    fn owning_method(&mut self) -> bool {
+        ["to_string", "to_owned", "into"]
+            .into_iter()
+            .any(|method| self.eat_ident(method))
+            && self.eat_sym("(")
+            && self.eat_sym(")")
     }
 
     /// `if COND { return LIT; }` over integer comparisons (the integer
@@ -820,6 +859,22 @@ impl<'a> Parser<'a> {
 
     fn ret(&mut self) -> Option<Ret> {
         if self.eat_ident("Err") {
+            let start = self.at;
+            if let Some((ty, variant)) = self.selected_err
+                && self.eat_sym("(")
+                && self.eat_ident(ty)
+                && self.eat_sym(":")
+                && self.eat_sym(":")
+                && self.eat_ident(variant)
+            {
+                if !self.eat_sym("(") {
+                    return None;
+                }
+                let payload = self.expr()?;
+                return (self.eat_sym(")") && self.eat_sym(")"))
+                    .then_some(Ret::SelectedErr(payload));
+            }
+            self.at = start;
             self.skip_group()?;
             return Some(Ret::Err);
         }
@@ -876,6 +931,16 @@ impl ClosedOwner {
 
     /// [`Self::read`] without the `&str` reading: the integer subset only.
     pub(super) fn read_ints(definition: &str, name: &str) -> Option<Self> {
+        Self::read_ints_with_selected_err(definition, name, None)
+    }
+
+    /// [`Self::read_ints`], also evaluating the scalar payload of one
+    /// requested `Err(Type::Variant(..))` (#17309).
+    fn read_ints_with_selected_err(
+        definition: &str,
+        name: &str,
+        selected_err: Option<(&str, &str)>,
+    ) -> Option<Self> {
         #[cfg(test)]
         CLOSED_OWNER_READS.with(|reads| reads.set(reads.get() + 1));
         let masked = crate::analysis::extract::mask_comments_and_strings(definition);
@@ -937,6 +1002,7 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            selected_err,
         };
         let mut guards = Vec::new();
         let mut tail = None;
@@ -1036,7 +1102,7 @@ impl ClosedOwner {
         }
         // Only a bare scalar or `&str` return: no generics, `impl`, `where`.
         let returns = match &signature[at + 2..] {
-            [Token::Ident(returned)] if returned == "f64" || returned == "bool" => {
+            [Token::Ident(returned)] if ["f64", "bool", "String"].contains(&returned.as_str()) => {
                 Some(returned.clone())
             }
             [Token::Ident(returned)] if range_of(returned).is_some() => Some(returned.clone()),
@@ -1047,6 +1113,7 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            selected_err: None,
         };
         // #19534 residual: the exact rebuild `let`s may precede the guards;
         // only a parameter they rebuild may take a `ParamEq` guard.
@@ -1164,9 +1231,10 @@ impl ClosedOwner {
     /// range the evaluator checks), a guard is `if COND { return LIT; }`, a
     /// `COND` is integer comparisons joined by `!(..)`, `&&`, `||` and
     /// parentheses (the integer rule's own `Cond::Compare` and `Expr`), `LIT`
-    /// is a float (`R` is `f64`), a bool (`R` is `bool`) or an integer that
-    /// fits `R`, and the tail is never evaluated. Only for an owner the
-    /// integer rule refuses, so it never changes what that rule reads.
+    /// is a float (`R` is `f64`), a bool (`R` is `bool`), text (`R` is `String`
+    /// or `&'static str`) or an integer that fits `R`, and the tail is never
+    /// evaluated. Only for an owner the integer rule refuses, so it never
+    /// changes what that rule reads.
     fn read_int_guards(definition: &str, name: &str) -> Option<Self> {
         let (signature, body) = Self::opaque_front(definition, name)?;
         let mut at = 3;
@@ -1196,18 +1264,29 @@ impl ClosedOwner {
             }
         }
         let range = range_of(parameter_type?)?;
-        let [Token::Sym("->"), Token::Ident(returned)] = &signature[at + 1..] else {
-            return None;
+        let returned = match &signature[at + 1..] {
+            [Token::Sym("->"), Token::Ident(returned)] => returned,
+            // `&'static str`: the lexer names no quote.
+            [
+                Token::Sym("->"),
+                Token::Sym("&"),
+                Token::Other,
+                Token::Ident(lifetime),
+                Token::Ident(returned),
+            ] if lifetime == "static" && returned == "str" => returned,
+            _ => return None,
         };
         let mut parser = Parser {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            selected_err: None,
         };
         let guards = Self::leading_guards(&mut parser, body.len(), Parser::int_guard)?;
         let fits = |ret: &Ret| match ret {
             Ret::Lit(Lit::Float(_)) => returned == "f64",
             Ret::Lit(Lit::Bool(_)) => returned == "bool",
+            Ret::Lit(Lit::Str(_)) => returned == "String" || returned == "str",
             Ret::Plain(Expr::Literal(value)) => {
                 range_of(returned).is_some_and(|(low, high)| (low..=high).contains(value))
             }
@@ -1357,7 +1436,7 @@ impl ClosedOwner {
             return None;
         }
         let returned = |ret: &Ret| match ret {
-            Ret::Plain(expr) | Ret::Ok(expr) | Ret::Some(expr) => {
+            Ret::Plain(expr) | Ret::Ok(expr) | Ret::Some(expr) | Ret::SelectedErr(expr) => {
                 self.strict(expr, arguments).err().flatten()
             }
             // A literal cannot panic and the opaque tail is never evaluated.
@@ -1501,6 +1580,9 @@ impl ClosedOwner {
             Ret::Ok(expr) => Outcome::Ok(self.wrapped(expr, arguments, &mut overflowed)?),
             Ret::Some(expr) => Outcome::Some(self.wrapped(expr, arguments, &mut overflowed)?),
             Ret::Err => Outcome::Err,
+            Ret::SelectedErr(expr) => {
+                Outcome::SelectedErr(self.wrapped(expr, arguments, &mut overflowed)?)
+            }
             Ret::None => Outcome::None,
             // A literal payload or an opaque tail is the `&str` reading's,
             // which the overflow rule never reads.
@@ -1548,6 +1630,7 @@ impl ClosedOwner {
             Ret::Ok(expr) => Outcome::Ok(self.eval(expr, arguments)?),
             Ret::Some(expr) => Outcome::Some(self.eval(expr, arguments)?),
             Ret::Err => Outcome::Err,
+            Ret::SelectedErr(expr) => Outcome::SelectedErr(self.eval(expr, arguments)?),
             Ret::None => Outcome::None,
         })
     }
@@ -1683,6 +1766,8 @@ fn outcome_differs(returned: Outcome, pinned: Outcome) -> bool {
     match (returned, pinned) {
         // A float, bool or string literal is only ever credited, never refused.
         (Outcome::Lit(_), _) | (_, Outcome::Lit(_)) => false,
+        // A pin names no payload value, so a selected payload is no evidence.
+        (Outcome::SelectedErr(_), _) | (_, Outcome::SelectedErr(_)) => false,
         (Outcome::Ok(a), Outcome::Ok(b))
         | (Outcome::Some(a), Outcome::Some(b))
         | (Outcome::Plain(a), Outcome::Plain(b)) => a != b,
@@ -1784,6 +1869,65 @@ impl ClosedChange {
     /// owner-level declaration checks the caller owes.
     pub(super) fn reads_int_guards(&self) -> bool {
         self.after.int_guards
+    }
+
+    /// Read the same authenticated error variant on both sides of a sole
+    /// payload edit. Keep both owners' guards and distinguish every other exit.
+    pub(super) fn selected_err(
+        definition: &str,
+        name: &str,
+        changed_line: usize,
+        before: &str,
+        ty: &str,
+        variant: &str,
+    ) -> Option<Self> {
+        if before.is_empty() || before.contains('\n') {
+            return None;
+        }
+        let mut lines: Vec<_> = definition.lines().collect();
+        *lines.get_mut(changed_line)? = before;
+        let read = |source: &str| {
+            ClosedOwner::read_ints_with_selected_err(source, name, Some((ty, variant)))
+        };
+        let change = Self {
+            after: read(definition)?,
+            before: read(&lines.join("\n"))?,
+        };
+        // The same-variant witness must exist in a reachable branch. An
+        // equivalent rewrite, or a guard admitting only the coincident input,
+        // supplies none. Bound this search to a unary primitive integer owner.
+        if change.after.parameters.len() != 1 {
+            return None;
+        }
+        crate::analysis::test_grip_evidence::SEPARATION_WIDE_GRID
+            .iter()
+            .any(|value| {
+                matches!(
+                    (change.before.run(&[*value]), change.after.run(&[*value])),
+                    (Some(Outcome::SelectedErr(old)), Some(Outcome::SelectedErr(new))) if old != new
+                )
+            })
+            .then_some(change)
+    }
+
+    /// Both owner versions selected this variant at this exact call and
+    /// returned the same payload. Unknown tags or argument values are inconclusive.
+    pub(super) fn selected_err_agrees_at(&self, name: &str, call: &str) -> bool {
+        let Some(arguments) = call_arguments(call, name) else {
+            return false;
+        };
+        matches!((self.before.run(&arguments), self.after.run(&arguments)),
+            (Some(Outcome::SelectedErr(old)), Some(Outcome::SelectedErr(new))) if old == new)
+    }
+
+    /// The text type an integer-guard or `&str` owner is declared to return,
+    /// `String` or (integer guards only) `str`: a name the owner's file must
+    /// leave to the standard library (#20724).
+    pub(super) fn returned_text_type(&self) -> Option<&str> {
+        self.after
+            .returns
+            .as_deref()
+            .filter(|returned| self.after.opaque() && ["String", "str"].contains(returned))
     }
 
     /// #12394 item 5: the two versions of one struct field's initializer,
@@ -1948,24 +2092,16 @@ impl ClosedChange {
     /// `T`-typed parameter (and `self`) becomes the field's integer, `p.0`
     /// becomes `p`, and the constructor wrapper is dropped. Anything else in
     /// the owner stays outside the subset and answers `None`.
-    pub(super) fn read_tuple(
-        definition: &str,
+    /// Both full owner texts lowered to the closed tuple subset (#19602).
+    pub(super) fn read_tuple_versions(
+        after_definition: &str,
+        before_definition: &str,
         name: &str,
-        changed_line: usize,
-        before: &str,
         tuple: &TupleOwner<'_>,
     ) -> Option<Self> {
-        if before.trim().is_empty() || before.contains('\n') {
-            return None;
-        }
-        let mut lines: Vec<&str> = definition.lines().collect();
-        *lines.get_mut(changed_line)? = before.trim_end();
         Some(Self {
-            after: ClosedOwner::read_ints(&lower_tuple_owner(definition, name, tuple)?, name)?,
-            before: ClosedOwner::read_ints(
-                &lower_tuple_owner(&lines.join("\n"), name, tuple)?,
-                name,
-            )?,
+            after: ClosedOwner::read(&lower_tuple_owner(after_definition, name, tuple)?, name)?,
+            before: ClosedOwner::read(&lower_tuple_owner(before_definition, name, tuple)?, name)?,
         })
     }
 
@@ -2016,6 +2152,58 @@ impl ClosedChange {
                 self.before.arithmetic_panic(arguments),
             ),
             (Some(after), Some(before)) if after == before
+        )
+    }
+
+    /// #18826: the plain value the two versions return for `call` (the
+    /// lowered `name(1, 2, 3)`), as `(before, after)`. `None` is "no
+    /// evidence": an argument outside the subset or a value that is not a
+    /// plain integer.
+    pub(super) fn plain_values(&self, name: &str, call: &str) -> Option<(i128, i128)> {
+        let arguments = call_arguments(call, name)?;
+        match (self.before.run(&arguments)?, self.after.run(&arguments)?) {
+            (Outcome::Plain(before), Outcome::Plain(after)) => Some((before, after)),
+            _ => None,
+        }
+    }
+
+    /// #18826: an initializer the diff does not change, for a field another
+    /// field's rendering is read with: the one line of the owner's body after
+    /// its opening brace that initializes `field`, standing in for both
+    /// versions. Zero or several such lines (a wrapped signature that names the
+    /// parameter, a repeated initializer) leave it unread, and so does a line
+    /// that also initializes `changed`, the field the diff edits: that line is
+    /// the replaced one, so its current text is not the old initializer.
+    pub(super) fn read_unchanged_field(
+        definition: &str,
+        name: &str,
+        field: &str,
+        field_ty: &str,
+        changed: &str,
+    ) -> Option<Self> {
+        let lines: Vec<&str> = definition.lines().collect();
+        let item = lines
+            .iter()
+            .position(|line| line.contains(&format!("fn {name}")))?;
+        let open = (item..lines.len()).find(|at| lines[*at].contains('{'))?;
+        let mut initializers = lines
+            .iter()
+            .enumerate()
+            .skip(open + 1)
+            .filter(|(_, line)| field_initializer(line, field, false).is_some());
+        let (Some((at, line)), None) = (initializers.next(), initializers.next()) else {
+            return None;
+        };
+        if line_names_field(line, changed) {
+            return None;
+        }
+        Self::read_field(
+            definition,
+            name,
+            at,
+            line.trim().trim_end_matches(',').trim_end(),
+            field,
+            field_ty,
         )
     }
 
@@ -2686,6 +2874,18 @@ fn substitute(text: &str, bindings: &[(String, String)]) -> String {
     out
 }
 
+/// Whether `line` spells `field` as a whole word anywhere: the line may
+/// initialize it, explicitly or by shorthand. Over-reads a mention inside
+/// another initializer, which only refuses.
+fn line_names_field(line: &str, field: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(field).any(|(at, name)| {
+        let (before, after) = line.split_at(at);
+        let after = after.strip_prefix(name).unwrap_or(after);
+        !before.ends_with(word) && !after.starts_with(word)
+    })
+}
+
 /// The text of `field`'s initializer on `line`: after `field:` up to the
 /// top-level `,` or the bracket that closes the literal. A line with a string,
 /// a char, a comment or a second mention of the field is not read.
@@ -2710,7 +2910,16 @@ fn field_initializer(line: &str, field: &str, may_end_unterminated: bool) -> Opt
             found = Some(&rest[1..]);
         }
     }
-    let rest = found?;
+    // #18826: a shorthand initializer (`minor,`) is `minor: minor`.
+    let Some(rest) = found else {
+        let shorthand = line.trim().trim_end_matches(',').trim();
+        // A bare name with no `,` may continue on the next line (`patch` /
+        // `: major,`), so it reads as shorthand only where an unterminated
+        // end is allowed.
+        let terminated = may_end_unterminated || line.trim_end().ends_with(',');
+        return (shorthand == field && is_identifier(field) && terminated)
+            .then(|| field.to_string());
+    };
     let mut depth = 0usize;
     // The initializer must end on this line. Reaching the end of the line
     // without a top-level `,` or closing bracket means the expression may
@@ -2853,9 +3062,24 @@ fn call_string_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
 }
 
 /// The pinned value in the `&str` reading: a signed integer or float, `true`,
-/// `false` or a plain string literal. Anything else is not a literal pin.
+/// `false` or a plain string literal, which `"a".to_string()` and its like
+/// compare equal to. Anything else is not a literal pin.
 fn literal_outcome_str(expected: &str) -> Option<Outcome> {
-    let tokens = lex_source(expected)?;
+    let mut tokens = lex_source(expected)?;
+    if let [Token::Str(_), rest @ ..] = tokens.as_slice()
+        && !rest.is_empty()
+    {
+        let mut parser = Parser {
+            tokens: rest,
+            at: 0,
+            parameters: &[],
+            selected_err: None,
+        };
+        if !(parser.eat_sym(".") && parser.owning_method() && parser.at == rest.len()) {
+            return None;
+        }
+        tokens.truncate(1);
+    }
     let (negative, rest) = match tokens.as_slice() {
         [Token::Sym("-"), rest @ ..] => (true, rest),
         rest => (false, rest),
@@ -2876,10 +3100,19 @@ fn literal_outcome_str(expected: &str) -> Option<Outcome> {
     }
 }
 
-/// Whether `text` is one literal the `&str` reading evaluates: a signed integer
-/// or float, `true`, `false` or a plain string.
+/// Whether `text` is one value the opaque-tail readings evaluate: a signed
+/// integer or float, `true`, `false`, a plain string, or a `String` built from
+/// one ([`Parser::str_literal`]).
 pub(super) fn is_str_reading_literal(text: &str) -> bool {
-    literal_outcome_str(text).is_some()
+    lex_source(text).is_some_and(|tokens| {
+        let mut parser = Parser {
+            tokens: &tokens,
+            at: 0,
+            parameters: &[],
+            selected_err: None,
+        };
+        parser.str_literal().is_some() && parser.at == tokens.len()
+    })
 }
 
 /// The tuple struct an owner is lowered over (#12808).
@@ -2987,10 +3220,124 @@ fn lower_tuple_owner(definition: &str, name: &str, tuple: &TupleOwner<'_>) -> Op
     ))
 }
 
+fn peel_outer_parens(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim();
+        if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
+            return text.trim();
+        }
+        let masked = crate::analysis::extract::mask_comments_and_strings(trimmed);
+        let mut depth = 0i32;
+        let mut closes_at = None;
+        for (at, byte) in masked.bytes().enumerate() {
+            match byte {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closes_at = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if closes_at != Some(trimmed.len() - 1) {
+            return text.trim();
+        }
+        text = &trimmed[1..trimmed.len() - 1];
+    }
+}
+
+fn peel_tuple_field_zero(operand: &str) -> &str {
+    peel_outer_parens(
+        operand
+            .trim()
+            .strip_suffix(".0")
+            .map(str::trim)
+            .unwrap_or(operand),
+    )
+}
+
+/// Lower `Money(2) + Money(3)` for `add` / `Money` when both sides are literal
+/// `type_name(..)` and `token` is the operator (`+`).
+fn lower_tuple_binary_operator(
+    call: &str,
+    name: &str,
+    type_name: &str,
+    token: &str,
+) -> Option<String> {
+    let call = peel_tuple_field_zero(call);
+    let masked = crate::analysis::extract::mask_comments_and_strings(call);
+    let literal = |operand: &str| -> Option<String> {
+        let operand = peel_outer_parens(operand.trim());
+        let rest = operand.strip_prefix(type_name)?.trim_start();
+        let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+        Some(inner.trim().to_string())
+    };
+    let mut depth = 0i32;
+    let mut split_at = None;
+    for (at, ch) in masked.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ if depth == 0 && masked[at..].starts_with(token) => {
+                split_at = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let split_at = split_at?;
+    let left = literal(&call[..split_at])?;
+    let right = literal(call[split_at + token.len()..].trim())?;
+    Some(format!("{name}({left}, {right})"))
+}
+
 /// The call `Money(0).add(Money(1))` or `plus(Money(0), Money(1))` of owner
 /// `name` as the scalar call `name(0, 1)`, when every operand is a literal
-/// `type_name(<literal>)`.
+/// `type_name(<literal>)`. Operator syntax (`Money(0) + Money(1)` for
+/// `add`) is lowered the same way (#19602).
+pub(super) fn peel_balanced_outer_parens(text: &str) -> &str {
+    let mut text = text.trim();
+    while let Some(rest) = text.strip_prefix('(')
+        && let Some(without_close) = rest.strip_suffix(')')
+    {
+        let masked = crate::analysis::extract::mask_comments_and_strings(text);
+        let bytes = masked.as_bytes();
+        if bytes.first() != Some(&b'(') {
+            break;
+        }
+        let mut depth = 0usize;
+        let mut close_at = None;
+        for (offset, byte) in bytes.iter().enumerate() {
+            if *byte == b'(' {
+                depth += 1;
+            } else if *byte == b')' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close_at = Some(offset);
+                    break;
+                }
+            }
+        }
+        if close_at != Some(text.len() - 1) {
+            break;
+        }
+        text = without_close.trim();
+    }
+    text
+}
+
 pub(super) fn lower_tuple_call(call: &str, name: &str, type_name: &str) -> Option<String> {
+    let call = peel_balanced_outer_parens(call);
+    lower_tuple_call_named(call, name, type_name).or_else(|| {
+        let token = super::related_tests::operator_dispatch::binary_std_operator_token(name)?;
+        lower_tuple_binary_operator(call, name, type_name, token)
+    })
+}
+
+fn lower_tuple_call_named(call: &str, name: &str, type_name: &str) -> Option<String> {
     let call = call.trim();
     let masked = crate::analysis::extract::mask_comments_and_strings(call);
     let literal = |operand: &str| -> Option<String> {

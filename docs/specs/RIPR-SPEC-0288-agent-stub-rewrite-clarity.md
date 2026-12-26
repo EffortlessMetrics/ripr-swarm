@@ -193,18 +193,18 @@ These change the emitted stub text only. Classifier credit rules are unchanged.
 
 - `crates/ripr/src/analysis/test_stub/tests.rs::recomputed_stub_for_the_same_seam_is_flagged_already_present`
 - `crates/ripr/src/analysis/test_stub/tests.rs::same_named_but_different_test_still_suffixes`
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::second_write_for_the_same_seam_reports_already_written`
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::strongly_gripped_stub_names_the_real_reason`
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::config_disabled_class_stub_keeps_the_configured_off_wording`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::second_write_for_the_same_seam_reports_already_written`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::strongly_gripped_stub_names_the_real_reason`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::config_disabled_class_stub_keeps_the_configured_off_wording`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::second_write_reports_already_written_instead_of_a_duplicate`
 - `crates/ripr/tests/agent_stub_compiles.rs::at_kind_stub_discloses_strongly_gripped_classification`
-- `crates/ripr/src/app/test_stub.rs::tests::focused_test_run_command_names_the_target_or_refuses`
-- `crates/ripr/src/app/test_stub.rs::tests::focused_test_run_command_keeps_a_literal_backslash_unix_root`
-- `crates/ripr/src/cli/commands/agent.rs::tests::human_stdout_names_the_focused_test_command_when_known`
+- `crates/ripr/src/app/test_stub/tests.rs::focused_test_run_command_names_the_target_or_refuses`
+- `crates/ripr/src/app/test_stub/tests.rs::focused_test_run_command_keeps_a_literal_backslash_unix_root`
+- `crates/ripr/src/cli/commands/agent_before_phase_stdout_tests.rs::human_stdout_names_the_focused_test_command_when_known`
 - `crates/ripr/tests/cli_smoke/agent_output_budget.rs::agent_repair_start_prints_one_next_command_inside_a_line_budget`
 - `crates/ripr/src/analysis/test_stub/tests.rs::logical_connective_names_the_inputs_that_split_and_from_or`
 - `crates/ripr/src/analysis/test_stub/tests.rs::relational_boundary_over_receiver_state_names_the_receiver_state`
-- `crates/ripr/src/analysis/syntax/fn_signature.rs::tests::single_logical_accepts_one_connective_and_refuses_chains`
+- `crates/ripr/src/analysis/syntax/fn_signature/tests.rs::single_logical_accepts_one_connective_and_refuses_chains`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::off_line_predicate_note_precedes_the_grip_class_warning`
   (ordering pin; the grip warning wording it pins is the new reasoned
   form)

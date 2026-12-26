@@ -600,8 +600,8 @@ Two pattern terms are used below.
      reached, and so does a closure that is not bound by a plain `let`;
    - the statements after an unconditional `return`, `panic!`,
      `unreachable!`, `todo!` or `unimplemented!` (bare, `std::` or
-     `core::` qualified), `std::process::exit(..)` or `process::exit(..)`
-     statement, up to the end of the same block (examples 36 and 37). The
+     `core::` qualified), `std::process::exit(..)`, `process::exit(..)`,
+     `std::process::abort()` or `process::abort()` (#15005) statement, up to the end of the same block (examples 36 and 37). The
      region stops early at an item declaration or attribute at statement
      start, because a nested `fn` stays callable from earlier code; a
      divergence nested in a condition, a match arm or a closure ends only
@@ -612,7 +612,8 @@ Two pattern terms are used below.
      variant and whose value is a literal of another variant
      (`let Some(x) = None::<i32> else { return; };`), or a statement that
      starts with a literal `Err(..)?` or `None?` (each optionally with a
-     turbofish). A value that can match, an or-pattern, a computed value,
+     turbofish), also spelled through its type as `Result::Err(..)?` or
+     `Option::None?` with an optional turbofish on the type (#15005). A value that can match, an or-pattern, a computed value,
      `Ok(..)?` and `Some(..)?` stay reached. When the `else` block holds a
      `return` at its own depth, RIPR-SPEC-0197 execution admission reads
      that earlier return, so a strong assertion after it stays for that
@@ -625,8 +626,8 @@ Two pattern terms are used below.
    assertion's owner pin and names why in the finding's "not credited"
    note, so dropping it here would only hide that explanation and could
    let a weaker sibling oracle stand as the test's evidence. That
-   admission reads no exit in a diverging macro or `process::exit(..)`, so
-   after one of those every oracle is dropped, a strong `assert_eq!`
+   admission reads no exit in a diverging macro, `process::exit(..)` or
+   `process::abort()`, so after one of those every oracle is dropped, a strong `assert_eq!`
    included (example 37).
 
    The reading is fail-closed toward the existing credit: unbalanced
@@ -1154,7 +1155,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   inventory rows in
   `crates/ripr/tests/rust_assertion_provider_macro_inventory.rs` are the
   predicate-family contrast.
-- Rule 11: `crates/ripr/src/analysis/extract/oracles/scan.rs`
+- Rule 11: `crates/ripr/src/analysis/extract/oracles/scan/unfilled_expected_tests.rs`
   (`unfilled_expected_tests`: the four placeholder macros, the filled and
   computed controls, the two ambiguity controls, and the message-word
   control), `crates/ripr/src/analysis/syntax/ra.rs` (the line-scanned
@@ -1177,19 +1178,19 @@ rejected alternative. Any can be reversed later without touching the rest.
   #7598), `spec0231-bool-method-inequality` (example 32's method
   spelling, #7931) and `spec0231-pinning-chain-relation-kind` (example 33,
   #7947).
-- Existing: `pattern_admission.rs::tests::spec_0231_rules_2_and_3_read_the_pattern`
+- Existing: `crates/ripr/src/analysis/extract/oracles/pattern_admission/tests.rs::spec_0231_rules_2_and_3_read_the_pattern`
   (the pattern forms of examples 3, 4, 7, 17, 18 and 21 to 26, the pinning
   controls 6, 22 and 23, and decision 7's guards).
-- Existing: `classify.rs::tests::spec_0231_pattern_readings_reach_the_classifier_and_scanner`
+- Existing: `crates/ripr/src/analysis/extract/oracles/classify/tests.rs::spec_0231_pattern_readings_reach_the_classifier_and_scanner`
   and `spec_0231_pattern_readings_reach_the_parser_path` (the same readings
   through `classify_assertion`, the line scanner and `syntax/ra.rs`).
-- Existing: `classify.rs::tests::spec_0231_rules_4_to_6_match_whole_names`
+- Existing: `crates/ripr/src/analysis/extract/oracles/classify/tests.rs::spec_0231_rules_4_to_6_match_whole_names`
   (examples 8, 9, 10, 12, 15, 16 and the `is_ok() || is_err()` form of 26).
-- Existing: `reveal.rs::tests::probe_relative_oracle_strength_preserves_family_overrides`
+- Existing: `crates/ripr/src/analysis/classify/reveal/tests.rs::probe_relative_oracle_strength_preserves_family_overrides`
   (a family override never raises a weakened strength).
-- Existing: `reveal.rs::tests::pin_strength_gate_keeps_exact_pins_strong_and_defers_bool_pins_to_owner_pin`
+- Existing: `crates/ripr/src/analysis/classify/reveal/tests.rs::pin_strength_gate_keeps_exact_pins_strong_and_defers_bool_pins_to_owner_pin`
   (decision 4's owner-pin gate and its RIPR-SPEC-0197 bool-owner exception).
-- Existing (example 30): `crates/ripr/src/analysis/syntax/ra/property_macros.rs`
+- Existing (example 30): `crates/ripr/src/analysis/syntax/ra/property_macros/tests.rs`
   `drop_in_assertion_crate_paths_keep_assertion_authority`,
   `qualified_drop_in_assertions_classify_unless_their_root_is_bound_locally` and
   `crates/ripr/src/analysis/classify/owner_pin/tests.rs`
@@ -1201,7 +1202,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   oracle-kind error that leaves the line verdict unchanged, so each case's
   `hard_case` records where ripr's related-test kind or strength differs
   from this spec.
-- Rule 1 (inequality): `classify.rs`
+- Rule 1 (inequality): `crates/ripr/src/analysis/extract/oracles/classify/tests.rs`
   `spec_0231_rule_1_inequality_is_never_exact` covers acceptance examples 1,
   2, 11, 13, 14, 19, 20 and the negated half of 26, with equality controls.
   Fixture `fixtures/inequality_assertion_not_exact` shows example 1's related
@@ -1210,9 +1211,9 @@ rejected alternative. Any can be reversed later without touching the rest.
   shows its seam is weakly gripped in the repo audit (strongly gripped
   before). `spec_0231_rule_1_inequality_helper_precedes_exact_kinds` and
   `spec_0231_rule_1_negated_pattern_must_be_the_whole_condition` pin the
-  helper and compound-negation readings, and `rust_index.rs`
+  helper and compound-negation readings, and `crates/ripr/src/analysis/rust_index/tests.rs`
   `parser_oracles_follow_spec_0231_rule_1_for_helpers_and_compound_negations`
-  checks them on both adapters. `reveal.rs`
+  checks them on both adapters. `crates/ripr/src/analysis/classify/reveal/tests.rs`
   `probe_relative_oracle_strength_never_promotes_an_inequality` and fixture
   `fixtures/inequality_struct_assertion_not_exact` show example 14's struct
   inequality stays weak under every probe family.
@@ -1236,7 +1237,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   weak in their `oracle` rows.
 - Rule 7: `exact_membership_any_assertion_admits_exact_equality` and
   `exact_membership_any_assertion_rejects_non_exact_shapes` in
-  `classify.rs` pin examples 27 to 29 at the classifier; example 27 is
+  `crates/ripr/src/analysis/extract/oracles/classify/tests.rs` pin examples 27 to 29 at the classifier; example 27 is
   additionally pinned end to end by golden fixture
   `exact_any_membership_oracle`, whose audit test reads `exact_value` /
   strong in `related_tests[]` (weak on the pre-rule-7 binary) while the
@@ -1257,7 +1258,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   pins the RIPR-SPEC-0197 deferral and its strength and spelling bounds;
   `spec_0231_rule_8_fails_closed_on_unbalanced_and_macro_input` and
   `spec_0231_rule_8_marks_only_lines_whose_code_is_all_unreached` pin the
-  fail-closed boundary. `rust_index.rs`
+  fail-closed boundary. `crates/ripr/src/analysis/rust_index/tests.rs`
   `parser_and_lexical_oracles_skip_statements_that_never_run` checks that
   the parser and lexical adapters drop and keep the same lines.
   `crates/ripr/tests/returned_element_field_pin.rs`

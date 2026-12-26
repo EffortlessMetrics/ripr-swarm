@@ -110,7 +110,7 @@ Fail-closed rules (a miss keeps the finding reported):
   - example 7.
 - `crates/ripr/tests/mutants_skip_owner_opt_out.rs::context_followed_from_explain_keeps_the_owner_opt_out_stop`
   - example 8.
-- `crates/ripr/src/analysis/syntax/ra/owner_scopes.rs::tests::reads_impl_trait_module_and_file_scopes_innermost_first`,
+- `crates/ripr/src/analysis/syntax/ra/owner_scopes/tests.rs::reads_impl_trait_module_and_file_scopes_innermost_first`,
   `::inner_attributes_are_rewritten_to_outer_form` and
   `::unparsable_source_and_ambiguous_owner_yield_nothing` - scope order,
   inner attributes and the fail-closed rules.

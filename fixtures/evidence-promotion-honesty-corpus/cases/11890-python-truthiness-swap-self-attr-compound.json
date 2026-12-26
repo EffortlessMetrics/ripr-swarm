@@ -1,0 +1,36 @@
+{
+  "id": "python_truthiness_swap_self_attr_compound",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_truthiness_swap_self_attr_compound",
+  "vector": "self_attribute_predicate_swap_agrees_on_every_observed_port",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/addr.py::Addr.authority"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "test_authority",
+      "file": "tests/test_addr.py",
+      "line": 4,
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -276,6 +276,26 @@ pub(crate) fn render_review_comments_json_with_scope(
     // only when nonzero so documents with nothing withheld stay byte-stable.
     if selection.omitted_static_limited > 0 {
         scope_json["static_limited_omitted_seams"] = json!(selection.omitted_static_limited);
+        // #20321: that count covers the whole diff scope. Name the changed
+        // functions none of those seams sits in, so the inline-comment plan
+        // can tell a judged function from one it knows nothing about. Absent
+        // when there is none, including when owner spans were not resolved.
+        let judged = selection
+            .fully_judged_changed_functions
+            .iter()
+            .filter(|function| !placement::is_test_like_path(Path::new(&function.file)))
+            .map(|function| {
+                json!({
+                    "file": function.file,
+                    "owner": function.owner,
+                    "start_line": function.start_line,
+                    "end_line": function.end_line,
+                })
+            })
+            .collect::<Vec<_>>();
+        if !judged.is_empty() {
+            scope_json["fully_judged_changed_functions"] = json!(judged);
+        }
     }
     // #18050: the strongly gripped part of the policy omissions was
     // evaluated, so baseline diff may read an absent entry as resolved when

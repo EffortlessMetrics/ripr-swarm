@@ -139,10 +139,10 @@ macro calls.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::macro_reach_limit_kind_names_direct_test_body_macro_path`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_describe_is_present_and_distinct`
-- `crates/ripr/src/lsp/gap_artifacts.rs::tests::validation_accepts_rust_macro_wrapped_test_call_static_limit_kind`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::macro_reach_limit_kind_names_direct_test_body_macro_path`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_describe_is_present_and_distinct`
+- `crates/ripr/src/lsp/gap_artifacts/tests.rs::validation_accepts_rust_macro_wrapped_test_call_static_limit_kind`
 - `fixtures/rust_macro_wrapped_test_call_limitation/expected/check.json`
 - `cargo xtask check-evidence-promotion-honesty`
 

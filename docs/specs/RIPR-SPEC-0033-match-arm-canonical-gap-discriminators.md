@@ -93,11 +93,11 @@ size `1`; it must not regress to a generic `=>` group.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/rust_index.rs::tests::parser_adapter_extracts_probe_shapes_from_syntax`
+- `crates/ripr/src/analysis/rust_index/tests.rs::parser_adapter_extracts_probe_shapes_from_syntax`
   pins parser-backed match expression and match-arm probe text.
-- `crates/ripr/src/analysis/canonical_gap.rs::tests::canonical_gap_id_distinguishes_different_match_arm_discriminators`
+- `crates/ripr/src/analysis/canonical_gap/tests.rs::canonical_gap_id_distinguishes_different_match_arm_discriminators`
   pins identity separation for different match-arm discriminators.
-- `crates/ripr/src/analysis/canonical_gap.rs::tests::canonical_gap_id_groups_same_match_arm_across_line_movement`
+- `crates/ripr/src/analysis/canonical_gap/tests.rs::canonical_gap_id_groups_same_match_arm_across_line_movement`
   pins line-movement tolerance for the same match-arm discriminator.
 - `xtask::tests::lane1_evidence_quality_failure_corpus_is_valid` validates the
   updated suppressions fixture case.

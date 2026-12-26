@@ -106,15 +106,15 @@ and `cli/mod.rs` was not in the gate's `PARSER_SOURCES`.
 
 ## Test Mapping
 
-- `crates/ripr/src/cli/parse.rs::tests::extract_global_verbose_removes_every_occurrence_in_any_position`
-- `crates/ripr/src/cli/parse.rs::tests::extract_global_verbose_is_idempotent_for_a_repeated_flag`
-- `crates/ripr/src/cli/parse.rs::tests::extract_global_verbose_keeps_lookalike_and_plain_tokens`
-- `crates/ripr/src/cli/mod.rs::tests::run_treats_a_repeated_global_verbose_as_one_enable`
-- `crates/ripr/src/cli/mod.rs::tests::run_keeps_the_global_verbose_out_of_flag_value_position`
-- `crates/ripr/src/cli/mod.rs::tests::run_rejects_verbose_on_the_machine_discovery_route`
+- `crates/ripr/src/cli/parse/tests.rs::extract_global_verbose_removes_every_occurrence_in_any_position`
+- `crates/ripr/src/cli/parse/tests.rs::extract_global_verbose_is_idempotent_for_a_repeated_flag`
+- `crates/ripr/src/cli/parse/tests.rs::extract_global_verbose_keeps_lookalike_and_plain_tokens`
+- `crates/ripr/src/cli/tests.rs::run_treats_a_repeated_global_verbose_as_one_enable`
+- `crates/ripr/src/cli/tests.rs::run_keeps_the_global_verbose_out_of_flag_value_position`
+- `crates/ripr/src/cli/tests.rs::run_rejects_verbose_on_the_machine_discovery_route`
 - `crates/ripr/src/startup.rs::tests::startup_extracts_the_global_verbose_flag_in_any_position`
 - `crates/ripr/src/startup.rs::tests::startup_treats_a_repeated_global_verbose_as_one_enable`
-- `crates/ripr/src/cli/help.rs::tests::global_verbose_spellings_are_documented_on_help_all`
+- `crates/ripr/src/cli/help/tests.rs::global_verbose_spellings_are_documented_on_help_all`
 - `crates/ripr/tests/cli_smoke.rs` (version precedence and the
   `help --json` fail-closed contracts exercised end to end)
 

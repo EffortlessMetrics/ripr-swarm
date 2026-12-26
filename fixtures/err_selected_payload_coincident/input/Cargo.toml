@@ -1,0 +1,8 @@
+[package]
+name = "err_selected_payload_coincident_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "err_selected_payload_coincident_fixture"
+path = "src/lib.rs"
