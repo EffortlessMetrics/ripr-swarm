@@ -115,12 +115,7 @@ pub(super) fn receiver_construction(
     if scope_shadows(scope, &base_name) {
         return None;
     }
-    // Without an import of the owner's module a bare `Type::new(..)` in an
-    // existing test may be a prelude item of the same name (`Vec`,
-    // `String`), so its arguments were never passed to this type (#21677).
-    if scope_imports_owner(scope, &base_name)
-        && let Some(found) = reused_call(scope, &base_name, &constructors)
-    {
+    if let Some(found) = reused_call(scope, &base_name, &constructors) {
         return Some(found.with_path(type_path));
     }
     let no_argument = constructors
@@ -239,6 +234,11 @@ fn reused_call(
     let parse = parse_clean_source_file(scope.parse_unit)?;
     let start = TextSize::try_from(scope.range.start).ok()?;
     let end = TextSize::try_from(scope.range.end).ok()?;
+    // Without an import of the owner's module a bare `Type::new(..)` in an
+    // existing test may be a prelude item of the same name (`Vec`,
+    // `String`), so its arguments were never passed to this type (#21677).
+    // The import is the module's own, or a statement of the calling test.
+    let module_imports = scope_imports_owner(scope, base_name);
     parse
         .tree()
         .syntax()
@@ -248,6 +248,7 @@ fn reused_call(
             let range = call.syntax().text_range();
             range.start() >= start && range.end() <= end
         })
+        .filter(|call| module_imports || test_body_imports_owner(call.syntax(), base_name))
         .find_map(|call| {
             let ast::Expr::PathExpr(callee) = call.expr()? else {
                 return None;
@@ -490,26 +491,56 @@ pub(super) fn scope_imports_owner(scope: &StubScope<'_>, base_name: &str) -> boo
                 .ancestors()
                 .find_map(ast::Use::cast)
                 .is_none_or(|item| item.attrs().next().is_some());
-            if nested || attributed || tree.rename().is_some() {
-                return false;
-            }
-            let path = full_use_path(&tree);
-            if tree.star_token().is_some() {
-                return path == "super";
-            }
-            let names_owner = path == format!("super::{base_name}");
-            match tree.use_tree_list() {
-                None => names_owner,
-                Some(list) => {
-                    names_owner
-                        && list.use_trees().any(|leaf| {
-                            leaf.use_tree_list().is_none()
-                                && leaf.rename().is_none()
-                                && leaf.syntax().text().to_string().trim() == "self"
-                        })
-                }
-            }
+            !nested && !attributed && use_tree_names_owner(&tree, base_name)
         })
+}
+
+/// Whether `tree` is `super::*`, `super::Type` or `super::Type::{self}`
+/// for the owner's `base_name`, with no rename.
+fn use_tree_names_owner(tree: &ast::UseTree, base_name: &str) -> bool {
+    if tree.rename().is_some() {
+        return false;
+    }
+    let path = full_use_path(tree);
+    if tree.star_token().is_some() {
+        return path == "super";
+    }
+    let names_owner = path == format!("super::{base_name}");
+    match tree.use_tree_list() {
+        None => names_owner,
+        Some(list) => {
+            names_owner
+                && list.use_trees().any(|leaf| {
+                    leaf.use_tree_list().is_none()
+                        && leaf.rename().is_none()
+                        && leaf.syntax().text().to_string().trim() == "self"
+                })
+        }
+    }
+}
+
+/// Whether the `#[test]` function running `node` imports the owner's module
+/// or `base_name` itself, as a plain unattributed `use` statement of its own
+/// body: that import reaches every call in the body, as the module-level
+/// one reaches every test.
+fn test_body_imports_owner(node: &ra_ap_syntax::SyntaxNode, base_name: &str) -> bool {
+    let Some(body) = node
+        .ancestors()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.body())
+        .and_then(|body| body.stmt_list())
+    else {
+        return false;
+    };
+    body.statements().any(|statement| {
+        let ast::Stmt::Item(ast::Item::Use(item)) = statement else {
+            return false;
+        };
+        item.attrs().next().is_none()
+            && item
+                .use_tree()
+                .is_some_and(|tree| use_tree_names_owner(&tree, base_name))
+    })
 }
 
 /// Whether any identifier token under `node` is `name`.
