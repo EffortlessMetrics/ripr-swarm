@@ -2526,7 +2526,10 @@ manual `workflow_dispatch` or scheduled run there)
 compares with the default branch, which the Action fetches and deepens the
 same way (#17884). A manual, scheduled or first-push run on the default branch
 itself compares with `origin/<default branch>`, whatever that branch is called,
-so it has nothing to compare and reports an empty diff (#20395). If `ripr.toml`
+so it has nothing to compare and reports an empty diff (#20395). A push to
+the default branch whose `before` commit the remote no longer has (a force
+push removes it) gets a warning and the same comparison, instead of a failed
+step; a fetch that fails for any other reason still fails the check (#20404). If `ripr.toml`
 sets `analysis.base_ref`, those runs use it instead (with `fetch-base`, the
 default branch is still the one fetched and named). With a base such as a tag or
 `origin/main~1`, use `fetch-depth: 0`. If history is still missing,
