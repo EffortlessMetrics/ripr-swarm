@@ -755,9 +755,17 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
                     (false, true) => (100, ">="),
                     (_, false) => (100, ">"),
                 };
-                let note = if touched.contains(&i) { " // touched" } else { "" };
+                // The test edit that keeps a gap advisory goes where it does
+                // not outrank the untouched gap: the test's header line when
+                // the gap's own line changed, an assertion line otherwise.
+                let (header_note, assert_note) =
+                    match (touched.contains(&i), edit_beside_the_gap) {
+                        (false, _) => ("", ""),
+                        (true, false) => (" // touched", ""),
+                        (true, true) => ("", " // touched"),
+                    };
                 format!(
-                    "\npub fn fee{i:02}(amount: u64) -> u64 {{\n    let limit = {limit};\n    if amount {operator} limit {{ amount + 7 }} else {{ amount }}\n}}\n\n#[cfg(test)]\nmod fee{i:02}_tests {{\n    #[test]\n    fn fee{i:02}_extremes() {{{note}\n        assert_eq!(super::fee{i:02}(500), 507);\n        assert_eq!(super::fee{i:02}(5), 5);\n    }}\n}}\n"
+                    "\npub fn fee{i:02}(amount: u64) -> u64 {{\n    let limit = {limit};\n    if amount {operator} limit {{ amount + 7 }} else {{ amount }}\n}}\n\n#[cfg(test)]\nmod fee{i:02}_tests {{\n    #[test]\n    fn fee{i:02}_extremes() {{{header_note}\n        assert_eq!(super::fee{i:02}(500), 507);{assert_note}\n        assert_eq!(super::fee{i:02}(5), 5);\n    }}\n}}\n"
                 )
             })
             .collect::<String>()
