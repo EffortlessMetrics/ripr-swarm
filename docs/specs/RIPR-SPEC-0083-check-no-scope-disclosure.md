@@ -400,7 +400,10 @@ classification, `AnalysisLimitation::is_non_text_only` (#15862). The
 also stays silent for any complete empty-scope outcome, such as a
 deletion-only or mode-only patch: the pipeline has already named why nothing
 was analyzed, and garbage input carries `malformed_diff` instead. An empty
-`--diff` input gets its own stderr line saying the diff is empty (#17359). A section
+`--diff` input gets its own stderr line saying the diff is empty (#17359). When
+ripr loaded the diff from a Git range itself (`ripr diff`, `ripr pr-evidence`),
+that line names the `<base>...<head>` range, says these commands do not read
+uncommitted edits and points at `ripr check`; it never names `--diff` (#20513). A section
 counts as a mode change only with six-digit octal `old mode`/`new mode`
 values, and as a binary change only with a `Binary files ... differ`
 sentinel or a complete `git diff --binary` patch: the `GIT binary patch`
@@ -501,6 +504,7 @@ parse label.
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_source_file_rendered_as_binary_makes_the_outcome_incomplete` (#15324: a binary-rendered `.rs` section, including a C-quoted name, makes the outcome incomplete with a typed limitation; a binary asset, a text-only diff, a binary source outside the `--path` scope or matched by an exact `--exclude` of its decoded name, and one under `target/ripr` stay complete)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_binary_rendered_copy_read_as_added_source_is_not_named_unread` (#15324: a copy destination read whole as added source is not named)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_not_labelled_unparseable` (#15862: real git mode-only and `--binary` patches keep the `malformed_diff` token and well-formed detail in JSON and read the binary/file-mode label in human output and stderr; an invalid-mode lookalike, a bare `GIT binary patch` marker, a size line followed by non-base85 text, a corrupt reverse block, an unfinished patch after a valid mode pair and garbage input keep the parse label)
+- `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_git_range_names_the_range_not_a_diff_path` (#20513: `diff` and `pr-evidence` name the empty range; `check --diff` on an empty file still names `--diff`)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_a_complete_empty_scope` (#17359, #17362: a mode-only diff and a `logo.png` sentinel or `--binary` patch are complete `no_scope` with exit 0; the same patch on `src/blob.rs` keeps exit 2) and `crates/ripr/src/analysis/pipeline/tests.rs::non_text_shape_separates_binary_bytes_from_mode_only` (routed binary, unrouted assets, and fail-closed rename and ambiguous-header sections)
 - `crates/ripr/src/analysis/diff/path/tests.rs::prefixless_binary_sections_read_only_on_exact_agreement` (#15665: root-level, nested and quoted prefixless sections are read; prefixed, renamed, deleted and traversal sections are not)
 - `crates/ripr/src/analysis/diff/parse/tests.rs::binary_sections_record_their_own_decoded_path` (#15324: modified, added, quoted, renamed and mnemonic binary sections record their decoded path; deleted and text sections do not)
