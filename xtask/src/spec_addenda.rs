@@ -91,6 +91,15 @@ fn read_dir_sorted(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
     Ok(entries)
 }
 
+/// Whether `path` is a file directly inside a spec's addenda directory. Such a
+/// file is not a spec and has no row of its own in the spec index.
+pub(crate) fn is_addendum_path(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| addenda_dir_spec_id(name).is_some())
+}
+
 /// `RIPR-SPEC-0238.d` names `RIPR-SPEC-0238`; anything else names nothing.
 fn addenda_dir_spec_id(directory: &str) -> Option<String> {
     let stem = directory.strip_suffix(SPEC_ADDENDA_DIR_SUFFIX)?;
@@ -119,7 +128,9 @@ fn is_addendum_file_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{addenda_dir_spec_id, is_addendum_file_name, spec_addenda_violations};
+    use super::{
+        addenda_dir_spec_id, is_addendum_file_name, is_addendum_path, spec_addenda_violations,
+    };
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -223,6 +234,16 @@ mod tests {
             "spec.d",
         ] {
             assert_eq!(addenda_dir_spec_id(refused), None, "{refused}");
+        }
+        assert!(is_addendum_path(Path::new(
+            "docs/specs/RIPR-SPEC-0238.d/20594-closure-argument.md"
+        )));
+        for spec in [
+            "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md",
+            "docs/specs/notes/20594-closure-argument.md",
+            "docs/specs/RIPR-SPEC-0238.d/nested/20594-closure-argument.md",
+        ] {
+            assert!(!is_addendum_path(Path::new(spec)), "{spec}");
         }
         assert!(is_addendum_file_name("20594-closure-argument.md"));
         for refused in [

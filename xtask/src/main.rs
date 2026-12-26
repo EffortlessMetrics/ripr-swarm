@@ -18507,6 +18507,10 @@ fn require_index_mentions_files_in(
         if excluded_names.contains(&name) {
             continue;
         }
+        // A spec addendum takes its spec's index row (docs/SPEC_FORMAT.md).
+        if spec_addenda::is_addendum_path(&path) {
+            continue;
+        }
         if !index.contains(name) {
             violations.push(format!(
                 "{index_label} does not index {}",
