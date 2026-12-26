@@ -257,10 +257,9 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         let before = masked[..open].trim_end();
         let macro_array = ch == '[' && before.ends_with("vec!");
         if !macro_array
-            && before
-                .chars()
-                .next_back()
-                .is_some_and(|c| continues_identifier(c) || matches!(c, ')' | ']' | '}' | '>' | '!'))
+            && before.chars().next_back().is_some_and(|c| {
+                continues_identifier(c) || matches!(c, ')' | ']' | '}' | '>' | '!')
+            })
         {
             continue;
         }
