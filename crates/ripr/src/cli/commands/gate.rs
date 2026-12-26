@@ -15,7 +15,7 @@ use crate::output;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-use super::{non_empty_path_arg, non_empty_string_arg, write_text_file};
+use super::{non_empty_string_arg, set_single_path, write_text_file};
 use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR};
 
 /// Map a failing gate-evaluate status onto the process exit contract.
@@ -143,25 +143,6 @@ fn parse_gate_options(args: &[String]) -> Result<GateOptions, String> {
 
 /// `command` names the command actually run in a refused-root message, so
 /// `gate check` does not blame `gate evaluate` (#15249).
-/// Reads the path value of a single-value gate flag into `slot`. A repeat
-/// with a different path is a usage error naming both, and an identical
-/// repeat is absorbed, the rule `ripr check` follows for its input flags
-/// (#17579). A silent last-win dropped a named input: a second
-/// `--exception-policy` turned a final ledger's enforcement off (#21621).
-fn set_single_path(
-    slot: &mut Option<PathBuf>,
-    args: &[String],
-    index: usize,
-    flag: &str,
-    command: &str,
-) -> Result<(), String> {
-    let value = non_empty_path_arg(args, index, flag, command)?;
-    let previous = slot.as_ref().map(|path| path.to_string_lossy());
-    reconcile_value(previous.as_deref(), flag, &value.to_string_lossy(), command)?;
-    *slot = Some(value);
-    Ok(())
-}
-
 fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions, String> {
     let mut root = PathBuf::from(".");
     let mut root_explicit = false;

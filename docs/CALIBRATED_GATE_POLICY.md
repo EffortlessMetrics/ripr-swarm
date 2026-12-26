@@ -51,11 +51,7 @@ checkout's `HEAD`, so a delta for the same head computed against another base is
 not detected. Pass the guidance from the same run to bind the base too.
 
 The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
-either, `gate evaluate` exits 2. Each input flag names one file: repeating
-one with a different path (`--exception-policy a.toml --exception-policy
-b.toml`) is a usage error (exit 2) that names both, and the same path twice is
-accepted. `--label`, `--acknowledgement-label` and `--mode` are the exceptions:
-the labels accumulate and the last `--mode` wins. `--mode` defaults to `visible-only`, `--out` to
+either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
 `--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
 `--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
@@ -76,6 +72,15 @@ the labels accumulate and the last `--mode` wins. `--mode` defaults to `visible-
 Missing optional inputs remain visible as warnings, unknown confidence, or
 omitted input fields. Missing required inputs for the selected mode produce
 `config_error` with a repair-oriented Markdown report.
+
+Each input and output flag names one file. Repeating one with a different
+path (`--exception-policy a.toml --exception-policy b.toml`) is a usage error
+(exit 2) that names both values, in `gate evaluate` and `gate check`; the same
+path twice is accepted. A later file never silently replaces an earlier one.
+`gate check` applies the same rule to `--base` and `--head`, and
+`review-comments` and `baseline create`, `diff` and `update` apply it to their
+range, input and output flags. `--label`, `--acknowledgement-label` and
+`--mode` are the exceptions: the labels accumulate and the last `--mode` wins.
 
 ## Modes
 

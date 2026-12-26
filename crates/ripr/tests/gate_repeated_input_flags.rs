@@ -3,6 +3,8 @@
 //! the rule `ripr check` follows (#17579). An identical repeat is absorbed.
 //! A second `--exception-policy` used to replace the first, which turned a
 //! final ledger's enforcement off. `--mode` keeps the last-wins override.
+//! `review-comments` and `baseline create`, `diff` and `update` follow the
+//! same rule (#21654).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -28,31 +30,41 @@ fn scratch(label: &str) -> Result<Scratch, String> {
     Ok(Scratch(dir))
 }
 
-fn gate(dir: &Path, args: &[&str]) -> Result<Output, String> {
+fn ripr(dir: &Path, args: &[&str]) -> Result<Output, String> {
     Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(dir)
-        .arg("gate")
         .args(args)
         .output()
-        .map_err(|error| format!("spawn ripr gate {args:?}: {error}"))
+        .map_err(|error| format!("spawn ripr {args:?}: {error}"))
+}
+
+fn gate(dir: &Path, args: &[&str]) -> Result<Output, String> {
+    let mut all = vec!["gate"];
+    all.extend_from_slice(args);
+    ripr(dir, &all)
 }
 
 /// Asserts a conflicting repeat of `flag` is the usage refusal naming both.
 fn refused(dir: &Path, command: &str, prefix: &[&str], flag: &str) -> Option<String> {
-    let mut args = vec![command];
+    refused_by(dir, &format!("gate {command}"), prefix, flag)
+}
+
+/// [`refused`] for any command, named by its words (`baseline diff`).
+fn refused_by(dir: &Path, command: &str, prefix: &[&str], flag: &str) -> Option<String> {
+    let mut args: Vec<&str> = command.split(' ').collect();
     args.extend_from_slice(prefix);
     args.extend_from_slice(&[flag, "first.value", flag, "second.value"]);
-    let output = match gate(dir, &args) {
+    let output = match ripr(dir, &args) {
         Ok(output) => output,
         Err(error) => return Some(error),
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
     let expected = format!(
-        "ripr: gate {command} takes {flag} once (got 'first.value' and 'second.value'); pass one of them"
+        "ripr: {command} takes {flag} once (got 'first.value' and 'second.value'); pass one of them"
     );
     (output.status.code() != Some(2) || stderr.trim_end() != expected).then(|| {
         format!(
-            "gate {command} {flag}: expected exit 2 and `{expected}`, got {:?}:\n{stderr}",
+            "{command} {flag}: expected exit 2 and `{expected}`, got {:?}:\n{stderr}",
             output.status.code()
         )
     })
@@ -201,6 +213,121 @@ fn a_repeated_mode_keeps_the_last_value() -> Result<(), String> {
             output.status.code(),
             String::from_utf8_lossy(&output.stderr)
         ));
+    }
+    Ok(())
+}
+
+/// #21654: `review-comments --base nosuch --base main` analyzed `main..HEAD`
+/// and a second `--out` moved the guidance with no word about the first.
+#[test]
+fn review_comments_refuses_a_conflicting_repeat_of_each_input_flag() -> Result<(), String> {
+    let dir = scratch("review")?;
+    let failures = [
+        "--base",
+        "--head",
+        "--gap-ledger",
+        "--check-output",
+        "--suppression-policy",
+        "--out",
+    ]
+    .into_iter()
+    .filter_map(|flag| refused_by(&dir.0, "review-comments", &[], flag))
+    .collect();
+    joined(failures)
+}
+
+/// #21654: a second `--baseline` or `--current` chose the file compared.
+#[test]
+fn baseline_commands_refuse_a_conflicting_repeat_of_each_path_flag() -> Result<(), String> {
+    let dir = scratch("baseline")?;
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "baseline diff",
+            &["--baseline", "--current", "--out", "--out-md"],
+        ),
+        ("baseline update", &["--baseline", "--current", "--out"]),
+        ("baseline create", &["--out"]),
+    ];
+    let failures = cases
+        .into_iter()
+        .flat_map(|(command, flags)| {
+            flags
+                .iter()
+                .filter_map(|flag| refused_by(&dir.0, command, &[], flag))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    joined(failures)
+}
+
+/// The refusal comes before any read or write, and the same path twice runs
+/// exactly as the path once does.
+#[test]
+fn a_second_baseline_is_refused_and_the_same_baseline_twice_is_one_baseline() -> Result<(), String>
+{
+    let dir = scratch("baseline-diff")?;
+    let once = ripr(
+        &dir.0,
+        &[
+            "baseline",
+            "diff",
+            "--baseline",
+            "a.json",
+            "--current",
+            "c.json",
+        ],
+    )?;
+    let twice = ripr(
+        &dir.0,
+        &[
+            "baseline",
+            "diff",
+            "--baseline",
+            "a.json",
+            "--baseline",
+            "a.json",
+            "--current",
+            "c.json",
+            "--current",
+            "c.json",
+        ],
+    )?;
+    if once.status.code() != twice.status.code() || once.stderr != twice.stderr {
+        return Err(format!(
+            "an identical repeat changed the run: {:?} then {:?}:\n{}\n---\n{}",
+            once.status.code(),
+            twice.status.code(),
+            String::from_utf8_lossy(&once.stderr),
+            String::from_utf8_lossy(&twice.stderr)
+        ));
+    }
+    if String::from_utf8_lossy(&twice.stderr).contains("once (got") {
+        return Err("an identical repeat was refused".to_string());
+    }
+    let different = ripr(
+        &dir.0,
+        &[
+            "baseline",
+            "diff",
+            "--baseline",
+            "a.json",
+            "--baseline",
+            "b.json",
+            "--current",
+            "c.json",
+        ],
+    )?;
+    let stderr = String::from_utf8_lossy(&different.stderr);
+    if different.status.code() != Some(2)
+        || !stderr.contains("baseline diff takes --baseline once (got 'a.json' and 'b.json')")
+    {
+        return Err(format!(
+            "a second, different baseline exited {:?}:\n{stderr}",
+            different.status.code()
+        ));
+    }
+    if dir.0.join("target").exists() {
+        return Err("a refused baseline diff wrote under target/".to_string());
     }
     Ok(())
 }

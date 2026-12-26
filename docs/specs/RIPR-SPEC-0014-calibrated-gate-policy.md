@@ -199,7 +199,9 @@ A policy-eligible candidate must satisfy all of these conditions:
    flag, is named once: a repeat with a different path is refused as a usage
    error naming both values, in `gate evaluate` and `gate check`, and an
    identical repeat is absorbed. A later file never silently replaces an
-   earlier one (#21621).
+   earlier one (#21621). The producers that feed the gate follow the same
+   rule for their range, input and output flags: `review-comments` and
+   `baseline create`, `diff` and `update` (#21654).
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
