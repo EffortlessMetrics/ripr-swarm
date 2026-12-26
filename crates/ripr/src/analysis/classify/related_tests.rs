@@ -7656,19 +7656,14 @@ fn method_entry_uses_plain_receiver(
     if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, &test.file, index) {
         return None;
     }
-    let Some(parsed) = crate::analysis::syntax::parse_clean_source_file(&test.body) else {
-        return None;
-    };
-    let Some(statements) = parsed
+    let parsed = crate::analysis::syntax::parse_clean_source_file(&test.body)?;
+    let statements = parsed
         .tree()
         .syntax()
         .children()
         .find_map(ast::Fn::cast)
         .and_then(|function| function.body())
-        .and_then(|body| body.stmt_list())
-    else {
-        return None;
-    };
+        .and_then(|body| body.stmt_list())?;
     // The legacy receiver reader is not a lexical-scope resolver. A receiver
     // is a plain top-level `let` (or an established helper parameter) whose
     // name no other pattern in the body binds, so a nested `let`, a `for` or
@@ -7682,9 +7677,7 @@ fn method_entry_uses_plain_receiver(
         .descendants()
         .filter_map(ast::IdentPat::cast)
     {
-        let Some(name) = pattern.name() else {
-            return None;
-        };
+        let name = pattern.name()?;
         *binders
             .entry(name.text().trim_start_matches("r#").to_string())
             .or_default() += 1;
@@ -7727,9 +7720,7 @@ fn method_entry_uses_plain_receiver(
         let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
             continue;
         };
-        let Some(name) = pattern.name() else {
-            return None;
-        };
+        let name = pattern.name()?;
         if pattern.pat().is_some()
             || pattern.ref_token().is_some()
             || binders.get(name.text().trim_start_matches("r#")) != Some(&1)
@@ -7801,9 +7792,7 @@ fn method_entry_uses_plain_receiver(
                 .get(at + 1)
                 .is_some_and(|next| next.kind() == SyntaxKind::L_PAREN)
         {
-            let Some(receiver_at) = at.checked_sub(2) else {
-                return None;
-            };
+            let receiver_at = at.checked_sub(2)?;
             let receiver = &tokens[receiver_at];
             if tokens[at - 1].kind() != SyntaxKind::DOT
                 || receiver.kind() != SyntaxKind::IDENT
