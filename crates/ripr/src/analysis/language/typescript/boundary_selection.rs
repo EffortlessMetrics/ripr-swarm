@@ -4,6 +4,10 @@ use super::*;
 use oxc_parser::config::TokensParserConfig;
 use oxc_span::Span;
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 const OWNER_WRAPPERS: [(&str, &str); 3] =
     [("", ""), ("class __ripr_owner__ { ", " }"), ("(", ");")];
@@ -303,6 +307,47 @@ fn parse_line(file: &Path, line: &str, allocator: &Allocator) -> Option<Boundary
     None
 }
 
+/// Lines [`read_line`] keeps on each thread: the two sides of one changed line,
+/// with room for the caller's own pair in between.
+const READ_LINES_KEPT: usize = 4;
+
+/// A file, a line of it, and what [`parse_line`] read there.
+type ReadLine = (PathBuf, String, Option<Rc<BoundaryLine>>);
+
+thread_local! {
+    /// The last lines read on this thread, oldest first. One gap asks for its
+    /// old and new line three times each; the answer depends on the file name
+    /// and the line alone, so a kept one is what a new parse would give.
+    static READ_LINES: RefCell<VecDeque<ReadLine>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// [`parse_line`] on a parse worker, for the first statement of `line`. A parse
+/// that did not finish is not kept.
+fn read_line(file: &Path, line: &str) -> Option<Rc<BoundaryLine>> {
+    let line = one_line_function_first_statement(line);
+    let kept = READ_LINES.with_borrow(|lines| {
+        lines
+            .iter()
+            .find(|(kept_file, kept_line, _)| kept_line == line && kept_file == file)
+            .map(|(_, _, read)| read.clone())
+    });
+    if let Some(read) = kept {
+        return read;
+    }
+    let read = parse_on_worker(file, line, |file, line, allocator| {
+        parse_line(file, line, allocator)
+    })
+    .ok()?
+    .map(Rc::new);
+    READ_LINES.with_borrow_mut(|lines| {
+        if lines.len() == READ_LINES_KEPT {
+            lines.pop_front();
+        }
+        lines.push_back((file.to_path_buf(), line.to_string(), read.clone()));
+    });
+    read
+}
+
 fn mirrored_operator(operator: &str) -> Option<&'static str> {
     Some(match operator {
         ">" => "<",
@@ -551,14 +596,7 @@ pub(crate) fn typescript_changed_boundary_is_equality_negation(
     if !self_contained_condition_line(old_line) || !self_contained_condition_line(new_line) {
         return false;
     }
-    let parse = |line: &str| {
-        let line = one_line_function_first_statement(line);
-        parse_on_worker(file, line, |file, line, allocator| {
-            parse_line(file, line, allocator)
-        })
-        .ok()
-        .flatten()
-    };
+    let parse = |line: &str| read_line(file, line);
     let (Some(new), Some(old)) = (parse(new_line), parse(old_line)) else {
         return false;
     };
@@ -608,14 +646,7 @@ pub(super) fn changed_boundary<'a>(
     if *family != ProbeFamily::Predicate {
         return (Cow::Borrowed(new_line), None);
     }
-    let parse = |line: &str| {
-        let line = one_line_function_first_statement(line);
-        parse_on_worker(file, line, |file, line, allocator| {
-            parse_line(file, line, allocator)
-        })
-        .ok()
-        .flatten()
-    };
+    let parse = |line: &str| read_line(file, line);
     let Some(parsed_new) = parse(new_line) else {
         return (Cow::Borrowed(""), None);
     };
@@ -626,7 +657,7 @@ pub(super) fn changed_boundary<'a>(
         },
         None => None,
     };
-    let Some(selected) = selected_site(&parsed_new, parsed_old.as_ref()) else {
+    let Some(selected) = selected_site(&parsed_new, parsed_old.as_deref()) else {
         return (Cow::Borrowed(""), None);
     };
     // Preserve whole-line source provenance for the existing module-bound
@@ -808,3 +839,6 @@ pub(crate) fn typescript_changed_line_is_first_body_statement(
     }
     false
 }
+
+#[cfg(test)]
+mod tests;
