@@ -111,7 +111,10 @@ pub(super) fn same_class_callees_from_body(
         collect_receiver_calls(body, &class_alias, &alias_methods, &mut through_class);
         // A class local bound more than once may name another class when the
         // lookup runs, so a dispatch through it is not read.
-        if !super::module_constants::scope_binds_once(body, &class_alias) {
+        if !super::module_constants::scope_binds_once(body, &class_alias)
+            || parameter_names.contains(&class_alias.as_str())
+            || walrus_targets(body).contains(&class_alias)
+        {
             through_class.retain(|callee| !matches!(callee, Callee::Dispatch(_)));
         }
         callees.extend(through_class);
@@ -137,22 +140,41 @@ pub(super) fn same_class_callees_from_body(
 /// else when the call runs, and a prefix relates every fitting method, so the
 /// lookup is dropped instead of guessed.
 fn retain_sole_dispatch_aliases(aliases: &mut Vec<Alias>, body: &[Stmt], parameter_names: &[&str]) {
-    // `scope_binds_once` counts a walrus only where it is a statement or a
-    // branch test; one inside any other expression rebinds the name as well.
-    let mut walrus_targets: Vec<String> = Vec::new();
-    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
-        if let Expr::NamedExpr(named) = expr
-            && let Expr::Name(target) = named.target.as_ref()
-        {
-            walrus_targets.push(target.id.to_string());
-        }
-    });
+    let walrus_targets = walrus_targets(body);
     aliases.retain(|(name, callee, _)| {
         !matches!(callee, Callee::Dispatch(_))
             || (!parameter_names.contains(&name.as_str())
                 && !walrus_targets.contains(name)
                 && super::module_constants::scope_binds_once(body, name))
     });
+}
+
+/// Every name a walrus binds anywhere in `body`. `scope_binds_once` counts a
+/// walrus only where it is a statement or a branch test; one inside any other
+/// expression, a lambda default included, rebinds the name as well.
+fn walrus_targets(body: &[Stmt]) -> Vec<String> {
+    let mut targets = Vec::new();
+    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+        collect_walrus_target(expr, &mut targets);
+    });
+    targets
+}
+
+fn collect_walrus_target(expr: &Expr, targets: &mut Vec<String>) {
+    match expr {
+        Expr::NamedExpr(named) => {
+            if let Expr::Name(target) = named.target.as_ref() {
+                targets.push(target.id.to_string());
+            }
+        }
+        // The shared walk enters a lambda's body, not its defaults.
+        Expr::Lambda(lambda) => {
+            super::module_constants::walk_arguments(&lambda.args, &mut |default| {
+                collect_walrus_target(default, targets);
+            });
+        }
+        _ => {}
+    }
 }
 
 /// What `getattr(receiver, <one-slot name>[, default])` may return. None for
@@ -223,6 +245,10 @@ fn one_slot_name(expr: &Expr) -> Option<(String, String)> {
             if matches!(binop.right.as_ref(), Expr::Tuple(tuple) if tuple.elts.len() != 1) {
                 return None;
             }
+            // A constant slot names one method, not every method of the prefix.
+            if string_constant(&binop.right).is_some() {
+                return None;
+            }
             split_one_slot(string_constant(&binop.left)?, "%s")
         }
         // f"prefix{kind}suffix". A conversion or format spec may change the
@@ -239,7 +265,9 @@ fn one_slot_name(expr: &Expr) -> Option<(String, String)> {
                         suffix.push_str(text);
                     }
                 } else if matches!(value, Expr::FormattedValue(slot)
-                    if slot.format_spec.is_none() && slot.conversion == ast::ConversionFlag::None)
+                    if slot.format_spec.is_none()
+                        && slot.conversion == ast::ConversionFlag::None
+                        && string_constant(&slot.value).is_none())
                 {
                     slots += 1;
                 } else {

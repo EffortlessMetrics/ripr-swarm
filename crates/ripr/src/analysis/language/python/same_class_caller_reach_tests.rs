@@ -880,6 +880,13 @@ fn given_getattr_that_does_not_name_a_called_prefixed_method_then_unrelated() ->
         "        led = getattr(self, '_led_%s' % text)\n        return {led(text) for led in [str.upper]}\n",
         "        led = getattr(self, '_led_%s' % text)\n        return list(led(text) for led in [str.upper])\n",
         "        led = getattr(self, '_led_%s' % text)\n        return {led(text): 1 for led in [str.upper]}\n",
+        // A walrus in a lambda default, a walrus on the class local, and a
+        // constant in the slot (one method, not the prefix).
+        "        led = getattr(self, '_led_%s' % text)\n        other = lambda a=(led := str): a\n        return led(text)\n",
+        "        cls = type(self)\n        other = (cls := Other)\n        return getattr(cls, '_led_%s' % text)(self, text)\n",
+        "        cls = type(self)\n        return (cls := Other) and getattr(cls, '_led_%s' % text)(self, text)\n",
+        "        return getattr(self, '_led_%s' % 'other')(text)\n",
+        "        return getattr(self, f\"_led_{'other'}\")(text)\n",
         // The same through a class local, and a class local bound twice.
         "        cls = type(self)\n        led = getattr(cls, '_led_%s' % text)\n        led = str.upper\n        return led(text)\n",
         "        cls = type(self)\n        cls = Other\n        return getattr(cls, '_led_%s' % text)(self, text)\n",
