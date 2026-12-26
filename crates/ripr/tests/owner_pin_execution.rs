@@ -3315,6 +3315,22 @@ fn spawned_thread_assertion_matched_static_and_runtime_controls() -> Result<(), 
             true,
         ),
         (
+            "same_file_runner",
+            "pub fn run_it<F: FnOnce(&())>(f: F) {\n    f(&())\n}\n",
+            "",
+            format!("run_it(|_s| {{\n            {assertion};\n        }});"),
+            true,
+            true,
+        ),
+        (
+            "same_file_runner_that_drops_its_closure",
+            "pub fn run_it<F: FnOnce(&())>(_f: F) {}\n",
+            "",
+            format!("run_it(|_s| {{\n            {assertion};\n        }});"),
+            false,
+            false,
+        ),
+        (
             "bare_scope_local_fn",
             "",
             "fn scope<F: FnOnce(&())>(_f: F) {}",
@@ -3355,13 +3371,14 @@ fn spawned_thread_assertion_matched_static_and_runtime_controls() -> Result<(), 
             true,
         ),
         (
+            // #20595: the handle is joined and unwrapped in a later statement.
             "bound_handle",
             "",
             "",
             format!(
                 "let handle = std::thread::spawn(|| {assertion});\n        handle.join().unwrap();"
             ),
-            false,
+            true,
             true,
         ),
     ] {

@@ -204,8 +204,15 @@ unchanged. A `--head` that never resolved to a commit id is left as the
 receipt already shows it. A CI checkout of a pull request's merge ref with
 `--head` naming the pull request's head commit is such a difference whenever
 the base has moved; the generated workflow checks out the head commit.
-Readers of `base_sha` and `head_sha` alone (the gate's `producer_subject`,
-`pr-ledger record`, the PR summary comment) do not yet act on the limitation.
+Readers of `base_sha` and `head_sha` carry the limitation through (#19107).
+The gate's `producer_subject` keeps the shas, which name the diff range, and
+adds `worktree_limitation` plus a decision warning, so the status is not
+`pass`. `pr-ledger record` adds the same warning to its record, from the gate
+decision or from the guidance document. The PR summary comment's last line
+says the evidence was read from a working tree that differs from the head
+commit (or was not confirmed to match it) instead of calling it evidence for
+that commit. A receipt with a `null` `reusable_cache_identity` and neither
+limitation reads as `worktree_head_unverified`.
 
 A propagated `DeadlineExceeded` finalizes the run receipt as `limited_timeout`
 with the active phase. An ordinary source error remains `failed`, even if a

@@ -84,6 +84,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod single_exit_unwrap;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
@@ -1390,7 +1391,11 @@ impl OwnerPinSyntax {
                 Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
             )
         {
-            return self.rebound_assertion_macro_refusal(test, assertion, index);
+            return self
+                .rebound_assertion_macro_refusal(test, assertion, index)
+                .or_else(|| {
+                    self.match_arm_macro_identity_refusal(test, assertion, index, matches_context)
+                });
         }
         let refusal = if matches_context {
             self.context_refusal(test, assertion, index, true)
@@ -1584,6 +1589,17 @@ impl OwnerPinSyntax {
         let bare_predicate = family == ProbeFamily::Predicate
             && !matches_context
             && matches!(outer.as_deref(), Some("assert" | "debug_assert"));
+        // #5429: a match arm's equality has already been reduced to its
+        // macro-identity refusals (`assertion_family_refusal`), so any refusal
+        // left withholds credit.
+        if family == ProbeFamily::MatchArm
+            && matches!(
+                outer.as_deref(),
+                Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
+            )
+        {
+            return refusal.is_none();
+        }
         match refusal {
             None => true,
             // #19988 review: the bare-`assert!` predicate gate targets an
@@ -1709,6 +1725,58 @@ impl OwnerPinSyntax {
             name: name.to_owned(),
             site: Some(site),
             placement_include: None,
+        })
+    }
+
+    /// #5429: a match arm's equality asks only whether `assert_eq!` is the
+    /// standard macro. A Cargo rename can put another crate's macro behind
+    /// `pretty_assertions` (`package = "fake-assertions"`), and that macro may
+    /// assert nothing, so the macro-binding refusal (the drop-in manifest proof
+    /// included) withholds credit as it does for a returned value. A
+    /// crate-qualified spelling (`pretty_assertions::assert_eq!`,
+    /// `std::assert_eq!`) whose root proof fails is refused the same way. Every
+    /// other execution-context refusal keeps the arm's earlier admission.
+    fn match_arm_macro_identity_refusal(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        matches_context: bool,
+    ) -> Option<AssertionRefusal> {
+        let refusal = if matches_context {
+            self.context_refusal(test, assertion, index, true)
+        } else {
+            self.refusal(test, assertion, index)
+        };
+        refusal.filter(|refusal| match refusal {
+            // A `macro_rules!` defined after the assertion does not rebind
+            // it, and only the rebound check above reads textual order. Keep
+            // its admission when that late definition is the only covering
+            // site (#18471).
+            AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(name)) => {
+                // The binding refusal reads the whole test body. A
+                // crate-qualified call (`::std::assert_eq!`) beside a bare
+                // rebound one is decided by its own path below.
+                if outer_macro_path(&assertion.text)
+                    .is_none_or(|path| path.strip_prefix("r#").unwrap_or(&path) != name)
+                {
+                    return false;
+                }
+                let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion.line);
+                let only_late_definition = self
+                    .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
+                    .is_none()
+                    && self
+                        .macro_binding_site_accepting(test, assertion.line, name, index, &|_| true)
+                        .is_some_and(|(_, site)| defined_after(&site, assertion.line));
+                !only_late_definition
+            }
+            AssertionRefusal::Syntax(AssertionContextRefusal::OpaqueMacro(path)) => {
+                path.rsplit_once("::").is_some_and(|(_, leaf)| {
+                    ADMITTED_ASSERTION_MACROS.contains(&leaf.trim_start_matches("r#"))
+                })
+            }
+            _ => false,
         })
     }
 
@@ -5175,10 +5243,8 @@ impl AssertionRefusal {
             return None;
         }
         let facts = index.files().get(&test.file)?;
-        let pins = owner_pin_assertions(
-            &expanded_assertion_view(&facts.source, facts.tests.iter()),
-            &assertion_context_macros(),
-        );
+        let pins =
+            local_assertion_pins(&expanded_assertion_view(&facts.source, facts.tests.iter()));
         Some(
             test.assertions
                 .iter()
@@ -9567,11 +9633,7 @@ impl OwnerReturnPin {
         // (another owner of the same name, a scope or identity gate) leaves
         // the helper's later eager calls to try: an unrelated earlier call
         // must not hide the genuine pin.
-        let mut probe = HelperCallProbe {
-            spelling,
-            skip: 0,
-            selected: Cell::new(false),
-        };
+        let mut probe = HelperCallProbe::new(spelling);
         loop {
             if self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe) {
                 return true;
@@ -9582,6 +9644,24 @@ impl OwnerReturnPin {
             probe.skip += 1;
             probe.selected.set(false);
         }
+    }
+
+    /// #7894: whether `assertion` compares this owner's own result with a
+    /// whole value whose changed field the owner provably does not compute
+    /// for the call's literal arguments. Such a test fails on the code as it
+    /// stands, so naming the field gives it no credit either. A shape the
+    /// field check cannot read answers `false`.
+    pub(in crate::analysis) fn pins_uncomputed_field(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        imports_foreign: ForeignImport<'_>,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let probe = HelperCallProbe::new("assert_eq");
+        !self.admits_candidate(test, assertion, index, imports_foreign, syntax, &probe)
+            && probe.uncomputed_field.get()
     }
 
     fn admits_candidate(
@@ -9714,6 +9794,14 @@ impl OwnerReturnPin {
                     });
                 (!owner_binds_exit_names).then_some(*head)
             }
+            // A one-exit owner returning the standard `Option` / `Result`.
+            ReturnPathGate::Any => single_exit_unwrap::wrapper(
+                &self.owner_file,
+                self.owner_start_line,
+                &self.name,
+                &assertion.text,
+                index,
+            ),
             _ => None,
         };
         let unwrap_read: fn(&str) -> Option<&str> =
@@ -9723,6 +9811,10 @@ impl OwnerReturnPin {
                 unwrapped_call
             };
         let mut unwrapped = false;
+        // #7894: the owner call a direct `owner(..).expect("..")` operand
+        // unwraps. Like a bound call's text, only the whole-value field check
+        // reads it, so it can withhold credit but never grant it.
+        let mut unwrapped_call_read: Option<String> = None;
         // RIPR-SPEC-0197 check-helper argument pins: a borrowed helper
         // assertion that compares two of the helper's own parameters reads
         // as comparing the arguments the test's eager call passes.
@@ -10088,13 +10180,18 @@ impl OwnerReturnPin {
                     Some((expected, call))
                 });
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
+                // #20377: beside a one-exit owner the unwrapped pin is its
+                // wrapped twin, so the call text is kept and every per-call
+                // check the twin passes through reads this pin too.
+                let keeps_call_text = matches!(self.path, ReturnPathGate::Any);
                 let shape = |at: usize| {
-                    unwrap_read(operands[at])
-                        .and_then(|call| self.awaited_call_shape(poll_context, call, &self.name))
+                    let inner = unwrap_read(operands[at])?;
+                    let call = self.awaited_call_shape(poll_context, inner, &self.name)?;
+                    Some((call, keeps_call_text.then_some(inner)))
                 };
                 match (shape(0), shape(1)) {
-                    (Some(call), None) => Some((call, operands[1], None)),
-                    (None, Some(call)) => Some((call, operands[0], None)),
+                    (Some((call, text)), None) => Some((call, operands[1], text)),
+                    (None, Some((call, text))) => Some((call, operands[0], text)),
                     _ => None,
                 }
             });
@@ -10119,6 +10216,11 @@ impl OwnerReturnPin {
                         return false;
                     };
                     unwrapped = true;
+                    unwrapped_call_read = operands
+                        .iter()
+                        .find(|operand| **operand != pair.1)
+                        .and_then(|operand| unwrap_read(operand))
+                        .map(|read| read.to_string());
                     pair
                 }
                 // #19142: `helper(owner(..))` through one same-file integer
@@ -10655,6 +10757,7 @@ impl OwnerReturnPin {
             && let Some(closed) = &gate.closed
             && let Some(call) = call_text
                 .map(str::to_string)
+                .or(unwrapped_call_read)
                 .or_else(|| owner_call_in(&assertion.text, &self.name, unwrapped))
             && let Some(pinned) = gate.pinned_field_text(expected)
             // An awaited call evaluates like its bare call, as in the
@@ -10683,6 +10786,7 @@ impl OwnerReturnPin {
                     expected,
                 ))
         {
+            probe.uncomputed_field.set(true);
             return false;
         }
         // #8097: an expected operand read from a file the test itself may
@@ -14898,6 +15002,24 @@ fn assertion_context_macros() -> Vec<&'static str> {
         .copied()
         .chain(["json"])
         .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    // Test witness: files this thread read for [`local_assertion_pins`].
+    static LOCAL_PIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every assertion of `view`, admitted or refused from the file's own text.
+/// Each test of a file whose declaration was refused asks for its own few
+/// assertions, and answering reads the whole file, so one run reads it once.
+fn local_assertion_pins(view: &str) -> std::rc::Rc<OwnerPinAssertions> {
+    use crate::analysis::syntax::run_memo;
+    run_memo::memoize(run_memo::Product::LocalAssertionPins, 0, view, || {
+        #[cfg(test)]
+        LOCAL_PIN_READS.with(|count| count.set(count.get() + 1));
+        std::rc::Rc::new(owner_pin_assertions(view, &assertion_context_macros()))
+    })
 }
 
 /// Whether a macro named `name` neither returns nor binds a name, whatever
@@ -27490,6 +27612,20 @@ struct HelperCallProbe {
     spelling: &'static str,
     skip: usize,
     selected: Cell<bool>,
+    /// Set when the attempt was refused because the owner provably does not
+    /// compute the pinned field value (#7894).
+    uncomputed_field: Cell<bool>,
+}
+
+impl HelperCallProbe {
+    fn new(spelling: &'static str) -> Self {
+        Self {
+            spelling,
+            skip: 0,
+            selected: Cell::new(false),
+            uncomputed_field: Cell::new(false),
+        }
+    }
 }
 
 /// #17305: whether every byte that differs between `old` and `new` (one
@@ -27609,3 +27745,6 @@ fn body_has_no_early_exit(body: &str) -> bool {
             .iter()
             .all(|word| whole_word_offsets(&masked, word).is_empty())
 }
+
+#[cfg(test)]
+mod local_assertion_pins_tests;
