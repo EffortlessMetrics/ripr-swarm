@@ -39,7 +39,8 @@ use super::StubScope;
 use super::expected_value::condition_value;
 use super::match_inputs::{parse_integer, unraw};
 use super::receiver::{
-    constructor_names, is_ripr_stub, literal_argument, proven_test_call, scope_shadows,
+    constructor_names, is_ripr_stub, literal_argument, proven_test_call, scope_imports_owner,
+    scope_shadows,
 };
 use crate::analysis::syntax::fn_signature::{OwnerContainer, OwnerReceiver, OwnerSignature};
 use crate::analysis::syntax::parse_clean_source_file;
@@ -187,6 +188,11 @@ pub(super) fn reused_inputs(
     // type a method or associated function is reached through.
     let anchor = type_name.unwrap_or(name);
     if scope_shadows(scope, anchor) {
+        return None;
+    }
+    // A type name needs the module's own import of the owner: a test that
+    // imports nothing may spell a prelude type of the same name.
+    if type_name.is_some_and(|base| !scope_imports_owner(scope, base)) {
         return None;
     }
     let parse = parse_clean_source_file(scope.parse_unit)?;

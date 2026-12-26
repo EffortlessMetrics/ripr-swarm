@@ -5363,6 +5363,13 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
             "rate >= 500",
             None,
         ),
+        // The same group form from the owner's module names the owner.
+        (
+            owner,
+            "        use super::Till::{self};\n        let _ = Till::fee(8, 25);",
+            "rate >= 500",
+            Some("8"),
+        ),
         (
             &generic,
             "        assert_eq!(Till { unit: 1u16 }.tax(77, 5), 154);",
@@ -5574,6 +5581,39 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
         if !holds {
             wrong.push(format!(
                 "want {copied:?} for:\n{source}\ngot:\n{}",
+                stub.text
+            ));
+        }
+    }
+    // A test module that imports nothing from the owner's module may spell a
+    // prelude type of the same name, so its call is not the owner's
+    // (#21645 review). The group import `super::Till::{self}` alone names it.
+    for (import, copied) in [
+        ("", None),
+        ("    use super::Other;\n", None),
+        ("    use super::Till::{self};\n", Some("4")),
+        ("    use super::Till;\n", Some("4")),
+    ] {
+        let source = format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n{import}{}}}\n",
+            test("        assert_eq!(Till::fee(4, 25), 4);")
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "rate >= 500",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 500"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        let holds = match copied {
+            Some(value) => stub.text.contains(&format!("let amount: i64 = {value};")),
+            None => stub.text.contains("ripr: choose `amount`"),
+        };
+        if !holds {
+            wrong.push(format!(
+                "want {copied:?} for import {import:?}, got:\n{}",
                 stub.text
             ));
         }

@@ -854,6 +854,10 @@ the expected value stays a `todo!()`. The values are copied only when:
   in another file or comes from a macro or derive. It needs a name clash with
   the inherent method, and the stub's own call resolves the same way the
   copied test call does;
+- for a method or associated function, the test module itself imports the
+  owner's module or type (`use super::*;`, `use super::Type;` or
+  `use super::Type::{self};`, outside any nested module): a module that
+  imports neither may spell a prelude type of the same name, such as `Vec`;
 - nothing in the module declares, binds, imports or renames another item of
   the owner's name (for a method or associated function, of its type's name)
   (a local inside a test ripr wrote cannot reach another

@@ -368,14 +368,11 @@ pub(super) fn scope_shadows(scope: &StubScope<'_>, base_name: &str) -> bool {
                         && leaf.rename().is_none()
                         && leaf.syntax().text().to_string().trim() == "self"
                 };
-                if names_base
+                let self_group = names_base
                     && tree
                         .use_tree_list()
-                        .is_some_and(|list| list.use_trees().any(|leaf| names_self(&leaf)))
-                {
-                    return true;
-                }
-                if tree.use_tree_list().is_some() || !(names_base || glob) {
+                        .is_some_and(|list| list.use_trees().any(|leaf| names_self(&leaf)));
+                if !self_group && (tree.use_tree_list().is_some() || !(names_base || glob)) {
                     return false;
                 }
                 // A glob can import the name too. Only `use super::*;` or
@@ -433,6 +430,59 @@ pub(super) fn scope_shadows(scope: &StubScope<'_>, base_name: &str) -> bool {
                 };
                 name.is_some_and(|name| unraw(&name) == unraw(base_name))
             })
+        })
+}
+
+/// Whether the stub scope itself imports the owner's module or `base_name`
+/// from it: `use super::*;`, `use super::Type;` or `use super::Type::{self};`
+/// outside any nested module. Without one, a bare `Type` in an existing test
+/// may be a prelude item of the same name (`Vec`, `Option`), which no
+/// shadowing declaration shows.
+pub(super) fn scope_imports_owner(scope: &StubScope<'_>, base_name: &str) -> bool {
+    let Some(parse) = parse_clean_source_file(scope.parse_unit) else {
+        return false;
+    };
+    let (Ok(start), Ok(end)) = (
+        TextSize::try_from(scope.range.start),
+        TextSize::try_from(scope.range.end),
+    ) else {
+        return false;
+    };
+    let in_scope = |node: &ra_ap_syntax::SyntaxNode| {
+        let range = node.text_range();
+        range.start() >= start && range.end() <= end
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter(|node| in_scope(node))
+        .filter_map(ast::UseTree::cast)
+        .any(|tree| {
+            let nested = tree
+                .syntax()
+                .ancestors()
+                .take_while(|ancestor| in_scope(ancestor))
+                .any(|ancestor| ast::Module::can_cast(ancestor.kind()));
+            if nested || tree.rename().is_some() {
+                return false;
+            }
+            let path = full_use_path(&tree);
+            if tree.star_token().is_some() {
+                return path == "super";
+            }
+            let names_owner = path == format!("super::{base_name}");
+            match tree.use_tree_list() {
+                None => names_owner,
+                Some(list) => {
+                    names_owner
+                        && list.use_trees().any(|leaf| {
+                            leaf.use_tree_list().is_none()
+                                && leaf.rename().is_none()
+                                && leaf.syntax().text().to_string().trim() == "self"
+                        })
+                }
+            }
         })
 }
 
