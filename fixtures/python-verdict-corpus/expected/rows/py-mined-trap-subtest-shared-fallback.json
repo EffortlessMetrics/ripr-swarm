@@ -1,0 +1,23 @@
+{
+  "case_id": "py-mined-trap-subtest-shared-fallback",
+  "subject_id": "authored-py-mined-traps",
+  "origin": "authored",
+  "anchor": "mined/table_negative.py:5",
+  "behavior_family": "default_return",
+  "test_shape": "unittest_subtest_table_unvarying_default",
+  "hard_case": true,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "gap",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "weakly_exposed"
+  ],
+  "stop_reasons": [],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

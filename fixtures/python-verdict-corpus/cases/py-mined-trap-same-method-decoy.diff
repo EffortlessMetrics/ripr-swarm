@@ -1,0 +1,12 @@
+diff --git a/mined/cache_negative.py b/mined/cache_negative.py
+--- a/mined/cache_negative.py
++++ b/mined/cache_negative.py
+@@ -5,7 +5,7 @@
+     def get(self, key, default=None):
+         if key in self.data:
+             return self.data[key]
+-        return default
++        return None
+ 
+ 
+ class NegativeOther:

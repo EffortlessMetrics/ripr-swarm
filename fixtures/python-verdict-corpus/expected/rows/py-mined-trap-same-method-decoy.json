@@ -1,0 +1,23 @@
+{
+  "case_id": "py-mined-trap-same-method-decoy",
+  "subject_id": "authored-py-mined-decoy-trap",
+  "origin": "authored",
+  "anchor": "mined/cache_negative.py:8",
+  "behavior_family": "default_return",
+  "test_shape": "unittest_same_method_other_receiver_decoy",
+  "hard_case": true,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "gap",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "weakly_exposed"
+  ],
+  "stop_reasons": [],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}
