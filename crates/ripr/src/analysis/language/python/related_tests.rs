@@ -6363,7 +6363,7 @@ fn test_references_owner_module(test: &PythonTest, owner: &PythonOwner) -> bool 
 /// target, an `as name` target (`with`, `except`, in-body `import`), or a
 /// nested `def`/`class`. Such a local shadows the imported owner, so bare uses
 /// of `name` are not owner references.
-fn test_binds_local(test: &PythonTest, name: &str) -> bool {
+pub(super) fn test_binds_local(test: &PythonTest, name: &str) -> bool {
     test.fixtures.iter().any(|fixture| fixture == name) || test_body_binds_local(test, name)
 }
 
@@ -6451,7 +6451,7 @@ fn walrus_binds(body_text: &str, name: &str) -> bool {
 /// boundaries on both sides, not an attribute of another receiver, not a
 /// keyword-argument or assignment target (`name=`, `name = `), and not inside a
 /// comment or string literal.
-fn contains_name_reference(body_text: &str, name: &str) -> bool {
+pub(super) fn contains_name_reference(body_text: &str, name: &str) -> bool {
     if !is_dotted_python_identifier(name) {
         return false;
     }
@@ -6466,7 +6466,7 @@ fn contains_name_reference(body_text: &str, name: &str) -> bool {
 }
 
 /// `receiver.member` with identifier boundaries, outside comments and strings.
-fn contains_member_reference(body_text: &str, receiver: &str, member: &str) -> bool {
+pub(super) fn contains_member_reference(body_text: &str, receiver: &str, member: &str) -> bool {
     if !is_dotted_python_identifier(receiver) || !is_dotted_python_identifier(member) {
         return false;
     }

@@ -3173,7 +3173,10 @@ The evidence-first fields are additive in schema `0.2`:
   `cross_module_caller_call` or `route_helper_call` row, whose test calls a
   caller of the changed function, `oracle` and
   `oracle_kind` show the assertion on the caller's result while
-  `oracle_strength` stays `unknown`, #17855). It is an unknown, not an
+  `oracle_strength` stays `unknown`, #17855; a Python row whose test calls
+  the changed function but asserts only another kind of behavior, such as a
+  return value beside a changed `raise`, shows its strongest assertion the
+  same way, #20254). It is an unknown, not an
   established miss: only `assertion_not_observing` claims the assertion
   observes something else. Tests are listed
   even when they supply no oracle, so `related_tests_total` counts every
@@ -5528,6 +5531,14 @@ reports `"incomplete"` and a bounded `repo-sarif` document reports
 analysis verdict.
 The pretty `sarif` and `repo-sarif` bytes are unchanged.
 
+A bounded document also declares `limited_results_bound` in
+`tool.driver.notifications` (#20332), and `runs[0].invocations[0]` carries one
+warning-level `toolExecutionNotifications` entry with that descriptor id whose
+`properties` hold `results_total`, `results_omitted`, `results_byte_budget` and
+`control`. It joins the invocation another disclosure wrote, without changing
+that invocation's `executionSuccessful`; on its own the invocation is
+successful. The entry is outside the results array the byte budget measures.
+
 `sarif` is the diff-scoped Finding SARIF surface. `repo-sarif` is the
 repo-scoped classified seam SARIF surface. Both use SARIF 2.1.0:
 
@@ -5570,7 +5581,8 @@ descriptor id. Its message names how many seams were analyzed out of the total
 and how to analyze the rest, and its `properties` hold `seams_analyzed`,
 `seams_total`, `limit_source` and `control`. When the evidence pass also failed,
 the `seam_evidence_limited` entries follow it in the same invocation. No result
-or rule is added. A run under the limit emits no `invocations`.
+or rule is added. A run under the limit and
+within the results bound emits no `invocations`.
 
 When a diff-scoped `sarif` or `sarif-compact` run is incomplete (its
 `runs[0].properties.analysis_outcome.kind` is `partial_with_limitations`,
@@ -5582,7 +5594,7 @@ carries one `toolExecutionNotifications` entry whose descriptor id
 error-level and `executionSuccessful` is `false`. For
 `partial_with_limitations` (the run executed and its results are probably
 valid) the entry is warning-level and `executionSuccessful` is `true`. Existing results and the exit code are unchanged. The
-notification is present even when `results` is empty. Complete runs emit no
+notification is present even when `results` is empty. Complete, unbounded runs emit no
 `invocations` entry.
 
 Rule IDs are stable public integration strings.

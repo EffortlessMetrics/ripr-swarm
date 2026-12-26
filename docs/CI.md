@@ -1606,6 +1606,12 @@ matching the test profile. Dev artifacts lose file/line debug metadata; assertio
 overflow checks, features, commands and scratch execution remain unchanged.
 The environment-key change can make initial qualification cold.
 
+Test programs are linked without symbol names (`[profile.test] strip = "symbols"`
+in the workspace `Cargo.toml`). About 380 of them link the whole library, and
+with names they no longer fit a hosted shard's disk (#21160). Panic messages
+keep their file and line; set `CARGO_PROFILE_TEST_STRIP=none` to name backtrace
+frames.
+
 Separate gate/shard caches restore compatible default-branch entries. Only
 selected manual main qualification may save (shard 1 for tests); no PR/G write
 or automatic warmer is added. Missing, incompatible or evicted entries require
@@ -2390,6 +2396,12 @@ SARIF artifact commands:
 cargo run -p ripr -- check --format sarif > target/ripr/reports/ripr-findings.sarif.json
 cargo run -p ripr -- check --format repo-sarif > target/ripr/reports/ripr-seams.sarif.json
 ```
+
+The results array is bounded by `RIPR_SARIF_RESULTS_BYTES` (default
+`1000000`, `0` removes the cap). When a result is left out, the file carries a
+warning `toolExecutionNotifications` entry, `ripr check` warns on stderr, and
+the generated workflow's log and job summary state how many are missing
+(#20332). To change the cap there, set the variable in the workflow `env:`.
 
 SARIF consumes configured severity from `ripr.toml`:
 

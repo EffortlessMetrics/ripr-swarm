@@ -58,7 +58,7 @@ fn existing_comment(comment: &Value) -> Option<Value> {
     if !body.contains(DEDUPE_MARKER) {
         return None;
     }
-    let dedupe_key = dedupe_key(body)?;
+    let dedupe_key = decode_marker_key(dedupe_key(body)?);
     let field = |name: &str| comment.get(name).cloned().unwrap_or(Value::Null);
     let line = match field("line") {
         Value::Null | Value::Bool(false) => field("original_line"),
@@ -114,6 +114,32 @@ fn dedupe_key(body: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Characters a dedupe key spells as `%XX` inside its marker. A key holds the
+/// repository's file name, and a raw `-->` or line break there would close the
+/// marker early and publish the rest of the name as comment text.
+const MARKER_ESCAPES: [(char, &str); 4] =
+    [('<', "%3C"), ('>', "%3E"), ('\n', "%0A"), ('\r', "%0D")];
+
+/// The key as the marker carries it. A key without one of those characters is
+/// unchanged, so comments published earlier are still found.
+pub(super) fn encode_marker_key(key: &str) -> String {
+    MARKER_ESCAPES
+        .iter()
+        .fold(key.to_string(), |key, (raw, spelled)| {
+            key.replace(*raw, spelled)
+        })
+}
+
+/// The key [`encode_marker_key`] was given. Keys spell a file name's own `%`
+/// as `%25`, so no other `%3C` reaches the marker.
+fn decode_marker_key(key: &str) -> String {
+    MARKER_ESCAPES
+        .iter()
+        .fold(key.to_string(), |key, (raw, spelled)| {
+            key.replace(spelled, &raw.to_string())
+        })
 }
 
 /// Whether `text` starts with `(?: presentation=[^ ]+)? -->`.
@@ -342,7 +368,7 @@ fn resolved_comment_body(operation: &Value, head_sha: &str) -> String {
         .filter(|line| !line.is_empty())
         .unwrap_or("~~**ripr gap**~~ No longer reported.");
     let short_sha: String = head_sha.chars().take(7).collect();
-    let dedupe_key = interpolate(operation.get("dedupe_key"));
+    let dedupe_key = encode_marker_key(&interpolate(operation.get("dedupe_key")));
     format!(
         "{line} Checked at commit `{short_sha}`.\n\n<!-- ripr:dedupe={dedupe_key}{RESOLVED_MARKER}"
     )
@@ -355,7 +381,7 @@ fn compact_body(operation: &Value) -> String {
         .get("body")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let dedupe_key = interpolate(operation.get("dedupe_key"));
+    let dedupe_key = encode_marker_key(&interpolate(operation.get("dedupe_key")));
     let gap = full
         .strip_prefix("### ripr gap: ")
         .and_then(|rest| non_empty_line(rest))
@@ -486,9 +512,10 @@ fn interpolate(value: Option<&Value>) -> String {
 }
 
 /// Folds CR and LF to spaces, so a repository path or key cannot start a
-/// line that GitHub reads as a workflow command.
+/// line that GitHub reads as a workflow command, and spells what the shared
+/// terminal escape does: these lines go to the job log.
 fn fold_lines(text: &str) -> String {
-    text.replace(['\r', '\n'], " ")
+    crate::terminal_text::terminal_safe(text.replace(['\r', '\n'], " "))
 }
 
 #[cfg(test)]
