@@ -3959,6 +3959,10 @@ impl RustAdapter {
         // limitation.
         let mut files_with_findings = std::collections::BTreeSet::new();
         let mut seeded_probes = Vec::new();
+        // #17226: share immutable owner inputs only across probes of this
+        // patch. Consume the handles in the workers so each file's syntax
+        // can be released as soon as its last classification finishes.
+        let mut owner_inputs = Vec::new();
         // Index of each seeded probe's changed file in `analyzable_changed_files`.
         let mut seeded_file_indices: Vec<usize> = Vec::new();
         let mut verification_only_files: Vec<(String, usize)> = Vec::new();
@@ -4063,9 +4067,6 @@ impl RustAdapter {
                 &index,
                 &options.test_harnesses,
             );
-            if !probes.is_empty() {
-                files_with_findings.insert(changed.path.clone());
-            }
             // #18055: a production file whose changed lines all sit in inline
             // test code (`#[cfg(test)]` modules, `#[test]` fns) seeds nothing
             // for the same reason a test file does; name it beside them.
@@ -4079,6 +4080,14 @@ impl RustAdapter {
                 )),
                 None => any_non_evidence_file = true,
             }
+            if probes.is_empty() {
+                continue;
+            }
+            files_with_findings.insert(changed.path.clone());
+            let source = rust_index::find_file_facts(&index, &changed.path)
+                .map(|facts| facts.data().source.as_ref());
+            let changes =
+                std::sync::Arc::new(crate::analysis::diff::OwnerChanges::new(changed, source));
             for seeded in probes {
                 seeded.record_span(&mut parser_spans);
                 candidate_lines.insert((
@@ -4087,6 +4096,7 @@ impl RustAdapter {
                 ));
                 cancellation::checkpoint()?;
                 seeded_probes.push((changed, seeded));
+                owner_inputs.push(std::sync::Arc::clone(&changes));
                 seeded_file_indices.push(changed_index);
             }
         }
@@ -4171,13 +4181,12 @@ impl RustAdapter {
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
             let graph_counter = classify::InheritedGraphCounter::capture();
-            let classify_one = |(changed, seeded): &(
-                &ChangedFile,
-                crate::analysis::probes::SeededProbe,
-            )| {
-                cancellation::with_optional_token(token.as_ref(), || {
-                    committed_source::with_overlay(overlay.clone(), || {
-                        graph_counter.run(|| {
+            let classify_one =
+                |seeded: &analysis_probes::SeededProbe,
+                 changes: &crate::analysis::diff::OwnerChanges<'_>| {
+                    cancellation::with_optional_token(token.as_ref(), || {
+                        committed_source::with_overlay(overlay.clone(), || {
+                            graph_counter.run(|| {
                                 if cancellation::checkpoint().is_err() {
                                     return ClassifiedProbe::Dropped;
                                 }
@@ -4205,7 +4214,7 @@ impl RustAdapter {
                                             scip_bindings.as_deref(),
                                             &options.root,
                                             seeded.whole_function_arm,
-                                            Some(changed),
+                                            classifier::OwnerInput::Diff(changes),
                                         )
                                     }));
                                 match contained {
@@ -4213,9 +4222,9 @@ impl RustAdapter {
                                     Err(_payload) => ClassifiedProbe::Panicked,
                                 }
                             })
+                        })
                     })
-                })
-            };
+                };
             // Classification recurses over source nesting, so it runs on a
             // pool with the stack the `--budget` analysis thread gets, not
             // the 2 MiB default of the global pool's workers. If the pool
@@ -4267,7 +4276,11 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes.par_iter().map(classify_one).collect()
+                        seeded_probes
+                            .par_iter()
+                            .zip(std::mem::take(&mut owner_inputs).into_par_iter())
+                            .map(|((_, seeded), changes)| classify_one(seeded, &changes))
+                            .collect()
                     }
                 })
             });
@@ -4275,7 +4288,11 @@ impl RustAdapter {
                 Ok(classified) => classified,
                 Err(_) => {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
-                    seeded_probes.iter().map(classify_one).collect()
+                    seeded_probes
+                        .iter()
+                        .zip(owner_inputs)
+                        .map(|((_, seeded), changes)| classify_one(seeded, &changes))
+                        .collect()
                 }
             }
         };

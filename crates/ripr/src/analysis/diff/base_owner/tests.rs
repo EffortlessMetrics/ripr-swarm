@@ -54,9 +54,8 @@ fn verify(old: &str, new: &str, name: &str, line_text: &str) -> Result<Option<Ba
     let modules =
         ModuleDeclarations::read([(Path::new("src/lib.rs"), new)], [(&changed, Some(new))]);
     Ok(verified_base_owner(
-        new,
+        &OwnerChanges::new(&changed, Some(new)),
         Path::new("src/lib.rs"),
-        &changed,
         &modules,
         name,
         line,
@@ -143,7 +142,7 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
     };
     let swapped = |source: &str, file: &Path, line: usize| -> Result<bool, String> {
         Ok(owner_may_be_swapped(
-            source,
+            &OwnerSource::new(source),
             file,
             &unchanged(source)?,
             "ready",
@@ -175,7 +174,7 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
     let modules = ModuleDeclarations::read([(lib, parent)], [(&changed_file, Some(plain))]);
     assert!(
         owner_may_be_swapped(
-            plain,
+            &OwnerSource::new(plain),
             Path::new("src/real.rs"),
             &modules,
             "ready",
@@ -187,7 +186,7 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
     );
     assert!(
         owner_may_be_swapped(
-            plain,
+            &OwnerSource::new(plain),
             lib,
             &ModuleDeclarations::unread(),
             "ready",
@@ -214,7 +213,7 @@ fn owner_may_be_swapped_reads_features_that_cannot_be_on() -> Result<(), String>
         let enabled: Option<std::collections::BTreeSet<String>> =
             enabled.map(|names| names.iter().map(|name| (*name).to_string()).collect());
         Ok(owner_may_be_swapped(
-            source,
+            &OwnerSource::new(source),
             lib,
             &modules,
             "ready",
@@ -282,7 +281,7 @@ fn path_declarations_gate_only_the_files_they_may_move() -> Result<(), String> {
             [(&changed_file, Some(source.as_str()))],
         );
         Ok(owner_may_be_swapped(
-            &source,
+            &OwnerSource::new(&source),
             Path::new(file),
             &modules,
             "ready",
@@ -427,9 +426,8 @@ fn cfg_twins_and_attribute_changes_are_refused() -> Result<(), String> {
     );
     assert_eq!(
         verified_base_owner(
-            &new,
+            &OwnerChanges::new(&changed_file, Some(&new)),
             Path::new("src/lib.rs"),
-            &changed_file,
             &modules,
             "ready",
             3,
@@ -522,9 +520,8 @@ fn verify_in(
             .map(|(file, source)| (file, Some(*source))),
     );
     Ok(verified_base_owner(
-        new,
+        &OwnerChanges::new(&owner_changed, Some(new)),
         Path::new(path),
-        &owner_changed,
         &modules,
         name,
         line,
@@ -664,9 +661,8 @@ fn a_changed_declaration_on_the_chain_refuses() -> Result<(), String> {
     );
     assert_eq!(
         verified_base_owner(
-            REAL_NEW,
+            &OwnerChanges::new(&owner, Some(REAL_NEW)),
             Path::new("src/real.rs"),
-            &owner,
             &modules,
             "ready",
             2,
@@ -676,9 +672,8 @@ fn a_changed_declaration_on_the_chain_refuses() -> Result<(), String> {
     );
     assert_eq!(
         verified_base_owner(
-            REAL_NEW,
+            &OwnerChanges::new(&owner, Some(REAL_NEW)),
             Path::new("src/real.rs"),
-            &owner,
             &ModuleDeclarations::unread(),
             "ready",
             2,
@@ -1631,9 +1626,8 @@ fn omitted_files_past_the_budget_refuse_every_owner() -> Result<(), String> {
         );
         Ok([("ready", 1), ("steady", 4)].map(|(name, line)| {
             verified_base_owner(
-                source,
+                &OwnerChanges::new(&changed, Some(source)),
                 Path::new("src/real.rs"),
-                &changed,
                 &modules,
                 name,
                 line,
@@ -1651,5 +1645,192 @@ fn omitted_files_past_the_budget_refuse_every_owner() -> Result<(), String> {
     assert_eq!(refused(&files)?, [true, true], "one past the budget");
     assert_eq!(refused(&["src/missing.rs".into()])?, [true, true]);
     assert_eq!(refused(&["other/src/missing.rs".into()])?, [false, false]);
+    Ok(())
+}
+
+#[test]
+fn many_changed_tails_read_each_file_side_once() -> Result<(), String> {
+    for count in [16usize, 64] {
+        let mut new = String::new();
+        let mut diff = String::from("--- a/src/lib.rs\n+++ b/src/lib.rs\n");
+        for i in 0..count {
+            let line = 3 * i + 2;
+            new.push_str(&format!("pub fn f{i}() -> u8 {{\n    255\n}}\n"));
+            diff.push_str(&format!("@@ -{line},1 +{line},1 @@\n-    {i}\n+    255\n"));
+        }
+        let files = crate::analysis::diff::parse_unified_diff(&diff);
+        let [file] = files.as_slice() else {
+            return Err("expected one changed file".into());
+        };
+        assert_eq!(file.added_lines.len(), count);
+        assert_eq!(file.removed_lines.len(), count);
+        let modules = ModuleDeclarations::read(
+            [(file.path.as_path(), new.as_str())],
+            [(file, Some(new.as_str()))],
+        );
+        let changes = OwnerChanges::new(file, Some(&new));
+        let current = changes.current.as_ref().ok_or("missing candidate")?;
+        lookup::RECONSTRUCTIONS.set(0);
+        lookup::FUNCTIONS_VISITED.set(0);
+        for i in (0..count).rev() {
+            let first = 3 * i + 1;
+            let name = format!("f{i}");
+            let base = verified_base_owner(&changes, &file.path, &modules, &name, first, first + 2)
+                .ok_or_else(|| format!("missing base owner for {name}"))?;
+            assert_eq!(
+                base.old_text,
+                format!("pub fn {name}() -> u8 {{\n    {i}\n}}")
+            );
+            assert_eq!(
+                base.new_text,
+                format!("pub fn {name}() -> u8 {{\n    255\n}}")
+            );
+            assert_eq!((base.old_first_line, base.new_first_line), (first, first));
+            assert!(!base.cfg_gated);
+            assert!(!owner_may_be_swapped(
+                current,
+                &file.path,
+                &modules,
+                &name,
+                first,
+                first + 2,
+                || None,
+            ));
+        }
+        let work = (
+            lookup::RECONSTRUCTIONS.get(),
+            lookup::FUNCTIONS_VISITED.get(),
+        );
+        assert_eq!(
+            work,
+            (1, 2 * count),
+            "one reconstruction and two function walks for {count} owners"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_path_does_not_share_a_base_or_a_failed_reconstruction_between_patches() -> Result<(), String>
+{
+    let new = "pub fn f() -> u8 {\n    3\n}\n";
+    let a = changed("pub fn f() -> u8 {\n    1\n}\n", new)?;
+    let b = changed("pub fn f() -> u8 {\n    2\n}\n", new)?;
+    let wrong = changed(
+        "pub fn f() -> u8 {\n    2\n}\n",
+        "pub fn f() -> u8 {\n    4\n}\n",
+    )?;
+    let modules = ModuleDeclarations::read([(a.path.as_path(), new)], [(&a, Some(new))]);
+    let read =
+        |changes: &OwnerChanges<'_>| verified_base_owner(changes, &a.path, &modules, "f", 1, 3);
+    let first = OwnerChanges::new(&a, Some(new));
+    let second = OwnerChanges::new(&b, Some(new));
+    let mismatch = OwnerChanges::new(&wrong, Some(new));
+    lookup::RECONSTRUCTIONS.set(0);
+    for _ in 0..2 {
+        assert_eq!(
+            read(&first).ok_or("missing first item")?.old_text,
+            "pub fn f() -> u8 {\n    1\n}"
+        );
+        assert!(read(&mismatch).is_none());
+        assert_eq!(
+            read(&second).ok_or("missing second item")?.old_text,
+            "pub fn f() -> u8 {\n    2\n}"
+        );
+    }
+    assert_eq!(
+        lookup::RECONSTRUCTIONS.get(),
+        3,
+        "including one refused reconstruction"
+    );
+    Ok(())
+}
+
+#[test]
+fn shifted_origins_and_nested_names_keep_exact_item_extents() -> Result<(), String> {
+    // A separate item shifts the file without editing the enclosing
+    // header. A leading comment can attach to that header in the parser.
+    let new = "const _: &str = \"café\";\r\nfn inner() {\r\n    fn inner() -> u8 {\r\n        2\r\n    }\r\n}\r\n";
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1 @@\n+const _: &str = \"café\";\n@@ -3 +4 @@\n-        1\n+        2\n";
+    let files = crate::analysis::diff::parse_unified_diff(diff);
+    let [file] = files.as_slice() else {
+        return Err("expected one patch".into());
+    };
+    assert_eq!(file.added_lines.len(), 2);
+    assert_eq!(file.removed_lines.len(), 1);
+    assert_eq!(
+        crate::analysis::diff::reconstruct_old_source(new, file).as_deref(),
+        Some("fn inner() {\n    fn inner() -> u8 {\n        1\n    }\n}")
+    );
+    let modules = ModuleDeclarations::read([(file.path.as_path(), new)], [(file, Some(new))]);
+    let changes = OwnerChanges::new(file, Some(new));
+    let owner = verified_base_owner(&changes, &file.path, &modules, "inner", 4, 4)
+        .ok_or("nested owner missing")?;
+    assert_eq!((owner.new_first_line, owner.old_first_line), (3, 2));
+    assert_eq!(owner.new_text, "fn inner() -> u8 {\r\n        2\r\n    }");
+    assert_eq!(owner.old_text, "fn inner() -> u8 {\n        1\n    }");
+    let current = changes.current.as_ref().ok_or("candidate missing")?;
+    assert_eq!(
+        current.owner_text(3, 5).as_deref(),
+        Some("    fn inner() -> u8 {\n        2\n    }")
+    );
+    assert_eq!(current.owner_text(6, 6).as_deref(), Some("}"));
+    assert!(current.owner_text(0, 1).is_none());
+    assert!(current.owner_text(6, 7).is_none());
+    Ok(())
+}
+
+#[test]
+fn an_added_doc_comment_on_the_enclosing_function_refuses_the_nested_owner() -> Result<(), String> {
+    let new = "/// changed\nfn outer() {\n    fn inner() -> u8 {\n        2\n    }\n}\n";
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1 @@\n+/// changed\n@@ -3 +4 @@\n-        1\n+        2\n";
+    let files = crate::analysis::diff::parse_unified_diff(diff);
+    let [file] = files.as_slice() else {
+        return Err("expected one patch".into());
+    };
+    assert_eq!(
+        crate::analysis::diff::reconstruct_old_source(new, file).as_deref(),
+        Some("fn outer() {\n    fn inner() -> u8 {\n        1\n    }\n}")
+    );
+    let modules = ModuleDeclarations::read([(file.path.as_path(), new)], [(file, Some(new))]);
+    let changes = OwnerChanges::new(file, Some(new));
+    assert!(verified_base_owner(&changes, &file.path, &modules, "inner", 4, 4).is_none());
+    Ok(())
+}
+
+#[test]
+fn a_second_function_in_the_same_old_span_refuses_the_owner() -> Result<(), String> {
+    // Names alone cannot break a tie between items with identical boundary lines.
+    let new = "fn f() { fn g() {\n    work();\n} }\n";
+    let old = "fn f() { fn g() {\n    wait();\n} }\n";
+    assert!(verify(old, new, "g", "work();")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn sole_replacement_requires_one_exact_pair_even_with_identical_old_text() -> Result<(), String> {
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    1\n+    2\n@@ -7 +7 @@\n-    1\n+    3\n";
+    let mut file = crate::analysis::diff::parse_unified_diff(diff)
+        .into_iter()
+        .next()
+        .ok_or("missing patch")?;
+    file.added_lines.reverse();
+    assert_eq!(file.added_lines.len(), 2);
+    assert_eq!(file.removed_lines.len(), 2);
+    let changes = OwnerChanges::new(&file, None);
+    let (added, old) = changes
+        .sole_replacement(6, 8, 7)
+        .ok_or("missing second pair")?;
+    assert_eq!((added.text.trim(), old.line), ("3", 7));
+    assert!(changes.sole_replacement(1, 8, 2).is_none());
+    assert!(changes.sole_replacement(6, 8, 6).is_none());
+    assert!(changes.sole_replacement(1, 3, 7).is_none());
+    let duplicate = old.clone();
+    file.removed_lines.push(duplicate);
+    assert!(
+        OwnerChanges::new(&file, None)
+            .sole_replacement(6, 8, 7)
+            .is_none()
+    );
     Ok(())
 }
