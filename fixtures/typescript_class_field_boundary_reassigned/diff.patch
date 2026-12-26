@@ -1,0 +1,13 @@
+diff --git a/src/m.ts b/src/m.ts
+index bf37f7c..9929e70 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,7 +1,7 @@
+ export class App {
+   max = 10;
+   handle(n: number): number {
+-    if (n > this.max) {
++    if (n >= this.max) {
+       return 413;
+     }
+     return 200;

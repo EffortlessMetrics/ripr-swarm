@@ -15,6 +15,7 @@ use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
 
+mod class_field;
 mod nullish_param_guard;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
@@ -11676,6 +11677,40 @@ fn classify_resolved_owner_once(
     } else {
         probe_shape
     };
+    // #21925: a field initializer only supplies the threshold for the
+    // particular fresh receiver checked by this assertion.
+    let field = if !related_candidates.is_empty()
+        && probe_shape.specific
+        && probe_shape.family == ProbeFamily::Predicate
+        && matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod)
+        && owner.file.extension().is_some_and(|ext| ext == "ts")
+        && line_text.contains('.')
+        && let Some(old) = old_line_text
+    {
+        class_field::assess(
+            (line, line_text, old),
+            owner,
+            sources.filter(|_| {
+                owner.owner_kind == OwnerKind::Method
+                    && context.single_line_replacement
+                    && matches!(
+                        ts_predicate_boundary(&probe_shape, line_text),
+                        TsPredicateBoundary::Parsed { .. }
+                    )
+            }),
+            direct_comparison::Workspace {
+                root: workspace_root,
+                alias_map,
+            },
+            related_candidates,
+        )
+    } else {
+        None
+    };
+    let field_order = field
+        .as_ref()
+        .and_then(|reading| reading.observer_order.as_ref());
+    let related_candidates = field_order.unwrap_or(related_candidates);
     // A write to the flag captured by a returned closure changes the
     // callback count. Limit this line's view to that effect so an unrelated
     // result assertion cannot stand in for a count on the wrapped callback.
@@ -12261,6 +12296,12 @@ fn classify_resolved_owner_once(
         }
         boundary_fact = Some(fact);
     }
+    let field_gap = if strong_oracle_present && let Some(reading) = &field {
+        reading.apply(&mut row_evidence);
+        reading.gap.as_ref()
+    } else {
+        None
+    };
     let predicate_activations: Vec<_> = row_evidence.iter().map(|row| row.activation).collect();
     // #16325: a conditional that gains a comparison clause names no single
     // boundary, so an exact assertion whose literal call input the old and
@@ -12817,6 +12858,8 @@ fn classify_resolved_owner_once(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
                 owner.name
             )
+        } else if let Some(gap) = field_gap {
+            gap.reason.clone()
         } else if recursive_boundary_unresolved {
             format!(
                 "The body of `{}` refers to its own name. A recursive call can reach the changed comparison with a different input, so the test's written arguments do not establish a missing boundary case.",
@@ -13432,6 +13475,8 @@ fn classify_resolved_owner_once(
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
         && !input_not_shown
+        && (field_gap.is_none()
+            || predicate_activations.iter().all(|a| *a == TypeScriptPredicateActivation::MissedBoundary))
         // #18936: the changed line's own discriminator (`return value ==
         // true`) is what every assertion already checks; requesting it again
         // would be a repair that passes on both versions.
@@ -13806,6 +13851,7 @@ fn classify_resolved_owner_once(
         // changed predicate boundary. An unrecognised line shape has no
         // predicate to witness, so it must not claim one (#8672).
         match missing_discriminators.first() {
+            _ if let Some(gap) = field_gap => gap.reason.clone(),
             _ if let Some(limitation) = &spread_limitation => limitation.clone(),
             _ if !probe_shape.specific => {
                 untied_strong_oracle = Some("line_shape_unrecognised");
@@ -13983,6 +14029,7 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        ExposureClass::WeaklyExposed if let Some(gap) = field_gap => gap.step.clone(),
         ExposureClass::WeaklyExposed if recursive_boundary_unresolved || !operand_on_line => {
             "Trace the values reaching the changed comparison from the existing test before choosing another input.".to_string()
         }
@@ -14074,6 +14121,14 @@ fn classify_resolved_owner_once(
         },
     );
 
+    if let Some(gap) = field_gap
+        && let Some(cap) = confidence_basis
+            .iter_mut()
+            .find(|cap| **cap == crate::domain::ConfidenceCap::BoundaryInputNotMatched)
+    {
+        *cap = gap.cap;
+    }
+
     if comparison.is_some() {
         // This calculation supplies both intermediate stages. Keep the
         // syntax-only cap, but do not contradict the two stage summaries.
@@ -14088,9 +14143,13 @@ fn classify_resolved_owner_once(
     if related.len() > 1
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
-        && let Some(index) = predicate_activations
-            .iter()
-            .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+        && let Some(index) = field_order
+            .and_then(|order| order.len().checked_sub(1))
+            .or_else(|| {
+                predicate_activations
+                    .iter()
+                    .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+            })
             .or(exact_return_observer)
         && let Some(row) = related.get(index)
     {
@@ -14106,6 +14165,9 @@ fn classify_resolved_owner_once(
             witness.before,
             witness.after
         ));
+    }
+    if field_order.is_some() && class == ExposureClass::Exposed && static_limit.is_none() {
+        related.rotate_right(1);
     }
     if let Some(witness) = &comparison {
         evidence.push(format!(

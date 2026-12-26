@@ -42,6 +42,8 @@ mod typescript_block_comment_line_structure;
 mod typescript_bom_source;
 #[path = "typescript_boolean_projection.rs"]
 mod typescript_boolean_projection;
+#[path = "typescript_class_field_initializer.rs"]
+mod typescript_class_field_initializer;
 #[path = "typescript_class_source_prototype_writes.rs"]
 mod typescript_class_source_prototype_writes;
 #[path = "typescript_clause_boundary_witness.rs"]

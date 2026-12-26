@@ -762,6 +762,22 @@ boundary without changing the guards (#4104 E):
   initializers, repeated declarations, off-value constants, and constants
   imported from a module the adapter cannot resolve to the owner stay
   fail-closed.
+- **Literal instance fields** (#21925). For a one-line change between
+  `>` and `>=` or between `<` and `<=`, a TypeScript method can compare its
+  only parameter with `this.field`. The module must export a single class
+  with just that method and a field initialized to a nonnegative safe
+  decimal integer.
+  The method starts with the comparison and returns distinct integer
+  literals on its two paths. A direct Vitest `toBe` assertion on a fresh
+  `new Class().method(input)` witnesses the change when the literal input
+  equals the field and the expected value matches one of the two results.
+  Only plain, unaliased imports and direct registrations in one test file
+  qualify. The tests must agree on the expected value at equality and
+  check the common result at every other input. The preview card and
+  oracle evidence identify the assertion at equality.
+  Constructors, inheritance, getters, writes, static and `#private` fields,
+  aliased receivers and setup code leave the value unconfirmed. That
+  uncertainty does not establish that a test input is missing.
 - **Test-side constants** (#10707, #10706): an owner-call argument that is
   a bare identifier of any spelling (`edge`, `EDGE`) resolves to its integer
   value only when the name provably has one binding, decided on the oxc

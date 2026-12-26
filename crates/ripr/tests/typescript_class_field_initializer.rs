@@ -1,6 +1,7 @@
 //! RIPR-SPEC-0243 / #20705: a changed class field value has no owner, so the run
 //! is incomplete and names the field instead of reading complete with nothing to
-//! check. Every row is driven through the built binary.
+//! check. RIPR-SPEC-0027 / #21925 covers a comparison against an unchanged
+//! field in an ordinary method. Every row uses the built binary.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -173,5 +174,376 @@ fn a_method_beside_a_field_keeps_its_finding_on_a_complete_run() -> Result<(), S
         report["analysis_outcome"]["analysis_complete"], true,
         "{report}"
     );
+    Ok(())
+}
+
+// RIPR-SPEC-0027 / #21925. Here the comparison changes, not the field.
+const APP: &str = "export class App {
+  max = 10;
+  handle(n: number): number {
+    if (n > this.max) {
+      return 413;
+    }
+    return 200;
+  }
+}
+";
+const IMPORTS: &str = "import { beforeEach, expect, it, vi } from 'vitest';
+import { App } from '../src/history.ts';
+";
+const AT: &str = "it('at', () => {
+  expect(new App().handle(10)).toBe(413);
+});
+";
+const BELOW: &str = "it('below', () => {
+  expect(new App().handle(9)).toBe(200);
+});
+";
+
+fn predicate(source: &str, test: &str) -> Result<Value, String> {
+    comparison(source, test, "n > ", "n >= ", &[])
+}
+
+fn comparison(
+    source: &str,
+    test: &str,
+    from: &str,
+    to: &str,
+    extra: &[(&str, &str)],
+) -> Result<Value, String> {
+    let mut files = vec![("test/history.test.ts", test)];
+    files.extend_from_slice(extra);
+    let report = report(&files, source, from, to)?;
+    assert_eq!(report["schema_version"], "0.2");
+    assert_eq!(
+        report["analysis_outcome"]["analysis_complete"], true,
+        "{report}"
+    );
+    let [finding] = report["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .as_slice()
+    else {
+        return Err(format!(
+            "expected one finding for {source} / {test}: {report}"
+        ));
+    };
+    assert_eq!(finding["probe"]["family"], "predicate", "{finding}");
+    assert_eq!(
+        finding["typescript_preview_card"]["owner"], "handle",
+        "{finding}"
+    );
+    assert_eq!(finding["language_status"], "preview");
+    for section in ["typescript_preview_card", "preview_actionability"] {
+        assert_eq!(
+            finding[section]["repair_packet_ready"], false,
+            "{source} / {test}: {finding}"
+        );
+    }
+    Ok(finding.clone())
+}
+
+#[test]
+fn a_fresh_instance_at_its_literal_field_distinguishes_the_two_returns() -> Result<(), String> {
+    for field in ["max = 10", "readonly max: number = 10", "private max = 10"] {
+        let source = APP.replace("max = 10", field);
+        for tests in [
+            format!("{AT}{BELOW}"),
+            format!("{BELOW}{AT}"),
+            AT.replace("413", "200"),
+        ] {
+            let finding = predicate(&source, &format!("{IMPORTS}{tests}"))?;
+            assert_eq!(
+                finding["classification"], "exposed",
+                "{field} / {tests}: {finding}"
+            );
+            assert_eq!(
+                finding["preview_actionability"]["gap_state"],
+                "already_observed"
+            );
+            assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+            assert_eq!(
+                finding["typescript_preview_card"]["related_test"]["name"], "at",
+                "{finding}"
+            );
+            let evidence = finding["evidence"].as_array().ok_or("missing evidence")?;
+            assert!(
+                evidence
+                    .iter()
+                    .any(|line| line == "typescript_oracle_observed: new App().handle(10)"),
+                "{finding}"
+            );
+        }
+    }
+    let again = AT.replace("'at'", "'repeated'");
+    let repeated = predicate(APP, &format!("{IMPORTS}{AT}{again}"))?;
+    let metadata = repeated["evidence"]
+        .as_array()
+        .ok_or("missing oracle metadata")?;
+    for fact in [
+        "related_test_observer: test/history.test.ts:3",
+        "typescript_oracle_evidence_ref: test/history.test.ts:4",
+    ] {
+        assert!(metadata.iter().any(|line| line == fact), "{repeated}");
+    }
+    assert_eq!(
+        repeated["typescript_preview_card"]["related_test"]["name"],
+        "at"
+    );
+    let renamed = APP
+        .replace("max", "limit")
+        .replace("10", "2_048")
+        .replace("413", "400");
+    let test = format!("{IMPORTS}{AT}")
+        .replace("10", "2048")
+        .replace("413", "400");
+    let finding = predicate(&renamed, &test)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    let below = predicate(APP, &format!("{IMPORTS}{BELOW}"))?;
+    assert_eq!(below["classification"], "weakly_exposed", "{below}");
+    assert_eq!(
+        below["related_tests"][0]["miss"], "missing_input",
+        "{below}"
+    );
+    assert!(
+        below["missing"][0]
+            .as_str()
+            .is_some_and(|message| message.contains("10")),
+        "{below}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_expected_result_must_distinguish_the_edit_at_equality() -> Result<(), String> {
+    for (old, new, class) in [
+        ("n >= ", "n > ", "exposed"),
+        ("n < ", "n <= ", "exposed"),
+        ("n <= ", "n < ", "exposed"),
+        ("n === ", "n >= ", "weakly_exposed"),
+    ] {
+        let source = APP.replace("n > ", old);
+        let finding = comparison(&source, &format!("{IMPORTS}{AT}"), old, new, &[])?;
+        assert_eq!(finding["classification"], class, "{source}: {finding}");
+    }
+    let off_boundary = BELOW.replace("200", "413");
+    let wrong_sibling = predicate(APP, &format!("{IMPORTS}{AT}{off_boundary}"))?;
+    assert_eq!(
+        wrong_sibling["classification"], "weakly_exposed",
+        "{wrong_sibling}"
+    );
+    assert!(
+        wrong_sibling["missing"][0]
+            .as_str()
+            .is_some_and(|text| text.contains("Both versions") && text.contains("handle(9)")),
+        "{wrong_sibling}"
+    );
+    let conflicting = AT.replace("'at'", "'also at'").replace("413", "200");
+    for (source, tests, reason) in [
+        (
+            APP.replace("return 200", "return 413"),
+            AT.to_string(),
+            "Both branches",
+        ),
+        (APP.to_string(), AT.replace("413", "777"), "neither"),
+        (
+            APP.to_string(),
+            format!("{AT}{conflicting}"),
+            "different results",
+        ),
+    ] {
+        let finding = predicate(&source, &format!("{IMPORTS}{tests}"))?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        assert!(
+            finding["missing"][0]
+                .as_str()
+                .is_some_and(|text| text.contains(reason)),
+            "{finding}"
+        );
+        assert!(
+            !finding.to_string().contains("boundary_input_not_matched"),
+            "{finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn static_methods_and_a_local_name_for_this_keep_the_field_unknown() -> Result<(), String> {
+    for (source, operand, receiver) in [
+        (
+            APP.replace("max = 10", "static max = 10")
+                .replace("  handle(", "  static handle("),
+            "App.max",
+            "App",
+        ),
+        (
+            APP.replace("max = 10", "static max = 10")
+                .replace("  handle(", "  static handle("),
+            "this.max",
+            "App",
+        ),
+        (
+            APP.replace("if (", "const that = this;\n    if ("),
+            "that.max",
+            "new App()",
+        ),
+    ] {
+        let source = source.replace("this.max", operand);
+        let test = format!("{IMPORTS}{AT}").replace("new App()", receiver);
+        let finding = predicate(&source, &test)?;
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{source}: {finding}"
+        );
+        assert!(
+            finding["missing"][0]
+                .as_str()
+                .is_some_and(|text| text.contains(operand) && text.contains("cannot")),
+            "{finding}"
+        );
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        assert!(
+            !finding.to_string().contains("boundary_input_not_matched"),
+            "{finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_runner_override_or_filtered_test_cannot_verify_the_field() -> Result<(), String> {
+    for extra in [
+        vec![
+            (
+                "vitest.config.ts",
+                "export default { test: { setupFiles: ['./setup.ts'] } };",
+            ),
+            (
+                "setup.ts",
+                "import { App } from './src/history.ts'; App.prototype.handle = () => 413;",
+            ),
+        ],
+        vec![
+            (
+                "package.json",
+                r#"{"type":"module","scripts":{"test":"vitest run test/other.test.ts"},"devDependencies":{"vitest":"*"}}"#,
+            ),
+            (
+                "test/other.test.ts",
+                "import { expect, it } from 'vitest'; it('other', () => { expect(1).toBe(1); });",
+            ),
+        ],
+    ] {
+        let finding = comparison(APP, &format!("{IMPORTS}{AT}"), "n > ", "n >= ", &extra)?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        assert_eq!(finding["preview_actionability"]["gap_state"], "unknown");
+    }
+    Ok(())
+}
+
+#[test]
+fn uncertain_field_values_do_not_imply_a_missing_boundary_call() -> Result<(), String> {
+    for (field, operand, receiver) in [
+        ("max = 8 + 1;", "this.max", "new App()"),
+        (
+            "max = 10;\n  constructor() { this.max = 9; }",
+            "this.max",
+            "new App()",
+        ),
+        (
+            "constructor(public max: number) {}",
+            "this.max",
+            "new App(10)",
+        ),
+        (
+            "max = 10;\n  reset = (this.max = 9);",
+            "this.max",
+            "new App()",
+        ),
+        ("get max() { return 9; }", "this.max", "new App()"),
+        ("static max = 10;", "App.max", "new App()"),
+        ("#max = 10;", "this.#max", "new App()"),
+    ] {
+        let source = APP.replace("max = 10;", field).replace("this.max", operand);
+        let test = format!("{IMPORTS}{AT}").replace("new App()", receiver);
+        let finding = predicate(&source, &test)?;
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{field}: {finding}"
+        );
+        assert_eq!(finding["preview_actionability"]["gap_state"], "unknown");
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        let missing = finding["missing"][0].as_str().ok_or("missing reason")?;
+        assert!(
+            missing.contains(operand) && missing.contains("cannot"),
+            "{field}: {finding}"
+        );
+        assert!(
+            !finding.to_string().contains("no strong assertion observes"),
+            "{finding}"
+        );
+        assert!(
+            !finding.to_string().contains("boundary_input_not_matched"),
+            "{finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_write_override_or_unchecked_call_cannot_borrow_a_field_value() -> Result<(), String> {
+    for source in [
+        APP.replace("if (", "this.max = 9;\n    if ("),
+        APP.replace("if (", "this['max']--;\n    if ("),
+        APP.replace("if (", "n++;\n    if ("),
+        APP.replace("if (", "if (n === 10) return 413;\n    if ("),
+        APP.replace("n: number", "n: number, k = (this.max = 9)"),
+        APP.replace("max = 10;", "max = 10;\n  ['max'] = 9;"),
+        format!(
+            "class Base {{ get max() {{ return 9; }} }}\n{}",
+            APP.replace("App {", "App extends Base {")
+                .replace("max = 10;", "")
+        ),
+    ] {
+        let finding = predicate(&source, &format!("{IMPORTS}{AT}"))?;
+        assert_ne!(finding["classification"], "exposed", "{source}: {finding}");
+        assert_eq!(
+            finding["missing_discriminators"],
+            serde_json::json!([]),
+            "{source}: {finding}"
+        );
+    }
+    for body in [
+        "const x = new App(); x.max = 9; expect(x.handle(10)).toBe(413);",
+        "const C = App; expect(new C().handle(10)).toBe(413);",
+        "const x = new App(); expect(x.handle(10)).toBe(413);",
+        "const x = new App(); const alias = x; alias.max = 9; expect(x.handle(10)).toBe(413);",
+        "const x = new App(); const y = new App(); y.max = 9; x.handle(10); expect(y.handle(10)).toBe(413);",
+        "class Other extends App { max = 9; } expect(new Other().handle(10)).toBe(413);",
+        "new App().handle(10); expect(new App().handle(9)).toBe(200);",
+        "const other = { handle() { return 413; } }; new App().handle(9); expect(other.handle(10)).toBe(413);",
+        "expect(new App().handle(10) > 0).toBe(true);",
+        "if (false) expect(new App().handle(10)).toBe(413);",
+        "expect(new App().handle(10)).not.toBe(777);",
+    ] {
+        let test = format!("{IMPORTS}it('case', () => {{\n  {body}\n}});\n");
+        let finding = predicate(APP, &test)?;
+        assert_ne!(finding["classification"], "exposed", "{body}: {finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unchanged_literal_and_module_constant_comparisons_still_get_credit() -> Result<(), String> {
+    for source in [
+        APP.replace("this.max", "10"),
+        format!("const MAX = 10;\n{}", APP.replace("this.max", "MAX")),
+    ] {
+        let finding = predicate(&source, &format!("{IMPORTS}{AT}"))?;
+        assert_eq!(finding["classification"], "exposed", "{source}: {finding}");
+    }
     Ok(())
 }
