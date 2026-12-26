@@ -2044,6 +2044,8 @@ impl TypeScriptAdapter {
                                     owner,
                                     changes,
                                     &context.related_candidates,
+                                    alias_map_ref,
+                                    &options.root,
                                 )
                                 .map(std::sync::Arc::new)
                             });

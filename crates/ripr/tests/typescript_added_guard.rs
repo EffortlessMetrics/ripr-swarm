@@ -556,3 +556,36 @@ fn an_unconfirmed_existing_check_is_not_a_missing_example() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn grouping_and_signs_preserve_the_checked_numeric_value() -> Result<(), String> {
+    for test in [
+        "expect(f((-1))).toBe(0);",
+        "expect((f(-1))).toBe(0);",
+        "expect(f(- 1)).toBe(+0);",
+        "expect(f(-1 as number)).toBe(0e0);",
+        "expect(f(-1)).toBe((0));",
+    ] {
+        for finding in added("v < 0", "0", "v * 2", test)? {
+            assert_eq!(finding["classification"], "exposed", "{test}");
+            assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+            assert!(finding["typescript_repair_packet"].is_null());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_check_of_another_import_does_not_supply_this_example() -> Result<(), String> {
+    let head = "export function f(v: number) {";
+    let guard = "  if (v < 0) return 0;";
+    let sibling = "export function g(v: number) { return 0; }";
+    let source = format!("{head}\n{guard}\n  return v * 2;\n}}\n{sibling}\n");
+    let test = "import { expect, test } from 'vitest';\nimport { f, g } from './f';\ntest('check', () => { expect(f(0)).toBe(0); expect(g(-1)).toBe(0); });\n";
+    let diff = format!(
+        "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,4 +1,5 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n {sibling}\n"
+    );
+    let findings = run_check(source, test.to_owned(), diff, 2)?;
+    advises(&findings[0], -1);
+    Ok(())
+}

@@ -9,13 +9,13 @@ use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Facts shared by the added guard and its separately classified return.
-/// Index both returns by the actual Number input bits. Candidate order can
-/// change under per-finding filters and mock scoping.
+/// Key parsed checks by their actual and expected source expressions.
+/// Row order can change under per-finding filters and mock scoping.
 #[derive(Default)]
 pub(in super::super) struct Guard {
     sites: BTreeMap<usize, Site>,
     pub(super) example: Option<(String, i64)>,
-    results: BTreeMap<u64, (f64, f64)>,
+    checks: BTreeMap<(String, String), CheckedCall>,
 }
 
 #[derive(Clone, Copy)]
@@ -361,9 +361,7 @@ fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a s
     Some(raw)
 }
 
-/// One whole bare call with one decimal argument, and one strict numeric
-/// expected value. Import identity is checked against the final row below.
-fn literal_check(check: &TypeScriptAssertion) -> Option<(&str, f64, f64)> {
+fn exact_pair(check: &TypeScriptAssertion) -> Option<(String, String)> {
     if check.oracle_kind != OracleKind::ExactValue
         || check.oracle_strength != OracleStrength::Strong
         || !matches!(check.matcher.as_str(), "toBe" | "toEqual" | "toStrictEqual")
@@ -373,17 +371,120 @@ fn literal_check(check: &TypeScriptAssertion) -> Option<(&str, f64, f64)> {
     {
         return None;
     }
-    let (name, argument) = check
-        .observed_expression
-        .as_deref()?
-        .trim()
-        .strip_suffix(')')?
-        .split_once('(')?;
     Some((
-        name.trim(),
-        number(argument)?,
-        number(check.expected_value_or_variant.as_deref()?)?,
+        check.observed_expression.clone()?,
+        check.expected_value_or_variant.clone()?,
     ))
+}
+
+/// Evaluate the parsed Number literal, including grouping, erased
+/// TypeScript annotations and unary signs. No string coercion.
+fn scalar(expr: &Expression<'_>) -> Option<f64> {
+    use oxc_ast::ast::UnaryOperator;
+    let (sign, value) = match expr.get_inner_expression() {
+        Expression::UnaryExpression(unary) => {
+            let sign = match unary.operator {
+                UnaryOperator::UnaryNegation => -1.0,
+                UnaryOperator::UnaryPlus => 1.0,
+                _ => return None,
+            };
+            (sign, unary.argument.get_inner_expression())
+        }
+        expr => (1.0, expr),
+    };
+    let Expression::NumericLiteral(value) = value else {
+        return None;
+    };
+    safe(value.value).then_some(sign * value.value)
+}
+
+struct CheckedCall {
+    local: String,
+    member: Option<String>,
+    input: f64,
+    expected: f64,
+    old: f64,
+    new: f64,
+}
+
+impl CheckedCall {
+    fn parse(
+        file: &Path,
+        arena: &oxc_allocator::Allocator,
+        (actual, expected): &(String, String),
+        results: &impl Fn(f64) -> Option<(f64, f64)>,
+    ) -> Option<Self> {
+        let expr = Parser::new(arena, actual, source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        let Expression::CallExpression(call) = expr.without_parentheses() else {
+            return None;
+        };
+        let [arg] = call.arguments.as_slice() else {
+            return None;
+        };
+        if call.optional {
+            return None;
+        }
+        let (local, member) = match call.callee.without_parentheses() {
+            Expression::Identifier(local) => (local, None),
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let Expression::Identifier(local) = member.object.without_parentheses() else {
+                    return None;
+                };
+                (local, Some(member.property.name.to_string()))
+            }
+            _ => return None,
+        };
+        let input = scalar(arg.as_expression()?)?;
+        let expected_expr = Parser::new(arena, expected, source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        let expected = scalar(&expected_expr)?;
+        let (old, new) = results(input)?;
+        Some(Self {
+            local: local.name.to_string(),
+            member,
+            input,
+            expected,
+            old,
+            new,
+        })
+    }
+
+    /// A namespace member can already be present in the proposed edit.
+    /// Its mere presence does not grant observation credit.
+    fn imported_from(
+        &self,
+        test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: &Path,
+    ) -> bool {
+        let export = if owner.exported_as_default {
+            "default"
+        } else {
+            &owner.name
+        };
+        test.imports_in_file.iter().any(|import| {
+            import.local == self.local
+                && match &self.member {
+                    Some(name) => import.namespace && name == export,
+                    None => import.imported.as_deref() == Some(export),
+                }
+                && related_tests::import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    alias_map,
+                    Some(workspace_root),
+                )
+        })
+    }
+
+    fn matches(&self, value: f64) -> bool {
+        self.expected.to_bits() == value.to_bits()
+    }
 }
 
 /// The assertion extractor also reports nested and conditional assertions.
@@ -437,7 +538,7 @@ impl Guard {
         workspace_root: Option<&Path>,
     ) -> Option<&'a TypeScriptAssertion> {
         let test = candidate.test;
-        if self.results.is_empty()
+        if self.checks.is_empty()
             || candidate.owner_path() != TypeScriptOwnerPathDisposition::TrustedOwnerPath
             || !candidate.relation.uses_oracle()
             || test.assertion_admission != TypeScriptAssertionAdmission::Recognized
@@ -453,17 +554,18 @@ impl Guard {
             named_import_owner_locals(test, owner, alias_map, workspace_root)
         };
         for check in &test.assertions {
-            let (name, input, expected) = literal_check(check)?;
-            let &(old, new) = self.results.get(&input.to_bits())?;
-            let matches = |value: f64| expected.to_bits() == value.to_bits();
-            if !names.contains(&name) || !(matches(old) || matches(new)) {
+            let call = self.checks.get(&exact_pair(check)?)?;
+            if call.member.is_some()
+                || !names.contains(&call.local.as_str())
+                || !(call.matches(call.old) || call.matches(call.new))
+            {
                 // A preceding check failing on both sides blocks later checks.
                 return None;
             }
-            if !old.partial_cmp(&new)?.is_eq() {
+            if !call.old.partial_cmp(&call.new)?.is_eq() {
                 return direct_checks(test).then_some(check);
             }
-            if !matches(old) || !matches(new) {
+            if !call.matches(call.old) || !call.matches(call.new) {
                 // A sign-only zero change is not credited (#16325).
                 return None;
             }
@@ -478,6 +580,8 @@ impl Guard {
         owner: &TypeScriptOwner,
         changes: &Changes,
         candidates: &[TypeScriptRelatedCandidate<'_>],
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: &Path,
     ) -> Option<Self> {
         if owner.start_line >= owner.end_line {
             return None;
@@ -518,8 +622,7 @@ impl Guard {
         let inputs: BTreeSet<_> = candidates
             .iter()
             .flat_map(|candidate| &candidate.test.assertions)
-            .filter_map(literal_check)
-            .map(|(_, input, _)| input.to_bits())
+            .filter_map(exact_pair)
             .collect();
         let mut proof = parse_on_worker(&owner.file, source, move |file, source, allocator| {
             let expr = Parser::new(allocator, source, source_type_for(file))
@@ -628,9 +731,9 @@ impl Guard {
                     })
                     .map(|n| (format!("{name} == {n}"), n));
             }
-            for bits in inputs {
-                if let Some(pair) = results(f64::from_bits(bits)) {
-                    result.results.insert(bits, pair);
+            for pair in inputs {
+                if let Some(call) = CheckedCall::parse(file, allocator, &pair, &results) {
+                    result.checks.insert(pair, call);
                 }
             }
             Some(result)
@@ -642,17 +745,16 @@ impl Guard {
         // namespace call or surrounding control flow prevents confirming
         // execution. Do not offer a packet asking to repeat that check.
         if let Some((_, example)) = &proof.example
-            && let Some(&(old, new)) = proof.results.get(&(*example as f64).to_bits())
             && candidates.iter().any(|candidate| {
                 let test = candidate.test;
                 test.assertions
                     .iter()
-                    .filter_map(literal_check)
-                    .any(|(callee, input, expected)| {
-                        input.to_bits() == (*example as f64).to_bits()
-                            && [old, new].iter().any(|v| v.to_bits() == expected.to_bits())
-                            && (callee.rsplit('.').next() == Some(owner.name.as_str())
-                                || test.imports_in_file.iter().any(|i| i.local == callee))
+                    .filter_map(exact_pair)
+                    .filter_map(|pair| proof.checks.get(&pair))
+                    .any(|call| {
+                        call.input.to_bits() == (*example as f64).to_bits()
+                            && (call.matches(call.old) || call.matches(call.new))
+                            && call.imported_from(test, owner, alias_map, workspace_root)
                     })
             })
         {
