@@ -1,0 +1,7 @@
+# A test `cargo test` never runs (`#[ignore]`, a never-built cfg) lends no assertion (#21248).
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = [
+  "fixtures/rust_ignored_test_match_arm_equality",
+  "fixtures/rust_ignored_test_variant_field_matches",
+]

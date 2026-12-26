@@ -155,6 +155,21 @@ effect assertion in the same test still supplies its existing observation and
 discriminator; a refused sibling does not remove it. This does not change effect
 identity, propagation or observer matching.
 
+A test that a default `cargo test` never runs lends no assertion to any probe
+family (#21248). The shared admission refuses every assertion of a test that
+carries `#[ignore]` (bare or reason-bearing), or whose own attributes or an
+enclosing item carry a `cfg` no test build satisfies and the shared execution
+scan names that gate, whatever the assertion macro and whatever the family:
+before this rule a match-arm `assert_eq!` read only its macro binding, and an
+`assert!(matches!(..))` or `assert_matches!` on a constructed field took no
+execution admission at all, so both credited `exposed` from a test that cannot
+fail. The refusal reads as the other execution refusals do (observation
+`rust_assertion_context_unestablished`, the note naming the attribute), and
+the test stays a related test. `#[should_panic]` is not such an attribute: the
+test runs, and the family rules above read it. An enclosing never-built gate
+that the scan reaches only after another refusal (an unreadable macro in the
+test body) keeps that refusal's reading.
+
 Return/error `assert!(matches!(..))` oracles also take the shared execution
 and macro-context admission before token or variant matching can credit them.
 Ignored tests, including reason-bearing ignores, and expected-panic tests with

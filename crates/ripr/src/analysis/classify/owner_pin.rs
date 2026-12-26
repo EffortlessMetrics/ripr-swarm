@@ -1159,6 +1159,25 @@ impl OwnerPinSyntax {
             && self
                 .matches_expected_panic_refusal(probe, test, assertion, index)
                 .is_none()
+            && self.never_run_refusal(test, assertion, index).is_none()
+    }
+
+    /// #21248: the refusal of an assertion whose test a default `cargo test`
+    /// never runs: `#[ignore]` on the test, or a `cfg` gate that is provably
+    /// off on the test or an item enclosing it. The family admission above
+    /// gates only some macro and family pairs (a match-arm `assert_eq!` reads
+    /// the macro binding alone; an `assert!(matches!(..))` or
+    /// `assert_matches!` on a constructed field is not gated at all), so
+    /// without this such an assertion credited `exposed` for a test that
+    /// cannot fail. Every other refusal keeps its family's reading.
+    fn never_run_refusal(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> Option<AssertionRefusal> {
+        self.refusal(test, assertion, index)
+            .filter(AssertionRefusal::test_never_runs)
     }
 
     /// The execution and macro-binding admission for a plain returned-value
@@ -1531,6 +1550,16 @@ impl OwnerPinSyntax {
             return None;
         }
         let matches_context = matches_return_assertion(&probe.family, assertion);
+        // #21248: when the family admits the assertion and only the
+        // never-run rule refused it, name that rule.
+        if self.admits_assertion_family(probe.family.clone(), owner, test, assertion, index)
+            && self
+                .matches_expected_panic_refusal(probe, test, assertion, index)
+                .is_none()
+            && let Some(refusal) = self.never_run_refusal(test, assertion, index)
+        {
+            return Some(refusal);
+        }
         let refusal = self
             .assertion_family_refusal(
                 probe.family.clone(),
@@ -4748,6 +4777,28 @@ impl AssertionRefusal {
             Self::MacroBinding { site, .. } => {
                 !site.as_ref().is_some_and(|(_, site)| rebinds(site))
             }
+        }
+    }
+
+    /// #21248: whether the refusal says a default `cargo test` never runs
+    /// the test at all: `#[ignore]`, or a `cfg` gate that is provably off on
+    /// the test or on an item enclosing it. `#[should_panic]` is not one: the
+    /// test runs, and its families read it themselves.
+    pub(in crate::analysis) fn test_never_runs(&self) -> bool {
+        let never_runs = |attribute: &str| {
+            let compact: String = attribute.chars().filter(|ch| !ch.is_whitespace()).collect();
+            compact == "#[ignore]"
+                || compact.starts_with("#[ignore=")
+                || crate::analysis::facts::cfg_predicates::attribute_test_build_availability(
+                    attribute,
+                ) == Some(false)
+        };
+        match self {
+            Self::Syntax(
+                AssertionContextRefusal::TestAttribute(attribute)
+                | AssertionContextRefusal::GatedItem(attribute),
+            ) => never_runs(attribute),
+            _ => false,
         }
     }
 

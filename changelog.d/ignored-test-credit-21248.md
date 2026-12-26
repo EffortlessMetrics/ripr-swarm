@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that `cargo test` never runs (`#[ignore]`, or a `cfg` no test build satisfies) no longer credits a changed match arm through `assert_eq!`, or a changed field of a returned error variant through `assert!(matches!(..))` or `assert_matches!`. Those findings read `exposed` from a test that cannot fail; they now read `reachable_unrevealed`, like the returned-value finding beside them (#21248).
