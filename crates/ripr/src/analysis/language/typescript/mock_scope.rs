@@ -108,6 +108,7 @@ fn with_candidates<'a>(
         changed_paths: context.changed_paths.clone(),
         named_object_sites: context.named_object_sites.clone(),
         unrecognized_runner: context.unrecognized_runner.clone(),
+        skipped_call: context.skipped_call.clone(),
     }
 }
 
