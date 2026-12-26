@@ -118,17 +118,11 @@ impl ChangedEffect {
         }
         let (callee, args) = statement_call(line)?;
         match callee {
-            "print" => {
-                let file = split_top_level_args(args).into_iter().find_map(|arg| {
-                    let (name, value) = arg.split_once('=')?;
-                    (name.trim() == "file").then(|| value.trim().to_string())
-                });
-                match file.as_deref() {
-                    None | Some("sys.stdout") => Some(Self::Stdout),
-                    Some("sys.stderr") => Some(Self::Stderr),
-                    Some(_) => None,
-                }
-            }
+            "print" => match print_destination(args)?.as_deref() {
+                None | Some("sys.stdout") => Some(Self::Stdout),
+                Some("sys.stderr") => Some(Self::Stderr),
+                Some(_) => None,
+            },
             "sys.stdout.write" => Some(Self::Stdout),
             "sys.stderr.write" => Some(Self::Stderr),
             _ => {
@@ -308,6 +302,40 @@ pub(super) fn result_cannot_read_effect(
         ChangedEffect::CallOnParameter { receiver, .. } => mentions(&rest, receiver) <= 1,
         ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. } => false,
     }
+}
+
+/// Whether the line prints or writes to a standard stream.
+pub(super) fn writes_to_stream(line: &str) -> bool {
+    statement_call(line.trim()).is_some_and(|(callee, _)| {
+        matches!(callee, "print" | "sys.stdout.write" | "sys.stderr.write")
+    })
+}
+
+/// The `file=` value of a `print(...)` with these arguments, when it names one.
+/// `None` when an unpacked `**options` may name it.
+fn print_destination(args: &str) -> Option<Option<String>> {
+    let args = split_top_level_args(args);
+    if args.iter().any(|arg| arg.trim_start().starts_with("**")) {
+        return None;
+    }
+    Some(args.into_iter().find_map(|arg| {
+        let (name, value) = arg.split_once('=')?;
+        (name.trim() == "file").then(|| value.trim().to_string())
+    }))
+}
+
+/// Whether both lines are `print(...)` calls on the same standard stream.
+pub(super) fn prints_to_one_stream(line: &str, old_line: &str) -> bool {
+    let stream = |text: &str| {
+        let (callee, args) = statement_call(text)?;
+        if callee != "print" {
+            return None;
+        }
+        let file = print_destination(args)?;
+        matches!(file.as_deref(), None | Some("sys.stdout" | "sys.stderr"))
+            .then(|| file.unwrap_or_else(|| "sys.stdout".to_string()))
+    };
+    stream(line).is_some_and(|new| stream(old_line) == Some(new))
 }
 
 /// Python keywords and literal names an owner body may spell without
@@ -906,6 +934,29 @@ pub(super) const NON_CAPTURING_FIXTURES: [&str; 6] = [
     "caplog",
 ];
 
+/// Whether `test` may put its own function in place of `print`: it names
+/// `demo.print` or `"builtins.print"` without calling it, or hands the name
+/// `"print"` to something that sets an attribute or an item.
+fn replaces_print(test: &PythonTest) -> bool {
+    let texts = || {
+        std::iter::once(&test.body_text)
+            .chain(&test.decorators)
+            .chain(&test.replacing_helpers)
+    };
+    let sets_by_name = || {
+        ["setattr", "setitem", "patch", "__dict__", "__globals__"]
+            .iter()
+            .any(|word| texts().any(|text| text.contains(word)))
+    };
+    texts().any(|text| {
+        text.match_indices(".print").any(|(start, found)| {
+            let after = &text[start + found.len()..];
+            !after.starts_with(is_python_identifier_char) && !after.trim_start().starts_with('(')
+        })
+    }) || texts().any(|text| text.contains("\"print\"") || text.contains("'print'"))
+        && sets_by_name()
+}
+
 /// Whether `test` may read the changed effect's channel some way the effect
 /// branch does not model, so its result assertion keeps the credit it had
 /// before #17962 rather than a repair card asking for a check it may make.
@@ -928,13 +979,24 @@ pub(super) fn test_may_read_effect(
                 "stdout",
                 "stderr",
                 "redirect_",
+                "getvalue",
             ]
             .iter()
-            .any(|word| test.body_text.contains(word))
-                || test
-                    .fixtures
-                    .iter()
-                    .any(|fixture| !NON_CAPTURING_FIXTURES.contains(&fixture.as_str()))
+            .any(|word| {
+                test.body_text.contains(word)
+                    || test.decorators.iter().any(|name| name.contains(word))
+                    || test
+                        .replacing_helpers
+                        .iter()
+                        .any(|helper| helper.contains(word))
+            })
+                || replaces_print(test)
+                // A doctest compares what its example prints.
+                || test.doctest_example
+                || test.fixtures.iter().any(|fixture| {
+                    !NON_CAPTURING_FIXTURES.contains(&fixture.as_str())
+                        && !test.takes_parametrize_value(fixture)
+                })
         }
         ChangedEffect::FileWrite { receiver } | ChangedEffect::CallOnParameter { receiver, .. } => {
             let calls = owner_call_arguments(test, owner, receiver);

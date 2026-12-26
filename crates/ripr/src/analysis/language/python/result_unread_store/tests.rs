@@ -42,6 +42,22 @@ fn a_store_no_result_carries_is_read_with_its_slot() -> Result<(), String> {
     let source = "def put(d, n):\n    x = 1\n    x += n + 1\n    return n\n";
     let read = store(source, 3, "    x += n")?.ok_or("the number must be read")?;
     assert_eq!(read.root, Root::Local);
+    // Only a print reads the local.
+    let source =
+        "def put(d, n):\n    x = n + 1\n    if n > 0:\n        print(f\"got {x}\")\n    return n\n";
+    let read = store(source, 2, "    x = n")?.ok_or("the printed local must be read")?;
+    assert!(read.printed);
+    assert!(read.missing_summary("put").contains("capsys"));
+    // The owner gives the parameter an empty default first.
+    for source in [
+        "def put(n, d=None):\n    d = d or {}\n    d[\"a\"] = 2\n    return n\n",
+        "def put(n, d=None):\n    if d is None: d = {}\n    d[\"a\"] = 2\n    return n\n",
+    ] {
+        let read = store(source, 3, "    d[\"a\"] = 1")?.ok_or("the default must be followed")?;
+        assert_eq!(read.root, Root::Parameter);
+        assert!(read.defaulted);
+        assert!(!read.read_before);
+    }
     // A parameter must be handed a number instead.
     let source = "def put(d, n):\n    d += 2\n    return n\n";
     let read = store(source, 2, "    d += 1")?.ok_or("the parameter must be read")?;
@@ -73,6 +89,30 @@ fn a_store_that_may_reach_a_result_is_not_read() -> Result<(), String> {
         (
             "the frame hands out the local",
             "def put(d, n):\n    x = 2\n    return sys._getframe().f_locals\n",
+            2,
+            "    x = 1",
+        ),
+        (
+            "the default is an object of the module",
+            "def put(n, d=None):\n    d = d or CACHE\n    d[\"a\"] = 2\n    return n\n",
+            3,
+            "    d[\"a\"] = 1",
+        ),
+        (
+            "the parameter is bound again after its default",
+            "def put(n, d=None):\n    d = d or {}\n    d = CACHE\n    d[\"a\"] = 2\n    return n\n",
+            4,
+            "    d[\"a\"] = 1",
+        ),
+        (
+            "a second name keeps the given object",
+            "def put(n, d=None):\n    e = d\n    d = d or {}\n    d[\"a\"] = 2\n    return e\n",
+            4,
+            "    d[\"a\"] = 1",
+        ),
+        (
+            "another function takes the printed local",
+            "def put(d, n):\n    x = 2\n    log(x)\n    return n\n",
             2,
             "    x = 1",
         ),

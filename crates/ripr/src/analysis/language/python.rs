@@ -416,6 +416,7 @@ mod parametrize;
 mod parse_budget;
 mod plain_case_bases;
 mod positional_only_marker;
+mod print_readers;
 mod probe_shape;
 mod property_read;
 mod raised_local;
@@ -525,6 +526,7 @@ mod result_unread_store;
 mod same_class_callees;
 mod static_limits;
 mod str_affix_guard;
+mod stream_write;
 mod string_transform;
 mod template_registration;
 mod term_activation;
@@ -2156,6 +2158,9 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
+        print_readers::mark_output_reads(&mut all_tests, &workspace_read.sources, |file| {
+            changed_paths.contains(&normalized_path(file))
+        });
         collection_config::apply_collection_config(
             &mut all_tests,
             &workspace_read.sources,
