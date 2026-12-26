@@ -1822,6 +1822,41 @@ fn non_empty_path_arg(
     Ok(PathBuf::from(value))
 }
 
+/// Reads the path value of a single-value flag into `slot`. A repeat with a
+/// different path is a usage error naming both, and an identical repeat is
+/// absorbed, the rule `ripr check` follows for its input flags (#17579). A
+/// silent last-win dropped a named input: a second `--exception-policy`
+/// turned a final ledger's enforcement off (#21621), and a second
+/// `--baseline` compared against a different baseline (#21654).
+fn set_single_path(
+    slot: &mut Option<PathBuf>,
+    args: &[String],
+    index: usize,
+    flag: &str,
+    command: &str,
+) -> Result<(), String> {
+    let value = non_empty_path_arg(args, index, flag, command)?;
+    set_single_path_value(slot, value, flag, command)
+}
+
+/// [`set_single_path`] for a value the caller already read.
+fn set_single_path_value(
+    slot: &mut Option<PathBuf>,
+    value: PathBuf,
+    flag: &str,
+    command: &str,
+) -> Result<(), String> {
+    let previous = slot.as_ref().map(|path| path.to_string_lossy());
+    crate::cli::parse::reconcile_value(
+        previous.as_deref(),
+        flag,
+        &value.to_string_lossy(),
+        command,
+    )?;
+    *slot = Some(value);
+    Ok(())
+}
+
 fn non_empty_string_arg(
     args: &[String],
     index: usize,
