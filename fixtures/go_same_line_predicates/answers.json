@@ -1,0 +1,64 @@
+{
+  "base_sha256": "02d934ccc9183ff42ebd32714dbd1ad154446baa0df1316e2f0a66bc200c4c2e",
+  "source_sha256": "3c5e54a9c150166ad87889bb3e96786a8f10554a56e5500c2130c88b13581407",
+  "tests_sha256": "08cd78266e25f0cb6c3c1a2848d5462a78b3cba0e16191814f8635d5e84cfc82",
+  "module_sha256": "46db7efe46b56ef7a9e8f60a1652f3b224fd014f5b164cdbff19b5c377301f98",
+  "patch_sha256": "f7e37f387d0a846befbc40ee669c3e59b5cd545b625ccbe80d4ed3e2fb37e439",
+  "owner": "Eligible",
+  "base_probe": [
+    55,
+    64
+  ],
+  "head_probe": [
+    55,
+    65
+  ],
+  "base_upper": [
+    68,
+    78
+  ],
+  "operator": [
+    60,
+    62
+  ],
+  "lower": {
+    "bytes": [
+      55,
+      65
+    ],
+    "line": 4,
+    "columns": [
+      9,
+      18
+    ]
+  },
+  "upper": {
+    "bytes": [
+      69,
+      79
+    ],
+    "line": 4,
+    "columns": [
+      22,
+      31
+    ]
+  },
+  "tests": [
+    {
+      "name": "TestMinimum",
+      "condition": [
+        71,
+        84
+      ],
+      "distinguishes": true
+    },
+    {
+      "name": "TestMaximum",
+      "condition": [
+        161,
+        190
+      ],
+      "distinguishes": false
+    }
+  ]
+}

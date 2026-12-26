@@ -449,6 +449,9 @@ the same integer. Even an exact assertion at equality cannot discriminate the
 two forms. The answer key must not demand an impossible equality discriminator
 or report a false missing-boundary gap for this pair.
 
+The source answer keys for this policy pair are
+`fixtures/go_threshold_discount` and `fixtures/go_threshold_clamp`.
+
 ### 2. Failure call not tied to the changed value (negative)
 
 ```go

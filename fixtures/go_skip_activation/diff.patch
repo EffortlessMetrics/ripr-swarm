@@ -1,0 +1,10 @@
+diff --git a/policy.go b/policy.go
+--- a/policy.go
++++ b/policy.go
+@@ -1,5 +1,5 @@
+ package policy
+ 
+ func Allowed(n int) bool {
+-	return n > 0
++	return n >= 0
+ }

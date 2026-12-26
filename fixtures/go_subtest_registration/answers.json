@@ -1,0 +1,135 @@
+{
+  "base_sha256": "84360aa8b51c4c24603bc37c33a5a8bd248fb7182cfeb65f9f51509c4b2e288d",
+  "source_sha256": "006ad239f994a04138c4e5909e0147eab6a315dc3fbaf30be403ba9f6f381541",
+  "tests_sha256": "f58083d0a988f608df7b433b46f24a7926ac12a8e03b6a9e0047119a12c6482e",
+  "module_sha256": "46db7efe46b56ef7a9e8f60a1652f3b224fd014f5b164cdbff19b5c377301f98",
+  "patch_sha256": "c778354f1e679d9c9123833eae9b12c6399cc89349f08429567a868ae09a6522",
+  "base_probe": [37, 51],
+  "head_probe": [37, 49],
+  "excluded": [
+    [246, 286]
+  ],
+  "registrations": [
+    {
+      "test": "TestExact",
+      "parent": null,
+      "receiver": [115, 116],
+      "call": [132, 294],
+      "name": [138, 150],
+      "callback": [152, 293],
+      "component": "outer_case",
+      "limit": null,
+      "retrieval_parent": null
+    },
+    {
+      "test": "TestExact",
+      "parent": 0,
+      "receiver": [157, 162],
+      "call": [179, 219],
+      "name": [189, 197],
+      "callback": [199, 218],
+      "component": "x.[a]+",
+      "limit": null,
+      "retrieval_parent": 0
+    },
+    {
+      "test": "TestNames",
+      "parent": null,
+      "receiver": [313, 314],
+      "call": [330, 703],
+      "name": [336, 343],
+      "callback": [345, 702],
+      "component": "scope",
+      "limit": null,
+      "retrieval_parent": null
+    },
+    {
+      "test": "TestNames",
+      "parent": 0,
+      "receiver": [350, 355],
+      "call": [372, 409],
+      "name": [382, 387],
+      "callback": [389, 408],
+      "component": null,
+      "limit": "duplicate",
+      "retrieval_parent": 0
+    },
+    {
+      "test": "TestNames",
+      "parent": 0,
+      "receiver": [350, 355],
+      "call": [412, 449],
+      "name": [422, 427],
+      "callback": [429, 448],
+      "component": null,
+      "limit": "duplicate",
+      "retrieval_parent": 0
+    },
+    {
+      "test": "TestNames",
+      "parent": 0,
+      "receiver": [350, 355],
+      "call": [452, 490],
+      "name": [462, 468],
+      "callback": [470, 489],
+      "component": null,
+      "limit": "duplicate",
+      "retrieval_parent": 0
+    },
+    {
+      "test": "TestNames",
+      "parent": 0,
+      "receiver": [350, 355],
+      "call": [493, 533],
+      "name": [503, 511],
+      "callback": [513, 532],
+      "component": null,
+      "limit": "numbered_suffix",
+      "retrieval_parent": 0
+    },
+    {
+      "test": "TestNames",
+      "parent": 0,
+      "receiver": [350, 355],
+      "call": [536, 570],
+      "name": [546, 548],
+      "callback": [550, 569],
+      "component": null,
+      "limit": "empty",
+      "retrieval_parent": 0
+    },
+    {
+      "test": "TestNames",
+      "parent": 0,
+      "receiver": [350, 355],
+      "call": [573, 617],
+      "name": [583, 595],
+      "callback": [597, 616],
+      "component": null,
+      "limit": "slash",
+      "retrieval_parent": 0
+    },
+    {
+      "test": "TestNames",
+      "parent": 0,
+      "receiver": [350, 355],
+      "call": [620, 658],
+      "name": [630, 636],
+      "callback": [638, 657],
+      "component": null,
+      "limit": "unsupported_literal",
+      "retrieval_parent": 0
+    },
+    {
+      "test": "TestNames",
+      "parent": 0,
+      "receiver": [350, 355],
+      "call": [661, 699],
+      "name": [671, 677],
+      "callback": [679, 698],
+      "component": null,
+      "limit": "computed",
+      "retrieval_parent": 0
+    }
+  ]
+}
