@@ -127,9 +127,11 @@ Each publish job waits for approval on its protected environment.
 The VSIX is built once, before anything is published, by the read-only
 [`release-vsix.yml`](../.github/workflows/release-vsix.yml). Dispatch it at the
 release head with `version`, `source_sha`, `server_run_id` (the successful
-`release-server-binaries.yml` run at that commit) and `manifest_sha256`. It
-binds that run's manifest into the extension and keeps the VSIX as the
-`ripr-release-vsix` artifact, with the digest in the job summary. The release
+`release-server-binaries.yml` run at that commit), `manifest_sha256` and
+`rc_tag` (the exact release candidate, such as `v0.11.0-rc.1`). It binds that
+run's manifest into the extension, packages a catalog that names the stable
+release first and that release candidate as the only fallback, and keeps the
+VSIX as the `ripr-release-vsix` artifact, with the digest in the job summary. The release
 packet names that artifact as the VSIX's origin, and the
 [GitHub release transaction](RELEASE_GITHUB_TRANSACTION.md) uploads it with the
 other release files. If the authorization leaves the VSIX

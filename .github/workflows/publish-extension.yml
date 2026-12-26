@@ -190,6 +190,11 @@ jobs:
           jq -e --arg v "$version" '.version == $v' editors/vscode/package.json >/dev/null \
             || { echo "::error::package.json version does not equal $version"; exit 1; }
           cargo xtask vscode-verify-vsix -- "dist/ripr-${version}.vsix"
+          unzip -p "dist/ripr-${version}.vsix" extension/distribution.json > distribution.json
+          jq -e --arg tag "v${version}" --arg digest "$MANIFEST_SHA256" \
+            '.channel == "stable" and .releaseTag == $tag and .manifestSha256 == $digest' \
+            distribution.json >/dev/null \
+            || { echo "::error::the published VSIX does not look for its server on v$version"; exit 1; }
 
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

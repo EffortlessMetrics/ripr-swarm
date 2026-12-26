@@ -430,7 +430,14 @@ archive digests depend on the commit that would contain the descriptor.
 A generation without an embedded descriptor has no fallback row: a
 prerelease request's stable absence stays terminal.
 
-With the descriptor embedded, a clean RC extension requests its own version
+The released VSIX has version `0.11.0` on both placements, so its version alone
+cannot name the release candidate. `release-vsix.yml` therefore also packages the
+catalog from `cargo xtask release-distribution-catalog`, with the stable tag as
+the preferred placement and the exact `rc_tag` as the only fallback. The catalog
+pins the same manifest digest, and a new release candidate needs a new VSIX.
+
+An extension without such a catalog uses the version it requests. With the
+descriptor embedded, a prerelease extension requests its own version
 (for example `0.11.0-rc.1`) and the downloader resolves:
 
 ```text
