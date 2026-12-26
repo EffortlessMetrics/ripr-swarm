@@ -110,16 +110,17 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
 }
 
 /// Whether `decorator` is the standard library's `dataclass`, bare or called
-/// with options, under its own name.
+/// with options, under its own name, which the module binds only once.
 fn is_standard_dataclass(statements: &[Stmt], decorator: &Expr) -> bool {
     let decorator = match decorator {
         Expr::Call(call) => call.func.as_ref(),
         other => other,
     };
     let imports = |name: &str, from: bool| {
-        statements.iter().any(|statement| match statement {
+        let import = statements.iter().find(|statement| match statement {
             Stmt::ImportFrom(import) if from => {
                 import.module.as_deref() == Some("dataclasses")
+                    && import.level.is_none_or(|level| level.to_u32() == 0)
                     && import
                         .names
                         .iter()
@@ -130,6 +131,9 @@ fn is_standard_dataclass(statements: &[Stmt], decorator: &Expr) -> bool {
                 .iter()
                 .any(|alias| alias.name.as_str() == name && alias.asname.is_none()),
             _ => false,
+        });
+        import.is_some_and(|import| {
+            !binds_elsewhere(statements, name, import) && !statements.iter().any(has_star_import)
         })
     };
     match decorator {
@@ -139,9 +143,35 @@ fn is_standard_dataclass(statements: &[Stmt], decorator: &Expr) -> bool {
                 && matches!(attribute.value.as_ref(), Expr::Name(module)
                     if module.id.as_str() == "dataclasses")
                 && imports("dataclasses", false)
+                && !stores_attribute(statements, "dataclass")
         }
         _ => false,
     }
+}
+
+/// Whether any statement but `import`, at any depth, binds `name`.
+fn binds_elsewhere(statements: &[Stmt], name: &str, import: &Stmt) -> bool {
+    let mut found = false;
+    super::module_constants::visit_statements(statements, &mut |statement| {
+        found |= module_binds_name_elsewhere(std::slice::from_ref(statement), name, import)
+            || matches!(statement, Stmt::Global(global)
+                if global.names.iter().any(|other| other.as_str() == name));
+    });
+    found
+}
+
+/// Whether a statement assigns an attribute called `name`.
+fn stores_attribute(statements: &[Stmt], name: &str) -> bool {
+    let is_it = |target: &Expr| matches!(target, Expr::Attribute(attribute) if attribute.attr.as_str() == name);
+    let mut found = false;
+    super::module_constants::visit_statements(statements, &mut |statement| {
+        found |= match statement {
+            Stmt::Assign(assign) => assign.targets.iter().any(is_it),
+            Stmt::AnnAssign(assign) => is_it(&assign.target),
+            _ => false,
+        };
+    });
+    found
 }
 
 /// Whether `statement` is or holds `from x import *`.

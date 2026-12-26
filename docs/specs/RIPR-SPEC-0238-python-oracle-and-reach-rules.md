@@ -1548,7 +1548,9 @@ test helper that calls the owner, an object whose class intercepts the store or
 is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
 call. A parameter the owner first gives an empty default (`d = d or {}`,
 `if d is None: d = {}`) still counts as the parameter, and a local that only
-`print(...)` statements read reaches no result. A changed `print(...)` under a
+`print(...)` statements read reaches no result, provided each name in two
+different values holds a number, because printing any other object runs its
+`__str__`. A changed `print(...)` under a
 loop, a branch or a `with open(...)` block reaches none either when both
 versions evaluate the same values and differ only in literal text, the owner's
 module replaces no stream, and every call the owner makes, through the module's

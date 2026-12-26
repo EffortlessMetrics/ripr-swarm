@@ -214,22 +214,17 @@ pub(super) fn prints_unread(
         .iter()
         .map(|word| mentions(source, word))
         .sum::<usize>();
-    let named_as_file = ["file=sys.stdout", "file=sys.stderr"]
-        .iter()
-        .map(|spelling| source.matches(spelling).count())
-        .sum::<usize>();
-    if stream_words > named_as_file
-        || [
-            "StringIO",
-            "BytesIO",
-            "redirect_",
-            "getvalue",
-            "builtins",
-            "dup2",
-            "settrace",
-        ]
-        .iter()
-        .any(|word| source.contains(word))
+    if [
+        "StringIO",
+        "BytesIO",
+        "redirect_",
+        "getvalue",
+        "builtins",
+        "dup2",
+        "settrace",
+    ]
+    .iter()
+    .any(|word| source.contains(word))
     {
         return false;
     }
@@ -239,6 +234,9 @@ pub(super) fn prints_unread(
     let Mod::Module(module) = module.as_ref() else {
         return false;
     };
+    if stream_words > 0 && stream_words > prints_naming_a_stream(&module.body) {
+        return false;
+    }
     let line_of = |offset: usize| source[..offset.min(source.len())].matches('\n').count() + 1;
     let lines = |statement: &Stmt| {
         (
@@ -268,6 +266,30 @@ pub(super) fn prints_unread(
                 .iter()
                 .all(|name| *name == owner.name || quiet.contains(name))
     })
+}
+
+/// How many `print(...)` calls name `sys.stdout` or `sys.stderr` as their
+/// `file`.
+fn prints_naming_a_stream(statements: &[Stmt]) -> usize {
+    let mut count = 0;
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && matches!(call.func.as_ref(), Expr::Name(callee) if callee.id.as_str() == "print")
+        {
+            count += call
+                .keywords
+                .iter()
+                .filter(|keyword| {
+                    keyword.arg.as_deref() == Some("file")
+                        && matches!(&keyword.value, Expr::Attribute(stream)
+                            if matches!(stream.attr.as_str(), "stdout" | "stderr")
+                                && matches!(stream.value.as_ref(), Expr::Name(module)
+                                    if module.id.as_str() == "sys"))
+                })
+                .count();
+        }
+    });
+    count
 }
 
 /// The functions, methods and classes `source` defines, and those of them

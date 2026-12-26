@@ -229,4 +229,22 @@ fn a_standard_dataclass_is_a_plain_class() {
     // Another module's decorator may return any object.
     let foreign = source.replace("from dataclasses", "from records");
     assert!(classes(&foreign).is_empty());
+    // So may a decorator the module puts in its place.
+    for replaced in [
+        source.replace("from dataclasses", "from .dataclasses"),
+        source.replace("\n\n\n@", "\nfrom records import dataclass\n\n\n@"),
+        source.replace("\n\n\n@", "\ndataclass = strict\n\n\n@"),
+        source
+            .replace("from dataclasses import dataclass", "import dataclasses")
+            .replace(
+                "\n\n\n@",
+                "\ndataclasses.dataclass = strict\n\n\n@dataclasses.",
+            ),
+    ] {
+        assert!(classes(&replaced).is_empty(), "{replaced}");
+    }
+    let qualified = source
+        .replace("from dataclasses import dataclass", "import dataclasses")
+        .replace("@dataclass", "@dataclasses.dataclass");
+    assert_eq!(classes(&qualified), vec!["Point".to_string()]);
 }

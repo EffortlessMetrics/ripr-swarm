@@ -269,6 +269,18 @@ impl UnreadStore {
         } else {
             Vec::new()
         };
+        // Printing a value runs its `__str__`, so where the versions print
+        // different values each name in them has to hold a number.
+        if !printed.is_empty() && shape(&old_store.value, false) != shape(&new_store.value, false) {
+            names_in(&old_store.value, &mut numeric);
+            names_in(&new_store.value, &mut numeric);
+            if numeric
+                .iter()
+                .any(|name| !is_parameter(name) || is_bound(name))
+            {
+                return None;
+            }
+        }
         let rest = Rest {
             set_aside: printed.iter().copied().chain(default).collect(),
             body: &body,

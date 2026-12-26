@@ -118,17 +118,11 @@ impl ChangedEffect {
         }
         let (callee, args) = statement_call(line)?;
         match callee {
-            "print" => {
-                let file = split_top_level_args(args).into_iter().find_map(|arg| {
-                    let (name, value) = arg.split_once('=')?;
-                    (name.trim() == "file").then(|| value.trim().to_string())
-                });
-                match file.as_deref() {
-                    None | Some("sys.stdout") => Some(Self::Stdout),
-                    Some("sys.stderr") => Some(Self::Stderr),
-                    Some(_) => None,
-                }
-            }
+            "print" => match print_destination(args)?.as_deref() {
+                None | Some("sys.stdout") => Some(Self::Stdout),
+                Some("sys.stderr") => Some(Self::Stderr),
+                Some(_) => None,
+            },
             "sys.stdout.write" => Some(Self::Stdout),
             "sys.stderr.write" => Some(Self::Stderr),
             _ => {
@@ -317,6 +311,19 @@ pub(super) fn writes_to_stream(line: &str) -> bool {
     })
 }
 
+/// The `file=` value of a `print(...)` with these arguments, when it names one.
+/// `None` when an unpacked `**options` may name it.
+fn print_destination(args: &str) -> Option<Option<String>> {
+    let args = split_top_level_args(args);
+    if args.iter().any(|arg| arg.trim_start().starts_with("**")) {
+        return None;
+    }
+    Some(args.into_iter().find_map(|arg| {
+        let (name, value) = arg.split_once('=')?;
+        (name.trim() == "file").then(|| value.trim().to_string())
+    }))
+}
+
 /// Whether both lines are `print(...)` calls on the same standard stream.
 pub(super) fn prints_to_one_stream(line: &str, old_line: &str) -> bool {
     let stream = |text: &str| {
@@ -324,10 +331,7 @@ pub(super) fn prints_to_one_stream(line: &str, old_line: &str) -> bool {
         if callee != "print" {
             return None;
         }
-        let file = split_top_level_args(args).into_iter().find_map(|arg| {
-            let (name, value) = arg.split_once('=')?;
-            (name.trim() == "file").then(|| value.trim().to_string())
-        });
+        let file = print_destination(args)?;
         matches!(file.as_deref(), None | Some("sys.stdout" | "sys.stderr"))
             .then(|| file.unwrap_or_else(|| "sys.stdout".to_string()))
     };
@@ -930,6 +934,29 @@ pub(super) const NON_CAPTURING_FIXTURES: [&str; 6] = [
     "caplog",
 ];
 
+/// Whether `test` may put its own function in place of `print`: it names
+/// `demo.print` or `"builtins.print"` without calling it, or hands the name
+/// `"print"` to something that sets an attribute or an item.
+fn replaces_print(test: &PythonTest) -> bool {
+    let texts = || {
+        std::iter::once(&test.body_text)
+            .chain(&test.decorators)
+            .chain(&test.replacing_helpers)
+    };
+    let sets_by_name = || {
+        ["setattr", "setitem", "patch", "__dict__", "__globals__"]
+            .iter()
+            .any(|word| texts().any(|text| text.contains(word)))
+    };
+    texts().any(|text| {
+        text.match_indices(".print").any(|(start, found)| {
+            let after = &text[start + found.len()..];
+            !after.starts_with(is_python_identifier_char) && !after.trim_start().starts_with('(')
+        })
+    }) || texts().any(|text| text.contains("\"print\"") || text.contains("'print'"))
+        && sets_by_name()
+}
+
 /// Whether `test` may read the changed effect's channel some way the effect
 /// branch does not model, so its result assertion keeps the credit it had
 /// before #17962 rather than a repair card asking for a check it may make.
@@ -953,7 +980,6 @@ pub(super) fn test_may_read_effect(
                 "stderr",
                 "redirect_",
                 "getvalue",
-                "print",
             ]
             .iter()
             .any(|word| {
@@ -964,6 +990,7 @@ pub(super) fn test_may_read_effect(
                         .iter()
                         .any(|helper| helper.contains(word))
             })
+                || replaces_print(test)
                 // A doctest compares what its example prints.
                 || test.doctest_example
                 || test.fixtures.iter().any(|fixture| {
