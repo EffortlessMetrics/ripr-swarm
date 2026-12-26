@@ -2726,7 +2726,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             ".allow/spec-system/reviews/*.toml",
             true,
             false,
-            "Writes one content-bound SpecReviewReceiptV1 maintenance review receipt, computing the digest from current spec bytes; it never edits the spec file and never changes normative status.",
+            "Writes one content-bound SpecReviewReceiptV1 maintenance review receipt, computing the digest from the current spec and its addenda; it never edits the spec file and never changes normative status.",
         ),
         command_entry(
             "ci-fast",

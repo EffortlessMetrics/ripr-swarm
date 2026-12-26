@@ -11,7 +11,9 @@ is the zero-receipt baseline.
 The report covers every discoverable spec file in the repository's canonical
 `RIPR-SPEC-NNNN-slug.md` shape, parsed by the same identifier rule the spec gates use. Other
 Markdown files below `docs/specs/` are listed as omitted, with the reason they
-are not part of the discoverable denominator. A missing `docs/specs/README.md`
+are not part of the discoverable denominator. A spec's addenda
+(`docs/specs/RIPR-SPEC-NNNN.d/`, see `docs/SPEC_FORMAT.md`) are neither rows
+nor omitted inputs: they are part of that spec's reviewed content. A missing `docs/specs/README.md`
 index is likewise recorded as an omitted input with reason
 `spec-index-missing`; unlike present files it does not inflate the
 discoverable count, because no document was actually scanned. Reason codes
@@ -34,8 +36,10 @@ the queue.
 A `SpecReviewReceiptV1` is one committed TOML file per spec under
 `.allow/spec-system/reviews/RIPR-SPEC-NNNN.toml` recording that this exact
 spec content received a bounded advisory maintenance disposition. Receipts
-are content-bound: the SHA-256 digest of the reviewed spec bytes is
-authoritative for compatibility, so editing the spec reopens the finding
+are content-bound: the SHA-256 digest of the reviewed spec bytes, followed by
+each of its addenda in file-name order, is
+authoritative for compatibility, so editing the spec or adding or editing an
+addendum reopens the finding
 with reason `content_changed_since_review` even if the document status is
 unchanged. An optional `waived_until` date composes with any disposition;
 `waived_until == as_of` is still closed, and a past date reopens the finding
@@ -46,7 +50,7 @@ receipt without changing its identity.
 Write receipts with
 `cargo xtask specs close --spec RIPR-SPEC-NNNN --disposition <label>
 --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD]
-[--detail <text>]`. The writer computes the digest from current spec bytes
+[--detail <text>]`. The writer computes the digest from the current spec and addenda bytes
 itself, links the previous receipt generation as its predecessor, and never
 edits the spec file. Closed maintenance dispositions are review labels, not
 lifecycle states; the report renders them verbatim with no interpretation.
