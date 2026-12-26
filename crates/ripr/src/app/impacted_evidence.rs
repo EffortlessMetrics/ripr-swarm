@@ -58,6 +58,14 @@ fn execute_impacted_evidence_with(
     let input = load_pr_evidence(repo, &options.pr_evidence)
         .map_err(|err| refuse_with_stale_cleanup(repo, err, options.check, &previous))?;
     let packet = packet_from_input(options, &input);
+    if packet["status"] == "incomplete" && packet["summary"]["mutation_mode"] == "fast_only" {
+        return Err(refuse_with_stale_cleanup(
+            repo,
+            "impacted-evidence: PR evidence is incomplete, so a fast-only route would hide unanalyzed changes. Inspect the packet warnings and rerun `ripr pr-evidence` from the repository root.".to_string(),
+            options.check,
+            &previous,
+        ));
+    }
     let json_text = serde_json::to_string_pretty(&packet)
         .map_err(|err| format!("serialize impacted evidence: {err}"))?;
     let markdown = render_impacted_evidence_markdown(&packet);
@@ -239,6 +247,15 @@ enum InputState {
 impl PrEvidenceInput {
     fn warning(&self, path: &str) -> Vec<Value> {
         match &self.state {
+            InputState::Present
+                if self.value.as_ref().and_then(|v| v["status"].as_str()) == Some("incomplete") =>
+            {
+                vec![json!({
+                    "kind": "other",
+                    "message": "PR evidence is incomplete. Check its warnings for changes missing from this route.",
+                    "path": path
+                })]
+            }
             InputState::Present => Vec::new(),
             InputState::Missing => vec![json!({
                 "kind": "missing_artifact",

@@ -651,7 +651,7 @@ fn ci_packet_diff_capture_ignores_a_personal_binary_attribute() -> TestResult {
 }
 
 /// The packet describes the repository range, even from a member directory.
-/// Only `ripr diff` asks Git to narrow that range to the analyzed root (#21742).
+/// Both commands check member paths relative to the analyzed root (#21742, #21811).
 #[test]
 fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
     let root = super::no_origin_master_repo("packet-relative", "main")?;
@@ -668,18 +668,41 @@ fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
     fixture_git_ok(&root, &["commit", "-qm", "inside"])?;
 
     for (head, count) in [("HEAD", 2), ("HEAD~1", 1)] {
-        let packet = |dir: &Path| -> TestResult<(String, String)> {
-            let output = super::run_pr_evidence_in_fixture(
-                dir,
-                &["pr-evidence", "--base", "main", "--head", head],
-            )?;
+        let packet = |dir: &Path, selected: &str| -> TestResult<(String, String)> {
+            let mut args = vec!["pr-evidence", "--base", "main", "--head", head];
+            if selected != "." {
+                args.extend(["--root", selected]);
+            }
+            let output = super::run_pr_evidence_in_fixture(dir, &args)?;
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{stderr}");
             assert!(!stderr.contains("range has no changes"), "{stderr}");
             let out = dir.join("target/ripr/pr");
             let json: serde_json::Value =
                 serde_json::from_slice(&fs::read(out.join("repo-exposure.json"))?)?;
-            assert_eq!(json["status"], "advisory", "{json}");
+            if dir == root && selected == "." {
+                assert_eq!(json["status"], "advisory", "{json}");
+            } else {
+                assert_eq!(json["status"], "incomplete", "{json}");
+                assert_eq!(json["warnings"][0]["path"], "src/lib.rs");
+                let md = fs::read_to_string(out.join("repo-exposure.md"))?;
+                assert!(
+                    md.contains("not analyzed") && md.contains("src/lib.rs"),
+                    "{md}"
+                );
+                let summary = &json["summary"];
+                if head == "HEAD" {
+                    assert_eq!(summary["no_static_path"], 2, "{json}");
+                    assert_eq!(summary["requires_targeted_mutation"], true, "{json}");
+                } else {
+                    assert_eq!(summary["severe_gaps"], 0);
+                    assert_eq!(
+                        summary["targeted_mutation_route"]["status"],
+                        "static_limitation"
+                    );
+                    assert_eq!(summary["routing_reason"], "analysis incomplete");
+                }
+            }
             assert_eq!(json["summary"]["changed_files"], count, "{json}");
             Ok((
                 fs::read_to_string(out.join("pr.diff"))?,
@@ -691,19 +714,39 @@ fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
         };
 
         fixture_git_ok(&root, &["config", "diff.relative", "false"])?;
-        let expected = packet(&root)?;
+        let expected = packet(&root, ".")?;
         assert!(expected.0.contains("+++ b/src/lib.rs"));
         assert_eq!(
             expected.0.contains("+++ b/member[1]/src/lib.rs"),
             head == "HEAD"
         );
-        assert_eq!(packet(&member)?, expected);
+        assert_eq!(packet(&member, ".")?, expected);
+        assert_eq!(packet(&root, "member[1]")?, expected);
         fixture_git_ok(&root, &["config", "diff.relative", "true"])?;
-        assert_eq!(packet(&member)?, expected);
+        assert_eq!(packet(&member, ".")?, expected);
+        assert_eq!(packet(&root, "member[1]")?, expected);
         // Force a second read of the literal bracketed path as text.
         use_private_attributes(&root, "*.rs -diff\n", None)?;
-        assert_eq!(packet(&member)?, expected);
+        assert_eq!(packet(&member, ".")?, expected);
         use_private_attributes(&root, "", None)?;
+
+        let routed = super::run_command_with_env(
+            env!("CARGO_BIN_EXE_ripr"),
+            &member,
+            &["impacted-evidence"],
+            &[("GITHUB_PR_LABELS", ""), ("PR_LABELS", "")],
+        )?;
+        let route = member.join("target/xtask/impacted-evidence/latest.json");
+        if head == "HEAD" {
+            assert!(routed.status.success(), "{routed:?}");
+            let value: serde_json::Value = serde_json::from_slice(&fs::read(&route)?)?;
+            assert_eq!(value["status"], "incomplete");
+            assert_eq!(value["summary"]["mutation_mode"], "targeted");
+        } else {
+            assert!(!routed.status.success(), "{routed:?}");
+            assert!(String::from_utf8_lossy(&routed.stderr).contains("incomplete"));
+            assert!(!route.exists(), "stale routing survived the refusal");
+        }
 
         let diff = super::run_pr_evidence_in_fixture(
             &member,
@@ -722,5 +765,37 @@ fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
             assert_eq!(json["changed_files"][0]["path"], "src/lib.rs");
         }
     }
+
+    // A member-only range needs no disclosure and retains its real findings.
+    let output = super::run_pr_evidence_in_fixture(
+        &member,
+        &["pr-evidence", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    assert!(output.status.success(), "{output:?}");
+    let packet: serde_json::Value =
+        serde_json::from_slice(&fs::read(member.join("target/ripr/pr/repo-exposure.json"))?)?;
+    assert_eq!(packet["status"], "advisory", "{packet}");
+    assert_eq!(packet["summary"]["no_static_path"], 2, "{packet}");
+    Ok(())
+}
+
+#[test]
+fn pr_evidence_keeps_incomplete_analysis_even_at_the_repository_root() -> TestResult {
+    let root = super::no_origin_master_repo("packet-incomplete", "main")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    fs::write(root.join("src/binary.rs"), b"fn zero() {}\0\n")?;
+    fixture_git_ok(&root, &["add", "src/binary.rs"])?;
+    fixture_git_ok(&root, &["commit", "-qm", "binary source"])?;
+    let output = super::run_pr_evidence_in_fixture(
+        &root,
+        &["pr-evidence", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    assert!(output.status.success(), "{output:?}");
+    let out = root.join("target/ripr/pr");
+    let packet: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("repo-exposure.json"))?)?;
+    assert_eq!(packet["status"], "incomplete", "{packet}");
+    assert_eq!(packet["summary"]["routing_reason"], "analysis incomplete");
+    assert!(fs::read_to_string(out.join("repo-exposure.md"))?.contains("Analysis was incomplete"));
     Ok(())
 }
