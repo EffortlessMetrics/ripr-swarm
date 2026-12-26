@@ -181,6 +181,10 @@ report already withheld grip under a literal `#[ignore]`; it now reads a
 `cfg_attr` that applies `ignore` the same way, through the shared
 outcome-settling attribute rule. An attribute that only spells the word
 (`#[doc = "ignore"]`) is neither the refusal nor the attribute its note names.
+An ignore written after an `rstest` `#[case(..)]` attribute applies to that
+case alone, so the rule stands aside unless an ignore precedes the first case
+or follows every case; a test with one ignored case and one running case
+keeps its earlier reading.
 
 Return/error `assert!(matches!(..))` oracles also take the shared execution
 and macro-context admission before token or variant matching can credit them.

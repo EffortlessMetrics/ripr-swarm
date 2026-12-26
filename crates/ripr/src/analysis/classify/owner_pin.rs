@@ -1205,7 +1205,7 @@ impl OwnerPinSyntax {
         // `mod` declaration or an attribute macro on the test would otherwise
         // be named first and hide it. `is_ignored` also reads a
         // `cfg_attr` that applies `ignore` in a test build.
-        if super::gap_admission::is_ignored(test) {
+        if super::gap_admission::is_ignored(test) && every_generated_case_is_ignored(&test.attrs) {
             let attribute = test
                 .attrs
                 .iter()
@@ -1216,8 +1216,17 @@ impl OwnerPinSyntax {
                 AssertionContextRefusal::TestAttribute(attribute),
             ));
         }
+        // A per-case `rstest` ignore the scan names leaves other cases
+        // running, so it is not a never-run refusal either.
+        let per_case_ignore = |refusal: &AssertionRefusal| {
+            matches!(
+                refusal,
+                AssertionRefusal::Syntax(AssertionContextRefusal::TestAttribute(attribute))
+                    if attribute_ignores_test(attribute)
+            ) && !every_generated_case_is_ignored(&test.attrs)
+        };
         self.refusal(test, assertion, index)
-            .filter(AssertionRefusal::test_never_runs)
+            .filter(|refusal| refusal.test_never_runs() && !per_case_ignore(refusal))
     }
 
     /// The execution and macro-binding admission for a plain returned-value
@@ -4832,6 +4841,43 @@ pub(in crate::analysis) enum AssertionRefusal {
     /// A sole expected-panic matches assertion can invert its check, but
     /// another panic in its owner, arguments or destructor is unresolved.
     ExpectedPanicUnresolved,
+}
+
+/// Whether an ignore attribute among `attrs` covers every test the function
+/// generates (#21248). `rstest` applies an attribute written after a
+/// `#[case(..)]` to that case alone, so `#[case(1)] #[ignore] #[case(2)]`
+/// still runs the second case. True when no `#[case]` attribute is present,
+/// when an ignore precedes the first case, or when each case is followed by
+/// its own ignore before the next case.
+fn every_generated_case_is_ignored(attrs: &[String]) -> bool {
+    let is_case = |attr: &String| {
+        let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let name = compact
+            .trim_start_matches("#[")
+            .trim_start_matches("rstest::");
+        name == "case]" || name.starts_with("case(") || name.starts_with("case::")
+    };
+    let Some(first_case) = attrs.iter().position(is_case) else {
+        return true;
+    };
+    if attrs[..first_case]
+        .iter()
+        .any(|attr| attribute_ignores_test(attr))
+    {
+        return true;
+    }
+    let mut covered = true;
+    for attr in &attrs[first_case..] {
+        if is_case(attr) {
+            if !covered {
+                return false;
+            }
+            covered = false;
+        } else if attribute_ignores_test(attr) {
+            covered = true;
+        }
+    }
+    covered
 }
 
 impl AssertionRefusal {
