@@ -247,6 +247,47 @@ fn spec_0231_rule_8_constant_diverging_statements_end_the_block() {
 }
 
 #[test]
+fn abort_and_type_qualified_constant_try_end_the_block() {
+    // #15005: `process::abort()` never returns, and `Result::Err(..)?` or
+    // `Option::None?` always returns early, as their bare spellings do. No
+    // RIPR-SPEC-0197 admission reads either, so even a strong assertion
+    // after them is dropped.
+    for head in [
+        "std::process::abort();",
+        "process::abort();",
+        "Result::Err(1)?;",
+        "Result::<(), i32>::Err(1)?;",
+        "Option::None?;",
+        "Option::<i32>::None?;",
+    ] {
+        let reading = format!("fn t() {{\n    {head}\n    check(300).unwrap_err();\n}}");
+        assert_not_credited(&[reading.as_str()], "check(300)", head);
+        assert_eq!(
+            unreached(&reading),
+            vec![(3, Unreached::Unrefused)],
+            "{head}: only the following statement is unreached"
+        );
+        let strong = format!("fn t() {{\n    {head}\n    assert_eq!(score(2), 4);\n}}");
+        assert_not_credited(&[strong.as_str()], "score(2)", head);
+    }
+    // Controls: a qualified variant that can complete, a type that is not
+    // `Result` or `Option`, a mismatched type and variant, a value that is
+    // not `?`-propagated, and an abort that is only named.
+    assert_credited(
+        &[
+            "fn t() {\n    Result::<(), i32>::Ok(())?;\n    check(300).unwrap_err();\n}",
+            "fn t() {\n    Option::Some(1)?;\n    check(300).unwrap_err();\n}",
+            "fn t() {\n    Outcome::Err(1)?;\n    check(300).unwrap_err();\n}",
+            "fn t() {\n    Option::Err(1)?;\n    check(300).unwrap_err();\n}",
+            "fn t() {\n    let _e = Result::<(), i32>::Err(1);\n    check(300).unwrap_err();\n}",
+            "fn t() {\n    let _a = std::process::abort;\n    check(300).unwrap_err();\n}",
+            "fn t() {\n    my::process::abort();\n    check(300).unwrap_err();\n}",
+        ],
+        "check(300)",
+        "statement that may complete",
+    );
+}
+#[test]
 fn a_rebinding_or_an_associated_item_preserves_builtin_divergence() {
     for (head, tail) in [
         (
