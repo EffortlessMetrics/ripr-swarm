@@ -22823,6 +22823,7 @@ mod module_const_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;
+mod module_value_import_reader_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;

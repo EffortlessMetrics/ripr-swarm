@@ -234,6 +234,10 @@ pub(crate) struct OutboundImportCall {
     /// Exports of the importing module whose code reaches the call, each with
     /// the call edges from the export to the calling function.
     pub(crate) entries: Vec<TypeScriptModuleEntry>,
+    /// The code references the binding without bare-calling it (#12950). It
+    /// relates only to an imported module value, and only as closure reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) value_read: bool,
 }
 
 /// The decorated method a pass-through decorator owner reaches, with the
@@ -728,6 +732,37 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .collect();
         callees.insert(key.as_str(), edges);
     }
+    // Imported bindings each function, or member of an exported class,
+    // references without bare-calling them (#12950): a constant another module
+    // exports, read by code here.
+    let mut import_reads: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let node_references = nodes.iter().flat_map(|(name, node)| {
+        // A built value also reads what its factory's returned functions do.
+        let built = node
+            .factory
+            .filter(|factory| !reassigned.contains(factory))
+            .and_then(|factory| nodes.get(factory))
+            .map(|factory| factory.returned_references.as_slice())
+            .unwrap_or_default();
+        node.references
+            .iter()
+            .chain(built)
+            .map(|target| (*name, *target))
+    });
+    let member_references = exported_members.iter().flat_map(|member| {
+        member
+            .references
+            .iter()
+            .map(|target| (member.key.as_str(), *target))
+    });
+    for (reader, target) in node_references.chain(member_references) {
+        let called = import_callees
+            .get(reader)
+            .is_some_and(|called| called.contains(target));
+        if bindings.contains_key(target) && !called {
+            import_reads.entry(reader).or_default().insert(target);
+        }
+    }
     let mut entries: BTreeMap<String, Vec<TypeScriptModuleEntry>> = BTreeMap::new();
     // (import local) -> exports of this module that reach a call of it.
     let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
@@ -829,6 +864,13 @@ pub(crate) fn module_entries_and_outbound<'a>(
             }
         }
     }
+    let outbound_reads = outbound_value_reads(
+        &exports,
+        &callees,
+        &closure_callees,
+        &import_reads,
+        |local| commonjs_locals.contains(local),
+    );
     for owner_entries in entries.values_mut() {
         // A densely connected module (a combinator grammar with many
         // exports) could give an owner a closure entry per export, and every
@@ -857,14 +899,68 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 receiver: None,
                 import: (*bindings.get(binding)?).clone(),
                 entries: by_name.into_values().collect(),
+                value_read: false,
             })
         })
+        .chain(outbound_reads.into_iter().filter_map(|(binding, by_name)| {
+            Some(OutboundImportCall {
+                receiver: None,
+                import: (*bindings.get(binding)?).clone(),
+                entries: by_name.into_values().collect(),
+                value_read: true,
+            })
+        }))
         .collect();
     (
         entries,
         outbound,
         values.into_iter().map(str::to_string).collect(),
     )
+}
+
+/// The exports of this module that reach a function reading an imported
+/// binding (#12950), per binding. Every entry is a closure entry: what the
+/// code does with the value is not modeled, so the reach reads unknown.
+fn outbound_value_reads<'a>(
+    exports: &BTreeMap<String, BTreeSet<TypeScriptModuleEntry>>,
+    callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    closure_callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    import_reads: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    is_commonjs: impl Fn(&str) -> bool,
+) -> BTreeMap<&'a str, BTreeMap<String, TypeScriptModuleEntry>> {
+    let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
+    if import_reads.is_empty() {
+        return outbound;
+    }
+    for (local, exported) in exports {
+        if is_commonjs(local) {
+            continue;
+        }
+        let reached = reachable_within_hops(local, callees)
+            .into_iter()
+            .chain(reachable_through_closures(local, callees, closure_callees));
+        for (reached, hops) in reached {
+            for &binding in import_reads.get(reached).into_iter().flatten() {
+                let by_name = outbound.entry(binding).or_default();
+                for entry in exported {
+                    let entry = TypeScriptModuleEntry {
+                        hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                        closure: true,
+                        ..entry.clone()
+                    };
+                    by_name
+                        .entry(entry.display_name())
+                        .and_modify(|seen| {
+                            if entry.hops < seen.hops {
+                                *seen = entry.clone();
+                            }
+                        })
+                        .or_insert(entry);
+                }
+            }
+        }
+    }
+    outbound
 }
 
 fn collect_statement<'a>(
@@ -1417,6 +1513,18 @@ fn add_function_references<'a>(
         returned_references,
         &all.bound,
     );
+}
+
+/// Names a function's parameters and body read and nothing in it binds.
+pub(super) fn function_references<'a>(function: &oxc_ast::ast::Function<'a>) -> Vec<&'a str> {
+    let mut all = References::default();
+    all.visit_formal_parameters(&function.params);
+    if let Some(body) = &function.body {
+        all.visit_function_body(body);
+    }
+    let mut references = Vec::new();
+    push_unbound(&mut references, all.referenced, &all.bound);
+    references
 }
 
 fn push_unbound<'a>(
