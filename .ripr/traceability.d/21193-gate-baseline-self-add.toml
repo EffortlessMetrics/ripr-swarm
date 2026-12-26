@@ -3,6 +3,8 @@ id = "RIPR-SPEC-0014"
 tests = [
   "crates/ripr/tests/gate_baseline_self_add.rs::a_change_cannot_baseline_its_own_gap",
   "crates/ripr/tests/gate_baseline_self_add.rs::entries_the_base_carries_stay_honored",
+  "crates/ripr/tests/gate_baseline_self_add.rs::a_recreated_baseline_keeps_old_debt_and_adds_nothing",
+  "crates/ripr/tests/gate_baseline_self_add.rs::a_gap_hidden_in_an_old_entry_still_blocks",
   "crates/ripr/tests/gate_baseline_self_add.rs::a_baseline_only_change_is_disclosed_without_blocking",
   "crates/ripr/tests/gate_baseline_self_add.rs::an_uncheckable_baseline_is_used_and_said_so",
   "crates/ripr/tests/gate_baseline_self_add.rs::an_encoded_base_copy_is_still_compared",

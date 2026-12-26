@@ -13170,8 +13170,10 @@ Field contract:
   targets instead of raw PR guidance candidates.
 - `baseline_change` - additive (#21193), present only when there is something to
   say about the `--baseline` file. `status` is `entries_not_honored` (items
-  added or edited since the base revision were ignored, also listed in
-  `warnings`; `base` is that commit and `entries_not_honored` their identities),
+  whose canonical gap id, or every identity, is not in the base revision's copy;
+  those identities were ignored, also listed in
+  `warnings`; `base` is that commit and `entries_not_honored` the ignored gap ids, or another
+  identity of an item without one),
   `entries_removed_on_base` (nothing was ignored, but some entries were honored
   only because the merge base still carries them) or `not_checked` (the baseline waived a candidate but could not be compared
   with the base revision; `entries_not_honored` is empty). `detail` is the

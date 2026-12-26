@@ -1,15 +1,16 @@
 //! A change must not waive its own gaps by editing the baseline it is judged
 //! against (#21193, RIPR-SPEC-0014 § Baseline Comparison).
 //!
-//! When the evaluated base revision is readable, a baseline entry is honored
-//! only if the base revision's copy of the baseline already carries every
-//! identity it joins on. The comparison only ever removes entries, so it
-//! cannot make a gate pass more easily. When the base copy cannot be read,
+//! When the evaluated base revision is readable, a baseline identity is
+//! honored only if the base revision's copy of the baseline already carries
+//! it. The comparison only ever removes identities, so it cannot make a gate
+//! pass more easily. When the base copy cannot be read,
 //! the file is used as given and the decision says so.
 
 use super::input::{BASELINE_IDENTITY_ARRAYS, baseline_index_from_value};
 use super::model::*;
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -27,9 +28,10 @@ pub(super) enum BaselineComparison {
     Compared {
         base: String,
         base_has_file: bool,
-        /// Entries the base copies do not carry, so they were left out.
+        /// Entries whose canonical gap id, or every identity, the base copies do
+        /// not carry.
         not_honored: Vec<String>,
-        /// Index of the entries left out, to mark the decisions they named.
+        /// Every identity left out, to mark the decisions they named.
         dropped: BaselineIndex,
         /// Entries honored on the merge-base copy alone: the base tip no
         /// longer carries them.
@@ -48,48 +50,49 @@ pub(crate) struct BaselineChange {
     pub(crate) detail: String,
 }
 
-/// Drop from `baseline` every entry the base revision's copy does not carry.
-pub(super) fn honor_base_entries(
+/// The index of `baseline`, less every identity the base revision's copy does
+/// not carry.
+pub(super) fn honor_base_identities(
     root: &Path,
     path: &Path,
     range: Option<&GateProducerSubject>,
-    baseline: Value,
-) -> (Value, BaselineComparison) {
+    baseline: &Value,
+) -> (BaselineIndex, BaselineComparison) {
     let base = match base_copy(root, path, range) {
         Ok(base) => base,
-        Err(why) => return (baseline, BaselineComparison::NotChecked(why)),
+        Err(why) => {
+            return (
+                baseline_index_from_value(baseline),
+                BaselineComparison::NotChecked(why),
+            );
+        }
     };
-    let mut honored = baseline;
-    let mut dropped_items = Map::new();
+    let mut honored = BaselineIndex::default();
+    let mut dropped = BaselineIndex::default();
     let mut not_honored = Vec::new();
     let mut removed_on_base = Vec::new();
-    if let Some(object) = honored.as_object_mut() {
-        for field in BASELINE_IDENTITY_ARRAYS {
-            let Some(items) = object.get_mut(field).and_then(Value::as_array_mut) else {
-                continue;
-            };
-            let mut dropped = Vec::new();
-            items.retain(|item| {
-                let index = index_of(field, item);
-                let known = carries(&base.index, &index);
-                if !known {
-                    add_once(&mut not_honored, entry_name(item, &index));
-                    dropped.push(item.clone());
-                } else if base.tip.as_ref().is_some_and(|tip| !carries(tip, &index)) {
-                    add_once(&mut removed_on_base, entry_name(item, &index));
-                }
-                known
-            });
-            if !dropped.is_empty() {
-                dropped_items.insert(field.to_string(), Value::Array(dropped));
+    for field in BASELINE_IDENTITY_ARRAYS {
+        let items = baseline.get(field).and_then(Value::as_array);
+        for item in items.into_iter().flatten() {
+            let entry = index_of(field, item);
+            let (kept, left_out) = split(&entry, &base.index);
+            for name in lost_names(item, &entry, &kept) {
+                add_once(&mut not_honored, name);
             }
+            if let Some(tip) = &base.tip {
+                for name in lost_names(item, &kept, &split(&kept, tip).0) {
+                    add_once(&mut removed_on_base, name);
+                }
+            }
+            merge(&mut honored, kept);
+            merge(&mut dropped, left_out);
         }
     }
     let comparison = BaselineComparison::Compared {
         base: base.revision,
         base_has_file: base.has_file,
         not_honored,
-        dropped: baseline_index_from_value(&Value::Object(dropped_items)),
+        dropped,
         removed_on_base,
     };
     (honored, comparison)
@@ -115,7 +118,7 @@ fn name_list(names: &[String]) -> String {
     listed
 }
 
-/// Mark the decisions that a dropped entry named, and build the disclosure.
+/// Mark the decisions that a dropped identity named, and build the disclosure.
 /// An unchecked baseline is disclosed only when it actually waived something.
 pub(super) fn disclose(
     comparison: BaselineComparison,
@@ -135,16 +138,16 @@ pub(super) fn disclose(
         } => {
             let short: String = base.chars().take(12).collect();
             let mut sentences = Vec::new();
-            if !not_honored.is_empty() {
-                let mut marked = false;
-                for decision in decisions.iter_mut().filter(|d| d.is_baseline_new) {
-                    if names(&dropped, decision) {
-                        marked = true;
-                        decision.gate_reason.push_str(
-                            "; its baseline entry is not in the base revision's copy, so it was not honored",
-                        );
-                    }
+            let mut marked = false;
+            for decision in decisions.iter_mut().filter(|d| d.is_baseline_new) {
+                if names(&dropped, decision) {
+                    marked = true;
+                    decision.gate_reason.push_str(
+                        "; its baseline entry is not in the base revision's copy, so it was not honored",
+                    );
                 }
+            }
+            if !not_honored.is_empty() {
                 let count = not_honored.len();
                 let named = name_list(&not_honored);
                 let cause = if base_has_file {
@@ -264,14 +267,7 @@ fn base_copy(
             tip = Some(copy.clone().unwrap_or_default());
         }
         if let Some(copy) = copy {
-            index.identities.extend(copy.identities);
-            for (fallback, ids) in copy.fallback_canonical {
-                index
-                    .fallback_canonical
-                    .entry(fallback)
-                    .or_default()
-                    .extend(ids);
-            }
+            merge(&mut index, copy);
             has_file = true;
         }
     }
@@ -503,16 +499,69 @@ fn index_of(field: &str, item: &Value) -> BaselineIndex {
     baseline_index_from_value(&Value::Object(document))
 }
 
-/// Whether `base` already joins everything `entry` would join.
-fn carries(base: &BaselineIndex, entry: &BaselineIndex) -> bool {
-    entry.identities.is_subset(&base.identities)
-        && entry.fallback_canonical.iter().all(|(fallback, ids)| {
-            base.identities.contains(fallback)
+/// The part of `entry` that joins nothing `base` does not already join, and
+/// the rest.
+fn split(entry: &BaselineIndex, base: &BaselineIndex) -> (BaselineIndex, BaselineIndex) {
+    let mut kept = BaselineIndex::default();
+    let mut left_out = BaselineIndex::default();
+    for identity in &entry.identities {
+        let side = if base.identities.contains(identity) {
+            &mut kept
+        } else {
+            &mut left_out
+        };
+        side.identities.insert(identity.clone());
+    }
+    for (fallback, ids) in &entry.fallback_canonical {
+        for id in ids {
+            let known = base.identities.contains(fallback)
                 || base
                     .fallback_canonical
                     .get(fallback)
-                    .is_some_and(|known| ids.is_subset(known))
-        })
+                    .is_some_and(|known| known.contains(id));
+            let side = if known { &mut kept } else { &mut left_out };
+            side.fallback_canonical
+                .entry(fallback.clone())
+                .or_default()
+                .insert(id.clone());
+        }
+    }
+    (kept, left_out)
+}
+
+fn merge(into: &mut BaselineIndex, from: BaselineIndex) {
+    into.identities.extend(from.identities);
+    for (fallback, ids) in from.fallback_canonical {
+        into.fallback_canonical
+            .entry(fallback)
+            .or_default()
+            .extend(ids);
+    }
+}
+
+/// How to name what `item` lost when `before` was cut down to `kept`: each
+/// canonical gap id that is gone, or the entry when nothing is left. A lost
+/// line, seam or source id alone is not named, because a recreated baseline
+/// changes those whenever a line moves.
+fn lost_names(item: &Value, before: &BaselineIndex, kept: &BaselineIndex) -> Vec<String> {
+    let lost: BTreeSet<String> = [
+        "/canonical_gap_id",
+        "/identity/canonical_gap_id",
+        "/evidence_record/canonical_gap_id",
+    ]
+    .into_iter()
+    .filter_map(|pointer| item.pointer(pointer)?.as_str())
+    .filter(|id| before.identities.contains(*id) && !kept.identities.contains(*id))
+    .map(printable)
+    .collect();
+    if lost.is_empty() && *before != BaselineIndex::default() && *kept == BaselineIndex::default() {
+        return vec![entry_name(item, before)];
+    }
+    lost.into_iter().collect()
+}
+
+fn printable(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).collect()
 }
 
 fn entry_name(item: &Value, index: &BaselineIndex) -> String {
@@ -520,10 +569,10 @@ fn entry_name(item: &Value, index: &BaselineIndex) -> String {
         .or_else(|| index.identities.iter().next().cloned())
         .or_else(|| index.fallback_canonical.keys().next().cloned())
         .unwrap_or_default();
-    name.chars().filter(|c| !c.is_control()).collect()
+    printable(&name)
 }
 
-/// Whether a dropped entry named this decision's gap. It only picks which
+/// Whether a dropped identity named this decision's gap. It only picks which
 /// reasons to annotate and whether to offer the acknowledgement label; it
 /// never changes a verdict. The filter runs before candidates are matched, so
 /// it knows what was dropped but not which candidates that would have joined.
