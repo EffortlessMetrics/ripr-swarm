@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python preview: an edit to one operand of an `and`/`or` condition no longer reads `exposed` when every strong related call skips that operand (an earlier operand already decides the result) or gives the condition the same result before and after, as with an added `and not gnu` under `gnu=False`. The finding reads `weakly_exposed` and names the input that would tell the two versions apart (#18855, #18856).
