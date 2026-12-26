@@ -272,3 +272,51 @@ fn a_test_local_that_is_not_the_module_export_stays_unreached() -> Result<(), St
     }
     Ok(())
 }
+
+/// A default or aliased import holds another export than the one a
+/// `const { box } = ...` load of the same module picks, so that load shadows
+/// the import: `Box.toJSON` never runs.
+#[test]
+fn a_named_load_over_a_default_or_aliased_import_stays_unreached() -> Result<(), String> {
+    let fake = "export const box = () => ({ toJSON: () => null })\n";
+    let default_module = format!("export default v => new Box(v)\n{CLASS}{fake}");
+    let aliased_module = format!("{CLASS}export const mk = v => new Box(v)\n{fake}");
+    let aliased_import = "import { mk as box } from '../src'";
+    let rows = [
+        (&default_module, ES_IMPORT, "require('../src')"),
+        (&default_module, ES_IMPORT, "await import('../src')"),
+        (&aliased_module, aliased_import, "require('../src')"),
+    ];
+    for (module, import, load) in rows {
+        let test = format!(
+            "{import}\ntest('toJSON', async () => {{ const {{ box }} = {load}; {CALL} }})\n"
+        );
+        let (class, related) = read("js", module, &test)?;
+        assert_eq!((class.as_str(), related), ("no_static_path", 0), "{test}");
+    }
+    // The imports themselves still reach the class method.
+    for (module, import) in [
+        (&default_module, ES_IMPORT),
+        (&aliased_module, aliased_import),
+    ] {
+        let (_, related) = read("js", module, &test_file(import, CALL))?;
+        assert_eq!(related, 1, "{module}{import}");
+    }
+    Ok(())
+}
+
+/// A function expression named like the class shadows it, so `new Box(v)`
+/// inside calls the factory again and `Box.toJSON` never runs.
+#[test]
+fn a_factory_named_like_the_class_stays_unreached() -> Result<(), String> {
+    let inline = "function Box(v) { return new Box(v) }";
+    let modules = [
+        format!("module.exports = {inline}\n{CLASS}"),
+        format!("{CLASS}const box = {inline}\nmodule.exports = box\n"),
+    ];
+    for module in modules {
+        let (class, related) = read("js", &module, &test_file(REQUIRE, CALL))?;
+        assert_eq!((class.as_str(), related), ("no_static_path", 0), "{module}");
+    }
+    Ok(())
+}

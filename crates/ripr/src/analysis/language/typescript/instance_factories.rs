@@ -765,7 +765,13 @@ fn function_factory_class(
     let mut returned = Vec::new();
     collect_returns(&body.statements, &mut returned);
     let class_name = single_class(&returned, wanted)?;
-    if !ends_in_return_or_throw(&body.statements)
+    // `function Box(v) { return new Box(v) }`: the function's own name shadows
+    // the class, so it constructs itself.
+    if func
+        .id
+        .as_ref()
+        .is_some_and(|id| id.name == class_name.as_str())
+        || !ends_in_return_or_throw(&body.statements)
         || span_mentions_word(text, func.params.span, &class_name)
         || !only_new_mentions(text, body.span, &class_name)
     {

@@ -5425,6 +5425,9 @@ fn factory_built_receivers(
     // The names the test binds the owner's own class under, for a static
     // factory; computed only when the owner has one.
     let mut class_names: Option<Vec<String>> = None;
+    // Imported locals that hold something other than the export spelled like
+    // them (a default, aliased or namespace import).
+    let mut renamed: Vec<String> = Vec::new();
     // Locals bound by a whole-module `require` (#20493): that declaration is
     // itself a file-level scope binding, so only an enclosing one shadows it.
     let mut required: Vec<String> = Vec::new();
@@ -5471,11 +5474,15 @@ fn factory_built_receivers(
             } else if import.namespace {
                 if !factory.exported_as_default {
                     push_unique_string(&mut callees, format!("{}.{}", import.local, factory.name));
+                    push_unique_string(&mut renamed, import.local.clone());
                 }
             } else if import.imported.as_deref() == Some(factory.name.as_str())
                 || (factory.exported_as_default && import.imported.as_deref() == Some("default"))
             {
                 push_unique_string(&mut callees, import.local.clone());
+                if import.imported.as_deref() != Some(import.local.as_str()) {
+                    push_unique_string(&mut renamed, import.local.clone());
+                }
             }
         }
     }
@@ -5487,9 +5494,19 @@ fn factory_built_receivers(
             .iter()
             .any(|binding| binding.name == root)
             && !local_identifier_declared_in_test_body(&test.body_text, root)
-            && !local_destructured_from_elsewhere(test, root, &[root], |source| {
-                source_is_owner_module(test, source, owner, alias_map, workspace_root)
-            })
+            // `const { box } = require(...)` loads the export named `box`:
+            // over `import box from ...` that is another value, so there any
+            // destructure of the local shadows it.
+            && !local_destructured_from_elsewhere(
+                test,
+                root,
+                if renamed.iter().any(|local| local == root) {
+                    &[]
+                } else {
+                    std::slice::from_ref(&root)
+                },
+                |source| source_is_owner_module(test, source, owner, alias_map, workspace_root),
+            )
     });
     required.retain(|local| {
         !enclosing_scope_shadows(test, local)
