@@ -141,6 +141,12 @@ read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
+Under the same condition an outer `#[cfg_attr(P, ..)]` on a test, with `P`
+false on every native host, is dropped by the host build, so it is no refusal
+either (#20686): `#[test] #[cfg_attr(target_family = "wasm",
+wasm_bindgen_test)]` is read as a plain `#[test]`. It stays a refusal when it
+would apply `test` or a path ending in `::test`, since that function is no test
+on the host.
 Under the same native-host condition the positive form is read too
 (#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
 native host as above, is not compiled, so it is treated as absent in two
