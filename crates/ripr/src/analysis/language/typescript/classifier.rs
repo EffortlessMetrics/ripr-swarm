@@ -15539,13 +15539,15 @@ fn ts_unentered_returned_method(context: &TsPostLadderContext<'_>) -> Option<TsU
     }) {
         return None;
     }
-    let mut files: Vec<&Path> = Vec::new();
+    let mut visited: std::collections::HashSet<&Path> = std::collections::HashSet::new();
+    // The test files whose every use of the owner was read.
+    let mut read: Vec<&Path> = Vec::new();
     let mut observed: Vec<String> = Vec::new();
     // Every test file naming the owner, not only the related tests: each can
     // call the method.
     let related = context.candidates.iter().map(|candidate| candidate.test);
     for test in related.chain(context.all_tests.iter()) {
-        if files.contains(&test.file.as_path()) {
+        if !visited.insert(test.file.as_path()) {
             continue;
         }
         let text = super::read_source_text(&root.join(&test.file))
@@ -15556,7 +15558,9 @@ fn ts_unentered_returned_method(context: &TsPostLadderContext<'_>) -> Option<TsU
             .filter(|import| {
                 !import.namespace
                     && (import.imported.as_deref() == Some(owner.name.as_str())
-                        || import.local == owner.name)
+                        || import.local == owner.name
+                        || owner.exported_as_default
+                            && import.imported.as_deref() == Some("default"))
                     && import_source_matches_owner(
                         import,
                         &test.file,
@@ -15574,7 +15578,7 @@ fn ts_unentered_returned_method(context: &TsPostLadderContext<'_>) -> Option<TsU
         if !related_file && owner_imports.is_empty() && word_occurrences(&text, &owner.name) == 0 {
             continue;
         }
-        files.push(&test.file);
+        read.push(&test.file);
         if owner_imports.is_empty()
             || test.imports_in_file.iter().any(|import| {
                 !owner_imports.contains(&import.local) && !is_test_framework_source(&import.source)
@@ -15582,16 +15586,15 @@ fn ts_unentered_returned_method(context: &TsPostLadderContext<'_>) -> Option<TsU
         {
             return None;
         }
-        for arguments in
-            method_calls_on_owner_values(&test.file, &text, &owner_imports, &guard.method)?
-        {
+        for arguments in method_calls_on_owner_values(&test.file, &text, &owner_imports, &guard)? {
             if !guard.excluded_by(&arguments, &test.file) {
                 return None;
             }
             observed.push(format!("`({})`", arguments.join(", ")));
         }
     }
-    if observed.is_empty() {
+    // Asked last: it reads the whole workspace.
+    if observed.is_empty() || ts_another_module_reaches_owner(context, root, &read)? {
         return None;
     }
     observed.sort();
@@ -15607,6 +15610,58 @@ fn ts_unentered_returned_method(context: &TsPostLadderContext<'_>) -> Option<TsU
         past_early_exit: false,
         jsx_arm: false,
     })
+}
+
+/// #21649: whether a module other than the owner's and the test files in
+/// `read` could call the owner: it names the owner, writes a specifier of the
+/// owner's module (an import, a re-export under any name, a loader call), or
+/// lists a directory and loads by a computed path. `None` when the scan is
+/// incomplete.
+fn ts_another_module_reaches_owner(
+    context: &TsPostLadderContext<'_>,
+    root: &Path,
+    read: &[&Path],
+) -> Option<bool> {
+    let owner = context.owner;
+    let scan = super::collect_workspace_typescript_files_with_handwritten(root, &[], &[]);
+    if scan.truncated || scan.skipped_links > 0 || scan.unlisted_entries > 0 {
+        return None;
+    }
+    let stems = ts_module_stems(&owner.file)?;
+    for path in &scan.files {
+        let relative = path.strip_prefix(root).unwrap_or(path);
+        if relative == owner.file.as_path() || read.contains(&relative) {
+            continue;
+        }
+        let text = super::read_source_text(&root.join(relative))
+            .map(super::bounded_read::normalize_crlf)?;
+        let reaches_module = |specifier: &String| {
+            // The last segment also covers an alias the map does not model.
+            let last = specifier.rsplit('/').next().unwrap_or(specifier);
+            let last = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]
+                .iter()
+                .find_map(|extension| last.strip_suffix(extension))
+                .unwrap_or(last);
+            stems.iter().any(|stem| stem == last)
+                || super::related_tests::import_source_resolution(
+                    relative,
+                    specifier,
+                    owner,
+                    context.alias_map,
+                    context.workspace_root,
+                ) == super::related_tests::ImportSourceResolution::OwnerModule
+        };
+        if word_occurrences(&text, &owner.name) > 0
+            || super::offpath_mocks::import_specifiers(&text)
+                .iter()
+                .any(reaches_module)
+            || super::computed_module_loads::lists_files(&text)
+                && super::computed_module_loads::computed_load_line(&text).is_some()
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// #18263: `Some` when the changed line edits one arm of a JSX ternary over

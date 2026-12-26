@@ -31,6 +31,16 @@ fn changed_line(line: usize, text: &str) -> crate::analysis::diff::ChangedLine {
 }
 
 fn finding(label: &str, source: &str, test: &str) -> Result<Finding, String> {
+    finding_beside(label, source, test, &[])
+}
+
+/// [`finding`] in a workspace that also holds `others` (path, text).
+fn finding_beside(
+    label: &str,
+    source: &str,
+    test: &str,
+    others: &[(&str, &str)],
+) -> Result<Finding, String> {
     let line = source
         .lines()
         .position(|text| text == CHANGED)
@@ -39,6 +49,9 @@ fn finding(label: &str, source: &str, test: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/m.ts"), source)?;
     ts_write_file(&root.join("tests/m.test.ts"), test)?;
+    for (path, text) in others {
+        ts_write_file(&root.join(path), text)?;
+    }
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
@@ -58,6 +71,27 @@ fn finding(label: &str, source: &str, test: &str) -> Result<Finding, String> {
 
 const MISS: &str = "  expect(setOf().match(new Set([1]))).toEqual({ matched: false });\n";
 
+fn assert_withdrawn(label: &str, finding: &Finding, guard: &str) {
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed, "{label}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|missing| missing.contains(&format!("sits inside `{guard}`"))),
+        "{label}: {:?}",
+        finding.missing
+    );
+}
+
+fn assert_kept(label: &str, finding: &Finding) {
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{label}: {:?}",
+        finding.missing
+    );
+}
+
 #[test]
 fn a_method_guard_no_call_enters_is_not_exposed() -> Result<(), String> {
     for (label, body) in [
@@ -75,15 +109,7 @@ fn a_method_guard_no_call_enters_is_not_exposed() -> Result<(), String> {
     ] {
         let finding = finding(label, &plain_owner(), &one_test(&body))?;
         assert!(!finding.related_tests.is_empty(), "{label}: relates");
-        assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
-        assert!(
-            finding
-                .missing
-                .iter()
-                .any(|missing| missing.contains("sits inside `value.size === 0`")),
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_withdrawn(label, &finding, "value.size === 0");
     }
     Ok(())
 }
@@ -180,6 +206,204 @@ fn an_owner_that_can_reach_the_method_itself_keeps_exposed() -> Result<(), Strin
             "{label}: {:?}",
             finding.missing
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_else_arm_and_a_set_with_duplicates_are_judged_by_value() -> Result<(), String> {
+    let else_arm = format!(
+        "export function setOf() {{\n  return {{\n    match: (value: Set<number>) => {{\n      if (value.size === 0) {{\n        return {{ matched: false }};\n      }} else {{\n{CHANGED}\n      }}\n    }},\n  }};\n}}\n"
+    );
+    let call = |argument: &str| {
+        one_test(&format!(
+            "  expect(setOf().match({argument})).toEqual({{ matched: true }});\n"
+        ))
+    };
+    let finding_for =
+        |label: &str, source: &str, argument: &str| finding(label, source, &call(argument));
+    assert_withdrawn(
+        "else-not-taken",
+        &finding_for("else-not-taken", &else_arm, "new Set()")?,
+        "!(value.size === 0)",
+    );
+    assert_kept(
+        "else-taken",
+        &finding_for("else-taken", &else_arm, "new Set([1])")?,
+    );
+    let pair = owner("", "value.size === 2", "");
+    for (label, argument) in [
+        ("duplicates", "new Set([1, 1])"),
+        ("type-argument", "new Set<number>()"),
+        ("type-argument-elements", "new Set<number | string>([1])"),
+    ] {
+        assert_withdrawn(
+            label,
+            &finding_for(label, &pair, argument)?,
+            "value.size === 2",
+        );
+    }
+    assert_kept(
+        "two-distinct",
+        &finding_for("two-distinct", &pair, "new Set<number>([1, 2])")?,
+    );
+    Ok(())
+}
+
+/// `new Set(..).size` is read only for a condition this rule marked after its
+/// shadow check, so no other rule's verdict moves.
+#[test]
+fn a_new_set_size_is_read_only_for_a_marked_condition() {
+    use super::super::guard_entry_guard::{CallInputs, GuardCondition, call_excludes_arm};
+    let source = "function f(value) {\n}";
+    let params = ["value".to_string()];
+    let arguments = ["new Set([1])".to_string()];
+    let inputs = CallInputs {
+        owner_source: source,
+        params: &params,
+        defaults: &[false],
+        options: &[],
+        arguments: &arguments,
+        test_file: Path::new("tests/m.test.ts"),
+    };
+    let body = "function f(value) {".len();
+    let plain = GuardCondition::entry("value.size === 0".to_string(), true, body);
+    let marked = plain.clone().counting_new_sets();
+    assert!(!call_excludes_arm(&inputs, &[plain]));
+    assert!(call_excludes_arm(&inputs, &[marked]));
+}
+
+#[test]
+fn a_parameter_the_reader_does_not_bind_keeps_exposed() -> Result<(), String> {
+    for (label, parameter, guard) in [
+        (
+            "default",
+            "value: Set<number> = new Set()",
+            "value.size === 0",
+        ),
+        ("destructured", "{ size }: Set<number>", "size === 0"),
+    ] {
+        let source = owner("", guard, "").replace("value: Set<number>", parameter);
+        assert_kept(label, &finding(label, &source, &one_test(MISS))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_receiver_that_is_not_a_call_on_the_literal_keeps_exposed() -> Result<(), String> {
+    for (label, extra) in [
+        ("owner-call", "  setOf.call(null).match(new Set());\n"),
+        ("owner-apply", "  setOf.apply(null, []).match(new Set());\n"),
+        ("owner-bind", "  setOf.bind(null)().match(new Set());\n"),
+        (
+            "value-of-instance",
+            "  const o = setOf();\n  o.valueOf().match(new Set());\n",
+        ),
+        (
+            "value-of-factory",
+            "  setOf().valueOf().match(new Set());\n",
+        ),
+        (
+            "call-on-a-result",
+            "  setOf().match(new Set([1])).valueOf();\n",
+        ),
+    ] {
+        let test = one_test(&format!("{extra}{MISS}"));
+        assert_kept(label, &finding(label, &plain_owner(), &test)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_on_another_object_or_a_read_of_a_result_is_not_a_caller() -> Result<(), String> {
+    for (label, extra) in [
+        (
+            "same-method-elsewhere",
+            "  const other = { match: (_: Set<number>) => 1 };\n  other.match(new Set());\n",
+        ),
+        (
+            "result-property",
+            "  expect(setOf().match(new Set([1])).matched).toBe(false);\n",
+        ),
+    ] {
+        let test = one_test(&format!("{extra}{MISS}"));
+        assert_withdrawn(
+            label,
+            &finding(label, &plain_owner(), &test)?,
+            "value.size === 0",
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_caller_in_another_file_keeps_exposed() -> Result<(), String> {
+    let test = one_test(MISS);
+    assert_kept(
+        "second-test-file",
+        &finding_beside(
+            "second-test-file",
+            &plain_owner(),
+            &test,
+            &[(
+                "tests/n.test.ts",
+                &one_test("  expect(setOf().match(new Set())).toEqual({ matched: true });\n"),
+            )],
+        )?,
+    );
+    for (label, path, text) in [
+        (
+            "helper",
+            "tests/helper.ts",
+            "import { setOf } from '../src/m';\nexport const drain = () => setOf().match(new Set());\n",
+        ),
+        (
+            "renaming-barrel",
+            "src/index.ts",
+            "export { setOf as make } from './m';\n",
+        ),
+        ("star-barrel", "src/index.ts", "export * from './m';\n"),
+        (
+            "namespace-user",
+            "src/use.ts",
+            "import * as m from './m';\nexport const all = Object.values(m);\n",
+        ),
+    ] {
+        let finding = finding_beside(label, &plain_owner(), &test, &[(path, text)])?;
+        assert_kept(label, &finding);
+    }
+    assert_withdrawn(
+        "unrelated-module",
+        &finding_beside(
+            "unrelated-module",
+            &plain_owner(),
+            &test,
+            &[(
+                "src/other.ts",
+                "import { join } from 'node:path';\nexport const at = join('a', 'b');\n",
+            )],
+        )?,
+        "value.size === 0",
+    );
+    Ok(())
+}
+
+#[test]
+fn a_default_imported_owner_is_read_under_its_local_name() -> Result<(), String> {
+    let source = plain_owner().replace("export function", "export default function");
+    for (label, argument, withdrawn) in [
+        ("default-miss", "new Set([1])", true),
+        ("default-enters", "new Set()", false),
+    ] {
+        let test = format!(
+            "import {{ it, expect }} from 'vitest';\nimport make from '../src/m';\n\nit('d', () => {{\n  expect(make().match({argument})).toEqual({{ matched: false }});\n}});\n"
+        );
+        let finding = finding(label, &source, &test)?;
+        if withdrawn {
+            assert_withdrawn(label, &finding, "value.size === 0");
+        } else {
+            assert_kept(label, &finding);
+        }
     }
     Ok(())
 }

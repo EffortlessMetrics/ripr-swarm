@@ -3084,15 +3084,25 @@ paths. A proven unentered branch still takes precedence.
 A guard inside an arrow method of a returned object reads the arrow's own
 arguments (#21649). The owner body is a single `return` of an object literal
 without `this`, the changed line is inside the first statement of one of its
-arrow properties, an `if` whose condition calls and writes nothing, and the
-owner's module names the owner once. Every test file that names the owner
-imports only the owner and the test runner, and uses the owner and each
-`const` built from it only to call their methods. When every such call of
-that method provably leaves the condition false (or true, for an `else`
-arm), an `exposed` or `weakly_exposed` reading is withdrawn. A `new Set` of
-primitive literals reads its `.size`. Anything else keeps the verdict: a
-call that enters the guard, a computed argument, the object or the method
-passed on, a condition over a closure variable, a mock or a helper import.
+arrow properties, an `if` whose condition calls and writes nothing, the arrow's
+parameters are plain names with no defaults, and the owner's module names the
+owner once. Every test file that names the owner imports only the owner (by
+name, or as the default import of a default-exported owner) and the test
+runner, uses the owner and each `const` built from it only to call the
+literal's own function properties, and makes no member call on what such a
+call returned. No other scanned workspace module names the owner, writes a
+specifier of the owner's module (a test helper, a barrel, any importer; a
+specifier whose last segment is the module's file name counts), or lists a
+directory and loads by a computed path. When every such call of the guarded
+method provably leaves the condition false (or true, for an `else` arm), an
+`exposed` or `weakly_exposed` reading is withdrawn. A `new Set` of primitive
+literals, with or without plain type arguments, reads its `.size`; no other
+rule reads it. Anything else keeps the verdict: a call that enters the guard, a
+computed argument, the object or the method passed on, an inherited member such
+as `valueOf`, `setOf.call(..)`, a condition over a closure variable, a mock or
+a helper import. Two limits keep the older withdrawal where a caller may exist:
+the scan does not see a module reached only by a computed specifier that no
+directory listing accompanies, nor a `.vue`, `.svelte` or `.astro` component.
 The fixture is
 `typescript_returned_arrow_guard_unentered`, and
 `tests/returned_method_guard_tests.rs` pins the controls.

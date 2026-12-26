@@ -400,7 +400,7 @@ fn alias_like(specifier: &str) -> bool {
 /// quote on the same line, so the scan keeps no lexer state and cannot lose
 /// a literal to a quote in a comment or a regex; the false candidates it
 /// also yields only add edges.
-fn import_specifiers(source: &str) -> Vec<String> {
+pub(super) fn import_specifiers(source: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (start, quote) in source
         .char_indices()

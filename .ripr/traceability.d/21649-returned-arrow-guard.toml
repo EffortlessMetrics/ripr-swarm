@@ -5,4 +5,11 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::a_call_that_can_run_the_guarded_line_keeps_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::an_owner_that_can_reach_the_method_itself_keeps_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::a_test_file_the_reader_cannot_account_for_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::an_else_arm_and_a_set_with_duplicates_are_judged_by_value",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::a_parameter_the_reader_does_not_bind_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::a_receiver_that_is_not_a_call_on_the_literal_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::a_call_on_another_object_or_a_read_of_a_result_is_not_a_caller",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::a_caller_in_another_file_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::a_default_imported_owner_is_read_under_its_local_name",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_method_guard_tests.rs::a_new_set_size_is_read_only_for_a_marked_condition",
 ]

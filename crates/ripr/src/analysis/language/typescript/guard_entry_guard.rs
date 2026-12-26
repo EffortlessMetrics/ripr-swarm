@@ -36,6 +36,8 @@ pub(crate) struct GuardCondition {
     /// How a reader sees the block when `text` is a derived test: the
     /// `for (const x of xs)` head behind `xs.length > 0`.
     shown: Option<String>,
+    /// See [`GuardCondition::counting_new_sets`]; off for every other reader.
+    counts_new_sets: bool,
 }
 
 impl GuardCondition {
@@ -57,6 +59,13 @@ impl GuardCondition {
             entry_prefix: Some(entry_at..entry_at),
             ..Self::default()
         }
+    }
+
+    /// Lets this condition read `param.size` from a `new Set(..)` argument.
+    /// Only for a caller that checked the test file does not bind `Set`.
+    pub(super) fn counting_new_sets(mut self) -> Self {
+        self.counts_new_sets = true;
+        self
     }
 
     /// The condition as a reader would write the arm's guard.
@@ -142,6 +151,7 @@ pub(crate) fn isolated_throw_after_return(
         entry_prefix: None,
         early_exit: false,
         shown: None,
+        counts_new_sets: false,
     })
 }
 
@@ -361,6 +371,7 @@ pub(crate) fn enclosing_conditions(
                 entry_prefix: None,
                 early_exit: false,
                 shown: None,
+                counts_new_sets: false,
             });
             block.conditions.into_iter().chain(case)
         })
@@ -492,6 +503,7 @@ impl PriorExits {
                 entry_prefix: None,
                 early_exit: true,
                 shown: None,
+                counts_new_sets: false,
             });
         }
     }
@@ -768,6 +780,7 @@ fn block_conditions(
             entry_prefix,
             early_exit: false,
             shown: Some(strip_comments(o).trim().to_string()),
+            counts_new_sets: false,
         };
         return (vec![head], Vec::new());
     }
@@ -832,6 +845,7 @@ fn block_conditions(
         entry_prefix: entry_prefix.clone(),
         early_exit: false,
         shown: None,
+        counts_new_sets: false,
     });
     next.push(GuardCondition {
         text: condition,
@@ -839,6 +853,7 @@ fn block_conditions(
         entry_prefix: entry_prefix.clone(),
         early_exit: false,
         shown: None,
+        counts_new_sets: false,
     });
     if let Some((iterated, shown)) = loop_head {
         needs.push(GuardCondition {
@@ -847,6 +862,7 @@ fn block_conditions(
             entry_prefix,
             early_exit: false,
             shown: Some(shown),
+            counts_new_sets: false,
         });
     }
     (needs, next)
@@ -1554,6 +1570,8 @@ struct EntryScope {
     derived: Vec<(String, String, String)>,
     /// Every other name the statements declare.
     other: Vec<String>,
+    /// From [`GuardCondition::counting_new_sets`].
+    counts_new_sets: bool,
 }
 
 impl EntryScope {
@@ -1746,7 +1764,9 @@ impl CallInputs<'_> {
                 return None;
             }
         }
-        EntryScope::read(prefix, self.params)
+        let mut scope = EntryScope::read(prefix, self.params)?;
+        scope.counts_new_sets = condition.counts_new_sets;
+        Some(scope)
     }
 
     /// The shape `text` (a parameter, a derived local or `param.key`) holds
@@ -1938,18 +1958,16 @@ impl CallInputs<'_> {
 
     /// #21649: `param.size` for a `new Set(..)` argument of primitive
     /// literals (or none), at an entry guard. A `Set` counts each distinct
-    /// value once. The caller has checked that the test file does not bind
-    /// `Set`; the owner rules never reach here, since a test that calls
-    /// `Set` is refused by [`calls_only_allowed`].
+    /// value once. Reached only for a condition marked
+    /// [`GuardCondition::counting_new_sets`], whose caller checked that the
+    /// test file does not bind `Set`; other readers make no such check.
     fn set_size_of(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
-        entry?;
+        entry.filter(|scope| scope.counts_new_sets)?;
         let receiver = text.strip_suffix(".size")?.trim();
         let index = self.params.iter().position(|param| param == receiver)?;
-        let inner = self
-            .arguments
-            .get(index)?
-            .trim()
-            .strip_prefix("new Set(")?
+        let inner = self.arguments.get(index)?.trim().strip_prefix("new Set")?;
+        let inner = after_simple_type_arguments(inner)?
+            .strip_prefix('(')?
             .strip_suffix(')')?
             .trim();
         if inner.is_empty() {
@@ -2041,6 +2059,29 @@ impl CallInputs<'_> {
         }
         None
     }
+}
+
+/// `text` past a leading `<..>` of plain type names (`<number>`,
+/// `<string | Item[]>`), or `text` itself when it opens none.
+fn after_simple_type_arguments(text: &str) -> Option<&str> {
+    if !text.starts_with('<') {
+        return Some(text);
+    }
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return text.get(at + 1..);
+                }
+            }
+            _ if is_identifier_char(c) || " |.,[]".contains(c) => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// #18637: whether `split_top_level` can be trusted with the commas in an

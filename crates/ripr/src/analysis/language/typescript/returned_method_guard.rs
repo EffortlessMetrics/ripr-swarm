@@ -11,9 +11,16 @@
 //! owner body is a single `return` of an object literal without `this`, the
 //! guard is the arrow's first statement, the owner module names the owner
 //! once, and each test file naming the owner imports only the owner and the
-//! test runner and uses the returned object only to call its methods.
-//! Anything else (the object or a method passed on, an alias, a computed
-//! argument, a mock, a helper import) keeps the existing verdict.
+//! test runner and uses the returned object only to call the literal's own
+//! function properties. No other scanned module may name the owner or write a
+//! specifier of its module (a helper, a barrel, another importer). Anything
+//! else (the object or a method passed on, an inherited method such as
+//! `valueOf`, `setOf.call(..)`, a method call on a method's result, an alias,
+//! a computed argument, a mock, a helper import) keeps the existing verdict.
+//!
+//! Known limits: a module reached only by a computed specifier that no
+//! directory listing accompanies, and a component file (`.vue`, `.svelte`,
+//! `.astro`), are not seen by that scan.
 
 use std::path::{Path, PathBuf};
 
@@ -41,6 +48,8 @@ pub(crate) struct MethodGuard {
     condition: String,
     /// `false` when the changed line is in the `else` arm.
     want: bool,
+    /// The literal's own function properties: the calls the object answers.
+    members: Vec<String>,
     /// The arrow body as a plain function, for the shared evaluator.
     evaluator_source: String,
     /// The empty entry prefix of that function: the guard is its first
@@ -60,7 +69,11 @@ impl MethodGuard {
     /// Whether a call with these written arguments provably misses the arm.
     pub(crate) fn excluded_by(&self, arguments: &[String], test_file: &Path) -> bool {
         let defaults = vec![false; self.params.len()];
-        let condition = GuardCondition::entry(self.condition.clone(), self.want, self.entry_at);
+        // The caller read the calls with `method_calls_on_owner_values`,
+        // which refuses a test file that binds `Set`, so `new Set(..)` is
+        // the global and its size may be counted.
+        let condition = GuardCondition::entry(self.condition.clone(), self.want, self.entry_at)
+            .counting_new_sets();
         let inputs = CallInputs {
             owner_source: &self.evaluator_source,
             params: &self.params,
@@ -113,6 +126,7 @@ pub(crate) fn returned_method_guard(
         let body = owner_body(statement)?;
         let object = returned_object(body)?;
         let mut names: Vec<&str> = Vec::new();
+        let mut members = Vec::new();
         let mut found = None;
         for property in object {
             let ObjectPropertyKind::ObjectProperty(property) = property else {
@@ -130,6 +144,12 @@ pub(crate) fn returned_method_guard(
                 return None;
             }
             names.push(name);
+            if matches!(
+                property.value,
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            ) {
+                members.push(name.to_string());
+            }
             if let Expression::ArrowFunctionExpression(arrow) = &property.value
                 && (arrow.span.start as usize) < span.0
                 && span.1 < arrow.span.end as usize
@@ -142,7 +162,7 @@ pub(crate) fn returned_method_guard(
         if method == "then" || method == "toJSON" || INHERITED_KEYS.contains(&method) {
             return None;
         }
-        method_guard(source, method, arrow, span)
+        method_guard(source, method, arrow, span, members)
     })
     .ok()
     .flatten()
@@ -239,6 +259,7 @@ fn method_guard(
     method: &str,
     arrow: &ArrowFunctionExpression<'_>,
     line: (usize, usize),
+    members: Vec<String>,
 ) -> Option<MethodGuard> {
     if arrow.expression || arrow.params.rest.is_some() {
         return None;
@@ -282,6 +303,7 @@ fn method_guard(
         params,
         condition,
         want,
+        members,
         entry_at: header.len(),
         evaluator_source: format!("{header}{body}"),
     })
@@ -316,18 +338,20 @@ impl<'a> Visit<'a> for Effects {
     }
 }
 
-/// Every call of `method` in one test file, on a value built from the owner
+/// Every call of the guarded method in one test file, on a value built from the owner
 /// (imported as `owner_names`), as its written arguments. `None` when the
 /// file holds any use of the owner or of a value it returned that is not a
-/// method call, or anything that could reach the method another way.
+/// call of one of the literal's own function properties, or anything that
+/// could reach the method another way.
 pub(crate) fn method_calls_on_owner_values(
     file: &Path,
     source: &str,
     owner_names: &[String],
-    method: &str,
+    guard: &MethodGuard,
 ) -> Option<Vec<Vec<String>>> {
     let owner_names = owner_names.to_vec();
-    let method = method.to_string();
+    let method = guard.method.clone();
+    let members = guard.members.clone();
     let file: PathBuf = file.to_path_buf();
     parse_on_worker(&file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -340,7 +364,7 @@ pub(crate) fn method_calls_on_owner_values(
             ..Uses::default()
         };
         uses.visit_program(&parsed.program);
-        uses.calls_of(&method)
+        uses.calls_of(&method, &members)
     })
     .ok()
     .flatten()
@@ -374,6 +398,9 @@ struct Uses<'s> {
     instances: Vec<String>,
     /// `(instance name, or None for owner(..).m(..), method, arguments)`.
     calls: Vec<(Option<String>, String, Vec<String>)>,
+    /// The base (as above) of each member call made on something a call or
+    /// member of that base produced.
+    chained: Vec<Option<String>>,
     opaque: bool,
 }
 
@@ -394,7 +421,23 @@ impl Uses<'_> {
         }
     }
 
-    fn calls_of(self, method: &str) -> Option<Vec<Vec<String>>> {
+    /// The receiver a member call's result chain starts from: `Some(None)`
+    /// for `owner(..)`, `Some(Some(name))` for a plain name.
+    fn chain_base(&self, object: &Expression<'_>) -> Option<Option<String>> {
+        match object.without_parentheses() {
+            Expression::Identifier(id) => Some(Some(id.name.to_string())),
+            Expression::StaticMemberExpression(member) => self.chain_base(&member.object),
+            Expression::ComputedMemberExpression(member) => self.chain_base(&member.object),
+            Expression::CallExpression(call) if self.factory(call).is_some() => Some(None),
+            Expression::CallExpression(call) => match &call.callee {
+                Expression::StaticMemberExpression(member) => self.chain_base(&member.object),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn calls_of(self, method: &str, members: &[String]) -> Option<Vec<Vec<String>>> {
         if self.opaque
             || self
                 .bindings
@@ -424,16 +467,26 @@ impl Uses<'_> {
         }) {
             return None;
         }
+        let on_object = |receiver: &Option<String>| {
+            receiver
+                .as_ref()
+                .is_none_or(|receiver| self.instances.contains(receiver))
+        };
+        // An inherited member (`valueOf`) can hand the object back, and so
+        // might a call on what a member returned: neither is followed.
+        if self.chained.iter().any(on_object)
+            || self
+                .calls
+                .iter()
+                .any(|(receiver, name, _)| on_object(receiver) && !members.contains(name))
+        {
+            return None;
+        }
         Some(
             self.calls
-                .into_iter()
-                .filter(|(receiver, name, _)| {
-                    name == method
-                        && receiver
-                            .as_ref()
-                            .is_none_or(|receiver| self.instances.contains(receiver))
-                })
-                .map(|(_, _, arguments)| arguments)
+                .iter()
+                .filter(|(receiver, name, _)| name == method && on_object(receiver))
+                .map(|(_, _, arguments)| arguments.clone())
                 .collect(),
         )
     }
@@ -472,6 +525,25 @@ impl<'a> Visit<'a> for Uses<'_> {
             && !member.optional
             && !call.optional
         {
+            // `owner.call(..)` runs the owner where no call is recorded.
+            if let Expression::Identifier(object) = &member.object
+                && self
+                    .owner_names
+                    .iter()
+                    .any(|name| name == object.name.as_str())
+            {
+                self.opaque = true;
+            }
+            // A direct call on the object has `owner(..)` or a name as its
+            // receiver; anything deeper is a call on a result.
+            let direct = match &member.object {
+                Expression::Identifier(_) => true,
+                Expression::CallExpression(inner) => self.factory(inner).is_some(),
+                _ => false,
+            };
+            if !direct && let Some(base) = self.chain_base(&member.object) {
+                self.chained.push(base);
+            }
             let receiver = match &member.object {
                 Expression::CallExpression(factory) => self.factory(factory).map(|at| (None, at)),
                 Expression::Identifier(object) => {
