@@ -92,7 +92,9 @@ guidance.
 
 ## 5. Use First-PR Actions
 
-When the packet is safe, the editor can expose:
+When the packet is safe, the editor can expose these commands. The Command
+Palette does not list them, so assign each one you use a key in Keyboard
+Shortcuts:
 
 - `ripr: First PR - Open Packet`
 - `ripr: First PR - Copy Summary`
