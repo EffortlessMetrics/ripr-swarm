@@ -59,6 +59,8 @@ mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
+mod followed_diff;
+pub(in crate::analysis) use followed_diff::EditedFiles;
 mod free_module_path;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
@@ -690,6 +692,8 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// answer. It depends on no probe, so every probe reads one answer.
     refusals: refusal_memo::RefusalMemo,
     withheld: WithheldMacroBindings,
+    /// #21350: what the diff edits; none for an index read without a diff.
+    edited_files: Option<EditedFiles>,
 }
 
 /// RIPR-SPEC-0352: per (package, declaring parents of the test file), the
@@ -728,6 +732,9 @@ struct PathCallMemo {
     /// #21350, per (file, module read or the whole file, owner file):
     /// whether an attribute there may be a macro that writes an item.
     macro_written_items: BTreeMap<(PathBuf, MacroItemScope, PathBuf), bool>,
+    /// #21350, per (file, inline module, names): whether the diff left what
+    /// gives those names there as it was.
+    unedited_modules: BTreeMap<(PathBuf, Vec<String>, BTreeSet<String>), bool>,
 }
 
 /// The items [`FreeOwnerBinding`] reads attributes of (#21350).
@@ -1240,6 +1247,13 @@ impl OwnerPinSyntax {
         self.withheld = withheld;
         // The held answers read the withheld bindings.
         self.refusals = refusal_memo::RefusalMemo::default();
+        self
+    }
+
+    /// Record what the diff edits, so a followed name is read in the old
+    /// files too (#21350).
+    pub(in crate::analysis) fn with_edited_files(mut self, edited: EditedFiles) -> Self {
+        self.edited_files = Some(edited);
         self
     }
 
@@ -10419,6 +10433,7 @@ impl OwnerReturnPin {
     fn binding(&self, doctest: bool) -> FreeOwnerBinding<'_> {
         FreeOwnerBinding {
             follow: false,
+            route: Default::default(),
             doctest,
             name: &self.name,
             owner_file: &self.owner_file,
@@ -10699,6 +10714,8 @@ struct FreeOwnerBinding<'a> {
     /// #21350: also follow a root child module, a glob re-export and a
     /// module-by-module path. Set only for the second, guarded reading.
     follow: bool,
+    /// #21350: where the followed reading looked its names up.
+    route: std::cell::RefCell<followed_diff::FollowedRoute>,
     doctest: bool,
     name: &'a String,
     owner_file: &'a PathBuf,
@@ -10764,10 +10781,12 @@ impl FreeOwnerBinding<'_> {
             return *known;
         }
         let verdict = self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax)
-            || (self
-                .following()
-                .path_walks_to_owner(prefix, test, test_source, index, syntax)
-                && self.followed_reading_admits(test, index, syntax));
+            || {
+                let following = self.following();
+                following.path_walks_to_owner(prefix, test, test_source, index, syntax)
+                    && self.followed_reading_admits(test, index, syntax)
+                    && following.route_is_unedited(test, index, syntax)
+            };
         syntax.path_memo.borrow_mut().verdicts.insert(key, verdict);
         verdict
     }
@@ -10918,14 +10937,12 @@ impl FreeOwnerBinding<'_> {
             return *known;
         }
         let verdict =
-            self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false)
-                || (self.following().bare_call_reaches_owner_uncached(
-                    test,
-                    test_source,
-                    index,
-                    syntax,
-                    false,
-                ) && self.followed_reading_admits(test, index, syntax));
+            self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false) || {
+                let following = self.following();
+                following.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false)
+                    && self.followed_reading_admits(test, index, syntax)
+                    && following.route_is_unedited(test, index, syntax)
+            };
         syntax.bare_call_memo.borrow_mut().insert(key, verdict);
         verdict
     }
@@ -11274,6 +11291,7 @@ impl FreeOwnerBinding<'_> {
                 {
                     return None;
                 }
+                self.note_name(first);
                 let root = composed_root(self.owner_file, index);
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
@@ -11401,6 +11419,8 @@ impl FreeOwnerBinding<'_> {
         let mut file = file.to_path_buf();
         let mut stack = stack.to_vec();
         for segment in segments {
+            self.note_module(&file, &stack);
+            self.note_name(segment);
             let source = index.files().get(&file)?.data().source.as_ref();
             let scopes = syntax.file_scopes(index, &file)?;
             let mut child = stack.clone();
@@ -11446,6 +11466,7 @@ impl FreeOwnerBinding<'_> {
                 return None;
             }
         }
+        self.note_module(&file, &stack);
         Some((file, stack))
     }
 
@@ -11626,6 +11647,7 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
     };
     let binding = FreeOwnerBinding {
         follow: false,
+        route: Default::default(),
         doctest: false,
         name: &entry.name,
         owner_file: &entry.file,
@@ -17459,6 +17481,7 @@ fn free_call_reaches_definition(
     };
     let binding = FreeOwnerBinding {
         follow: false,
+        route: Default::default(),
         doctest: index.doctest_source(test).is_some(),
         name: &owner.name,
         owner_file: &owner.file,
@@ -17585,6 +17608,7 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
     };
     let binding = FreeOwnerBinding {
         follow: false,
+        route: Default::default(),
         doctest: false,
         name: &helper.name,
         owner_file: &helper.file,

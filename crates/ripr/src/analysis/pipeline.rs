@@ -7,8 +7,9 @@ use super::language::PythonAdapter;
 #[cfg(feature = "lang-typescript")]
 use super::language::TypeScriptAdapter;
 use super::language::{
-    LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope, RustAdapter,
-    diff_limit_env, is_script_language, positive_limit_from_env, route, unanalyzed_source_language,
+    DiffCoverage, LanguageDiffResult, LanguageId, LanguageRepoResult, PartialDiffScope,
+    RustAdapter, diff_limit_env, is_script_language, positive_limit_from_env, route,
+    unanalyzed_source_language,
 };
 use super::{
     AnalysisOptions, AnalysisResult, LanguageRun, LanguageRunStatus, PreviewLanguageAdvisory, diff,
@@ -1785,14 +1786,18 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the parser set aside is not in `changed_files`, so the adapter cannot
     // tell that file was edited; a credit that reads an unseen file as
     // unchanged must refuse. Any limitation or non-text section also clears it.
-    let diff_is_whole = limitations.is_empty()
-        && deleted_file_count == 0
+    let every_edit_is_seen = limitations.is_empty()
         && binary_paths.is_empty()
         && submodule_file_count == 0
         && symlink_file_count == 0
         && truncated_file_sections == 0
         && out_of_scope.count == 0
         && own_artifact_files.is_empty();
+    let diff_coverage = match (every_edit_is_seen, deleted_file_count) {
+        (true, 0) => DiffCoverage::Whole,
+        (true, _) => DiffCoverage::AllButDeletions,
+        (false, _) => DiffCoverage::Partial,
+    };
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))
@@ -1837,7 +1842,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
-                diff_is_whole,
+                diff_coverage,
                 languages,
                 rust_config,
                 language_config,

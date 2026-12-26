@@ -955,6 +955,22 @@ wrong credits.
      other attribute or derive is counted, `#[derive(Serialize)]`
      included. A test the rules above already credit keeps its
      credit whatever this reading says.
+     The reading finds the function in the new files, and a test tells the
+     two versions apart only when it called the same function in the old
+     ones. So for a diff, the old text of each edited file on the way is
+     read too: the modules the names were looked up in, the owner's module
+     and every module around them must have been there, and the imports,
+     modules and other items in them that give the owner's name or a
+     module's name on the way must be the same, attributes and visibility
+     included, comments and layout apart. Every glob import,
+     `extern crate` and `extern` block there counts, and beside a glob also
+     every item-level macro call and every attribute or derive that may be
+     a macro. The test's own crate is read as the new files have it when it
+     is not the owner's crate, since the new test is what runs against
+     either version. When part of the diff was not read, or when it edits
+     a line of an existing `Cargo.toml` that spells `path`, `package`,
+     `name`, `edition` or `[lib`, the reading is not taken. A deleted file
+     does not count as an unread part: a file on the way still exists.
      Pinned by `crates/ripr/tests/free_module_path_reach.rs`.
    - A method call `recv.name(..)` names only a function with a `self`
      receiver in an `impl` or `trait` block. `recv` must be a plain local

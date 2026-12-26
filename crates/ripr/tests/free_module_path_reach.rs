@@ -76,13 +76,21 @@ impl Repo {
             .output()
             .map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&output.stdout).to_string();
-        if !text.contains("\"findings\"") {
-            return Err(format!(
-                "no report: {text}{}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        Ok(text.contains("\"classification\": \"exposed\""))
+        let report: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            format!("no report ({error}): {text}{stderr}")
+        })?;
+        // Only the constant's own finding: another edit may have one too.
+        let constant = report["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|finding| {
+                let expression = finding["probe"]["expression"].as_str();
+                expression.is_some_and(|text| text.starts_with("pub const FACTOR"))
+            })
+            .ok_or_else(|| format!("no finding on the constant: {text}"))?;
+        Ok(constant["classification"] == "exposed")
     }
 }
 
@@ -602,6 +610,176 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
         confirm(case, credited, reading(&lib, items, call, &more)?)?;
     }
     Ok(())
+}
+
+/// The reading when the diff turns `before` into `after` beside the constant.
+fn reading_after_edit(
+    before: &[(&str, &str)],
+    after: &[(&str, &str)],
+    call: &str,
+) -> Result<bool, String> {
+    let test = test_file("", call);
+    let mut files = vec![("src/tw.rs", TWIN), ("tests/t.rs", test.as_str())];
+    files.extend_from_slice(before);
+    let repo = Repo::create(&files)?;
+    for (name, text) in after {
+        repo.write(name, text)?;
+    }
+    repo.exposed()
+}
+
+#[test]
+fn a_name_the_diff_gives_to_another_function_stays_undecided() -> Result<(), String> {
+    // The old crate hands the test the twin, which answers as the new
+    // function does: the test passes on both versions.
+    let mods = "mod rates;\nmod tw;\n";
+    let public = "pub mod rates;\npub mod tw;\n";
+    let named = format!("{mods}pub use rates::scale;\n");
+    let glob = format!("{mods}pub use rates::*;\n");
+    let cases: [(&str, String, String, &str); 9] = [
+        (
+            "named re-export",
+            format!("{mods}pub use tw::scale;\n"),
+            named.clone(),
+            "fx::scale(2)",
+        ),
+        (
+            "glob re-export",
+            format!("{mods}pub use tw::*;\n"),
+            glob.clone(),
+            "fx::scale(2)",
+        ),
+        (
+            "a named re-export that took the name from the glob",
+            format!("{glob}pub use tw::scale;\n"),
+            glob.clone(),
+            "fx::scale(2)",
+        ),
+        (
+            "an item that took the name from the glob",
+            format!("{glob}{TWIN}"),
+            glob.clone(),
+            "fx::scale(2)",
+        ),
+        (
+            "a macro call that wrote the name",
+            format!(
+                "{mods}macro_rules! m {{ () => {{ pub use tw::scale; }} }}\npub use rates::*;\nm!();\n"
+            ),
+            glob,
+            "fx::scale(2)",
+        ),
+        (
+            "a cfg that dropped the re-export",
+            format!(
+                "{mods}#[cfg(any())]\npub use rates::scale;\n#[cfg(all())]\npub use tw::scale;\n"
+            ),
+            named,
+            "fx::scale(2)",
+        ),
+        (
+            "the module's file",
+            "#[path = \"tw.rs\"]\npub mod rates;\n".to_string(),
+            "pub mod rates;\n".to_string(),
+            "fx::rates::scale(2)",
+        ),
+        (
+            "an inline module moved to its file",
+            format!("pub mod rates {{ {TWIN} }}\n"),
+            "pub mod rates;\n".to_string(),
+            "fx::rates::scale(2)",
+        ),
+        (
+            "a re-export in an inline module",
+            format!("{public}pub mod api {{ pub use crate::tw::scale; }}\n"),
+            format!("{public}pub mod api {{ pub use crate::rates::scale; }}\n"),
+            "fx::api::scale(2)",
+        ),
+    ];
+    for (case, before, after, call) in &cases {
+        let read = reading_after_edit(&[("src/lib.rs", before)], &[("src/lib.rs", after)], call)?;
+        confirm(case, false, read)?;
+    }
+    // The manifest named another root file, which handed out the twin.
+    let old_root = format!("{CARGO_TOML}[lib]\npath = \"src/old.rs\"\n");
+    let read = reading_after_edit(
+        &[
+            ("Cargo.toml", &old_root),
+            ("src/old.rs", "mod tw;\npub use tw::scale;\n"),
+            ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
+        ],
+        &[("Cargo.toml", CARGO_TOML)],
+        "fx::scale(2)",
+    )?;
+    confirm("the crate's root file", false, read)?;
+    // The re-export stands in a file of its own.
+    let lib = "mod rates;\nmod tw;\npub mod api;\n";
+    let api = |module: &str| format!("pub use crate::{module}::scale;\n");
+    let read = |before: &str| {
+        reading_after_edit(
+            &[("src/lib.rs", lib), ("src/api.rs", &api(before))],
+            &[("src/api.rs", &api("rates"))],
+            "fx::api::scale(2)",
+        )
+    };
+    confirm("a re-export in another file", false, read("tw")?)?;
+    confirm("the same re-export, unedited", true, read("rates")?)
+}
+
+#[test]
+fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
+    let mods = "mod rates;\nmod tw;\n";
+    let named = format!("{mods}pub use rates::scale;\n");
+    let glob = format!("{mods}pub use rates::*;\n");
+    let cases: [(&str, &str, String); 5] = [
+        (
+            "comments and layout",
+            &named,
+            "// The rates.\nmod rates; // here\nmod tw;\n\n/// Scales.\npub use rates::{scale};\n"
+                .to_string(),
+        ),
+        (
+            "another name in the re-export",
+            &named,
+            format!("{mods}pub use rates::{{FACTOR, scale}};\n"),
+        ),
+        (
+            "an import and a function that use other names",
+            &named,
+            format!(
+                "use std::fmt::Debug;\n{named}pub fn show(it: &dyn Debug) -> String {{ format!(\"{{it:?}}\") }}\n"
+            ),
+        ),
+        (
+            "a new type beside the glob",
+            &glob,
+            format!("{glob}#[derive(Clone, Debug)]\npub struct New;\n"),
+        ),
+        (
+            "unit tests with a glob import",
+            &named,
+            format!(
+                "{named}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{ assert_eq!(scale(1), 5); }}\n}}\n"
+            ),
+        ),
+    ];
+    for (case, before, after) in &cases {
+        let read = reading_after_edit(
+            &[("src/lib.rs", before)],
+            &[("src/lib.rs", after)],
+            "fx::scale(2)",
+        )?;
+        confirm(case, true, read)?;
+    }
+    // The test is new too: it is the new test that runs on both versions.
+    let lib = named.as_str();
+    let after = test_file("use fx::scale;", "scale(2)");
+    let read = reading_after_edit(
+        &[("src/lib.rs", lib)],
+        &[("tests/t.rs", &after)],
+        "fx::scale(1 + 1)",
+    )?;
+    confirm("a rewritten test", true, read)
 }
 
 #[test]

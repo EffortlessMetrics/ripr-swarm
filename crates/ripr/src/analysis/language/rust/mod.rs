@@ -3265,6 +3265,17 @@ fn diff_needs_rust_workspace(options: &AnalysisOptions, changed_rust_paths: &[Pa
         || matches!(options.mode, AnalysisMode::Deep | AnalysisMode::Ready)
 }
 
+/// How much of the diff the changed files handed to this adapter cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffCoverage {
+    /// Every section (#18826).
+    Whole,
+    /// Every section but the files the diff deletes (#21350).
+    AllButDeletions,
+    /// A section may be missing.
+    Partial,
+}
+
 impl RustAdapter {
     /// Diff analysis with the enabled-language set the pipeline will
     /// dispatch, so the partial-diff partition (RIPR-PROP-0019) never selects
@@ -3283,7 +3294,7 @@ impl RustAdapter {
             false,
             // #18826: this entry cannot tell whether `changed_files` is the
             // whole diff, so it does not claim so (no rendering credit).
-            false,
+            DiffCoverage::Partial,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3303,7 +3314,7 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         single_file_patch: bool,
-        diff_is_whole: bool,
+        diff_coverage: DiffCoverage,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -4125,9 +4136,14 @@ impl RustAdapter {
                 // adapter ran: its per-file counts would read that file as
                 // unchanged.
                 .with_changed_line_counts(
-                    diff_is_whole
+                    (diff_coverage == DiffCoverage::Whole)
                         .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
                 )
+                // #21350: generated files too; a re-export may stand in one.
+                .with_edited_files(classify::EditedFiles::from_changed_files(
+                    changed_files,
+                    diff_coverage != DiffCoverage::Partial,
+                ))
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))

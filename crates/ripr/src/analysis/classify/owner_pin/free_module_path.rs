@@ -73,7 +73,7 @@ fn plain_path_value(text: &str) -> bool {
 
 /// The direct items of the module `stack` of `file`, or none when the path
 /// of inline modules is not unique.
-fn direct_items(file: &ast::SourceFile, stack: &[String]) -> Option<Vec<ast::Item>> {
+pub(super) fn direct_items(file: &ast::SourceFile, stack: &[String]) -> Option<Vec<ast::Item>> {
     let mut level = file.syntax().clone();
     for segment in stack {
         let mut named = level
@@ -109,6 +109,11 @@ const OTHER_BUILTIN_ATTRIBUTES: &[&str] = &[
 /// Attribute paths beside [`BUILT_IN_TEST_ATTRIBUTE_PATHS`] that write no
 /// item but their own.
 const OTHER_HARNESS_ATTRIBUTE_PATHS: &[&str] = &["rustfmt::skip", "serial_test::serial"];
+
+/// Whether the attribute is one of [`OTHER_BUILTIN_ATTRIBUTES`].
+pub(super) fn is_other_builtin_attribute(attribute: &ast::Attr) -> bool {
+    attribute_path(attribute).is_some_and(|path| OTHER_BUILTIN_ATTRIBUTES.contains(&path.as_str()))
+}
 
 fn is_harness_attribute(path: &str) -> bool {
     BUILT_IN_TEST_ATTRIBUTE_PATHS.contains(&path) || OTHER_HARNESS_ATTRIBUTE_PATHS.contains(&path)
@@ -402,6 +407,7 @@ impl FreeOwnerBinding<'_> {
     pub(super) fn following(&self) -> Self {
         Self {
             follow: true,
+            route: Default::default(),
             doctest: self.doctest,
             name: self.name,
             owner_file: self.owner_file,
@@ -809,9 +815,11 @@ impl FreeOwnerBinding<'_> {
         let start = match *root {
             "crate" => (roots.root(&test.file, index).as_ref() == Some(&owner_root))
                 .then(|| (owner_root.clone(), Vec::new())),
-            _ if self.library_root_names_owner(root, test, test_source, index, syntax) => (!self
-                .crate_name_may_be_rebound(root, &test.file, index, syntax))
-            .then(|| (owner_root.clone(), Vec::new())),
+            _ if self.library_root_names_owner(root, test, test_source, index, syntax) => {
+                self.note_name(root);
+                (!self.crate_name_may_be_rebound(root, &test.file, index, syntax))
+                    .then(|| (owner_root.clone(), Vec::new()))
+            }
             _ => self.imported_module(root, test, test_source, index, syntax),
         };
         let Some((file, stack)) = start else {
