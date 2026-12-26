@@ -469,18 +469,23 @@ is built on top of every entry ahead of it, so removing an entry that is
 already building cancels and rebuilds every group behind it, exactly as a
 failed group does. Between 08:00Z on December 25, 2026 and 00:36Z on
 December 26, 2026 the queue recorded 127 successful merge-group runs and 436
-cancelled ones, and restarts, not runners, limited merge speed (#20587). Those
-restarts all followed failed groups; none followed a withdrawal. The rules
-below keep withdrawals from becoming another cause.
+cancelled ones, and restarts, not runners, limited merge speed (#20587). No
+restart in that window followed a withdrawal; the ones whose cause was read
+followed failed groups. The rules below keep withdrawals from becoming another
+cause.
 
-A queued PR is building when it has an unfinished merge-group run. Over REST,
-list `actions/runs?event=merge_group&status=in_progress` and look for a
-`head_branch` that starts with `gh-readonly-queue/main/pr-<n>-`. The queue
-position itself is a GraphQL field; when the run list cannot be read, treat
-the PR as building.
+A queued PR counts as building once its current queue entry has a merge-group
+run in any state, queued, running or finished: a group that has passed and is
+waiting for the entries ahead of it is still what the groups behind it are
+built on. Over REST, list `actions/runs?event=merge_group` and look for a run
+created after the PR's latest `added_to_merge_queue` event whose `head_branch`
+starts with `gh-readonly-queue/main/pr-<n>-`. The queue position itself is a
+GraphQL field; when the run list cannot be read, or the answer is unclear,
+treat the PR as building.
 
-- Withdraw a building PR when it will fail its queue run, when it would break
-  `main`, or when the finding is one that must not land at all: a false
+- Withdraw a building PR when it will fail its queue run or is very likely to,
+  when it would break `main` (a red required check, or a crash or regression
+  a user of the landed commit would meet, tested or not), or when the finding is one that must not land at all: a false
   promotion of static evidence, a wrong actionable repair signal, a security
   or data-loss defect, or anything the product contract in `CLAUDE.md` refuses.
   That such a defect passes every test is not a reason to let it land.
@@ -489,9 +494,12 @@ the PR as building.
   PR. This is the one exception to "a material finding withdraws readiness",
   and it has to be made visible, because an unresolved thread or a refusing
   review still fails the queue run's own recheck and would eject the entry
-  anyway: open the follow-up PR or issue first, reply on the thread with its
-  link, resolve the thread, and say in a Conversation comment what was deferred
-  and why. Do not post a refusing review for a finding handled this way.
+  anyway. First open the follow-up PR or issue; it states the finding, links
+  the thread and stays open until the repair lands. Then reply on the thread
+  with its link, resolve the thread, and say in a Conversation comment what
+  was deferred and why. Do not post a refusing review for a finding handled
+  this way; if one is already posted, supersede it with a later admitting
+  review that names the follow-up.
 - A PR that is queued and not yet building can be withdrawn at the cost of its
   own place.
 - A PR the queue removed for a failure it did not cause, such as a runner that
