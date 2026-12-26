@@ -13,8 +13,20 @@
 //! worker holds its own for the whole pass (the Rust language analysis), so
 //! workers memoize independently and never share entries. A thread without a
 //! scope (tests, other analyses) computes every product directly, exactly as
-//! before. Nothing outlives the outermost scope, so no product can be served
-//! for content that changed between runs.
+//! before. In a one-shot command nothing outlives the outermost scope, so no
+//! product can be served for content that changed between runs.
+//!
+//! A long-lived server (`ripr lsp`) runs every refresh on one thread and
+//! builds the same indexes again on every save, almost all of it over
+//! unchanged text. It opts in to keeping, between scopes, the products whose
+//! answer is a function of exactly their key ([`Product::pure_in_its_key`]):
+//! the key digests the whole text, so a changed file asks under another key
+//! and an unchanged one gets the answer a fresh run would compute (#13754).
+//! A product that reads anything its key does not hold is still dropped at
+//! the end of every outermost scope, and a kept entry that no recent scope
+//! used is dropped too, so what a thread keeps follows its working set.
+//! Only a thread that lives across runs keeps anything: the server's
+//! analysis thread does, the classification workers of one pass do not.
 
 use sha2::{Digest, Sha256};
 use std::any::Any;
@@ -102,6 +114,112 @@ impl Product {
     }
 }
 
+impl Product {
+    /// Whether the product is a function of exactly its key (product,
+    /// discriminator, extra text, source text) and so may outlive one run in
+    /// a long-lived server. The match is exhaustive on purpose: a new
+    /// product has to be judged here.
+    ///
+    /// `false` for a product that reads state outside its key:
+    /// - `CargoMetadataProbe` runs `cargo metadata` and reads manifests, the
+    ///   toolchain and the filesystem, and stores a failed state when the
+    ///   probe is cancelled.
+    /// - `ForeignEntryImport` has one question keyed by an index identity
+    ///   (addresses and a per-index revision) that a later run's index can
+    ///   repeat while holding other functions.
+    pub(crate) fn pure_in_its_key(self) -> bool {
+        match self {
+            Self::CargoMetadataProbe | Self::ForeignEntryImport => false,
+            Self::ExternalDocs
+            | Self::LocalTestMacros
+            | Self::FunctionOracles
+            | Self::SourceNamings
+            | Self::ReachImportNames
+            | Self::CallMakingClosure
+            | Self::OwnerItemScan
+            | Self::ModuleScopes
+            | Self::ClosureArgumentPositions
+            | Self::InvokedCallbackParams
+            | Self::ReceiverLetBindings
+            | Self::MacroSites
+            | Self::DeclaredValueNames
+            | Self::IncludeDirectives
+            | Self::EmbedFileScan
+            | Self::StrippedFileImports
+            | Self::ItemSyntax
+            | Self::FnCfgGates
+            | Self::LocalMacroCalls
+            | Self::CfgGatesOfFn
+            | Self::OwnerFoldPlan
+            | Self::OwnerBranchIndex
+            | Self::ModuleDeclarationGate
+            | Self::OwnerMatchArms
+            | Self::ClosedOwnerRead
+            | Self::ExitRecordTypes
+            | Self::ScalarReturnExits
+            | Self::ReturnsLeaveTheFunction
+            | Self::ModuleStaticsByFn => true,
+        }
+    }
+}
+
+/// Outermost scopes an unused entry survives on a keeping thread. An edited
+/// file leaves the entries of its earlier text behind; nothing asks for them
+/// again, so they age out and what a thread keeps follows what its recent
+/// runs used. More than one scope, so one cancelled or narrower run does not
+/// drop what the next full run needs. Every dropped entry is computed again
+/// when asked.
+const KEPT_SCOPES: u64 = 4;
+
+/// Entries one thread keeps between scopes before it drops them all: a
+/// backstop behind the ageing, for a run that leaves an unusual number.
+const MAX_KEPT_ENTRIES: usize = 400_000;
+
+static KEEP_BETWEEN_RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep the products that are pure in their key between scopes, on every
+/// thread, for the rest of this process. Called once by `ripr lsp` before it
+/// serves; one-shot commands never call it.
+pub(crate) fn keep_pure_products_between_runs() {
+    KEEP_BETWEEN_RUNS.store(true, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by [`with_pure_products_kept`]: this thread keeps products as an
+    /// enabled process would, and the entry limit it keeps them under.
+    static KEPT_ON_THIS_THREAD: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Run `work` with this thread keeping pure products between scopes, under
+/// `limit` entries, and drop what it kept afterwards.
+#[cfg(test)]
+pub(crate) fn with_pure_products_kept<T>(limit: usize, work: impl FnOnce() -> T) -> T {
+    let earlier = KEPT_ON_THIS_THREAD.with(|kept| kept.replace(Some(limit)));
+    let result = work();
+    KEPT_ON_THIS_THREAD.with(|kept| kept.set(earlier));
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.depth == 0 {
+            memo.entries.clear();
+        }
+    });
+    result
+}
+
+/// The entry limit this thread keeps pure products under between scopes;
+/// `None` when it keeps nothing.
+fn kept_entry_limit() -> Option<usize> {
+    #[cfg(test)]
+    if let Some(limit) = KEPT_ON_THIS_THREAD.with(std::cell::Cell::get) {
+        return Some(limit);
+    }
+    KEEP_BETWEEN_RUNS
+        .load(std::sync::atomic::Ordering::Acquire)
+        .then_some(MAX_KEPT_ENTRIES)
+}
+
 type Key = (Product, [u8; 32]);
 
 /// Scoped memo consultations by outcome (#9575). Measurement only: the
@@ -150,7 +268,48 @@ fn record_memo_outcome(hit: bool) {
 #[derive(Default)]
 struct Memo {
     depth: usize,
-    entries: HashMap<Key, Rc<dyn Any>>,
+    entries: HashMap<Key, Entry>,
+    /// Outermost scopes this thread has ended: the clock a keeping thread
+    /// ages its entries by.
+    ended_scopes: u64,
+}
+
+struct Entry {
+    value: Rc<dyn Any>,
+    /// [`Memo::ended_scopes`] when the entry was last stored or served.
+    used: std::cell::Cell<u64>,
+}
+
+impl Memo {
+    fn recall(&self, key: &Key) -> Option<Rc<dyn Any>> {
+        let entry = self.entries.get(key)?;
+        entry.used.set(self.ended_scopes);
+        Some(Rc::clone(&entry.value))
+    }
+
+    fn store(&mut self, key: Key, value: Rc<dyn Any>) {
+        let used = std::cell::Cell::new(self.ended_scopes);
+        self.entries.insert(key, Entry { value, used });
+    }
+
+    /// End an outermost scope. A thread that keeps nothing drops every
+    /// entry. A keeping thread drops the products that read outside their
+    /// key, the entries no scope used among its last [`KEPT_SCOPES`], and
+    /// everything when more than `limit` entries are left.
+    fn end_outermost_scope(&mut self, limit: Option<usize>) {
+        let Some(limit) = limit else {
+            self.entries.clear();
+            return;
+        };
+        let ended = self.ended_scopes;
+        self.entries.retain(|(product, _), entry| {
+            product.pure_in_its_key() && ended.saturating_sub(entry.used.get()) < KEPT_SCOPES
+        });
+        if self.entries.len() > limit {
+            self.entries.clear();
+        }
+        self.ended_scopes = ended.saturating_add(1);
+    }
 }
 
 thread_local! {
@@ -159,7 +318,7 @@ thread_local! {
 
 /// Keeps the calling thread's memo alive. The outermost scope's drop clears
 /// every entry; a nested scope shares the outer scope's entries.
-#[must_use = "the memo is cleared when the scope is dropped"]
+#[must_use = "the scope ends, and a one-shot run's memo is cleared, when this is dropped"]
 pub(crate) struct RunMemoScope(());
 
 pub(crate) fn enter() -> RunMemoScope {
@@ -173,7 +332,7 @@ impl Drop for RunMemoScope {
             let mut memo = memo.borrow_mut();
             memo.depth = memo.depth.saturating_sub(1);
             if memo.depth == 0 {
-                memo.entries.clear();
+                memo.end_outermost_scope(kept_entry_limit());
             }
         });
     }
@@ -219,7 +378,7 @@ pub(crate) fn memoize_with<T: Clone + 'static>(
     }
     let key = key(product, discriminator, extra, source);
     crate::analysis::probe_read_trace::memo(product.name(), &key.1);
-    let cached = MEMO.with(|memo| memo.borrow().entries.get(&key).cloned());
+    let cached = MEMO.with(|memo| memo.borrow().recall(&key));
     if let Some(value) = cached.as_ref().and_then(|value| value.downcast_ref::<T>()) {
         record_memo_outcome(true);
         return value.clone();
@@ -227,9 +386,7 @@ pub(crate) fn memoize_with<T: Clone + 'static>(
     record_memo_outcome(false);
     let value = compute();
     MEMO.with(|memo| {
-        memo.borrow_mut()
-            .entries
-            .insert(key, Rc::new(value.clone()));
+        memo.borrow_mut().store(key, Rc::new(value.clone()));
     });
     value
 }
@@ -318,10 +475,8 @@ pub(crate) fn memoize_many_with<T: Clone + Send + 'static>(
     let recall = |key: &Key| {
         MEMO.with(|memo| {
             memo.borrow()
-                .entries
-                .get(key)
-                .and_then(|value| value.downcast_ref::<T>())
-                .cloned()
+                .recall(key)
+                .and_then(|value| value.downcast_ref::<T>().cloned())
         })
     };
     let mut seen = std::collections::HashSet::new();
@@ -346,7 +501,7 @@ pub(crate) fn memoize_many_with<T: Clone + Send + 'static>(
     MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
         for (position, value) in missing.iter().zip(computed) {
-            memo.entries.insert(keys[*position], Rc::new(value));
+            memo.store(keys[*position], Rc::new(value));
         }
     });
     // Every key is stored now; a query repeated in `queries` reads the one
