@@ -152,17 +152,29 @@ committed diff lines with working-tree bytes. Tracked files deleted from the
 working tree are named on stderr, since discovery cannot find them.
 
 The files that configure a reading are read the same way (#21936): Cargo's
-`Cargo.toml`, `.cargo/config.toml` and toolchain files, and pytest's
-`pytest.ini`, `pytest.toml`, `pyproject.toml`, `tox.ini` and `setup.cfg` (with
-their dotted forms) and `conftest.py`. An edited one is read as committed and
-one that `HEAD` does not hold is absent. They are not source files, so they do
-not trigger the note.
+`Cargo.toml`, `Cargo.lock`, `.cargo/config.toml` and toolchain files, and
+pytest's `pytest.ini`, `pytest.toml`, `pyproject.toml`, `tox.ini` and
+`setup.cfg` (with their dotted forms) and `conftest.py`. An edited one is read
+as committed and one that `HEAD` does not hold is absent. They are not source
+files, so they do not trigger the note. A source walk skips a file or directory
+that `HEAD` does not hold, whether it is untracked or git-ignored.
+
+`cargo metadata` reads manifests from the disk. When a file it reads differs
+from `HEAD`, or a target source was added or removed, it runs in a temporary
+copy of the committed manifests, lockfile, configuration and toolchain files,
+with an empty file for each source Cargo could discover as a target. The copy is
+removed when the run ends.
 
 Limits:
 
-- `cargo metadata` reads the working tree. While a `Cargo.toml` differs from
-  `HEAD`, the readings that use its target list stand down rather than mix the
-  two, which can withhold credit and never adds it.
+- The copy is not made when the workspace is declared above the analysis root,
+  when a manifest or source is a link or the tree holds a submodule, when the
+  committed toolchain file names a toolchain by path, or above 20,000 files.
+  Target facts are then unknown, as when Cargo is not installed, so a finding
+  can differ from a clean checkout's while such a file is edited.
+- A git-ignored `Cargo.lock` is read from the disk, as in a clean run beside it.
+- Whether a custom `cfg` is set in the default build is accepted only when the
+  committed and the local Cargo configuration agree, which can withhold credit.
 - `ripr.toml` configures the run itself and is read from the working tree.
 - Verify commands describe how to run a test in the working tree, so they
   follow the working tree's project layout.
