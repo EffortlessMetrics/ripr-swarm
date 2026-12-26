@@ -2735,7 +2735,6 @@ fn check_inner(
     // first-run legend accounting below read the unstylized render.
     let rendered_for_write;
     let rendered = if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
-        use std::io::IsTerminal as _;
         // Precedence: the --color flag wins over RIPR_COLOR; NO_COLOR
         // suppresses styling under every choice (ADR 0029).
         let choice = color_choice.unwrap_or_else(|| {
@@ -2743,10 +2742,7 @@ fn check_inner(
                 .map(|value| crate::output::style::ColorChoice::parse(&value))
                 .unwrap_or_default()
         });
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         rendered_for_write = crate::output::style::style_human_report(&rendered, enabled);
         rendered_for_write.as_str()
     } else {
@@ -2775,6 +2771,20 @@ fn check_inner(
                 err,
             )
         })?;
+    // #20332: code scanning does not read the run properties that record a
+    // byte-bounded results array, so the person running the command is told
+    // too. stderr only; printed under `--quiet` as other completeness
+    // warnings are.
+    if matches!(
+        format,
+        OutputFormat::Sarif
+            | OutputFormat::SarifCompact
+            | OutputFormat::RepoSarif
+            | OutputFormat::RepoSarifCompact
+    ) && let Some(warning) = crate::output::sarif::sarif_results_cut_warning(rendered)
+    {
+        eprintln!("{warning}");
+    }
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write

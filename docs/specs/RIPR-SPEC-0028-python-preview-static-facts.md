@@ -1092,6 +1092,15 @@ class but replaces the generic "ripr found no Python test that references" line 
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
 
+A changed module-level statement with no related test reads `static_unknown`
+with `missing_import_graph`, not `no_static_path`, when a test that runs uses
+a name from that module (#20580). The name may come from the module itself or
+from a package whose `__init__.py` imports it, through at most three
+packages, by name, by alias or by `*`. The limit names the test and the name. It adds no related
+test and no oracle, so it never reaches `weakly_exposed` or `exposed`. A test
+that only imports the package, uses a name `__init__.py` defines itself, or
+binds the name again keeps `no_static_path`.
+
 Known limits, all weak-only: a module-level rebinding such as
 `helper = wrap(helper)` is not detected, and a call inside a nested `def` or
 lambda counts as an edge of the enclosing owner.
@@ -3110,6 +3119,18 @@ Tests: `default_equal_keyword_tests.rs::a_restated_default_reads_weakly_exposed`
 `default_equal_keyword_tests.rs::only_a_restated_default_of_every_definition_matches`,
 `default_equal_keyword_tests.rs::review_controls_keep_their_reading`.
 
+An edit of `x[0]` to `x[-1]`, or the reverse, reads the same element when `x`
+is a list of length one (#20916). A strong assertion that would credit it reads
+`weakly_exposed`, and the finding asks for no input. The edit must be the only
+change of the line. Its statement is the first one under an `if` whose
+condition is `len(x) == 1`, alone or joined to others by `and`, and spells `x`
+once. A condition after the length test only reads names and constants, and the
+statement holds no call beside the read, since either could change the list
+under another name. The file mentions `len` only to call it. The function binds `x` once, to a list display or a list comprehension,
+is not given it as a parameter, and holds no inner function, class or lambda
+that spells it. Any other length, guard or container keeps its verdict: a
+one-entry dict has no key `-1`.
+
 A one-line `def` header edit whose only runtime difference is the position of
 the positional-only `/` marker (#16011) changes behavior only for a call that
 passes a moved parameter by keyword. Unless a related test with a strong
@@ -3118,6 +3139,11 @@ import alias or a module receiver), the edit reads `weakly_exposed` and the
 missing discriminator names that keyword call. A call
 whose arguments the reader cannot account for (`**options`) does not count as
 such a call.
+The same holds for a bare `*` and a `/` that change places, as in
+`def load(fp, *, kind=float)` to `def load(fp, /, kind=float)` (#20977), when
+nothing else in the header differs. A strong related call that passes a
+keyword-only parameter by position also keeps the line's reading there, since
+only the header with `/` accepts it.
 
 Tests: `positional_only_marker_tests.rs::positional_calls_do_not_expose_a_marker_only_edit`,
 `positional_only_marker_tests.rs::a_keyword_call_on_a_moved_parameter_keeps_exposed`,

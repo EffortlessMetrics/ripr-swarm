@@ -1606,6 +1606,12 @@ matching the test profile. Dev artifacts lose file/line debug metadata; assertio
 overflow checks, features, commands and scratch execution remain unchanged.
 The environment-key change can make initial qualification cold.
 
+Test programs are linked without symbol names (`[profile.test] strip = "symbols"`
+in the workspace `Cargo.toml`). About 380 of them link the whole library, and
+with names they no longer fit a hosted shard's disk (#21160). Panic messages
+keep their file and line; set `CARGO_PROFILE_TEST_STRIP=none` to name backtrace
+frames.
+
 Separate gate/shard caches restore compatible default-branch entries. Only
 selected manual main qualification may save (shard 1 for tests); no PR/G write
 or automatic warmer is added. Missing, incompatible or evicted entries require
@@ -2366,8 +2372,8 @@ comment listener was retired in #12973.
 The auxiliary jobs retain their own cache and runner contracts. See the current
 [workflow declarations](../.github/workflows/) for exact job guards and timeouts.
 
-Publication workflow `publish-extension.yml`, the read-only server-binary
-rehearsal `release-server-binaries.yml`, and branch protection
+Publication workflow `publish-extension.yml`, the read-only release VSIX builder
+`release-vsix.yml` and server-binary rehearsal `release-server-binaries.yml`, and branch protection
 (`.github/settings.yml`) are intentionally out of scope for this placement
 change. Public release publication belongs to `EffortlessMetrics/ripr`.
 
@@ -2390,6 +2396,12 @@ SARIF artifact commands:
 cargo run -p ripr -- check --format sarif > target/ripr/reports/ripr-findings.sarif.json
 cargo run -p ripr -- check --format repo-sarif > target/ripr/reports/ripr-seams.sarif.json
 ```
+
+The results array is bounded by `RIPR_SARIF_RESULTS_BYTES` (default
+`1000000`, `0` removes the cap). When a result is left out, the file carries a
+warning `toolExecutionNotifications` entry, `ripr check` warns on stderr, and
+the generated workflow's log and job summary state how many are missing
+(#20332). To change the cap there, set the variable in the workflow `env:`.
 
 SARIF consumes configured severity from `ripr.toml`:
 
@@ -2555,6 +2567,8 @@ limits and available report paths in the `ripr-reports` artifact. Open
 and non-PR runs retain the detailed diagnostic sections. To preview those
 sections locally against the same checkout and run settings, run
 `ripr reports ci-summary --root . --full`. This command reads existing artifacts.
+When RIPR reached its item limit, the count of changed-behavior spots reads
+"At least N" and one line says how many more findings are in no report.
 On pull
 requests, the generated workflow writes that report before emitting
 changed-line check annotations by default without posting inline review
@@ -2748,8 +2762,9 @@ Selection and placement must stay conservative:
   limitation) annotates as a `::notice` reading "RIPR has no test to suggest
   here: ...", not a `::warning`; a card with no `gap_state` keeps the
   `::warning`;
-- include the missing discriminator, suggested assertion shape, recommended
-  test file, related test to imitate, and the repair start
+- in an inline review comment, include the missing discriminator, the function,
+  the recommended test file, the related test to imitate, the suggested
+  assertion shape, and the repair start
   (`ripr agent repair --root . --seam-id <seam-id> --phase before`) when the
   seam is repair-ready. Check annotations carry only the reason and that
   repair start, so they never name a path inside the CI runner's checkout.

@@ -274,6 +274,15 @@ pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> V
     inputs
 }
 
+/// The warning that the guidance describes another commit, for stderr (#20359).
+pub(crate) fn gate_decision_other_commit_warning(report: &GateDecisionReport) -> Option<&str> {
+    report
+        .warnings
+        .iter()
+        .find(|warning| warning.starts_with(super::OTHER_COMMIT_GUIDANCE))
+        .map(String::as_str)
+}
+
 /// Extract the first actionable detail from a failing gate report so the
 /// CLI can surface it inline instead of only pointing at the JSON artifact
 /// (#2599).

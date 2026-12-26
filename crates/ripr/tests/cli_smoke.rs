@@ -64,6 +64,9 @@ mod check_work_budget;
 mod cli_value_contracts;
 #[path = "cli_smoke/closed_stderr.rs"]
 mod closed_stderr;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/committed_head_listing_budget.rs"]
+mod committed_head_listing_budget;
 #[path = "common/mod.rs"]
 mod common;
 #[cfg(all(target_os = "linux", feature = "lang-python", feature = "lang-rust"))]
@@ -20297,6 +20300,74 @@ fn init_ci_gitlab_writes_advisory_merge_request_pipeline() -> Result<(), String>
     Ok(())
 }
 
+/// #20386: a repository's own pipeline is never one `--force` away from being
+/// lost without the refusal naming a route that keeps it.
+#[test]
+fn init_ci_gitlab_offers_to_keep_a_pipeline_it_did_not_generate() -> Result<(), String> {
+    let workspace = make_temp_workspace(None)?;
+    git_init_root(&workspace)?;
+    let root = workspace.display().to_string();
+    let pipeline = workspace.join(".gitlab-ci.yml");
+    let own = "unit:\n  script: [cargo test]\n";
+    std::fs::write(&pipeline, own).map_err(|e| format!("write pipeline: {e}"))?;
+    let read = || std::fs::read_to_string(&pipeline).map_err(|e| format!("read pipeline: {e}"));
+
+    for extra in [None, Some("--dry-run")] {
+        let args: Vec<&str> = ["init", "--root", &root, "--ci", "gitlab"]
+            .into_iter()
+            .chain(extra)
+            .collect();
+        let refused = run_ripr(&args);
+        assert_eq!(refused.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("- local: .gitlab/ripr.yml"), "{stderr}");
+        assert!(stderr.contains("--force --dry-run"), "{stderr}");
+        assert!(stderr.contains("replaces the whole file"), "{stderr}");
+        assert!(
+            stderr.contains("without the closing `Rerun without --dry-run` line"),
+            "{stderr}"
+        );
+    }
+    let preview = run_ripr(&[
+        "init",
+        "--root",
+        &root,
+        "--ci",
+        "gitlab",
+        "--force",
+        "--dry-run",
+    ]);
+    assert_success(&preview);
+    let stdout = String::from_utf8_lossy(&preview.stdout);
+    let job = stdout
+        .rsplit_once(".gitlab-ci.yml\n")
+        .and_then(|(_, job)| job.strip_suffix("\nRerun without --dry-run to apply.\n"))
+        .ok_or_else(|| format!("no pipeline body: {stdout}"))?;
+    // What is left to save is comments, `ripr-advisory:` and its indented
+    // lines: any other line would not be YAML.
+    let top_level: Vec<&str> = job
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', ' ']))
+        .collect();
+    assert_eq!(top_level, ["ripr-advisory:"]);
+    assert!(
+        job.contains("\n  variables:\n    GIT_DEPTH:"),
+        "an included file must not set variables for the other jobs: {job}"
+    );
+    assert_eq!(read()?, own);
+
+    // A pipeline ripr wrote keeps the plain refresh route.
+    assert_success(&run_ripr(&[
+        "init", "--root", &root, "--ci", "gitlab", "--force",
+    ]));
+    let refused = run_ripr(&["init", "--root", &root, "--ci", "gitlab"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("to overwrite it"), "{stderr}");
+    assert!(!stderr.contains("include:"), "{stderr}");
+    ignore_remove_dir_all(&workspace);
+    Ok(())
+}
+
 #[test]
 fn init_ci_github_refuses_existing_workflow_without_force() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
@@ -40455,8 +40526,8 @@ fn init_warns_when_the_root_has_no_source_ripr_reads() -> Result<(), String> {
 /// #15195: in a monorepo whose Rust and TypeScript projects sit below the
 /// root, the shallow doctor marker scan finds nothing at the root. With the
 /// `ripr.toml` that `init` writes there, doctor names the languages the config
-/// enables instead of "none detected"; without a config the ordinary line
-/// stays. `init` only enables TypeScript when its adapter is compiled in.
+/// enables instead of "none detected". Without a config it lists the Rust it
+/// credits on the same screen (#21034). `init` only enables TypeScript when its adapter is compiled in.
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Result<(), String> {
@@ -40487,10 +40558,30 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
             .ok_or_else(|| format!("doctor must print a detected-languages line: {stdout}"))
     };
 
-    // Fixture check: without a config the shallow scan finds no marker.
+    // Without a config: the crate below the root is credited, so the line and
+    // the JSON name Rust. TypeScript needs the config `init` writes.
     let bare = run_ripr(&["doctor", "--root", &repo_arg]);
     let bare_line = detected_line(&bare)?;
-    assert_eq!(bare_line, "- Detected languages: none detected", "{bare:?}");
+    assert_eq!(bare_line, "- Detected languages: rust (stable)", "{bare:?}");
+    let json = run_ripr(&["doctor", "--json", "--root", &repo_arg]);
+    let report: serde_json::Value =
+        serde_json::from_slice(&json.stdout).map_err(|e| format!("doctor JSON: {e}"))?;
+    assert_eq!(
+        report["detected_languages"][0]["language"], "rust",
+        "{report}"
+    );
+    // Control: with no crate to credit, nothing is detected.
+    let empty = unique_temp_workspace("doctor-no-languages");
+    std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
+    // Its own Git root, so the enclosing checkout's config is not read.
+    init_git_fixture_repo(&empty).map_err(|e| e.to_string())?;
+    let none = run_ripr(&["doctor", "--root", &empty.display().to_string()]);
+    let _ = std::fs::remove_dir_all(&empty);
+    assert_eq!(
+        detected_line(&none)?,
+        "- Detected languages: none detected",
+        "{none:?}"
+    );
 
     let init = run_ripr(&["init", "--root", &repo_arg]);
     assert_success(&init);
