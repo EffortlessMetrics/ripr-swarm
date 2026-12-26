@@ -4365,7 +4365,10 @@ impl MovedConstant {
             }
             let (before, after) = changed.moved_integer(&owner.file, name)?;
             // Another item or local of the name may be the one compared.
-            if !declared_once(&index.files().get(&owner.file)?.source, name) {
+            let source = &index.files().get(&owner.file)?.source;
+            if !declared_once(source, name)
+                || !names_the_declared_constant(source, owner, probe.location.line, &operand, name)
+            {
                 return None;
             }
             Some(Self {
@@ -4451,8 +4454,26 @@ impl MovedConstant {
             .flat_map(|test| test.calls.iter())
             .filter(|call| call.name == owner.name)
             .peekable();
+        let agrees = |value: &str| {
+            plain_integer(value).is_some_and(|value| {
+                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
+            })
+        };
+        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
+            return false;
+        };
         calls.peek().is_some()
             && calls.all(|call| {
+                // The call facts of one line share its text, so each of its
+                // calls is read by itself and has to pass a plain integer.
+                let written = owner_calls_written(&call.text, &owner.name);
+                let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
+                if written > 1 {
+                    return read.len() == written
+                        && read
+                            .iter()
+                            .all(|row| row.get(position).is_some_and(|cell| agrees(cell)));
+                }
                 let rows = owner_call_parameter_values_where(
                     related_tests,
                     &owner.name,
@@ -4462,25 +4483,105 @@ impl MovedConstant {
                     &ReceiverParameters::none(),
                 );
                 // A `#[case(..)]` row the reader cannot read is left out of
-                // `rows`, so the ones that remain are not all inputs.
-                let cases = related_tests
+                // `rows`, so the ones that remain are not all inputs. A loop
+                // in the test repeats each row that is read, so their number
+                // alone does not show it.
+                let reads_every_case = related_tests
                     .iter()
                     .filter(|test| test.calls.iter().any(|seen| std::ptr::eq(seen, call)))
-                    .map(|test| crate::analysis::value_resolution::rstest_case_row_count(test))
-                    .max()
-                    .unwrap_or(0);
-                !rows.is_empty()
-                    && rows.len() >= cases
-                    && rows.iter().all(|row| {
-                        parameter_value(row, tested)
-                            .and_then(|cell| plain_integer(&cell.value))
-                            .is_some_and(|value| {
-                                holds(old_operator, value, self.before)
-                                    == holds(new_operator, value, self.after)
+                    .all(|test| {
+                        let cases = crate::analysis::value_resolution::rstest_case_row_count(test);
+                        rows.len() >= cases
+                            && read.iter().flatten().all(|argument| {
+                                let readable = (0..cases)
+                                    .filter(|&at| test_case_scalar_at(test, argument, at).is_some())
+                                    .count();
+                                readable == 0 || readable == cases
                             })
+                    });
+                !rows.is_empty()
+                    && reads_every_case
+                    && rows.iter().all(|row| {
+                        parameter_value(row, tested).is_some_and(|cell| agrees(&cell.value))
                     })
             })
     }
+}
+
+/// How many calls of a function named `name` the line `text` writes.
+fn owner_calls_written(text: &str, name: &str) -> usize {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    masked
+        .match_indices(name)
+        .filter(|(at, _)| {
+            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            !masked[..*at].ends_with(is_word)
+                && masked[at + name.len()..]
+                    .trim_start()
+                    .starts_with(['(', ':'])
+        })
+        .count()
+}
+
+/// Whether `operand` in the function of `owner` that covers `line` is the
+/// constant `name` that `source` declares: an item of the function's own
+/// module, or for `Self::NAME` an item of an `impl` of the same type there. A
+/// module that imports another `NAME` declares none itself, and a `use` in
+/// the function's body may bring one in.
+fn names_the_declared_constant(
+    source: &str,
+    owner: &FunctionSummary,
+    line: usize,
+    operand: &str,
+    name: &str,
+) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
+    let module = |node: &SyntaxNode| {
+        node.ancestors().skip(1).find(|node| {
+            ast::ItemList::can_cast(node.kind()) || ast::SourceFile::can_cast(node.kind())
+        })
+    };
+    let implemented = |node: &SyntaxNode| {
+        let self_type = ast::Impl::cast(node.parent()?.parent()?)?.self_ty()?;
+        Some(self_type.syntax().text().to_string())
+    };
+    let read = || {
+        let parse = crate::analysis::syntax::parse_clean_source_file_memoized(source)?;
+        let root = parse.tree().syntax().clone();
+        let covers_the_line = |node: &SyntaxNode| {
+            let range = node.text_range();
+            let line_at = |end: usize| source.get(..end).map(|text| text.matches('\n').count() + 1);
+            line_at(range.start().into()).is_some_and(|first| first <= line)
+                && line_at(range.end().into()).is_some_and(|last| line <= last)
+        };
+        let function = root
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|function| {
+                function
+                    .name()
+                    .is_some_and(|bound| bound.text() == owner.name)
+                    && covers_the_line(function.syntax())
+            })
+            .last()?;
+        let constant = root
+            .descendants()
+            .filter_map(ast::Const::cast)
+            .find(|constant| constant.name().is_some_and(|bound| bound.text() == name))?;
+        let (function, constant) = (function.syntax(), constant.syntax());
+        let same_scope = if operand.starts_with("Self::") {
+            implemented(function)? == implemented(constant)?
+        } else {
+            constant.parent() == module(constant)
+        };
+        (same_scope
+            && module(function) == module(constant)
+            && !function
+                .descendants()
+                .any(|node| ast::Use::can_cast(node.kind())))
+        .then_some(())
+    };
+    read().is_some()
 }
 
 /// Whether `source` declares `name` as a `const`, `static` or `let` once.

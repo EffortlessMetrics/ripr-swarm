@@ -1043,6 +1043,7 @@ fn a_brace_in_a_string_literal_is_not_a_whole_object() {
         r#"assert_eq!(format! ("{:?}", s), expected);"#,
         r#"assert_eq!(format!["{:?}", s], expected);"#,
         r#"assert_eq!(text, "Buf { cells: [7] }");"#,
+        r#"assert_eq!(text, "Éclair { café: 7 }");"#,
         r#"assert_eq!(text, "Buf {\n    cells: [7],\n}");"#,
     ] {
         assert_eq!(

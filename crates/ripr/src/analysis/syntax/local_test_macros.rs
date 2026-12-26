@@ -1155,16 +1155,18 @@ fn match_rows(
 ) -> Option<Vec<RowBindings>> {
     let elements = inner_elements(invocation.syntax());
     // The one optional trailing separator belongs to no row, so it is taken
-    // off before the rows are split. When the row itself ends in that token,
-    // the invocation's last one is the last row's own.
+    // off before the rows are split.
     if let Some(trailing) = matcher.trailing
         && elements.last().map(|element| element.kind()) == Some(trailing)
-        && !matches!(matcher.row.last(), Some(RowItem::Separator(RowSeparator::Token(kind))) if *kind == trailing)
         && let Some((_, rows)) = elements.split_last()
     {
         let read = rows_of(matcher, rows);
-        // A row that ends in `$end:tt` may take the token itself.
-        let may_end_a_row = matches!(matcher.row.last(), Some(RowItem::Variable { fragment, .. }) if fragment == "tt");
+        // A row that ends in that token or in `$end:tt` may take it itself.
+        let may_end_a_row = match matcher.row.last() {
+            Some(RowItem::Separator(RowSeparator::Token(kind))) => *kind == trailing,
+            Some(RowItem::Variable { fragment, .. }) => fragment == "tt",
+            _ => false,
+        };
         return if may_end_a_row {
             match (read, rows_of(matcher, &elements)) {
                 (Some(rows), None) | (None, Some(rows)) => Some(rows),

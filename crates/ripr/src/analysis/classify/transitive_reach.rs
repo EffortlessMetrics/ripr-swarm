@@ -1301,8 +1301,19 @@ fn with_value_item_names(mut types: Vec<String>, sources: &[&str]) -> Vec<String
 /// in `source`. `const fn` and a `'static` lifetime are not items of a
 /// value, and `const _:` binds no name.
 fn value_item_names(source: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (name, _) in value_items(source) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The items [`value_item_names`] reads, each with its declared type.
+fn value_items(source: &str) -> Vec<(String, String)> {
     let bytes = source.as_bytes();
-    let mut names = Vec::new();
+    let mut items = Vec::new();
     for keyword in ["const", "static"] {
         for (at, _) in source.match_indices(keyword) {
             let end = at + keyword.len();
@@ -1320,15 +1331,27 @@ fn value_item_names(source: &str) -> Vec<String> {
             let after = rest[name.len()..].trim_start();
             if !name.is_empty()
                 && name != "_"
-                && after.starts_with(':')
-                && !after.starts_with("::")
-                && !names.iter().any(|known| known == name)
+                && let Some(declared) = after.strip_prefix(':')
+                && !declared.starts_with(':')
             {
-                names.push(name.to_string());
+                let end = declared.find(['=', ';']).unwrap_or(declared.len());
+                items.push((name.to_string(), declared[..end].trim().to_string()));
             }
         }
     }
-    names
+    items
+}
+
+/// The first word of the place a changed statement writes: `out` in
+/// `out.push('a');`, `*out += 1;` and `write!(out, "a")?;`.
+fn written_place(changed: &str) -> &str {
+    let text = changed.trim_start();
+    let text = ["writeln!(", "write!("]
+        .iter()
+        .find_map(|start| text.strip_prefix(start))
+        .unwrap_or(text)
+        .trim_start_matches(['*', '&', '(', ' ']);
+    leading_ident(text.strip_prefix("mut ").unwrap_or(text))
 }
 
 /// Names that `source` binds to one of `names` by `NAME as ALIAS` or by
@@ -1681,23 +1704,53 @@ impl OwnerReach<'_, '_> {
             return false;
         };
         super::written_text::is_written_buffer(&test.body, &value, |loan| {
-            if loan.callee == self.owner_name {
-                self.may_write_the_loan(owner, changed, &loan)
-            } else {
-                self.reaching.contains(loan.callee)
-            }
-        }) || super::written_text::is_value_of(&test.body, &value, self.display_types())
+            self.may_write_the_loan(owner, changed, &loan, 0)
+        }) || {
+            let types = self.display_types();
+            super::written_text::is_value_of(&test.body, &value, types, |function| {
+                self.returns_another_type(function, types)
+            })
+        }
     }
 
-    /// Whether the call behind `loan` may be the owner writing the changed
-    /// text into the buffer. `Other::put(&mut s)` runs another type's `put`,
-    /// and `self.record()` writes none of the owner's parameters.
+    /// Whether the workspace has functions named `name` and none of them
+    /// returns one of `types`, `Self`, a parameter's type or an `impl Trait`.
+    fn returns_another_type(&self, name: &str, types: &[String]) -> bool {
+        let functions = self.graph.by_name.get(name);
+        functions.is_some_and(|functions| {
+            functions.iter().all(|function| {
+                super::owner_pin::declared_return_type(&function.body).is_none_or(|returned| {
+                    !returned.contains("Self")
+                        && !returned.contains("impl ")
+                        && !types
+                            .iter()
+                            .any(|ty| super::reveal::contains_as_whole_word(&returned, ty))
+                        && !returned
+                            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                            .any(|word| {
+                                word.len() == 1 && word.starts_with(|ch: char| ch.is_uppercase())
+                            })
+                })
+            })
+        })
+    }
+
+    /// Whether the call behind `loan` may lead to the owner writing the
+    /// changed text into the buffer. `Other::put(&mut s)` runs another type's
+    /// `put`, `self.record()` writes none of the owner's parameters, and a
+    /// wrapper has to hand its own parameter on.
     fn may_write_the_loan(
         &self,
         owner: &FunctionSummary,
         changed: &str,
         loan: &super::written_text::Loan<'_>,
+        depth: usize,
     ) -> bool {
+        const WRAPPER_LIMIT: usize = 6;
+        let is_owner = loan.callee == self.owner_name;
+        if !is_owner && (depth >= WRAPPER_LIMIT || !self.reaching.contains(loan.callee)) {
+            return false;
+        }
         let self_type = |function: &FunctionSummary| match &function.item.container {
             FunctionContainer::Inherent { self_ty }
             | FunctionContainer::TraitImpl { self_ty, .. } => self_ty
@@ -1707,29 +1760,47 @@ impl OwnerReach<'_, '_> {
                 .map(str::to_string),
             _ => None,
         };
-        let is_another_type = loan.qualifier.is_some_and(|qualifier| {
-            self_type(owner).as_deref() != Some(qualifier)
-                && self
-                    .graph
-                    .by_name
-                    .get(loan.callee)
-                    .into_iter()
-                    .flatten()
-                    .any(|function| self_type(function).as_deref() == Some(qualifier))
-        });
-        if is_another_type {
-            return false;
+        let named = || {
+            let functions = self.graph.by_name.get(loan.callee);
+            functions.into_iter().flatten().copied()
+        };
+        let is_of_the_qualifier = |function: &FunctionSummary| {
+            loan.qualifier
+                .is_some_and(|qualifier| self_type(function).as_deref() == Some(qualifier))
+        };
+        let names_a_type = named().any(is_of_the_qualifier);
+        let parameter_of = |function: &FunctionSummary| {
+            // `Log::put(&mut log, &mut s)` writes the receiver out.
+            let receiver = usize::from(loan.qualifier.is_some() && function.item.has_self_param);
+            let position = loan.position.checked_sub(receiver)?;
+            super::activation::function_parameters(function)
+                .get(position)
+                .cloned()
+        };
+        if is_owner {
+            if names_a_type && !is_of_the_qualifier(owner) {
+                return false;
+            }
+            // `self.log.push(1)` or `other.push(1)` writes another place.
+            let target = written_place(changed);
+            let is_elsewhere = target == "self"
+                || super::activation::function_parameters(owner)
+                    .iter()
+                    .any(|parameter| parameter == target);
+            return !is_elsewhere
+                || parameter_of(owner).is_none_or(|parameter| {
+                    super::reveal::contains_as_whole_word(changed, &parameter)
+                });
         }
-        // `Log::put(&mut log, &mut s)` writes the receiver out.
-        let receiver = usize::from(loan.qualifier.is_some() && owner.item.has_self_param);
-        let parameters = super::activation::function_parameters(owner);
-        let parameter = loan
-            .position
-            .checked_sub(receiver)
-            .and_then(|position| parameters.get(position));
-        !changed.trim_start().starts_with("self.")
-            || parameter
-                .is_none_or(|parameter| super::reveal::contains_as_whole_word(changed, parameter))
+        named()
+            .filter(|function| !names_a_type || is_of_the_qualifier(function))
+            .any(|function| {
+                parameter_of(function).is_some_and(|parameter| {
+                    super::written_text::hands_on_parameter(&function.body, &parameter, |loan| {
+                        self.may_write_the_loan(owner, changed, &loan, depth + 1)
+                    })
+                })
+            })
     }
 
     /// The names of the types, their aliases and their constants whose
@@ -1779,7 +1850,30 @@ impl OwnerReach<'_, '_> {
                 .values()
                 .map(|file| file.data().source.as_ref())
                 .collect();
-            with_value_item_names(with_type_aliases(types, &sources), &sources)
+            let mut types = with_type_aliases(types, &sources);
+            // A `const N: u8` runs no `Display` of these types.
+            let items: Vec<(String, String)> = sources
+                .iter()
+                .flat_map(|source| value_items(source))
+                .collect();
+            let is_of_one = |item: &str| {
+                types
+                    .iter()
+                    .any(|ty| super::reveal::contains_as_whole_word(item, ty))
+            };
+            let others: HashSet<&str> = items
+                .iter()
+                .filter(|(_, item_type)| !is_of_one(item_type))
+                .map(|(name, _)| name.as_str())
+                .collect();
+            let named: Vec<String> = items
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| !others.contains(name.as_str()) && !types.contains(name))
+                .cloned()
+                .collect();
+            types.extend(named);
+            types
         })
     }
 

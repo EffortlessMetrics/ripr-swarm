@@ -47,6 +47,13 @@ fn rendered_operand(operand: &str) -> Option<String> {
         .filter(|name| name.chars().all(|ch| ch == '_' || ch.is_alphanumeric()))?;
     match values {
         [value] if placeholder.is_empty() || placeholder == "0" => Some(value.clone()),
+        // `format!("{text}", text = s)`
+        [value] => value
+            .strip_prefix(placeholder)?
+            .trim_start()
+            .strip_prefix('=')
+            .filter(|value| !value.starts_with('='))
+            .map(|value| value.trim().to_string()),
         [] if !placeholder.is_empty() => Some(placeholder.to_string()),
         _ => None,
     }
@@ -88,10 +95,24 @@ pub(super) fn is_written_buffer(
         (is_string
             && std::iter::once(body.clone())
                 .chain(in_macros)
-                .any(|root| lends_to(&root, name, &writes)))
+                .any(|root| lends_to(&root, &[&format!("&mut {name}")], &writes)))
         .then_some(())
     };
     read().is_some()
+}
+
+/// Whether the function `definition` hands its parameter `name` on as it is
+/// to a call `writes` accepts. A parameter that only goes through another
+/// local is not followed.
+pub(super) fn hands_on_parameter(
+    definition: &str,
+    name: &str,
+    writes: impl Fn(Loan<'_>) -> bool,
+) -> bool {
+    parse_clean_source_file_memoized(definition).is_some_and(|parse| {
+        let spellings = [name, &format!("&mut *{name}"), &format!("&mut {name}")];
+        lends_to(parse.tree().syntax(), &spellings, &writes)
+    })
 }
 
 /// The initializer of the one binding of `name`.
@@ -106,13 +127,13 @@ fn sole_initializer(body: &SyntaxNode, name: &str) -> Option<ast::Expr> {
     ast::LetStmt::cast(pattern.syntax().parent()?)?.initializer()
 }
 
-fn lends_to(root: &SyntaxNode, name: &str, writes: &impl Fn(Loan<'_>) -> bool) -> bool {
+/// Whether a call below `root` that `writes` accepts takes an argument with
+/// one of the given spellings.
+fn lends_to(root: &SyntaxNode, spellings: &[&str], writes: &impl Fn(Loan<'_>) -> bool) -> bool {
     let is_loan = |argument: &ast::Expr| {
-        matches!(argument, ast::Expr::RefExpr(reference)
-            if reference.mut_token().is_some()
-                && reference
-                    .expr()
-                    .is_some_and(|lent| lent.syntax().text() == name))
+        let written = argument.syntax().text().to_string();
+        let words = written.split_whitespace().collect::<Vec<_>>().join(" ");
+        spellings.contains(&words.as_str())
     };
     let accepted = |node: SyntaxNode| {
         let (callee, qualifier, arguments) = match ast::MethodCallExpr::cast(node.clone()) {
@@ -155,11 +176,36 @@ const PLAIN_RESULTS: &[&str] = &[
 ];
 
 /// Whether `value` names one of `types` (a type, an alias or a constant of
-/// one), itself or through the one `let` that binds it.
-pub(super) fn is_value_of(test_body: &str, value: &str, types: &[String]) -> bool {
+/// one), itself or through the one `let` that binds it. `returns_another`
+/// tells whether a function of the workspace returns some other type.
+pub(super) fn is_value_of(
+    test_body: &str,
+    value: &str,
+    types: &[String],
+    returns_another: impl Fn(&str) -> bool,
+) -> bool {
     let names_one = |text: &str| types.iter().any(|ty| contains_as_whole_word(text, ty));
+    // `Version::parse("7").len()`, `Version::parse("7").major` and
+    // `major_of(&Version::parse("7"))` name the type and hold a value of
+    // another one.
+    let is_part = |expr: &ast::Expr| match expr {
+        ast::Expr::FieldExpr(_) => true,
+        ast::Expr::MethodCallExpr(call) => call.name_ref().is_some_and(|name| {
+            PLAIN_RESULTS.contains(&name.text().trim()) || returns_another(name.text().trim())
+        }),
+        ast::Expr::CallExpr(call) => matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+            if path
+                .path()
+                .and_then(|path| path.segment()?.name_ref())
+                .is_some_and(|name| returns_another(name.text().trim()))),
+        _ => false,
+    };
     if names_one(value) {
-        return true;
+        let mut expr = parse_expression(value.trim());
+        while let Some(ast::Expr::RefExpr(reference)) = &expr {
+            expr = reference.expr();
+        }
+        return expr.is_some_and(|expr| !is_part(&expr));
     }
     let name = value.trim_start_matches('&').trim();
     let read = || {
@@ -170,19 +216,11 @@ pub(super) fn is_value_of(test_body: &str, value: &str, types: &[String]) -> boo
         let annotated = ast::LetStmt::cast(binding.clone())?
             .ty()
             .is_some_and(|ty| names_one(&ty.syntax().text().to_string()));
-        // `Version::parse("7").len()` and `Version::parse("7").major` name
-        // the type and hold a value of another one.
-        let is_part = match &initializer {
-            ast::Expr::FieldExpr(_) => true,
-            ast::Expr::MethodCallExpr(call) => call
-                .name_ref()
-                .is_some_and(|name| PLAIN_RESULTS.contains(&name.text().trim())),
-            _ => false,
-        };
-        if is_part && !annotated {
-            return None;
+        if annotated {
+            return Some(());
         }
-        names_one(&binding.text().to_string()).then_some(())
+        (!is_part(&initializer) && names_one(&initializer.syntax().text().to_string()))
+            .then_some(())
     };
     read().is_some()
 }

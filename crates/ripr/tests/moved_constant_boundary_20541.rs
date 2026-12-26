@@ -56,6 +56,8 @@ fn finding_of(hunks: &str, lib: &str, test: &str) -> Result<Finding, String> {
         ),
         ("src/lib.rs", lib),
         ("tests/over.rs", test),
+        // A module of its own whose `CAP` the diff does not move.
+        ("src/limits.rs", "pub const CAP: u64 = 20;\n"),
         ("diff.patch", diff.as_str()),
     ] {
         let path = fixture.0.join(relative);
@@ -92,6 +94,7 @@ fn a_boundary_input_that_passes_on_both_versions_is_not_exposed() -> Result<(), 
     for (old, new, body) in [
         (10, 20, "assert!(over(20));"),
         (10, 20, "assert!(!over(10));\n    assert!(over(20));"),
+        (10, 20, "assert!(!over(10)); assert!(over(20));"),
     ] {
         assert_ne!(
             class_with(old, new, body)?,
@@ -113,6 +116,8 @@ fn an_input_that_separates_the_versions_keeps_its_credit() -> Result<(), String>
         (20, 10, "assert!(over(10));"),
         // One call is not read.
         (10, 20, "assert!(!over(7 + 8));\n    assert!(over(20));"),
+        // One call of a line with two is not read.
+        (10, 20, "assert!(!over(7 + 8)); assert!(over(20));"),
         // The test feeds the moved value itself, which the old code refuses.
         (10, 20, "assert!(over(CAP));"),
         // `n > 10` and `n >= 11` agree for every integer: an equivalent
@@ -144,6 +149,71 @@ fn a_case_row_that_is_not_read_leaves_the_reading_alone() -> Result<(), String> 
             "use app::over;\nuse rstest::rstest;\n#[rstest]\n#[case(20, true)]\n#[case({row})]\nfn pins(#[case] n: u64, #[case] want: bool) {{\n    assert_eq!(over(n), want);\n}}\n"
         );
         assert_eq!(class_of(hunks, lib, &test)?, expected, "{row}");
+    }
+    Ok(())
+}
+
+/// A loop repeats the one case that is read, so the number of rows does not
+/// show that the other case is not.
+#[test]
+fn a_case_row_that_is_not_read_beside_a_loop_leaves_the_reading_alone() -> Result<(), String> {
+    let hunks = "@@ -1,4 +1,4 @@\n-pub const CAP: u64 = 10;\n+pub const CAP: u64 = 20;\n pub fn over(n: u64, _pad: u64) -> bool {\n-    n > CAP\n+    n >= CAP\n }\n";
+    let lib =
+        "pub const CAP: u64 = 20;\npub fn over(n: u64, _pad: u64) -> bool {\n    n >= CAP\n}\n";
+    for (row, moved) in [("15 + 0, false", false), ("10, false", true)] {
+        let test = format!(
+            "use app::over;\nuse rstest::rstest;\n#[test]\nfn plain() {{\n    assert!(over(20, 0));\n}}\n#[rstest]\n#[case(20, true)]\n#[case({row})]\nfn pins(#[case] n: u64, #[case] want: bool) {{\n    for pad in [0, 1] {{\n        assert_eq!(over(n, pad), want);\n    }}\n}}\n"
+        );
+        let finding = finding_of(hunks, lib, &test)?;
+        let summary = &finding.ripr.infect.summary;
+        assert_eq!(
+            summary.contains("also moves the constant"),
+            moved,
+            "{row}: {summary}"
+        );
+    }
+    Ok(())
+}
+
+/// `inner` compares with the `CAP` it imports, which stays 20.
+#[test]
+fn an_imported_constant_is_not_the_moved_one() -> Result<(), String> {
+    for (import, moved) in [
+        ("use crate::limits::CAP;", false),
+        ("use crate::limits::*;", false),
+    ] {
+        let hunks = "@@ -2,1 +2,1 @@\n-pub const CAP: u64 = 10;\n+pub const CAP: u64 = 20;\n@@ -6,1 +6,1 @@\n-        n > CAP\n+        n >= CAP\n";
+        let lib = format!(
+            "pub mod limits;\npub const CAP: u64 = 20;\npub mod inner {{\n    {import}\n    pub fn over(n: u64) -> bool {{\n        n >= CAP\n    }}\n}}\n"
+        );
+        let test = "use app::inner::over;\n#[test]\nfn pins() {\n    assert!(over(20));\n}\n";
+        let finding = finding_of(hunks, &lib, test)?;
+        let summary = &finding.ripr.infect.summary;
+        assert_eq!(
+            summary.contains("also moves the constant"),
+            moved,
+            "{import}: {summary}"
+        );
+    }
+    Ok(())
+}
+
+/// `Self::CAP` is the constant of the function's own type.
+#[test]
+fn a_constant_of_the_same_type_is_the_moved_one() -> Result<(), String> {
+    for (holder, moved) in [("Gate", true), ("Other", false)] {
+        let hunks = "@@ -4,1 +4,1 @@\n-    pub const CAP: u64 = 10;\n+    pub const CAP: u64 = 20;\n@@ -8,1 +8,1 @@\n-        n > Self::CAP\n+        n >= Self::CAP\n";
+        let lib = format!(
+            "pub struct Gate;\npub struct Other;\nimpl {holder} {{\n    pub const CAP: u64 = 20;\n}}\nimpl Gate {{\n    pub fn over(n: u64) -> bool {{\n        n >= Self::CAP\n    }}\n}}\n"
+        );
+        let test = "use app::*;\n#[test]\nfn pins() {\n    assert!(Gate::over(20));\n}\n";
+        let finding = finding_of(hunks, &lib, test)?;
+        let summary = &finding.ripr.infect.summary;
+        assert_eq!(
+            summary.contains("also moves the constant"),
+            moved,
+            "{holder}: {summary}"
+        );
     }
     Ok(())
 }

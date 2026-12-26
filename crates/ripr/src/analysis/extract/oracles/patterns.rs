@@ -873,12 +873,12 @@ fn opens_a_format_call(code: &str) -> bool {
 /// fields (`Config { retries: 3 }`), as an expected value written beside a
 /// rendering bound to a `let`. `contents` keeps its escapes unprocessed.
 fn is_debug_rendering(contents: &str) -> bool {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     contents.match_indices(" {").any(|(at, brace)| {
         let named = contents[..at]
             .rsplit(|ch: char| !is_word(ch))
             .next()
-            .is_some_and(|name| name.starts_with(|ch: char| ch.is_ascii_uppercase()));
+            .is_some_and(|name| name.starts_with(char::is_uppercase));
         let fields = contents[at + brace.len()..]
             .trim_start_matches("\\n")
             .trim_start();

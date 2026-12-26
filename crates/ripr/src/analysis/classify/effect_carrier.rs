@@ -2180,6 +2180,11 @@ fn fn_signature_has_no_return(signature: &[Tok]) -> bool {
         .any(|(index, _)| punct(signature, index, '-') && punct(signature, index + 1, '>'))
 }
 
+/// Associated and std functions that write to none of their arguments. Any
+/// other path call in a pushed value (`std::mem::take(pending)`) may write
+/// through one.
+const PURE_STD_FUNCTIONS: &[&str] = &["default", "from", "max", "min", "new", "with_capacity"];
+
 /// The one field `self.<field>.<mutator>(..)` changes, when the whole
 /// expression is that statement and its arguments use no other receiver state
 /// and nothing opaque (#20713). The mutator is a std collection method by
@@ -2192,8 +2197,17 @@ fn directly_mutated_field(expression: &str) -> Option<String> {
         || !punct(&tokens, 5, '(')
         || !COLLECTION_MUTATORS.contains(&ident(&tokens, 4)?)
         || matching_close(&tokens, 5) != Some(tokens.len() - 1)
-        // `push({ *count += 1; 7 })` changes more than the field.
+        // `push({ *count += 1; 7 })` changes more than the field, and so may
+        // `push(std::mem::take(pending))`.
         || tokens[6..].contains(&Tok::Punct('='))
+        || (6..tokens.len()).any(|index| {
+            punct(&tokens, index - 1, ':')
+                && punct(&tokens, index + 1, '(')
+                && ident(&tokens, index).is_some_and(|name| {
+                    name.starts_with(|ch: char| ch.is_lowercase() || ch == '_')
+                        && !PURE_STD_FUNCTIONS.contains(&name)
+                })
+        })
     {
         return None;
     }

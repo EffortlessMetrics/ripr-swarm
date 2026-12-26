@@ -194,6 +194,11 @@ fn emit(f: &mut fmt::Formatter<'_>, major: u64) -> fmt::Result {
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { emit(f, self.major) }
 }
+pub const LUCKY: u8 = 7;
+pub const FIRST: Version = Version { major: 7 };
+impl Version {
+    pub fn count(&self) -> u8 { 7 }
+}
 ";
     assert_rows(
         PUT,
@@ -202,6 +207,7 @@ impl fmt::Display for Version {
         &[
             "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", s), \"7\");",
             "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(\"7\", format!(\"{s}\"));",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{text}\", text = s), \"7\");",
         ],
     )?;
     assert_rows(
@@ -220,6 +226,7 @@ impl fmt::Display for Version {
         &[
             "let v = super::Version { major: 7 };\n        assert_eq!(format!(\"{}\", v), \"7\");",
             "let v = super::Version { major: 7 };\n        assert_eq!(format!(\"{v}\"), \"7\");",
+            "assert_eq!(format!(\"{}\", FIRST), \"7\");",
         ],
     )?;
     assert_rows(
@@ -228,6 +235,9 @@ impl fmt::Display for Version {
         ExposureClass::WeaklyExposed,
         &[
             "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", 7), \"7\");",
+            "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", LUCKY), \"7\");",
+            "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", Version { major: 7 }.count()), \"7\");",
+            "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", Version { major: 7 }.major), \"7\");",
         ],
     )
 }
@@ -254,7 +264,84 @@ impl Log {
         &[
             "let mut count = 0;\n        let mut l = Log::default();\n        l.add(&mut count);\n        assert_eq!(Receipt { n: count }, Receipt { n: 1 });",
         ],
+    )?;
+    // The pushed value empties the buffer it is taken from.
+    const TAKEN: &str = "\
+#[derive(Default)]
+pub struct Log { log: Vec<Vec<u32>> }
+impl Log {
+    pub fn add(&mut self, pending: &mut Vec<u32>) {
+«||        self.log.push(std::mem::take(pending));
+»    }
+    pub fn len(&self) -> usize { self.log.len() }
+}
+";
+    assert_rows(
+        TAKEN,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let mut l = Log::default();\n        let batch = &mut Vec::from([1u32]);\n        l.add(batch);\n        assert_eq!(format!(\"{:?}\", batch), \"[]\");",
+        ],
     )
+}
+
+/// A function between the test and the owner has to hand the buffer on.
+#[test]
+fn a_wrapper_that_keeps_the_buffer_to_itself_shows_no_write() -> Result<(), String> {
+    const BAG: &str = "\
+#[derive(Default)]
+pub struct Bag { log: Vec<u32> }
+impl Bag {
+    pub fn update(&mut self) {
+«||        self.log.push(1);
+»    }
+    pub fn len(&self) -> usize { self.log.len() }
+}
+pub fn run(bag: &mut Bag, out: &mut String) {
+    bag.update();
+    out.push_str(\"ok\");
+}
+";
+    const TWO: &str = "\
+pub fn put(out: &mut String, log: &mut String) {
+«||    log.push_str(\"a\");
+»    out.push_str(\"b\");
+}
+pub fn run(out: &mut String, log: &mut String) {
+    put(out, log);
+}
+";
+    for (lib, body, expected) in [
+        (
+            BAG,
+            "let mut bag = Bag::default();\n        let mut s = String::new();\n        run(&mut bag, &mut s);\n        assert_eq!(format!(\"{}\", s), \"ok\");",
+            false,
+        ),
+        (
+            TWO,
+            "let mut s = String::new();\n        let mut l = String::new();\n        run(&mut s, &mut l);\n        assert_eq!(format!(\"{}\", s), \"b\");",
+            false,
+        ),
+        (
+            TWO,
+            "let mut s = String::new();\n        let mut l = String::new();\n        put(&mut s, &mut l);\n        assert_eq!(format!(\"{}\", s), \"b\");",
+            false,
+        ),
+        (
+            TWO,
+            "let mut s = String::new();\n        let mut l = String::new();\n        run(&mut s, &mut l);\n        assert_eq!(format!(\"{}\", l), \"a\");",
+            true,
+        ),
+    ] {
+        let class = class_of(lib, ProbeFamily::CallDeletion, body)?;
+        assert_eq!(
+            class == ExposureClass::Exposed,
+            expected,
+            "{class:?}: {body}"
+        );
+    }
+    Ok(())
 }
 
 /// A rendered buffer the changed line does not write, and a value that only

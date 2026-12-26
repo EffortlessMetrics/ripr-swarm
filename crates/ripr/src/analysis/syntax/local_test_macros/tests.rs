@@ -866,6 +866,11 @@ fn an_optional_trailing_separator_ends_a_table_and_nothing_else_does() {
             "$($name:ident : $input:expr => $want:expr,)* $(,)?".to_string(),
             "a: 1 => 2, b: 3 => 4,",
         ),
+        // One more token than the last row needs is the optional one.
+        (
+            "$($name:ident : $input:expr => $want:expr,)* $(,)?".to_string(),
+            "a: 1 => 2, b: 3 => 4,,",
+        ),
     ] {
         let expanded = expand_local_test_macros(&table(&matcher, rows));
         assert_eq!(expanded.len(), 1, "{matcher} on {rows}: {expanded:?}");
@@ -889,6 +894,10 @@ fn an_optional_trailing_separator_ends_a_table_and_nothing_else_does() {
         // Two trailing tokens, or one with no row at all.
         (format!("{arrow} $(,)?"), "a: 1 => 2,,"),
         (format!("{arrow} $(,)?"), ","),
+        (
+            "$($name:ident : $input:expr => $want:expr,)* $(,)?".to_string(),
+            "a: 1 => 2,,,",
+        ),
         // No optional separator in the matcher.
         (arrow.to_string(), "a: 1 => 2,"),
         // Endings this reader does not take.
