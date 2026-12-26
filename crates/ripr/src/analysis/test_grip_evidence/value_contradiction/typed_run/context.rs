@@ -1,9 +1,10 @@
 //! What the owner's file says of the names an owner uses.
 
+use super::imports::{declared_name, modules_around};
 use super::values::Shape;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::ast::{self, HasAttrs, HasName};
+use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxNode, TextRange};
 use std::rc::Rc;
 
@@ -50,6 +51,7 @@ pub(super) struct Context<'s> {
     owner: String,
     self_type: Option<String>,
     module: Option<TextRange>,
+    modules: Vec<String>,
     changed_lines: &'s [usize],
 }
 
@@ -62,6 +64,7 @@ impl<'s> Context<'s> {
             owner: String::new(),
             self_type: None,
             module: None,
+            modules: Vec::new(),
             changed_lines: &[],
         }
     }
@@ -73,17 +76,8 @@ impl<'s> Context<'s> {
         changed_lines: &'s [usize],
     ) -> Option<Self> {
         let file = parse_clean_source_file_memoized(source)?.tree();
-        let body = owner.body.as_str().trim();
-        let mut found = file
-            .syntax()
-            .descendants()
-            .filter_map(ast::Fn::cast)
-            .filter(|function| {
-                named(function, &owner.name)
-                    && function.syntax().text().to_string().trim().ends_with(body)
-            });
-        let function = found.next()?;
-        if found.next().is_some() || !plain(&function) {
+        let function = function_in(&file, &owner.name, owner.body.as_str())?;
+        if !plain(&function) {
             return None;
         }
         let self_type = match &owner.impl_context {
@@ -104,9 +98,11 @@ impl<'s> Context<'s> {
             }),
             None => SourceFile::can_cast(holder.kind()) || ast::ItemList::can_cast(holder.kind()),
         };
+        let modules = modules_around(function.syntax())?;
         holds_function.then(|| Self {
             source,
             module: module_of(function.syntax()),
+            modules,
             file: Some(file.clone()),
             owner: owner.name.clone(),
             self_type,
@@ -136,6 +132,56 @@ impl<'s> Context<'s> {
         let plain = item.mut_token().is_none() && item.attrs().next().is_none();
         self.settled(item.syntax(), plain)?;
         Some((item.ty()?, item.body()?))
+    }
+
+    /// The names of the inline modules around the owner.
+    pub(super) fn modules(&self) -> &[String] {
+        &self.modules
+    }
+
+    /// Whether `path`, from the top of the file, names an item.
+    pub(super) fn declares(&self, path: &[String]) -> bool {
+        self.item_at(path).is_some()
+    }
+
+    /// The constant that `path`, from the top of the file, names. Its value
+    /// is read where the owner stands, so elsewhere it may name nothing.
+    pub(super) fn constant_at(&self, path: &[String]) -> Option<(ast::Type, ast::Expr)> {
+        let item = self.item_at(path)?;
+        let (ty, value, plain) = match &item {
+            ast::Item::Const(item) => (item.ty()?, item.body()?, true),
+            ast::Item::Static(item) => (item.ty()?, item.body()?, item.mut_token().is_none()),
+            _ => return None,
+        };
+        let mut paths = value.syntax().descendants().filter_map(ast::Path::cast);
+        let settled = plain
+            && !self.touched(item.syntax())
+            && (module_of(item.syntax()) == self.module || paths.next().is_none());
+        settled.then_some((ty, value))
+    }
+
+    /// The one item at `path`, when neither it nor a module around it has an
+    /// attribute that may leave it out.
+    fn item_at(&self, path: &[String]) -> Option<ast::Item> {
+        let (name, modules) = path.split_last()?;
+        let one = |items: &mut dyn Iterator<Item = ast::Item>, name: &str| {
+            let mut found = items.filter(|item| declared_name(item).as_deref() == Some(name));
+            let item = found.next().filter(|_| found.next().is_none())?;
+            let mut attributes = item.syntax().children().filter_map(ast::Attr::cast);
+            (!attributes.any(|attribute| changes_the_item(&attribute))).then_some(item)
+        };
+        let mut list: Option<ast::ItemList> = None;
+        let within = |list: &Option<ast::ItemList>, name: &str| match list {
+            Some(list) => one(&mut list.items(), name),
+            None => one(&mut self.file.as_ref()?.items(), name),
+        };
+        for module in modules {
+            let ast::Item::Module(module) = within(&list, module)? else {
+                return None;
+            };
+            list = Some(module.item_list()?);
+        }
+        within(&list, name)
     }
 
     pub(super) fn function(&self, name: &str) -> Option<ast::Fn> {
@@ -284,6 +330,25 @@ impl<'s> Context<'s> {
             .iter()
             .any(|line| line + 1 >= first && *line <= last + 1)
     }
+}
+
+/// The one function `name` of the file whose text ends with `body`.
+pub(super) fn function_in(file: &SourceFile, name: &str, body: &str) -> Option<ast::Fn> {
+    let mut found = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            named(function, name)
+                && function
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .trim()
+                    .ends_with(body.trim())
+        });
+    let function = found.next()?;
+    found.next().is_none().then_some(function)
 }
 
 fn named(item: &impl HasName, name: &str) -> bool {

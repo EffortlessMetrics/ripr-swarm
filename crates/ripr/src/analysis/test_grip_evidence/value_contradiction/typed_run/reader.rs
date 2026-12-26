@@ -1,14 +1,17 @@
 //! Turns the syntax of a function into what a typed run evaluates, or refuses
 //! it.
 
-use super::context::Context;
+use super::context::{Context, function_in};
+use super::imports::{Imports, imported_in_a_block};
 use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
-use crate::analysis::syntax::{parse_clean_expression, parse_clean_source_file};
+use crate::analysis::syntax::{
+    parse_clean_expression, parse_clean_source_file, parse_clean_source_file_memoized,
+};
 use ra_ap_syntax::ast::{
     self, ArithOp, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasGenericParams, HasLoopBody,
     HasName, LogicOp, UnaryOp,
 };
-use ra_ap_syntax::{AstNode, SyntaxKind};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::rc::Rc;
 
 /// How deep the read nests, so neither the read nor the run can overflow the
@@ -164,14 +167,26 @@ impl Program {
 
     /// A test that calls this program's owner, and no other function but the
     /// associated ones of the owner's file. `None` when anything in it is not
-    /// read.
-    pub(super) fn read_test(&self, text: &str, context: &Context<'_>) -> Option<Test> {
-        let parse = parse_clean_source_file(text)?;
-        let test = parse
-            .tree()
-            .syntax()
-            .descendants()
-            .find_map(ast::Fn::cast)?;
+    /// read. The constants it names are read when `file` gives the source
+    /// around it and what its imports mean.
+    pub(super) fn read_test(
+        &self,
+        (name, text): (&str, &str),
+        file: Option<(&str, &Imports<'_>)>,
+        context: &Context<'_>,
+    ) -> Option<Test> {
+        let placed = file.and_then(|(source, imports)| {
+            let file = parse_clean_source_file_memoized(source)?.tree();
+            Some((function_in(&file, name, text)?, imports))
+        });
+        let (test, imports) = match placed {
+            Some((test, imports)) => (test, Some(imports)),
+            None => {
+                let file = parse_clean_source_file(text)?.tree();
+                let test = file.syntax().descendants().find_map(ast::Fn::cast)?;
+                (test, None)
+            }
+        };
         if test.async_token().is_some() || test.param_list()?.params().next().is_some() {
             return None;
         }
@@ -186,6 +201,8 @@ impl Program {
             self_type: None,
             library: &mut library,
             in_test: true,
+            imports,
+            invocation: None,
         }
         .block(&test.body()?, MAX_DEPTH)?;
         let functions = library.functions.into_iter().skip(known);
@@ -224,6 +241,8 @@ fn read_function(
         self_type,
         library,
         in_test: false,
+        imports: None,
+        invocation: None,
     };
     let list = function.param_list()?;
     let mut parameters = Vec::new();
@@ -291,6 +310,11 @@ struct Reader<'a, 'c> {
     library: &'a mut Library,
     /// Assertions are read in a test, and no function but the owner is.
     in_test: bool,
+    /// What the names of constants in a test mean.
+    imports: Option<&'a Imports<'a>>,
+    /// The macro call whose operands are read. They are parsed by themselves,
+    /// so the names in them are looked up from here.
+    invocation: Option<SyntaxNode>,
 }
 
 impl Reader<'_, '_> {
@@ -322,7 +346,7 @@ impl Reader<'_, '_> {
                     Statement::Expression(self.expression(&statement.expr()?, depth)?)
                 }
                 ast::Stmt::Item(ast::Item::Use(item))
-                    if self.in_test && imports_only_types(&item) =>
+                    if self.in_test && self.invocation.is_none() && imports_plain_names(&item) =>
                 {
                     continue;
                 }
@@ -483,25 +507,59 @@ impl Reader<'_, '_> {
             if let Some(variant) = prelude_variant(&name) {
                 return (variant == "None").then_some(Expression::Variant(variant, None));
             }
-            // A constant is not read in a test, whose file is another one.
-            if !starts_lower(&name) && !self.in_test {
-                let (ty, value) = self.context.constant(&name)?;
-                let ty = self.declared(&ty)?;
-                return Some(Expression::Typed(ty, self.boxed(Some(value), depth)?));
+            if self.in_test {
+                if starts_lower(&name) && !imported_in_a_block(&self.node_of(path), &name) {
+                    return Some(Expression::Local(name));
+                }
+                return self.imported(path, depth);
             }
-            return starts_lower(&name).then_some(Expression::Local(name));
+            if starts_lower(&name) {
+                return Some(Expression::Local(name));
+            }
+            return self.constant(self.context.constant(&name)?, depth);
         }
         if path.segment()?.self_token().is_some() && path.qualifier().is_none() {
             return Some(Expression::Local("self".to_string()));
         }
         // `i32::MAX`.
-        let ty = IntType::named(&path.qualifier()?.syntax().text().to_string())?;
+        let Some(ty) = IntType::named(&path.qualifier()?.syntax().text().to_string()) else {
+            return self.imported(path, depth);
+        };
         let value = match path.segment()?.name_ref()?.text().to_string().as_str() {
             "MAX" => ty.limits()?.1,
             "MIN" => ty.limits()?.0,
             _ => return None,
         };
         Some(Expression::Constant(Data::Int(value, Some(ty))))
+    }
+
+    /// Where the names of `path` are looked up.
+    fn node_of(&self, path: &ast::Path) -> SyntaxNode {
+        let node = self.invocation.as_ref().unwrap_or(path.syntax());
+        node.clone()
+    }
+
+    /// A constant of the owner's file that a test names.
+    fn imported(&mut self, path: &ast::Path, depth: usize) -> Option<Expression> {
+        let node = self.node_of(path);
+        let found = self
+            .imports
+            .filter(|_| self.in_test)?
+            .constant(path, &node)?;
+        // Its value is written in the owner's file, not in the test.
+        self.in_test = false;
+        let read = self.constant(found, depth);
+        self.in_test = true;
+        read
+    }
+
+    fn constant(
+        &mut self,
+        (ty, value): (ast::Type, ast::Expr),
+        depth: usize,
+    ) -> Option<Expression> {
+        let ty = self.declared(&ty)?;
+        Some(Expression::Typed(ty, self.boxed(Some(value), depth)?))
     }
 
     fn binary(&mut self, binary: &ast::BinExpr, depth: usize) -> Option<Expression> {
@@ -710,6 +768,18 @@ impl Reader<'_, '_> {
     /// `vec![..]`, and in a test the assertions. An assertion's message is
     /// evaluated only when it fails, which ends the reading.
     fn invocation(&mut self, invoked: &ast::MacroCall, depth: usize) -> Option<Expression> {
+        let outermost = self.invocation.is_none();
+        if outermost {
+            self.invocation = Some(invoked.syntax().clone());
+        }
+        let read = self.operands(invoked, depth);
+        if outermost {
+            self.invocation = None;
+        }
+        read
+    }
+
+    fn operands(&mut self, invoked: &ast::MacroCall, depth: usize) -> Option<Expression> {
         let name = invoked.path()?.as_single_name_ref()?.text().to_string();
         let mut operands = macro_operands(invoked)?.into_iter();
         if name == "vec" {
@@ -823,26 +893,14 @@ fn has_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
         .any(|child| ast::Attr::can_cast(child.kind()))
 }
 
-/// Whether each name of `item` is a type's. An imported constant or function
-/// would hide a local of an outer block.
-fn imports_only_types(item: &ast::Use) -> bool {
+/// Whether a `use` in a test brings in names one by one, always.
+fn imports_plain_names(item: &ast::Use) -> bool {
     !has_attribute(item.syntax())
         && item
             .syntax()
             .descendants()
             .filter_map(ast::UseTree::cast)
-            .filter(|tree| tree.use_tree_list().is_none())
-            .all(|tree| {
-                let renamed = tree.rename().map(|rename| rename.name());
-                let name = match renamed {
-                    Some(name) => name.map(|name| name.text().to_string()),
-                    None => tree
-                        .path()
-                        .and_then(|path| path.segment()?.name_ref())
-                        .map(|name| name.text().to_string()),
-                };
-                tree.star_token().is_none() && name.is_some_and(|name| !starts_lower(&name))
-            })
+            .all(|tree| tree.star_token().is_none())
 }
 
 pub(super) fn starts_lower(name: &str) -> bool {
