@@ -227,6 +227,12 @@ fn plain_operand(operand: &str) -> bool {
                     | "match"
                     | "const"
                     | "return"
+                    | "case"
+                    | "throw"
+                    | "raise"
+                    | "typeof"
+                    | "void"
+                    | "new"
             )
         })
 }

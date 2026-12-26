@@ -53,6 +53,19 @@ const TEST_LIBRARY_MARKERS: &[&str] = &[
     "cucumber",
 ];
 
+/// Forms of a test block that only a test runner offers.
+const TEST_BLOCK_VARIANTS: &[&str] = &[
+    "describe.each(",
+    "describe.only(",
+    "describe.skip(",
+    "it.each(",
+    "it.only(",
+    "it.skip(",
+    "test.each(",
+    "test.only(",
+    "test.skip(",
+];
+
 /// Whether any of the project's own sources may hold a test ripr did not index.
 pub(super) fn sources_may_hold_tests<'a>(sources: impl IntoIterator<Item = &'a str>) -> bool {
     sources.into_iter().any(|source| {
@@ -68,6 +81,9 @@ pub(super) fn sources_may_hold_tests<'a>(sources: impl IntoIterator<Item = &'a s
             || ["describe(", "it(", "test("]
                 .iter()
                 .any(|block| opens_titled_block(source, block))
+            || TEST_BLOCK_VARIANTS
+                .iter()
+                .any(|block| source.contains(block))
     })
 }
 

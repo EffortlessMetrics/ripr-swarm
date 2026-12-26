@@ -77,6 +77,10 @@ fn a_condition_without_one_plain_boundary_names_none() {
         "while index < items.len() {",
         "while position < len(text):",
         "while (i < rows.length) {",
+        "case n > limit:",
+        "throw n > limit ? late : early",
+        "return typeof a > b",
+        "if (new Date(a) > new Date(b)) {",
     ] {
         assert_eq!(case(text, false), None, "{text}");
     }

@@ -8,6 +8,7 @@ fn a_source_that_names_a_test_library_may_hold_tests() {
     ]));
     for source in [
         "import test from 'node:test';\n",
+        "test.each([[100, 1]])('fee', (a, b) => { expect(fee(a)).toBe(b); });\n",
         "import assert from 'assert/strict';\nassert.equal(fee(100), 1);\n",
         "import { test } from '@japa/runner';\ntest('fee', ({ assert }) => {});\n",
         "require('should');\nit(\"adds\", () => { fee(1).should.equal(1); });\n",
