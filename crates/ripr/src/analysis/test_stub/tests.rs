@@ -718,6 +718,56 @@ pub fn gate(n: u8) -> u8 {
 }
 
 #[test]
+fn a_limit_the_owner_imports_in_its_own_body_stays_a_fill_in() -> Result<(), String> {
+    // (item before the owner, import in the owner's body, whether `LIMIT` is written)
+    for (item, import, written) in [
+        ("", "use core::u32::MAX as LIMIT;", false),
+        ("", "use limits::LIMIT;", false),
+        ("", "use limits::{self, FLOOR, r#LIMIT};", false),
+        // The file's own constant is hidden by the import inside the body.
+        ("const LIMIT: u32 = 3;\n", "use limits::LIMIT;", false),
+        // A rename away from the name, or another name, binds nothing here.
+        (
+            "const LIMIT: u32 = 3;\n",
+            "use limits::LIMIT as OTHER;",
+            true,
+        ),
+        ("const LIMIT: u32 = 3;\n", "use limits::FLOOR;", true),
+        // A glob in the body may be what names it, unless the file does.
+        ("", "use limits::*;", false),
+        ("const LIMIT: u32 = 3;\n", "use Kind::*;", true),
+        // The same import at file level is visible to the inline test.
+        ("use limits::LIMIT;\n", "", true),
+    ] {
+        let source = format!(
+            "{item}pub fn over(amount: u32) -> u32 {{\n    {import}\n    if amount >= LIMIT {{ 1 }} else {{ 0 }}\n}}\n"
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "amount >= LIMIT",
+            SeamKind::PredicateBoundary,
+            boundary("amount == LIMIT"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains("let amount: u32 = LIMIT;"),
+            written,
+            "{item}{import}: {}",
+            stub.text
+        );
+        assert_eq!(
+            stub.text.contains("let amount: u32 = todo!("),
+            !written,
+            "{item}{import}: {}",
+            stub.text
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn integration_stub_leaves_a_nested_module_public_constant_as_a_fill_in() -> Result<(), String> {
     const SOURCE: &str = "mod limits {
     pub const LIMIT: u8 = 3;

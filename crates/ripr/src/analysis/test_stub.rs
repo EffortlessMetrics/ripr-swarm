@@ -1636,7 +1636,7 @@ fn boundary_inputs(seam: &RepoSeam, signature: &OwnerSignature) -> Vec<(String, 
 /// Whether `binding` is still the owner's parameter where the comparison at
 /// `offset` reads it (no `mut`, rebinding, assignment or local item of the
 /// name before it), and `value`, when it names something rather than being
-/// a literal, is not an item or binding of the owner's own body. Fails
+/// a literal, is not an item, import or binding of the owner's own body. Fails
 /// closed when the source does not parse or no `fn` holds the offset.
 fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) -> bool {
     let Some(parse) = parse_clean_source_file(source) else {
@@ -1743,7 +1743,8 @@ fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) 
                     })
             })
     };
-    stable(binding) && (literal || stable(value))
+    stable(binding)
+        && (literal || (stable(value) && !match_inputs::only_a_body_glob_names(&owner, value)))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
