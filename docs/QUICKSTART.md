@@ -880,10 +880,11 @@ repair from its receipt.
 
 In a Python or TypeScript project with no Rust crate at its root, `first-pr`
 currently ends in `blocked artifact` whenever no repairable gap is selected,
-including after a successful repair. In our runs the printed reason was
-`source_corpus_provenance_unavailable`: `first-pr` cannot bind preview
-evidence to the workspace. Follow the printed reason and recovery, run the
-test you added, then confirm with `ripr check`.
+including after a successful repair. After a repair the printed reason in our
+runs was `source_corpus_provenance_unavailable`: `first-pr` cannot bind
+preview evidence to the workspace. A change with no findings instead says the
+ledger parsed but projected no records. Follow the printed reason and
+recovery, run the test you added, then confirm with `ripr check`.
 
 ## Troubleshooting
 
