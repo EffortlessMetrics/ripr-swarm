@@ -759,6 +759,44 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
+    /// One sentence about untracked files whose tests count, or may count,
+    /// toward this snapshot (#20437), or `None`. Only a working-tree refresh
+    /// reads test files from disk, so only it can relate a test Git does not
+    /// hold; a committed refresh lists a gap such a test closes.
+    fn untracked_tests_read_note(&self) -> Option<String> {
+        if self.source != RefreshSource::Worktree {
+            return None;
+        }
+        let reading = crate::output::analyzed_revisions::untracked_reading(
+            &self.findings,
+            &self.scope.untracked,
+        );
+        let may_hold = crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+            .replace("these results", "this snapshot");
+        if !reading.read.is_empty() {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.read, str::to_string);
+            let verb = crate::output::analyzed_revisions::UNTRACKED_READ_VERB;
+            let others = if reading.rest_may_hold_tests {
+                let rest =
+                    crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+                format!(" Other untracked files are present ({rest}), and {may_hold}.")
+            } else {
+                String::new()
+            };
+            return Some(format!(
+                "tests in untracked files ({listing}) were read and {verb} this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will not see them.{others}"
+            ));
+        }
+        reading.rest_may_hold_tests.then(|| {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+            format!(
+                "untracked files are present ({listing}) and {may_hold}; run `git add <paths>` for the test files among them before you commit, or a committed refresh will not see them."
+            )
+        })
+    }
+
     /// The withheld-custody reason when this worktree snapshot's saved source
     /// or `HEAD` changed between its findings and seam inventory passes, so
     /// reads route the agent to refresh again instead of to a producer fact.
@@ -1774,8 +1812,15 @@ impl WorkspaceSession {
                 })
                 .all(|item| GapListFilter::default().excludes_exposed_by_default(item))
         {
-            outcome["label"] =
-                json!("no test gap found: every finding is already gripped by existing tests");
+            outcome["label"] = match snapshot.untracked_tests_read_note() {
+                // #20437: not "existing" tests when Git does not hold them.
+                Some(_) => json!(
+                    "no test gap listed: every finding is gripped by a test, and a test in an untracked file Git does not hold may count (see limitations)"
+                ),
+                None => {
+                    json!("no test gap found: every finding is already gripped by existing tests")
+                }
+            };
         }
         // #13280: a zero-item no-scope snapshot examined no behavior, from
         // either capture source (#13096); say so beside the typed kind so
@@ -1842,6 +1887,11 @@ impl WorkspaceSession {
                 "the list is deterministic for its snapshot identity; a refresh replaces the snapshot and its identities",
             ],
         });
+        if let Some(note) = snapshot.untracked_tests_read_note()
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(json!(note));
+        }
         // Additive (#12921): the filtered items reached only by a proof harness
         // ripr does not evaluate. A subset of the `no_static_path` items and
         // never test coverage; absent when zero.
@@ -2293,12 +2343,21 @@ fn worktree_scope_disclosure(snapshot: &Snapshot) -> Value {
         } else {
             named.join(", ")
         };
+        // #20437: an untracked test file is read from disk, so its tests can
+        // close a gap here that a committed read reopens. Never call such a
+        // file invisible.
+        let remedy = match snapshot.untracked_tests_read_note() {
+            Some(read) => format!(
+                "{read} Changes in untracked files are not analyzed as changed code; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`"
+            ),
+            None => "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`".to_string(),
+        };
         disclosure["untracked_edits"] = json!({
             "files": named,
             "total": scope.untracked.len(),
             "more": more,
             "listing_example": listing,
-            "remedy": "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`",
+            "remedy": remedy,
         });
     }
     if !scope.ignored.is_empty() {

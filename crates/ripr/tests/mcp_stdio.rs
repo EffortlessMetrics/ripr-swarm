@@ -8922,6 +8922,196 @@ fn refresh_source_worktree_discloses_untracked_input_and_the_intent_to_add_remed
     Ok(())
 }
 
+/// #20437: a working-tree refresh reads a test file Git does not hold, so its
+/// test can close a gap. The answers name the file as read instead of calling
+/// it invisible, a committed refresh lists the gap again, and intent-to-add
+/// leaves an ordinary all-gripped answer.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn worktree_refresh_names_an_untracked_test_file_that_closes_a_gap() -> Result<(), String> {
+    const TIMEOUT: Duration = Duration::from_mins(3);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("clock before Unix epoch: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-mcp-stdio-untracked-test-{}-{stamp}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let write = |relative: &str, body: &str| {
+        let path = root.join(relative);
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, body))
+            .map_err(|error| format!("write {relative}: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"untracked-test-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nname = \"untracked_test_fixture\"\npath = \"src/lib.rs\"\n\n[workspace]\n",
+    )?;
+    write(".gitignore", "/target/\n")?;
+    let label = |text: &str| {
+        format!(
+            "pub fn label(n: u32) -> &'static str {{\n    if n > 10 {{\n        return \"{text}\";\n    }}\n    \"small\"\n}}\n"
+        )
+    };
+    write("src/lib.rs", &label("big"))?;
+    write(
+        "tests/a.rs",
+        "use untracked_test_fixture::label;\n\n#[test]\nfn small() {\n    assert_eq!(label(1), \"small\");\n}\n",
+    )?;
+    fixture_git_ok(&root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+    fixture_git_ok(&root, &["config", "user.name", "ripr fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@ripr.invalid"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    commit_fixture(&root, "big label")?;
+    fixture_git_ok(&root, &["checkout", "-q", "-b", "probe"])?;
+    write("src/lib.rs", &label("huge"))?;
+    commit_fixture(&root, "huge label")?;
+    write(
+        "tests/new.rs",
+        "use untracked_test_fixture::label;\n\n#[test]\nfn big() {\n    assert_eq!(label(11), \"huge\");\n}\n",
+    )?;
+
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), TIMEOUT)?;
+    let mut refresh_and_list = |call: &str, source: &str| -> Result<(Value, Value), String> {
+        let reply = session.call_tool(
+            &format!("{call}-refresh"),
+            "ripr_refresh",
+            json!({ "source": source }),
+            TIMEOUT,
+        )?;
+        let refresh = structured_tool_success(&reply, "ripr_refresh")?.clone();
+        let reply = session.call_tool(
+            &format!("{call}-list"),
+            "ripr_list_gaps",
+            json!({}),
+            TIMEOUT,
+        )?;
+        Ok((
+            refresh,
+            structured_tool_success(&reply, "ripr_list_gaps")?.clone(),
+        ))
+    };
+    let names_the_file = |list: &Value| {
+        list["limitations"].as_array().is_some_and(|all| {
+            all.iter().filter_map(Value::as_str).any(|text| {
+                text.contains("tests in untracked files (tests/new.rs) were read")
+                    && text.contains("git add")
+            })
+        })
+    };
+
+    let (refresh, list) = refresh_and_list("untracked", "worktree")?;
+    let remedy = refresh
+        .pointer("/scope/untracked_edits/remedy")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !remedy.contains("tests in untracked files (tests/new.rs) were read")
+        || remedy.contains("invisible")
+    {
+        return Err(format!(
+            "the refresh must say the untracked test was read: {refresh}"
+        ));
+    }
+    if list["items"]
+        .as_array()
+        .is_none_or(|items| !items.is_empty())
+        || !names_the_file(&list)
+        || list
+            .pointer("/outcome/label")
+            .and_then(Value::as_str)
+            .is_none_or(|label| !label.contains("untracked") || label.contains("existing tests"))
+    {
+        return Err(format!(
+            "the empty list must name the untracked test file: {list}"
+        ));
+    }
+
+    // Control: Git's own content does not hold the test, so the gap is listed.
+    let (_, list) = refresh_and_list("committed", "committed")?;
+    if list["items"]
+        .as_array()
+        .is_none_or(|items| items.len() != 1)
+        || names_the_file(&list)
+    {
+        return Err(format!(
+            "a committed refresh must list the gap and name no read file: {list}"
+        ));
+    }
+
+    // Control: once Git knows the file, the plain all-gripped answer returns.
+    fixture_git_ok(&root, &["add", "-N", "tests/new.rs"])?;
+    let (refresh, list) = refresh_and_list("intent", "worktree")?;
+    if refresh.pointer("/scope/untracked_edits").is_some()
+        || names_the_file(&list)
+        || list.pointer("/outcome/label")
+            != Some(&json!(
+                "no test gap found: every finding is already gripped by existing tests"
+            ))
+    {
+        return Err(format!(
+            "an intent-to-add test file is an ordinary test: {refresh} {list}"
+        ));
+    }
+
+    // Control: a committed refresh reads `HEAD`, so a test `HEAD` holds is
+    // never named as untracked, even with the file out of the index.
+    commit_fixture(&root, "add the closing test")?;
+    fixture_git_ok(&root, &["rm", "-q", "--cached", "tests/new.rs"])?;
+    let (_, list) = refresh_and_list("out-of-index", "committed")?;
+    if names_the_file(&list) {
+        return Err(format!(
+            "a committed refresh must not name a file HEAD holds: {list}"
+        ));
+    }
+
+    // More related tests than a finding keeps: the untracked file's test may
+    // be one the list dropped, so the answer names the file and says a test
+    // there may count, instead of calling it unread.
+    for index in 1..=11 {
+        write(
+            &format!("tests/a{index:02}.rs"),
+            "use untracked_test_fixture::label;\n\n#[test]\nfn small() {\n    assert_eq!(label(1), \"small\");\n}\n",
+        )?;
+    }
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a01.rs", "tests/a02.rs", "tests/a03.rs"],
+    )?;
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a04.rs", "tests/a05.rs", "tests/a06.rs"],
+    )?;
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a07.rs", "tests/a08.rs", "tests/a09.rs"],
+    )?;
+    fixture_git_ok(&root, &["add", "tests/a10.rs", "tests/a11.rs"])?;
+    let (refresh, list) = refresh_and_list("capped", "worktree")?;
+    let may_count = |text: &str| {
+        text.contains("tests/new.rs")
+            && text.contains("a test there may still count toward this snapshot")
+            && text.contains("git add")
+    };
+    let remedy = refresh
+        .pointer("/scope/untracked_edits/remedy")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let listed = list["limitations"]
+        .as_array()
+        .is_some_and(|all| all.iter().filter_map(Value::as_str).any(may_count));
+    if !may_count(remedy) || !listed {
+        return Err(format!(
+            "a capped related-test list must say the untracked test may count: {refresh} {list}"
+        ));
+    }
+    Ok(())
+}
+
 /// #15240: `ripr_prepare_repair` re-verifies the consumed-source custody the
 /// repair card re-verifies, so it never mints a ready transaction over source
 /// that changed (edited source, edited test, deleted file) after the snapshot

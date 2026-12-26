@@ -191,6 +191,80 @@ fn working_tree_read_warns_on_untracked_files_and_describes_its_range() {
     );
 }
 
+/// #20437: a working-tree read that related a test from an untracked file
+/// says the test was read and counts, and keeps the "not analyzed" warning
+/// for the untracked files it did not read.
+#[test]
+fn working_tree_read_names_untracked_test_files_it_related() {
+    let mut output = output_with_unknown_finding();
+    output.base = Some("origin/main".to_string());
+    output.findings[0]
+        .related_tests
+        .push(crate::domain::RelatedTest {
+            name: "big".to_string(),
+            file: PathBuf::from("tests/new.rs"),
+            line: 3,
+            oracle: None,
+            oracle_kind: crate::domain::OracleKind::Unknown,
+            oracle_strength: crate::domain::OracleStrength::Weak,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: crate::domain::RelatedTestRole::Contributing,
+        });
+    output.untracked_working_tree_source_paths =
+        vec!["tests/new.rs".to_string(), "src/extra.rs".to_string()];
+    output.analyzed_revisions = Some(revisions(true));
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "::warning title=ripr untracked tests read::Tests in untracked files (tests/new.rs) were read and may count toward these results, but Git does not hold them: run `git add <path>` before you commit"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "::warning title=ripr untracked files not analyzed::Untracked files (src/extra.rs) are not in the working-tree diff"
+        ),
+        "{rendered}"
+    );
+    // A kept test that asserts nothing about the change was read, and only
+    // "may count" is true of it.
+    let new_test = output.findings[0].related_tests.len() - 1;
+    output.findings[0].related_tests[new_test].miss =
+        Some(crate::domain::RelatedTestMiss::AssertionNotObserving);
+    let hedged = render(&output);
+    assert!(
+        hedged.contains("(tests/new.rs) were read and may count toward these results"),
+        "{hedged}"
+    );
+    // More related tests matched than were kept: the other files are not
+    // called unread.
+    output.findings[0].related_tests_matched_total = Some(12);
+    let capped = render(&output);
+    assert!(
+        capped.contains(
+            "::warning title=ripr untracked files not analyzed as changed code::Untracked files (src/extra.rs)"
+        ) && capped.contains(
+            "Note that a test there may still count toward these results, because not every related test is kept."
+        ),
+        "{capped}"
+    );
+    output.findings[0].related_tests_matched_total = None;
+
+    // Control: with no related test in it, the file is only "not analyzed".
+    output.findings[0].related_tests.clear();
+    let plain = render(&output);
+    assert!(!plain.contains("untracked tests read"), "{plain}");
+    assert!(
+        plain.contains(
+            "Untracked files (tests/new.rs, src/extra.rs) are not in the working-tree diff"
+        ),
+        "{plain}"
+    );
+}
+
 fn partial_outcome() -> Result<crate::analysis_outcome::AnalysisOutcome, String> {
     use crate::analysis_outcome::{
         AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,

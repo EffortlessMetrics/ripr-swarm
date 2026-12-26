@@ -4397,7 +4397,11 @@ Added as an additive optional top-level array of path strings. Emitted only
 when at least one routed source or test file is untracked in the live
 repository, on both committed-history and working-tree reads: committed
 history reads every file as committed, and the working-tree diff covers
-tracked files only, so in both cases the named files were not analyzed.
+tracked files only, so in both cases the named files were not analyzed as
+changed code. On a working-tree read a test in a listed file is still read
+from disk and can be a finding's related test (compare the finding's related
+test paths with this list); the human and GitHub outputs name such a file
+apart (#20437).
 Absent (not emitted) when the list is empty. Does not bump `schema_version`.
 
 This is the machine-readable form of the human and GitHub untracked-files

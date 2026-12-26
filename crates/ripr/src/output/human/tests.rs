@@ -4143,6 +4143,108 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     );
 }
 
+/// #20437: a working-tree read relates tests from a file Git does not hold.
+/// Such a file is named as read, never as "not analyzed", beside the files
+/// that really were left out. A committed read relates no such test, so its
+/// header keeps one line for every untracked file.
+#[test]
+fn header_names_untracked_test_files_the_worktree_read_related() {
+    let mut finding = sample_finding();
+    finding.related_tests.push(RelatedTest {
+        name: "big".to_string(),
+        file: PathBuf::from("./tests/new.rs"),
+        line: 3,
+        oracle: Some("assert_eq!(label(11), \"huge\")".to_string()),
+        oracle_kind: OracleKind::ExactValue,
+        oracle_strength: OracleStrength::Strong,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    });
+    let mut output = empty_live_output(false);
+    output.findings = vec![finding];
+    output.untracked_working_tree_source_paths =
+        vec!["src/extra.rs".to_string(), "tests/new.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "untracked: 1 file not analyzed (src/extra.rs); run `git add -N <paths>` for the new files, then re-run `ripr check`, or pass `--diff PATH`\nuntracked tests read: 1 file (tests/new.rs); their tests may count toward these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n"
+        ),
+        "{rendered}"
+    );
+
+    // A backslash is a file-name character off Windows: `tests\new.rs` is
+    // another file, and a test in `tests/new.rs` does not make it read.
+    if !cfg!(windows) {
+        output.untracked_working_tree_source_paths = vec!["tests\\new.rs".to_string()];
+        let rendered = render(&output);
+        assert!(!rendered.contains("untracked tests read"), "{rendered}");
+    }
+
+    // Every untracked file supplied a test: nothing is called not analyzed.
+    output.untracked_working_tree_source_paths = vec!["tests/new.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("untracked tests read: 1 file (tests/new.rs);"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("not analyzed (tests/new.rs)"),
+        "{rendered}"
+    );
+
+    // A kept test whose assertions do not observe the change was read, and
+    // only "may count" is true of it.
+    let new_test = output.findings[0].related_tests.len() - 1;
+    output.findings[0].related_tests[new_test].miss =
+        Some(crate::domain::RelatedTestMiss::AssertionNotObserving);
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "untracked tests read: 1 file (tests/new.rs); their tests may count toward these results but Git"
+        ),
+        "{rendered}"
+    );
+
+    // An examined test with no path to the change decided nothing: its file
+    // is not called read.
+    output.findings[0].related_tests[new_test].miss =
+        Some(crate::domain::RelatedTestMiss::NoCallPath);
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("untracked: 1 file not analyzed (tests/new.rs); run"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("untracked tests read"), "{rendered}");
+
+    // More related tests matched than were kept: the crediting file may be
+    // one the list dropped, so nothing says the file was left out.
+    output.findings[0].related_tests_matched_total = Some(12);
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "untracked: 1 file not analyzed as changed code (tests/new.rs); a test there may still count toward these results, because not every related test is kept; run"
+        ),
+        "{rendered}"
+    );
+    output.findings[0].related_tests_matched_total = None;
+    output.findings[0].related_tests[new_test].miss = None;
+
+    // Control: a committed read did not read the file, whatever a finding names.
+    if let Some(revisions) = output.analyzed_revisions.as_mut() {
+        revisions.working_tree = false;
+    }
+    output.unanalyzed_working_tree = true;
+    let committed = render(&output);
+    assert!(
+        committed.contains("untracked: 1 file not analyzed (tests/new.rs);"),
+        "{committed}"
+    );
+    assert!(!committed.contains("untracked tests read"), "{committed}");
+}
+
 /// RIPR-SPEC-0116: an empty working-tree read names the
 /// merge-base-to-working-tree diff, not `main...HEAD`, never offers
 /// `--worktree` (already in effect), and names untracked routed files the
