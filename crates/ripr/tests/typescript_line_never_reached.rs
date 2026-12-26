@@ -225,6 +225,14 @@ fn a_line_no_exact_test_reaches_earns_no_exact_credit() -> Result<(), String> {
                 ),
             ),
             (
+                "another test runs the line on an object made in beforeEach",
+                &LABELLED,
+                format!(
+                    "let all: Menu;\nbeforeEach(() => {{\n  all = new Menu();\n}});\nit(\"other\", () => {{\n  all.add({{}});\n}});\n{}",
+                    menu(FIRST)
+                ),
+            ),
+            (
                 "a comment names the owner",
                 &LABELLED,
                 format!(
@@ -288,6 +296,14 @@ fn a_line_an_exact_test_may_reach_keeps_its_credit() -> Result<(), String> {
                 &LABELLED,
                 format!(
                     "const shared: any = {{}};\nconst all = new Menu();\nit(\"first\", () => {{\n  all.add(shared);\n}});\n{}",
+                    menu("  all.add(false);\n  expect(shared.group).toBe(\"main\");\n")
+                ),
+            ),
+            (
+                "an earlier test runs the line on an object made in beforeAll",
+                &LABELLED,
+                format!(
+                    "const shared: any = {{}};\nlet all: Menu;\nbeforeAll(() => {{\n  all = new Menu();\n}});\nit(\"first\", () => {{\n  all.add(shared);\n}});\n{}",
                     menu("  all.add(false);\n  expect(shared.group).toBe(\"main\");\n")
                 ),
             ),

@@ -223,6 +223,7 @@ fn calls_by_test(file: &Path, source: &str, names: Vec<String>) -> Option<Calls>
             tests: Vec::new(),
             calls: Vec::new(),
             shared: HashSet::new(),
+            before_each: 0,
             called: 0,
             named: 0,
             unread: false,
@@ -264,8 +265,10 @@ struct Mentions<'s> {
     /// The lines of the test registrations around the code at hand.
     tests: Vec<usize>,
     calls: Vec<OwnerCall>,
-    /// The names that a declaration outside every test gives a value.
+    /// The names that hold one value for several tests.
     shared: HashSet<String>,
+    /// How many `beforeEach` calls are around the code at hand.
+    before_each: usize,
     called: usize,
     named: usize,
     unread: bool,
@@ -344,7 +347,10 @@ impl<'a> Visit<'a> for Mentions<'_> {
             .then(|| self.line_of(call.span.start))
             .flatten();
         self.tests.extend(test);
+        let before_each = usize::from(name == Some("beforeEach"));
+        self.before_each += before_each;
         walk::walk_call_expression(self, call);
+        self.before_each -= before_each;
         if test.is_some() {
             self.tests.pop();
         }
@@ -371,6 +377,17 @@ impl<'a> Visit<'a> for Mentions<'_> {
             self.shared.insert(name.name.to_string());
         }
         walk::walk_variable_declarator(self, declared);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        // `beforeAll(() => { menu = new Menu(); })`
+        if self.tests.is_empty()
+            && self.before_each == 0
+            && let AssignmentTarget::AssignmentTargetIdentifier(name) = &assignment.left
+        {
+            self.shared.insert(name.name.to_string());
+        }
+        walk::walk_assignment_expression(self, assignment);
     }
 
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {

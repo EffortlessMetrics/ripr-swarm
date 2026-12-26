@@ -4115,8 +4115,9 @@ line. The finding reads `weakly_exposed` when all of these hold:
 - every oracle-eligible related test that carries an exact assertion shows each
   of its owner calls, on any receiver, with literal arguments that keep the
   line from running. A test without an exact assertion earns no such credit and
-  is not asked, unless it calls the owner on an object that a declaration outside
-  the tests creates (`const menu = new Menu()`), which the other tests may read;
+  is not asked, unless it calls the owner on an object that the tests share, which
+  a later one may read: made outside the tests (`const menu = new Menu()`) or in
+  `beforeAll`. An object that `beforeEach` makes anew is not shared;
 - its file names the owner only in calls inside tests, no string of the file
   spells the owner's name (`vi.spyOn(menu, "add")`), no pattern takes it from an
   object (`const { add: put } = menu`), and the file loads no
@@ -4130,7 +4131,9 @@ line. The finding reads `weakly_exposed` when all of these hold:
   configuration.
 
 The rule only withdraws credit. A test that makes one call past the exit keeps
-it. A name put together from parts (`"a" + "dd"`) is not seen. Owner: `typescript/classifier/never_reached.rs`. The production-path
+it. A name put together from parts (`"a" + "dd"`) is not seen. Nor is an earlier test on another object, when the line
+writes a variable of its module that a later test reads.
+Owner: `typescript/classifier/never_reached.rs`. The production-path
 positive and controls are
 `a_line_no_exact_test_reaches_earns_no_exact_credit` and
 `a_line_an_exact_test_may_reach_keeps_its_credit` in
