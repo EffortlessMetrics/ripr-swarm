@@ -32,6 +32,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentTarget, BindingIdentifier, BindingPattern,
@@ -50,9 +51,10 @@ use super::computed_module_loads::import_target;
 use super::parse::parse_on_worker;
 use super::related_tests::{
     ImportSourceResolution, ImporterAliasMap, import_source_resolution, importer_alias_map,
+    run_cached_module_loads, run_cached_package_manifest, run_cached_promise_is_global,
     unavailable_config_claims,
 };
-use super::rounding_mode_guard::enumerated_call_arguments;
+use super::rounding_mode_guard::every_candidate_call_is_enumerated;
 use super::*;
 
 /// What answers who else can call the owner. `sources` is `None` unless
@@ -106,31 +108,40 @@ pub(super) fn parameter_rejected_on_every_call(
     if owner.commonjs_whole_function || owner.class_name.is_some() {
         return None;
     }
+    let mut oracle_candidates = Vec::new();
     let mut related_files = BTreeSet::new();
     for candidate in candidates {
         if !candidate.relation.uses_oracle() {
             continue;
         }
-        // Its refusals (hooks, helpers, shadows, re-entry) apply here; the
-        // arguments are read below, over every test of the file.
-        enumerated_call_arguments(
-            owner,
-            std::slice::from_ref(candidate),
-            all_tests,
-            alias_map,
-            workspace_root,
-        )?;
-        related_files.insert(candidate.test.file.clone());
+        // A test whose own body spells no rejection either has no call here
+        // or has one that runs the handler; most files leave at this line.
+        let test = candidate.test;
+        if test.reach_body_text.is_none()
+            && !(test.body_text.contains("Promise") && test.body_text.contains("reject"))
+        {
+            return None;
+        }
+        related_files.insert(test.file.clone());
+        oracle_candidates.push(*candidate);
     }
     let mut called = false;
     for path in &related_files {
-        let file = super::read_source_text(&root.join(path))?;
-        if !promise_is_the_global(path, &file) {
-            return None;
-        }
         called |= file_calls_are_all_rejected(owner, position, path, all_tests, reach)?;
     }
+    // The enumeration's refusals (hooks, helpers, shadows, re-entry) apply
+    // here; the arguments were read above, over every test of the file.
     if !called
+        || !every_candidate_call_is_enumerated(
+            owner,
+            &oracle_candidates,
+            all_tests,
+            alias_map,
+            workspace_root,
+        )
+        || !related_files
+            .iter()
+            .all(|path| promise_is_the_global(path, root))
         || !owner_is_a_free_function_only_exported(owner, root)
         || another_module_may_call(owner, &related_files, reach)
     {
@@ -436,7 +447,9 @@ fn another_module_may_call(
         {
             return false;
         }
-        let Some(loads) = module_loads(file, source) else {
+        let Some(loads) =
+            run_cached_module_loads(file, || module_loads(file, source).map(Arc::new))
+        else {
             return true;
         };
         loads.opaque
@@ -450,7 +463,7 @@ fn another_module_may_call(
 /// The specifiers a module loads by, and whether it also loads in a way no
 /// specifier states.
 #[derive(Default)]
-struct ModuleLoads {
+pub(super) struct ModuleLoads {
     specifiers: BTreeSet<String>,
     opaque: bool,
 }
@@ -628,23 +641,27 @@ fn is_external_package(importer: &Path, specifier: &str, reach: WorkspaceReach<'
         name = format!("{name}/{second}");
     }
     importer.ancestors().skip(1).any(|directory| {
-        super::read_source_text(&root.join(directory).join("package.json"))
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .is_some_and(|manifest| {
-                [
-                    "dependencies",
-                    "devDependencies",
-                    "peerDependencies",
-                    "optionalDependencies",
-                ]
-                .iter()
-                .filter_map(|field| manifest.get(field)?.get(&name)?.as_str())
-                .any(|version| {
-                    !["workspace:", "file:", "link:", "portal:"]
-                        .iter()
-                        .any(|local| version.starts_with(local))
-                })
+        let path = root.join(directory).join("package.json");
+        run_cached_package_manifest(&path, || {
+            super::read_source_text(&path)
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .map(Arc::new)
+        })
+        .is_some_and(|manifest| {
+            [
+                "dependencies",
+                "devDependencies",
+                "peerDependencies",
+                "optionalDependencies",
+            ]
+            .iter()
+            .filter_map(|field| manifest.get(field)?.get(&name)?.as_str())
+            .any(|version| {
+                !["workspace:", "file:", "link:", "portal:"]
+                    .iter()
+                    .any(|local| version.starts_with(local))
             })
+        })
     })
 }
 
@@ -793,8 +810,7 @@ fn is_promise_reject(expression: &Expression<'_>) -> bool {
     matches!(
         &call.callee,
         Expression::StaticMemberExpression(member)
-            if member.property.name == "reject"
-                && matches!(&member.object, Expression::Identifier(id) if id.name == "Promise")
+            if member.property.name == "reject" && is_promise(&member.object)
     )
 }
 
@@ -866,17 +882,22 @@ impl<'a> Visit<'a> for RejectedConstant<'_> {
 
 /// The test file leaves `Promise` alone: it binds no such name, and uses it
 /// only to read a static member or to construct one.
-fn promise_is_the_global(file: &Path, source: &str) -> bool {
-    parse_on_worker(file, source, |file, text, allocator| {
-        let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
-        if parsed.panicked || !parsed.errors.is_empty() {
+fn promise_is_the_global(path: &Path, root: &Path) -> bool {
+    run_cached_promise_is_global(path, || {
+        let Some(source) = super::read_source_text(&root.join(path)) else {
             return false;
-        }
-        let mut uses = PromiseUses::default();
-        uses.visit_program(&parsed.program);
-        !uses.bound_or_patched && !uses.spelled && uses.references == uses.plain_reads
+        };
+        parse_on_worker(path, &source, |file, text, allocator| {
+            let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return false;
+            }
+            let mut uses = PromiseUses::default();
+            uses.visit_program(&parsed.program);
+            !uses.bound_or_patched && !uses.spelled && uses.references == uses.plain_reads
+        })
+        .unwrap_or(false)
     })
-    .unwrap_or(false)
 }
 
 #[derive(Default)]
