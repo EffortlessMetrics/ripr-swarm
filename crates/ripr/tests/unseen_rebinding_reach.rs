@@ -734,6 +734,15 @@ fn a_first_line_the_compiler_reads_as_an_attribute_is_not_a_shebang() -> Result<
             "src/lib.rs",
         )?,
     )?;
+    let long = with_test(&format!(
+        "#!/**/[cfg(any(feature = \"{}\"))]\nuse fx::scale;\n",
+        "\u{e9}".repeat(200)
+    ));
+    confirm(
+        "a long hidden cfg whose text is not ASCII",
+        false,
+        reading(&[("tests/t.rs", &long)], "src/lib.rs")?,
+    )?;
     let second = with_test("#!/**/[allow(unused)] #![cfg(any())]\nuse fx::scale;\n");
     confirm(
         "a cfg as the second attribute on the hidden line",

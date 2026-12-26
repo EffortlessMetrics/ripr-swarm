@@ -195,7 +195,7 @@ pub(super) fn first_line_hides_attribute(source: &str) -> bool {
             };
             // Comments may sit between the bracket and the name.
             let masked =
-                mask_comments_and_strings(attribute.get(..256.min(attribute.len())).unwrap_or(""));
+                mask_comments_and_strings(&attribute[..attribute.floor_char_boundary(256)]);
             let attribute = masked.trim_start();
             let attribute = attribute.strip_prefix("r#").unwrap_or(attribute);
             if starts_with_word(attribute, "cfg") || starts_with_word(attribute, "cfg_attr") {
@@ -924,7 +924,7 @@ impl<'a> Walk<'a> {
                     }
                     _ => None,
                 })
-                .flat_map(|list| list.items().collect::<Vec<_>>())
+                .flat_map(|list| list.items())
                 .collect();
         }
         level

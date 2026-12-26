@@ -10819,22 +10819,21 @@ impl FreeOwnerBinding<'_> {
                 if !self.krate_root_names_owner_crate(first, scope.file, scope.source, index) {
                     return None;
                 }
-                // #21514: the name may be bound to something that hands
-                // out another item of the owner's name.
-                if !self.body_binds_head
-                    && unseen_rebinding::crate_name_rebound(
-                        (first, segments),
-                        self.name,
-                        scope,
-                        self.owner_file,
-                        index,
-                        syntax,
-                    )
-                {
-                    return None;
-                }
                 let root = composed_root(self.owner_file, index);
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
+                    // #21514: the name may be bound to something that hands
+                    // out another item of the owner's name.
+                    .filter(|_| {
+                        self.body_binds_head
+                            || !unseen_rebinding::crate_name_rebound(
+                                (first, segments),
+                                self.name,
+                                scope,
+                                self.owner_file,
+                                index,
+                                syntax,
+                            )
+                    })
             }
         }
     }
