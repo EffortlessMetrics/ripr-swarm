@@ -96,11 +96,32 @@ pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) ->
     }
 }
 
+/// The built-in cleanup function a changed line calls as a statement:
+/// `clearInterval(id)`, `window.removeEventListener("x", f)`.
+pub(crate) fn cleanup_call(line: &str) -> Option<&'static str> {
+    const CLEANUPS: [&str; 5] = [
+        "cancelAnimationFrame",
+        "clearInterval",
+        "clearTimeout",
+        "clearImmediate",
+        "removeEventListener",
+    ];
+    let callee = line.trim().split('(').next()?;
+    let is_path = callee
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.' | '?'));
+    let called = callee.rsplit('.').next()?;
+    CLEANUPS
+        .into_iter()
+        .find(|name| is_path && line.contains('(') && *name == called)
+}
+
 pub(crate) fn weak_oracle_missing_summary(
     owner_name: &str,
     oracle_kind: &OracleKind,
     probe_family: &ProbeFamily,
     mock_payload_oracle: Option<&str>,
+    cleanup_call: Option<&str>,
     jest_matcher_form: bool,
     error_payload_callback_mismatch: bool,
 ) -> String {
@@ -116,9 +137,15 @@ pub(crate) fn weak_oracle_missing_summary(
                 || format!(
                     "Related test reaches `{owner_name}` with a mock interaction oracle, but TypeScript preview does not yet establish the changed call payload; keep the item advisory until mock-shape actionability can name the callee, expected arguments, verify command, receipt command, and edit boundaries."
                 ),
-                |oracle| format!(
-                    "Related test reaches `{owner_name}` with bounded mock payload evidence `{oracle}`; keep the item advisory until mock-shape actionability can name verify command, receipt command, evidence refs, and edit boundaries."
-                ),
+                |oracle| match cleanup_call {
+                    // #20706: the oracle is a spy on something else.
+                    Some(call) => format!(
+                        "Related test reaches `{owner_name}`, but `{oracle}` does not name the changed `{call}(...)` call. Check that a test fails when `{call}` is not called, for example by running the cleanup and asserting that nothing fires afterwards."
+                    ),
+                    None => format!(
+                        "Related test reaches `{owner_name}` with bounded mock payload evidence `{oracle}`; keep the item advisory until mock-shape actionability can name verify command, receipt command, evidence refs, and edit boundaries."
+                    ),
+                },
             )
         }
         OracleKind::BroadError if error_payload_callback_mismatch => format!(

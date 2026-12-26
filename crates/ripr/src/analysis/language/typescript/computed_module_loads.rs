@@ -160,7 +160,7 @@ impl ComputedLoadReach {
 
 /// The file's ES and plain `require` import bindings; `None` when it does
 /// not parse cleanly.
-fn module_imports(file: &Path, source: &str) -> Option<Vec<TypeScriptImport>> {
+pub(super) fn module_imports(file: &Path, source: &str) -> Option<Vec<TypeScriptImport>> {
     parse_on_worker(file, source, |file, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(file)).parse();
         if ret.panicked || !ret.errors.is_empty() {

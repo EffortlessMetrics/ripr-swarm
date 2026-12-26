@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a new component or function no longer gets one finding for each of its lines. An added line that holds only a type, only static JSX below the first line of its new element, or only the opening of a statement whose content is on the next new line (`return (`, `const total =`) gets no finding of its own. A new element is still reported on its first line and on each line with an expression (#21212).
