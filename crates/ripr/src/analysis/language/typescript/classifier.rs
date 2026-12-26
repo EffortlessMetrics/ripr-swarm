@@ -12102,6 +12102,7 @@ fn classify_resolved_owner_once(
             related_candidates,
         )
         .with_unseen_write(old_line_text, line_text, owner)
+        .with_callback_argument(old_line_text, line_text, owner, related_candidates)
     } else {
         super::push_argument_guard::PushArgumentFacts::default().with_single_value(
             &probe_shape.family,

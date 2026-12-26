@@ -18,7 +18,7 @@ mod spy;
 pub(crate) struct MockCallFacts {
     owner_name: String,
     /// Calls on the changed line made through an owner parameter that the
-    /// owner body mentions nowhere else.
+    /// owner uses for nothing else.
     calls: Vec<ParameterCall>,
     /// Rule 4: changed-line calls on an exported module object.
     module_calls: Vec<spy::ModuleObjectCall>,
@@ -29,11 +29,9 @@ pub(crate) struct MockCallFacts {
     line_added: bool,
 }
 
-/// A call `p(...)` or `p.m(...)` through the owner parameter `p` at
-/// `index`.
+/// A call `p(...)` or `p.m(...)` through the owner parameter at `index`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ParameterCall {
-    parameter: String,
     index: usize,
     /// `None` for `p(...)`, `Some(m)` for `p.m(...)`.
     method: Option<String>,
@@ -57,7 +55,7 @@ impl MockCallFacts {
     /// `toHaveBeenCalledWith` passes when ANY recorded call matches, so the
     /// changed call must be the only way the owner reaches the parameter:
     /// the parameter appears exactly twice in the owner (its declaration and
-    /// this call). A second call, `p.call(...)`, an alias, passing `p` on, or
+    /// this call), or else only to ask whether it is there (`if (p)`). A second call, `p.call(...)`, an alias, passing `p` on, or
     /// an inner parameter shadowing it all add a mention and refuse. A loop or
     /// recursion could run the changed call more than once (or never), so
     /// an owner body with either credits nothing. A nested function (arrow,
@@ -84,14 +82,17 @@ impl MockCallFacts {
                     _ => return None,
                 };
                 let index = owner_params.iter().position(|param| *param == call.root)?;
+                // `if (p) p(..)` only asks whether the callback is there.
+                let calls = super::callback_argument::calls_of_parameter(
+                    owner_body,
+                    &call.root,
+                    method.is_some(),
+                );
                 // `arguments[i]` reaches a parameter without naming it.
-                (identifier_mentions(owner_body, &call.root) == 2
-                    && identifier_mentions(owner_body, "arguments") == 0)
-                    .then_some(ParameterCall {
-                        parameter: call.root,
-                        index,
-                        method,
-                    })
+                (calls == Some(1)
+                    || identifier_mentions(owner_body, &call.root) == 2
+                        && identifier_mentions(owner_body, "arguments") == 0)
+                    .then_some(ParameterCall { index, method })
             })
             .collect();
         Self {
@@ -228,7 +229,7 @@ impl MockCallFacts {
     }
 
     /// `true` when `payload` is a primitive-literal `toHaveBeenCalledWith`
-    /// on a mock made in `test_body` under the parameter's own name, passed
+    /// on a mock made in `test_body` under any name, passed
     /// to the owner's one call in the test at the parameter's position, and
     /// mentioned nowhere else but `expect(...)`.
     #[cfg(test)]
@@ -258,20 +259,9 @@ impl MockCallFacts {
         {
             return true;
         }
-        let Some(call) = self
-            .calls
-            .iter()
-            .find(|call| match (segments.as_slice(), &call.method) {
-                ([name], None) => *name == call.parameter,
-                ([object, property], Some(method)) => {
-                    *object == call.parameter && property == method
-                }
-                _ => false,
-            })
-        else {
+        let Some(&local) = segments.first() else {
             return false;
         };
-        let local = call.parameter.as_str();
         // The mock is declared at the test callback's top level, so the
         // name passed to the owner and asserted on is that binding and not
         // an outer one a nested block shadows.
@@ -279,15 +269,20 @@ impl MockCallFacts {
         let Some(scope) = callback_scope(&masked_body) else {
             return false;
         };
-        let made_in_test = match &call.method {
-            None => test_local_mock_binding(scope, local),
-            Some(method) => {
-                test_local_mock_property(scope, local, method, factories, spread_sources)
-            }
-        };
-        made_in_test
-            && identifier_mentions_outside_expect(test_body, local) == 2
-            && owner_call_passes_at(test_body, &self.owner_name, local, call.index)
+        // The argument position links the mock to the parameter, whatever
+        // name the test gives it (#21918).
+        self.calls.iter().any(|call| {
+            let made_in_test = match (segments.as_slice(), &call.method) {
+                ([_], None) => test_local_mock_binding(scope, local),
+                ([_, property], Some(method)) if property == method => {
+                    test_local_mock_property(scope, local, method, factories, spread_sources)
+                }
+                _ => false,
+            };
+            made_in_test
+                && identifier_mentions_outside_expect(test_body, local) == 2
+                && owner_call_passes_at(test_body, &self.owner_name, local, call.index)
+        })
     }
 }
 

@@ -1,0 +1,308 @@
+//! A changed argument of a callback is credited only to a check that can see it,
+//! whatever the test calls its mock (#21918, #21920, #21921).
+//!
+//! An exact check credits an effect it does not name, so another argument of the
+//! same mock, a call that has nothing to do with it, and an input for which both
+//! versions hand over the same value all read as a witness. The rows were run on
+//! both versions with Vitest. Every case runs `ripr check`, the production path,
+//! once for all rows.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+const HEAD: &str = "export function f(n: number, cb: any) {";
+const CALL: [&str; 2] = ["cb(n * 2, 'x');", "cb(n * 3, 'x');"];
+const METHOD: [&str; 2] = ["cb.info(n * 2, 'x');", "cb.info(n * 3, 'x');"];
+
+/// `change[0]` became `change[1]` between `before` and `after` in `f`. The
+/// test runs `body`.
+struct Row {
+    before: &'static str,
+    change: [&'static str; 2],
+    after: &'static str,
+    body: &'static str,
+}
+
+const fn row(change: [&'static str; 2], body: &'static str) -> Row {
+    Row {
+        before: "",
+        change,
+        after: "",
+        body,
+    }
+}
+
+/// These pass on both versions.
+const UNSEEN: &[Row] = &[
+    row(
+        CALL,
+        "const cb = vi.fn(); f(0, cb); expect(cb).toHaveBeenCalledWith(0, 'x');",
+    ),
+    row(
+        CALL,
+        "const spy = vi.fn(); f(0, spy); expect(spy).toHaveBeenCalledWith(0, 'x');",
+    ),
+    row(
+        CALL,
+        "const n = 0; const cb = vi.fn(); f(n, cb); expect(cb).toHaveBeenCalledWith(0, 'x');",
+    ),
+    row(
+        ["cb(n > 1 ? 'a' : 'b');", "cb(n > 2 ? 'a' : 'b');"],
+        "const cb = vi.fn(); f(5, cb); expect(cb).toHaveBeenCalledWith('a');",
+    ),
+    row(
+        CALL,
+        "const cb = vi.fn(); f(2, cb); expect(cb.mock.calls[0][1]).toBe('x');",
+    ),
+    row(
+        CALL,
+        "const cb = vi.fn(); f(2, cb); expect(cb.mock.calls[0]?.[1]).toBe('x');",
+    ),
+    row(
+        CALL,
+        "const cb = vi.fn(); f(2, cb); expect(cb.mock.calls.at(-1)?.[1]).toBe('x');",
+    ),
+    row(
+        CALL,
+        "const cb = vi.fn(); f(2, cb); expect(cb.mock.lastCall[1]).toBe('x');",
+    ),
+    row(
+        CALL,
+        "const cb = vi.fn(); f(2, cb); expect(cb).toHaveBeenCalledTimes(1); expect(Math.max(1, 2)).toBe(2);",
+    ),
+    row(
+        CALL,
+        "let seen = ''; f(2, (_a, b) => { seen = b; }); expect(seen).toBe('x');",
+    ),
+    row(
+        CALL,
+        "let a = 0; let b = ''; f(2, (x, y) => { a = x; b = y; }); expect(b).toBe('x');",
+    ),
+    row(
+        CALL,
+        "const seen = []; f(2, (_, b) => seen.push(b)); expect(seen).toEqual(['x']);",
+    ),
+    row(CALL, "f(2, () => {}); expect(Math.max(1, 2)).toBe(2);"),
+    row(
+        ["cb({ v: n * 2 }, 'x');", "cb({ v: n * 3 }, 'x');"],
+        "const cb = vi.fn(); f(2, cb); expect(cb.mock.calls[0][1]).toBe('x');",
+    ),
+    row(
+        ["cb(n);", "cb(n, 'x');"],
+        "const cb = vi.fn(); f(2, cb); expect(cb.mock.calls[0][0]).toBe(2);",
+    ),
+    row(
+        METHOD,
+        "const log = { info: vi.fn() }; f(0, log); expect(log.info).toHaveBeenCalledWith(0, 'x');",
+    ),
+    row(
+        METHOD,
+        "const info = vi.fn(); f(0, { info }); expect(info).toHaveBeenCalledWith(0, 'x');",
+    ),
+    row(
+        METHOD,
+        "f(2, { info: () => {} }); expect(Math.max(1, 2)).toBe(2);",
+    ),
+];
+
+/// These pass on the new version only.
+const SEEN: &[Row] = &[
+    row(
+        CALL,
+        "const cb = vi.fn(); f(2, cb); expect(cb).toHaveBeenCalledWith(6, 'x');",
+    ),
+    row(
+        CALL,
+        "const spy = vi.fn(); f(2, spy); expect(spy).toHaveBeenCalledWith(6, 'x');",
+    ),
+    row(
+        METHOD,
+        "const log = { info: vi.fn() }; f(2, log); expect(log.info).toHaveBeenCalledWith(6, 'x');",
+    ),
+    row(
+        ["cb?.(n * 2, 'x');", "cb?.(n * 3, 'x');"],
+        "const spy = vi.fn(); f(2, spy); expect(spy).toHaveBeenCalledWith(6, 'x');",
+    ),
+    row(
+        CALL,
+        "const cb = vi.fn(); f(2, cb); expect(cb.mock.calls[0][0]).toBe(6);",
+    ),
+    row(
+        CALL,
+        "const cb = vi.fn(); f(0, cb); f(2, cb); expect(cb.mock.calls[1][0]).toBe(6);",
+    ),
+    row(
+        CALL,
+        "let seen = 0; f(2, (a) => { seen = a; }); expect(seen).toBe(6);",
+    ),
+    row(
+        CALL,
+        "let s = 0; const cb = vi.fn((a) => { s = a; }); f(2, cb); expect(s).toBe(6);",
+    ),
+    row(
+        CALL,
+        "let all = []; f(2, (...rest) => { all = rest; }); expect(all).toEqual([6, 'x']);",
+    ),
+    row(
+        CALL,
+        "const box = { list: [] }; const list = box.list; f(2, (a) => { list.push(a); }); expect(box.list[0]).toBe(6);",
+    ),
+    row(
+        CALL,
+        "let seen = ''; f(2, (a, b) => { if (a !== 6) return; seen = b; }); expect(seen).toBe('x');",
+    ),
+    row(
+        CALL,
+        "let seen = ''; f(2, (a, b) => { seen = a === 6 ? b : ''; }); expect(seen).toBe('x');",
+    ),
+    row(
+        CALL,
+        "f(2, (a) => { expect(a).toBe(6); }); expect(Math.max(1, 2)).toBe(2);",
+    ),
+    row(
+        CALL,
+        "const cb = vi.fn(); f(2, cb); if (cb.mock.calls[0][0] !== 6) throw new Error('no'); expect(Math.max(1, 2)).toBe(2);",
+    ),
+    row(CALL, "f(2, () => {}); expect(via(2)).toBe(6);"),
+    row(
+        METHOD,
+        "const log = { v: 0, info(a) { this.v = a; } }; f(2, log); expect(log.v).toBe(6);",
+    ),
+    Row {
+        before: "if (cb) {",
+        change: CALL,
+        after: "}",
+        body: "const spy = vi.fn(); f(2, spy); expect(spy).toHaveBeenCalledWith(6, 'x');",
+    },
+    Row {
+        before: "n = n + 1;",
+        change: CALL,
+        after: "",
+        body: "const cb = vi.fn(); f(0, cb); expect(cb).toHaveBeenCalledWith(3, 'x');",
+    },
+    Row {
+        before: "",
+        change: ["cb(n * 2);", "cb(n * 3);"],
+        after: "return cb(0);",
+        body: "const all = []; const r = f(2, (a) => { all.push(a); return all; }); expect(r[0]).toBe(6);",
+    },
+    Row {
+        before: "",
+        change: ["cb(n * 2);", "cb(n * 3);"],
+        after: "return cb;",
+        body: "const r = f(2, vi.fn()); expect(r.mock.calls[0][0]).toBe(6);",
+    },
+];
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// The class of the changed line of every row, or what is wrong with it.
+fn classes(name: &str, rows: &[Row]) -> Result<Vec<String>, String> {
+    let root = std::env::temp_dir().join(format!("ripr-ts-callback-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    let mut diff = String::new();
+    for (index, row) in rows.iter().enumerate() {
+        let [old, new] = row.change;
+        let file = format!("src/m{index}.ts");
+        write_file(
+            root,
+            &file,
+            &format!(
+                "{HEAD}\n  {}\n  {new}\n  {}\n}}\n\nexport function via(n: number) {{ let s = 0; f(n, (a: number) => {{ s = a; }}); return s; }}\n",
+                row.before, row.after
+            ),
+        )?;
+        write_file(
+            root,
+            &format!("test/m{index}.test.ts"),
+            &format!(
+                "import {{ expect, test, vi }} from 'vitest';\nimport {{ f, via }} from '../src/m{index}';\n\ntest('calls back', () => {{\n  {}\n}});\n",
+                row.body.replace("; ", ";\n  ")
+            ),
+        )?;
+        diff.push_str(&format!(
+            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -3,1 +3,1 @@\n-  {old}\n+  {new}\n"
+        ));
+    }
+    write_file(root, "change.diff", &diff)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .env("RIPR_CHECK_FINDINGS_BYTES", "0")
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("parse ripr check JSON: {error}"))?;
+    let findings = report["findings"].as_array().ok_or("no findings")?;
+    (0..rows.len())
+        .map(|index| {
+            let file = format!("src/m{index}.ts");
+            findings
+                .iter()
+                .find(|finding| {
+                    finding["probe"]["line"].as_u64() == Some(3)
+                        && finding["probe"]["file"]
+                            .as_str()
+                            .is_some_and(|path| path.replace('\\', "/").ends_with(&file))
+                })
+                .and_then(|finding| {
+                    let class = finding["classification"].as_str()?;
+                    Some(class.to_string())
+                })
+                .ok_or_else(|| format!("no finding in {file}"))
+        })
+        .collect()
+}
+
+fn assert_all(name: &str, rows: &[Row], expected: &str) -> Result<(), String> {
+    let wrong: Vec<String> = classes(name, rows)?
+        .into_iter()
+        .zip(rows)
+        .filter(|(class, _)| class != expected)
+        .map(|(class, row)| format!("`{}`; test `{}` reads {class}", row.change[1], row.body))
+        .collect();
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("expected {expected}:\n{}", wrong.join("\n")))
+    }
+}
+
+#[test]
+fn a_check_that_cannot_see_the_changed_argument_stays_a_gap() -> Result<(), String> {
+    assert_all("gap", UNSEEN, "weakly_exposed")
+}
+
+#[test]
+fn a_check_that_sees_the_changed_argument_is_credited() -> Result<(), String> {
+    assert_all("credit", SEEN, "exposed")
+}

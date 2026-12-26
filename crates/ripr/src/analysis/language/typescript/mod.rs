@@ -89,6 +89,7 @@ mod call_lexer;
 mod call_removal_guard;
 #[cfg(test)]
 mod call_removal_tests;
+mod callback_argument;
 #[cfg(test)]
 mod capability_disposition_tests;
 mod catch_arm_guard;
