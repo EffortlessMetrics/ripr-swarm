@@ -8,7 +8,12 @@
 //!    the stub is written into) to a constructor of `T` whose arguments are
 //!    all literals, copied with the same arguments — an existing `#[test]`
 //!    (not `should_panic`, not a ripr stub) has already shown that this exact
-//!    call compiles and runs there;
+//!    call compiles and runs there. The test is an item of a module (one
+//!    declared inside a function, a `const` block or an impl is never
+//!    collected), the call sits in no module nested in the scope, and the
+//!    scope or the calling test's own body imports the owner's module or
+//!    type from `super` as a plain unattributed `use`, since without it the
+//!    bare name may be a prelude type such as `Vec` (#21677);
 //! 2. a no-argument constructor named `new`, `empty` or `default`, in that
 //!    order;
 //! 3. `<T as ::core::default::Default>::default()` when `T`, spelled without
@@ -107,26 +112,7 @@ pub(super) fn receiver_construction(
     if base_name.is_empty() || base_name.contains("::") || base_name.contains('&') {
         return None;
     }
-    let container = owner_impl.syntax().parent()?;
-    let constructors: Vec<Constructor> = container
-        .children()
-        .filter_map(ast::Impl::cast)
-        .filter(|candidate| {
-            candidate.trait_().is_none()
-                && lifetime_generics_only(candidate)
-                && !has_cfg(candidate.attrs())
-                && candidate
-                    .self_ty()
-                    .is_some_and(|ty| normalized(&ty.syntax().text().to_string()) == self_ty)
-        })
-        .filter_map(|candidate| candidate.assoc_item_list())
-        .flat_map(|items| items.assoc_items())
-        .filter_map(|item| match item {
-            ast::AssocItem::Fn(function) => Some(function),
-            _ => None,
-        })
-        .filter_map(|function| constructor(&function, &self_ty, &base_name))
-        .collect();
+    let constructors = constructors_of(&owner_impl, &self_ty, &base_name)?;
 
     // A scope that declares or imports another item named like the type
     // binds that name in the test module, so neither a copied call nor a
@@ -169,6 +155,51 @@ pub(super) fn receiver_construction(
     })
 }
 
+/// The constructors of the owner's type: associated functions of the
+/// inherent impls beside `owner_impl` that the module docs admit.
+fn constructors_of(
+    owner_impl: &ast::Impl,
+    self_ty: &str,
+    base_name: &str,
+) -> Option<Vec<Constructor>> {
+    let container = owner_impl.syntax().parent()?;
+    let constructors = container
+        .children()
+        .filter_map(ast::Impl::cast)
+        .filter(|candidate| {
+            candidate.trait_().is_none()
+                && lifetime_generics_only(candidate)
+                && !has_cfg(candidate.attrs())
+                && candidate
+                    .self_ty()
+                    .is_some_and(|ty| normalized(&ty.syntax().text().to_string()) == self_ty)
+        })
+        .filter_map(|candidate| candidate.assoc_item_list())
+        .flat_map(|items| items.assoc_items())
+        .filter_map(|item| match item {
+            ast::AssocItem::Fn(function) => Some(function),
+            _ => None,
+        })
+        .filter_map(|function| constructor(&function, self_ty, base_name))
+        .collect();
+    Some(constructors)
+}
+
+/// The names of the functions that return `owner_impl`'s own type, so a
+/// local bound from `Type::name(..)` is a value of that type.
+pub(super) fn constructor_names(owner_impl: &ast::Impl, base_name: &str) -> Vec<String> {
+    owner_impl
+        .self_ty()
+        .and_then(|ty| {
+            let self_ty = normalized(&ty.syntax().text().to_string());
+            constructors_of(owner_impl, &self_ty, base_name)
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|candidate| candidate.name)
+        .collect()
+}
+
 /// No-argument constructors whose names promise a neutral value, in
 /// preference order. `connect()` or `from_env()` are not neutral setup.
 const NEUTRAL_CONSTRUCTORS: [&str; 3] = ["new", "empty", "default"];
@@ -208,6 +239,11 @@ fn reused_call(
     let parse = parse_clean_source_file(scope.parse_unit)?;
     let start = TextSize::try_from(scope.range.start).ok()?;
     let end = TextSize::try_from(scope.range.end).ok()?;
+    // Without an import of the owner's module a bare `Type::new(..)` in an
+    // existing test may be a prelude item of the same name (`Vec`,
+    // `String`), so its arguments were never passed to this type (#21677).
+    // The import is the module's own, or a statement of the calling test.
+    let module_imports = scope_imports_owner(scope, base_name);
     parse
         .tree()
         .syntax()
@@ -217,6 +253,19 @@ fn reused_call(
             let range = call.syntax().text_range();
             range.start() >= start && range.end() <= end
         })
+        // Neither import reaches a module nested in the test module or in
+        // a test body, where the bare name is the prelude's again.
+        .filter(|call| {
+            !call
+                .syntax()
+                .ancestors()
+                .take_while(|ancestor| {
+                    let range = ancestor.text_range();
+                    range.start() >= start && range.end() <= end
+                })
+                .any(|ancestor| ast::Module::can_cast(ancestor.kind()))
+        })
+        .filter(|call| module_imports || test_body_imports_owner(call.syntax(), base_name))
         .find_map(|call| {
             let ast::Expr::PathExpr(callee) = call.expr()? else {
                 return None;
@@ -284,6 +333,18 @@ pub(super) fn proven_test_call(
         return None;
     }
     let function = node.ancestors().find_map(ast::Fn::cast)?;
+    // A `#[test]` function inside another function, a `const` block or an
+    // impl is not collected by the test harness, so it never runs (#21677).
+    // The same holds for a module declared inside one of those, so every
+    // ancestor of the function is a module, its item list or the file.
+    let module_item = function.syntax().ancestors().skip(1).all(|ancestor| {
+        ast::ItemList::can_cast(ancestor.kind())
+            || ast::Module::can_cast(ancestor.kind())
+            || ast::SourceFile::can_cast(ancestor.kind())
+    });
+    if !module_item {
+        return None;
+    }
     if !has_test_attribute(&function)
         || function
             .attrs()
@@ -335,7 +396,18 @@ pub(super) fn scope_shadows(scope: &StubScope<'_>, base_name: &str) -> bool {
                     .and_then(|segment| segment.name_ref())
                     .is_some_and(|name| unraw(name.text()) == unraw(base_name));
                 let glob = tree.star_token().is_some();
-                if tree.use_tree_list().is_some() || !(names_base || glob) {
+                // `use other::Type::{self};` binds `Type` through the group's
+                // own path, which the `self` leaf does not spell.
+                let names_self = |leaf: &ast::UseTree| {
+                    leaf.use_tree_list().is_none()
+                        && leaf.rename().is_none()
+                        && leaf.syntax().text().to_string().trim() == "self"
+                };
+                let self_group = names_base
+                    && tree
+                        .use_tree_list()
+                        .is_some_and(|list| list.use_trees().any(|leaf| names_self(&leaf)));
+                if !self_group && (tree.use_tree_list().is_some() || !(names_base || glob)) {
                     return false;
                 }
                 // A glob can import the name too. Only `use super::*;` or
@@ -394,6 +466,102 @@ pub(super) fn scope_shadows(scope: &StubScope<'_>, base_name: &str) -> bool {
                 name.is_some_and(|name| unraw(&name) == unraw(base_name))
             })
         })
+}
+
+/// Whether the stub scope itself imports the owner's module or `base_name`
+/// from it: `use super::*;`, `use super::Type;` or `use super::Type::{self};`
+/// as a plain item of the module. Without one, a bare `Type` in an existing test
+/// may be a prelude item of the same name (`Vec`, `Option`), which no
+/// shadowing declaration shows.
+pub(super) fn scope_imports_owner(scope: &StubScope<'_>, base_name: &str) -> bool {
+    let Some(parse) = parse_clean_source_file(scope.parse_unit) else {
+        return false;
+    };
+    let (Ok(start), Ok(end)) = (
+        TextSize::try_from(scope.range.start),
+        TextSize::try_from(scope.range.end),
+    ) else {
+        return false;
+    };
+    let in_scope = |node: &ra_ap_syntax::SyntaxNode| {
+        let range = node.text_range();
+        range.start() >= start && range.end() <= end
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter(|node| in_scope(node))
+        .filter_map(ast::UseTree::cast)
+        .any(|tree| {
+            // Only an import that is an item of the module itself reaches
+            // every test in it: one inside a function body, a block or a
+            // nested module does not, and one under an attribute (`cfg`)
+            // may not be compiled.
+            let nested = tree
+                .syntax()
+                .ancestors()
+                .take_while(|ancestor| in_scope(ancestor))
+                .any(|ancestor| {
+                    ast::Module::can_cast(ancestor.kind())
+                        || ast::Fn::can_cast(ancestor.kind())
+                        || ast::BlockExpr::can_cast(ancestor.kind())
+                });
+            let attributed = tree
+                .syntax()
+                .ancestors()
+                .find_map(ast::Use::cast)
+                .is_none_or(|item| item.attrs().next().is_some());
+            !nested && !attributed && use_tree_names_owner(&tree, base_name)
+        })
+}
+
+/// Whether `tree` is `super::*`, `super::Type` or `super::Type::{self}`
+/// for the owner's `base_name`, with no rename.
+fn use_tree_names_owner(tree: &ast::UseTree, base_name: &str) -> bool {
+    if tree.rename().is_some() {
+        return false;
+    }
+    let path = full_use_path(tree);
+    if tree.star_token().is_some() {
+        return path == "super";
+    }
+    let names_owner = path == format!("super::{base_name}");
+    match tree.use_tree_list() {
+        None => names_owner,
+        Some(list) => {
+            names_owner
+                && list.use_trees().any(|leaf| {
+                    leaf.use_tree_list().is_none()
+                        && leaf.rename().is_none()
+                        && leaf.syntax().text().to_string().trim() == "self"
+                })
+        }
+    }
+}
+
+/// Whether the `#[test]` function running `node` imports the owner's module
+/// or `base_name` itself, as a plain unattributed `use` statement of its own
+/// body: that import reaches every call in the body, as the module-level
+/// one reaches every test.
+fn test_body_imports_owner(node: &ra_ap_syntax::SyntaxNode, base_name: &str) -> bool {
+    let Some(body) = node
+        .ancestors()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.body())
+        .and_then(|body| body.stmt_list())
+    else {
+        return false;
+    };
+    body.statements().any(|statement| {
+        let ast::Stmt::Item(ast::Item::Use(item)) = statement else {
+            return false;
+        };
+        item.attrs().next().is_none()
+            && item
+                .use_tree()
+                .is_some_and(|tree| use_tree_names_owner(&tree, base_name))
+    })
 }
 
 /// Whether any identifier token under `node` is `name`.

@@ -5250,3 +5250,546 @@ fn boundary_input_needs_the_parameter_itself_at_the_comparison() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), String> {
+    let owner = "pub struct Till;\nimpl Till {\n    pub fn new() -> Self {\n        Till\n    }\n    pub fn tax(&self, amount: i64, rate: u32) -> i64 {\n        if rate >= 10_000 {\n            return 0;\n        }\n        amount\n    }\n    pub fn fee(amount: i64, rate: u32) -> i64 {\n        if rate >= 500 {\n            return 1;\n        }\n        amount\n    }\n}\npub struct Other;\nimpl Other {\n    pub fn new() -> Self {\n        Other\n    }\n    pub fn tax(&self, _amount: i64, _rate: u32) -> i64 {\n        0\n    }\n    pub fn fee(_amount: i64, _rate: u32) -> i64 {\n        0\n    }\n}\n";
+    let test = |body: &str| format!("    #[test]\n    fn computes() {{\n{body}\n    }}\n");
+    let module = |owner: &str, body: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{}}}\n",
+            test(body)
+        )
+    };
+    let by_value = owner.replace("tax(&self, amount", "tax(self, amount");
+    let traited =
+        format!("{owner}pub trait Levy {{\n    fn tax(self, amount: i64, rate: u32) -> i64;\n}}\n");
+    // (owner source, test body, changed comparison, the copied `amount`)
+    let by_mut = owner.replace("tax(&self, amount", "tax(&mut self, amount");
+    let levied = format!("{owner}impl Levy for Till {{}}\n");
+    let blanket = format!("{owner}impl<T> Levy for T {{}}\n");
+    let displayed = format!(
+        "{owner}impl std::fmt::Display for Till {{\n    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        Ok(())\n    }}\n}}\n"
+    );
+    // A defaulted type parameter with a second impl of the same method.
+    let generic = owner.replace("pub struct Till;", "pub struct Till<T = u8> {\n    pub unit: T,\n}\nimpl Till<u16> {\n    pub fn tax(&self, amount: i64, _rate: u32) -> i64 {\n        amount * 2\n    }\n}");
+    let elsewhere = owner.replace("pub struct Till;\n", "pub use other::Till;\n");
+    // A trait that only shares a standard name, by path or by import.
+    let qualified = format!("{owner}impl levy::Display for Till {{}}\n");
+    let imported = format!("{owner}use crate::levy::Display;\nimpl Display for Till {{}}\n");
+    // A glob at the top of the file may bring in another file's `Display`.
+    let globbed = format!("use super::*;\n{owner}impl Display for Till {{}}\n");
+    // A rename hides which type a trait impl is for, as an alias does.
+    let renamed = format!("{owner}use self::Till as Cash;\nimpl Levy for Cash {{}}\n");
+    // An alias hides which type a trait impl is for.
+    let aliased = format!("{owner}pub type Cash = Till;\nimpl Levy for Cash {{}}\n");
+    // A glob nested in a group is a glob too (#21645 review).
+    let nested_glob = format!("{owner}use crate::levy::{{self, *}};\nimpl Display for Till {{}}\n");
+    let grouped_glob =
+        format!("{owner}use crate::levy::{{prelude::*}};\nimpl Display for Till {{}}\n");
+    // `std` or `core` may itself be another crate or module.
+    let shim = format!("{owner}use crate::levy as core;\nimpl core::Display for Till {{}}\n");
+    let plain_shim = format!("{owner}use crate::levy::core;\nimpl core::Display for Till {{}}\n");
+    // Another standard trait renamed to a harmless name.
+    let std_renamed =
+        format!("{owner}use std::iter::Iterator as Display;\nimpl Display for Till {{}}\n");
+    // A trait the file declares under a standard name.
+    let declared = format!("{owner}pub trait Display {{}}\nimpl Display for Till {{}}\n");
+    // The standard trait imported from `std` stays harmless.
+    let standard = format!(
+        "{owner}use std::fmt::Display;\nimpl Display for Till {{\n    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        Ok(())\n    }}\n}}\n"
+    );
+    // An attribute macro on the impl may rewrite the owner.
+    let attributed = owner.replace("impl Till", "#[instrumented]\nimpl Till");
+    let cases: Vec<(&str, &str, &str, Option<&str>)> = vec![
+        (
+            &nested_glob,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &grouped_glob,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &shim,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &plain_shim,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &std_renamed,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &declared,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &standard,
+            "        let till = Till::new();\n        let _ = till.tax(3, 5);",
+            "rate >= 10_000",
+            Some("3"),
+        ),
+        (
+            &attributed,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            None,
+        ),
+        // `use other::Till::{self};` binds another `Till` in the test.
+        (
+            owner,
+            "        use crate::other::Till::{self};\n        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        use crate::other::Till::{self};\n        let _ = Till::fee(77, 25);",
+            "rate >= 500",
+            None,
+        ),
+        // An import in the test's own body may bring in a trait that takes
+        // the method call there and not in the stub (#21645 review).
+        (
+            owner,
+            "        use crate::levy::Levy;\n        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A leading `::` names the crate root in the 2015 edition.
+        (
+            owner,
+            "        let _ = ::Till::fee(77, 25);",
+            "rate >= 500",
+            None,
+        ),
+        // The same group form from the owner's module names the owner.
+        (
+            owner,
+            "        use super::Till::{self};\n        let _ = Till::fee(8, 25);",
+            "rate >= 500",
+            Some("8"),
+        ),
+        (
+            &generic,
+            "        assert_eq!(Till { unit: 1u16 }.tax(77, 5), 154);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &generic,
+            "        let till: Till<u16> = make();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A type declared in another file may have parameters.
+        (
+            &elsewhere,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            None,
+        ),
+        // A trait `&self` method wins over an inherent `&mut self` one.
+        (
+            &by_mut,
+            "        let mut till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &by_mut,
+            "        let mut till = Till::new();\n        let _ = Till::tax(&mut till, 3, 5);",
+            "rate >= 10_000",
+            Some("3"),
+        ),
+        // A trait impl in the file may bring a default method of the name.
+        (
+            &levied,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &blanket,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &displayed,
+            "        let till = Till::new();\n        let _ = till.tax(2, 5);",
+            "rate >= 10_000",
+            Some("2"),
+        ),
+        (
+            &qualified,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &imported,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &aliased,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &globbed,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &renamed,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A local bound from a constructor, an annotation or a literal.
+        (
+            owner,
+            "        let till = Till::new();\n        assert_eq!(till.tax(7, 825), 7);",
+            "rate >= 10_000",
+            Some("7"),
+        ),
+        (
+            owner,
+            "        let till: Till = make();\n        let _ = till.tax(8, 825);",
+            "rate >= 10_000",
+            Some("8"),
+        ),
+        (
+            owner,
+            "        assert_eq!(Till {}.tax(9, 825), 9);",
+            "rate >= 10_000",
+            Some("9"),
+        ),
+        (
+            owner,
+            "        assert_eq!(Till::new().tax(6, 825), 6);",
+            "rate >= 10_000",
+            Some("6"),
+        ),
+        // The path form, with the receiver first.
+        (
+            owner,
+            "        let till = Till::new();\n        assert_eq!(Till::tax(&till, 5, 825), 5);",
+            "rate >= 10_000",
+            Some("5"),
+        ),
+        // An associated function.
+        (
+            owner,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            Some("4"),
+        ),
+        // The same method name on another type.
+        (
+            owner,
+            "        let till = Other::new();\n        assert_eq!(till.tax(7, 825), 0);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        assert_eq!(Other::fee(4, 25), 0);",
+            "rate >= 500",
+            None,
+        ),
+        (
+            owner,
+            "        assert_eq!(Other::tax(&Other, 4, 25), 0);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A receiver of unknown or shadowed type.
+        (
+            owner,
+            "        let till = make();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till = Till::new();\n        let till = till.wrap();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till: Box<Other> = make();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let _ = self.till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A macro-generated call, or a non-literal argument.
+        (
+            owner,
+            "        let till = Till::new();\n        check!(till.tax(7, 825));",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till = Till::new();\n        let n = 7;\n        let _ = till.tax(n, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A trait method of the name may win over `&self`, not over `self`.
+        (
+            &traited,
+            "        let till = Till::new();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &by_value,
+            "        let till = Till::new();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            Some("7"),
+        ),
+    ];
+    // Every case is read before the test fails, so one run names them all.
+    let mut wrong = Vec::new();
+    for (source, body, needle, copied) in cases {
+        let source = module(source, body);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(needle),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        let holds = match copied {
+            Some(value) => stub.text.contains(&format!("let amount: i64 = {value};")),
+            None => stub.text.contains("ripr: choose `amount`"),
+        };
+        if !holds {
+            wrong.push(format!(
+                "want {copied:?} for:\n{source}\ngot:\n{}",
+                stub.text
+            ));
+        }
+    }
+    // A test module that imports nothing from the owner's module may spell a
+    // prelude type of the same name, so its call is not the owner's
+    // (#21645 review). The group import `super::Till::{self}` alone names it.
+    // The `{self}` group compiles for an enum; the import is read the same
+    // way for any type. An import inside another test's body, under a
+    // `cfg`, or outside the nested module that holds the call does not
+    // reach the call.
+    for (import, close, copied) in [
+        ("", "", None),
+        ("    use super::Other;\n", "", None),
+        ("    use super::Till::{self};\n", "", Some("4")),
+        ("    use super::Till;\n", "", Some("4")),
+        (
+            "    #[test]\n    fn other() {\n        use super::*;\n    }\n",
+            "",
+            None,
+        ),
+        (
+            "    #[cfg(feature = \"local\")]\n    use super::*;\n",
+            "",
+            None,
+        ),
+        ("    use super::*;\n    mod deep {\n", "    }\n", None),
+    ] {
+        let source = format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n{import}{}{close}}}\n",
+            test("        assert_eq!(Till::fee(4, 25), 4);")
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "rate >= 500",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 500"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        let holds = match copied {
+            Some(value) => stub.text.contains(&format!("let amount: i64 = {value};")),
+            None => stub.text.contains("ripr: choose `amount`"),
+        };
+        if !holds {
+            wrong.push(format!(
+                "want {copied:?} for import {import:?}, got:\n{}",
+                stub.text
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n----\n"));
+    Ok(())
+}
+
+/// #21677: a constructor call is reused for the receiver only from a test
+/// module that imports the owner's module, and only from a `#[test]`
+/// function that is an item of that module. Each refusal has a twin that
+/// keeps the element under test and does reuse the call.
+#[test]
+fn receiver_reuse_needs_an_import_and_a_module_level_test() -> Result<(), String> {
+    let owner = "pub struct Vec { cap: usize }
+impl Vec {
+    pub fn with_capacity(cap: usize) -> Self { Vec { cap } }
+    pub fn full(&self, len: usize) -> bool {
+        if len >= self.cap { true } else { false }
+    }
+}
+";
+    let module = |body: &str| format!("{owner}\n#[cfg(test)]\nmod tests {{\n{body}}}\n");
+    let reused = "let subject: Vec = Vec::with_capacity(777);";
+    let cases = [
+        // The twin: the module imports the owner's module.
+        (
+            "    use super::*;\n    #[test]\n    fn local_vec() {\n        let v = Vec::with_capacity(777);\n        assert!(!v.full(1));\n    }\n",
+            true,
+        ),
+        // No import: `Vec::with_capacity` is the standard one.
+        (
+            "    #[test]\n    fn std_vec() {\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
+        // An import in the calling test's own body reaches the call.
+        (
+            "    #[test]\n    fn local_vec() {\n        use super::Vec;\n        let v = Vec::with_capacity(777);\n        assert!(!v.full(1));\n    }\n",
+            true,
+        ),
+        // One in another test's body, or in a nested block, does not.
+        (
+            "    #[test]\n    fn imports() {\n        use super::*;\n        assert!(!Vec::with_capacity(1).full(0));\n    }\n    #[test]\n    fn std_vec() {\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
+        (
+            "    #[test]\n    fn std_vec() {\n        {\n            use super::*;\n        }\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
+        // The module's import does not reach a nested module.
+        (
+            "    use super::*;\n    mod inner {\n        #[test]\n        fn std_vec() {\n            let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n            assert!(v.is_empty());\n        }\n    }\n",
+            false,
+        ),
+        // A module inside a `const` block is not collected either.
+        (
+            "    use super::*;\n    const _: () = {\n        mod hidden {\n            #[test]\n            fn inner() {\n                let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n                assert!(v.is_empty());\n            }\n        }\n    };\n",
+            false,
+        ),
+        // A `#[test]` inside another function never runs.
+        (
+            "    use super::*;\n    fn outer() {\n        #[test]\n        fn inner() {\n            let v = Vec::with_capacity(777);\n            assert!(!v.full(1));\n        }\n    }\n",
+            false,
+        ),
+        // Nor does one inside a `const` block.
+        (
+            "    use super::*;\n    const _: () = {\n        #[test]\n        fn inner() {\n            let v = Vec::with_capacity(777);\n            assert!(!v.full(1));\n        }\n    };\n",
+            false,
+        ),
+    ];
+    for (body, expected) in cases {
+        let source = module(body);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "len >= self.cap",
+            SeamKind::PredicateBoundary,
+            boundary("len == self.cap"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains(reused),
+            expected,
+            "{body}\n{}",
+            stub.text
+        );
+        if !expected {
+            assert!(!stub.text.contains("777"), "{body}\n{}", stub.text);
+        }
+    }
+    Ok(())
+}
+
+/// #21677: for a free-function owner a call spelled `::name(..)` names the
+/// crate root in the 2015 edition, so its arguments are not copied; the
+/// bare call is.
+#[test]
+fn free_function_copy_refuses_a_leading_double_colon_call() -> Result<(), String> {
+    let owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    let module = |call: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn computes() {{\n        assert_eq!({call}, 77);\n    }}\n}}\n"
+        )
+    };
+    // A call in a `#[test]` declared inside another function never runs.
+    let nested = format!(
+        "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    fn outer() {{\n        #[test]\n        fn computes() {{\n            assert_eq!(tax(77, 5), 77);\n        }}\n    }}\n}}\n"
+    );
+    // Nor does one in a module declared inside a `const` block; the same
+    // module as an item of the test module is collected.
+    let in_module = |open: &str, close: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n{open}    mod hidden {{\n        #[test]\n        fn computes() {{\n            assert_eq!(tax(77, 5), 77);\n        }}\n    }}\n{close}}}\n"
+        )
+    };
+    let sources = [
+        (module("tax(77, 5)"), true),
+        (module("::tax(77, 5)"), false),
+        (nested, false),
+        (in_module("", ""), true),
+        (in_module("    const _: () = {\n", "    };\n"), false),
+    ];
+    for (source, expected) in sources {
+        let call = source.as_str();
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "rate >= 10_000",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 10_000"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains("let amount: i64 = 77;"),
+            expected,
+            "{call}\n{}",
+            stub.text
+        );
+    }
+    Ok(())
+}
