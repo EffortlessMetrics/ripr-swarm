@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
@@ -657,27 +658,22 @@ class PackedNextest(PackedProductFixture):
         receipt = folder / "package.json"
         original = receipt.read_bytes()
         doc = json.loads(original)
-        for name, value in (("job", "rust-test-shard"), ("attempt", "3"), ("run", "18"),
-                            ("plan_digest", "b" * 64), ("repository", "other/repo")):
-            with self.subTest(name=name):
-                receipt.write_text(json.dumps(dict(doc, subject={**doc["subject"], name: value})))
-                self.invoke("join-package", ok=False)
-        unexpected = json.loads(original)
-        unexpected["subject"]["build_settings"]["RIPR_PACKED_TESTS_ROOT"] = ""
-        receipt.write_text(json.dumps(unexpected))
-        self.invoke("join-package", ok=False)
-        self.assertFalse((self.prepared / "ripr").exists())
-        for field, value in (("cargo_exit", False), ("cargo_exit", 0.0), ("test", 0)):
-            with self.subTest(field=field, value=value):
-                changed = json.loads(original)
-                product = changed["product"]
-                target = product["units"][0]["profile"] if field == "test" else product
-                target[field] = value
-                receipt.write_text(json.dumps(changed))
+        subject, product = doc["subject"], doc["product"]
+        for row, key, value in (
+            (subject, "job", "rust-test-shard"), (subject, "attempt", "3"), (subject, "run", "18"),
+            (subject, "plan_digest", "b" * 64), (subject, "repository", "other/repo"),
+            (subject["build_settings"], "RIPR_PACKED_TESTS_ROOT", ""),
+            (product, "cargo_exit", False), (product, "cargo_exit", 0.0),
+            (product["units"][0]["profile"], "test", 0),
+        ):
+            with self.subTest(key=key, value=value), mock.patch.dict(row, {key: value}):
+                receipt.write_text(json.dumps(doc))
                 self.invoke("join-package", ok=False)
                 self.assertFalse((self.prepared / "producer.json").exists())
+                if key == "RIPR_PACKED_TESTS_ROOT":
+                    self.assertFalse((self.prepared / "ripr").exists())
                 (self.prepared / "ripr").unlink(missing_ok=True)
-        receipt.write_text(json.dumps(doc))
+        receipt.write_bytes(original)
         for key, value in [("PACKAGE_ID", ""), ("PACKAGE_ID", "0"), ("PACKED_WORKSPACE", "a" * 64)]:
             self.invoke("join-package", ok=False, **{key: value})
         binary = folder / "ripr"
@@ -882,6 +878,22 @@ class PackedPartitionReceipts(PackedProductFixture):
         launch = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
         self.assertIn("/usr/bin/env -i /usr/bin/setsid /bin/bash tools/ci/run-packed-partitions.sh enter", launch)
         self.assertLess(launch.index("os.getsid(0) != 1"), launch.index("run-packed-partitions.sh worker"))
+
+    def test_launcher_reaps_cached_reader_statuses(self):
+        launch = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
+        reap = launch[launch.index("  failed=0"):launch.index("  if [[ $1 == probe ]]")]
+        script = """set -euo pipefail
+declare -A live
+(exit "$1") & live[$!]=1
+(exit 0) & live[$!]=2
+sleep 0.1
+""" + reap + 'exit "$failed"'
+        for status in (0, 37, 127):
+            result = subprocess.run(["bash", "-c", script, "reap", str(status)], text=True, timeout=5,
+                                    capture_output=True, env=dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"))
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertCountEqual(result.stdout.splitlines(),
+                                  [f"native partition 1 exited {status}", "native partition 2 exited 0"])
 
     def test_script_stages_each_native_status_and_continues_after_failure(self):
         for case, first_status, expected in [

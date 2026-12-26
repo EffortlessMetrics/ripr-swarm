@@ -52,34 +52,6 @@ fn self_hosted_build_jobs(route: &str, value: &str) -> Result<NonZeroUsize, Stri
     })
 }
 
-// The protected gate publishes only one half of the native inventory. A
-// detached rehearsal has no qualifying peer and owes both ci-policy reports.
-// Admit only the reviewed Bash (including capture and exit handling) before
-// projecting its subcommand. The terminal row hashes the actual projection.
-fn detached_policy(block: &str, script: &str) -> Result<String, String> {
-    let (header, body) = block
-        .split_once("        run: |\n")
-        .ok_or("missing native policy command block")?;
-    let fields = header
-        .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .collect::<Vec<_>>();
-    if fields
-        != [
-            "        id: precommit",
-            "        env:",
-            "          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}",
-            "          RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json",
-        ]
-        || body.lines().any(|line| !line.starts_with("          "))
-        || format!("{:x}", Sha256::digest(script.as_bytes()))
-            != "52077bf186d300b7020745107e8996c966b74a57fdfe6e938d4e7303ddc65a14"
-    {
-        return Err("unsupported detached policy owner".into());
-    }
-    Ok(script.replacen("ci-policy-native gate", "ci-policy", 1))
-}
-
 fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String> {
     let mut result = Vec::new();
     for name in PORTFOLIO {
@@ -279,7 +251,17 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
             return Err(format!("unsupported run expression: {name}"));
         }
         let script = if *name == POLICY_STEP {
-            detached_policy(block, &runs[0].text)?
+            // A detached run owes both inventories. Bind the full owner step and
+            // extracted Bash before switching to the unsplit command.
+            let script = &runs[0].text;
+            let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+            if digest(block) != "30e76c20857be65693b11fb6b57f819c332e25d9403d4ae3207b3d14b1f232ef"
+                || digest(script)
+                    != "52077bf186d300b7020745107e8996c966b74a57fdfe6e938d4e7303ddc65a14"
+            {
+                return Err("unsupported detached policy owner".into());
+            }
+            script.replacen("ci-policy-native gate", "ci-policy", 1)
         } else if runs[0].text.contains("ci-policy-native") {
             return Err(format!("misplaced native policy command: {name}"));
         } else {
@@ -770,43 +752,32 @@ mod tests {
         let field = "          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}";
         let native = "ci-policy-native gate";
         let exit = "          exit \"$native_exit\"";
-        for changed in [
-            source.replace(field, ""),
-            source.replace(field, &format!("{field}\n{field}")),
-            source.replace(field, "          RIPR_PLAN_DIGEST: unreviewed"),
-            source.replace(
-                "          RIPR_HONESTY_PROFILE:",
-                &format!("{field}\n          RIPR_HONESTY_PROFILE:"),
-            ),
-            source.replace("RIPR_POLICY_PREFLIGHT_RECEIPT:", "OTHER_RECEIPT:"),
-            source.replace("id: precommit", "id: other"),
-            source.replace(exit, &format!("{exit}\n        env:\n{field}")),
-            source.replace(
-                "cargo xtask check-evidence-promotion-honesty",
-                "cargo xtask ci-policy-native gate",
-            ),
-            source.replace(native, "ci-policy"),
-            source.replace(native, "ci-policy-native ripr"),
-            source.replace(native, "ci-policy-native gate || true"),
-            source.replace(
-                native,
-                "ci-policy-native gate\n            cargo xtask ci-policy-native gate",
-            ),
-            source.replace("exit \"$native_exit\"", "exit 0"),
+        let honesty = "          RIPR_HONESTY_PROFILE:";
+        let twice = format!("{native}\n            cargo xtask {native}");
+        for (from, to) in [
+            (field, ""),
+            (field, &format!("{field}\n{field}")),
+            (field, "          RIPR_PLAN_DIGEST: unreviewed"),
+            (honesty, &format!("{field}\n{honesty}")),
+            ("RIPR_POLICY_PREFLIGHT_RECEIPT:", "OTHER_RECEIPT:"),
+            ("id: precommit", "id: other"),
+            (exit, &format!("{exit}\n        env:\n{field}")),
+            ("check-evidence-promotion-honesty", native),
+            (native, "ci-policy"),
+            (native, "ci-policy-native ripr"),
+            (native, "ci-policy-native gate || true"),
+            (native, &twice),
+            (exit, "          exit 0"),
         ] {
+            let changed = source.replace(from, to);
             assert_ne!(changed, source);
-            let refusal = portfolio(&changed, jobs)
-                .err()
-                .ok_or("unsupported policy accepted")?;
-            assert!(
-                matches!(
-                    refusal.as_str(),
-                    "unsupported detached policy owner"
-                        | "unsupported event projection: RIPR_PLAN_DIGEST"
-                        | "misplaced native policy command: Evidence promotion honesty"
-                ),
-                "{refusal}"
-            );
+            let error = portfolio(&changed, jobs).err().ok_or("policy accepted")?;
+            let refusals = [
+                "unsupported detached policy owner",
+                "unsupported event projection: RIPR_PLAN_DIGEST",
+                "misplaced native policy command: Evidence promotion honesty",
+            ];
+            assert!(refusals.contains(&error.as_str()), "{error}");
         }
         Ok(())
     }

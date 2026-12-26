@@ -41,12 +41,12 @@ Opted-in `run-context.txt` declares
 `native_list_supervision=native-list-v1`. Its `command` is the selected test
 set, not the full argv. The verifier requires the exact scoped configuration
 and a NUL-delimited argv receipt for the partition list, full list on shard 1,
-and run. `tools/ci/packed-nextest.py` writes the argv from the same list
-it passes to `execvp`. The verifier checks each declaration against the
-canonical argv, including the captured Cargo and Nextest metadata paths.
-These are candidate declarations (#17205). Only the `discovery/` frames
-observe each native listing. Each partition must use one consistent
-supervision configuration path. The same four commit-bound input blobs remain
+and run. `tools/ci/packed-nextest.py` writes the declaration from the list passed
+to `execvp`. The verifier checks the canonical argv and both metadata paths.
+This remains a candidate declaration (#17205). Nothing in the lane
+records the argv a selection command received; the `discovery/` frames observe
+the listing of each test binary only. Ephemeral configuration paths may differ
+between shards; each shard must use one path consistently. The same four commit-bound input blobs remain
 mandatory. The required verifier caller supplies
 `--require-native-list-supervision`, so removing both mode fields cannot select
 the legacy contract. Unchanged legacy callers keep their original options and

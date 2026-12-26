@@ -974,7 +974,7 @@ class DocsGateBaseTests(unittest.TestCase):
         (self.root / 'change.md').write_text('Changelog only')
         self.head = self.commit('docs candidate')
         self.git('update-ref', 'refs/remotes/origin/main', self.old)
-        self.env.update(BASE_SHA=self.base, EXPECTED_G=self.head, CONTROLLER=self.base)
+        self.env.update(BASE_SHA=self.base, EXPECTED_G=self.head, CONTROLLER=self.base, GITHUB_EVENT_NAME='merge_group')
 
     def git(self, *args):
         return subprocess.run(['git', *args], cwd=self.root, env=self.env,
@@ -1019,10 +1019,28 @@ class DocsGateBaseTests(unittest.TestCase):
                          [f'protected_main={self.old}', f'base={self.base}', f'head={self.head}'])
         self.assertEqual(self.git('rev-parse', 'origin/main'), self.old)
 
+    def test_stacked_docs_use_the_previews_destination(self):
+        self.git('push', 'origin', f'{self.base}:refs/heads/stack/base')
+        self.git('--git-dir', str(self.remote), 'update-ref', 'refs/heads/main', self.old)
+        preview = self.git('commit-tree', 'HEAD^{tree}', '-p', self.base, '-p', self.head, '-m', 'preview')
+        self.git('checkout', '--detach', preview)
+        self.env.update(EXPECTED_G=preview, GITHUB_EVENT_NAME='pull_request', PR_BASE='stack/base')
+        result = self.execute_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs.read_text().splitlines(),
+                         [f'protected_main={self.base}', f'base={self.base}', f'head={preview}'])
+        for change in (dict(PR_BASE='main'), dict(PR_BASE=''), dict(CONTROLLER=self.old),
+                       dict(PR_BASE='*'), dict(GITHUB_EVENT_NAME='merge_group')):
+            with self.subTest(change=change):
+                self.assertNotEqual(self.execute_gate(**change).returncode, 0)
+                self.assertFalse(self.outputs.exists())
+        self.assertEqual(self.git('rev-parse', 'origin/main'), self.old)
+
     def test_workflow_binds_event_base_and_checked_out_integration(self):
         source = WORKFLOW.read_text()
         job = source.split('  docs-gate:\n', 1)[1].split('\n  result:', 1)[0]
         self.assertIn('BASE_SHA: ${{ github.event.merge_group.base_sha || needs.admission.outputs.trusted_sha }}', job)
+        self.assertIn('PR_BASE: ${{ github.event.pull_request.base.ref }}', job)
         self.assertIn('CONTROLLER: ${{ needs.admission.outputs.trusted_sha }}', job)
         self.assertIn('EXPECTED_G: ${{ github.sha }}', job)
         self.assertIn('timeout-minutes: 90', job)

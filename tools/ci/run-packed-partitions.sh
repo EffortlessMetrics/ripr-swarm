@@ -72,7 +72,15 @@ if [[ "${1:-}" == parallel || "${1:-}" == probe ]]; then
   failed=0
   while (( ${#live[@]} )); do
     status=0
-    wait -n -p child "${!live[@]}" || status=$?
+    pids=("${!live[@]}")
+    wait -n -p child "${pids[@]}" || status=$?
+    # Bash can forget a completed job for wait -n while retaining its PID status.
+    if [[ ! -v child ]]; then
+      (( status == 127 )) || exit 1
+      child=${pids[0]}
+      status=0
+      wait "$child" || status=$?
+    fi
     printf 'native partition %s exited %s\n' "${live[$child]}" "$status"
     unset 'live[$child]'
     if (( status )); then

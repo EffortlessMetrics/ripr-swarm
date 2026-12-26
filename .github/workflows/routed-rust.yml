@@ -1345,6 +1345,7 @@ jobs:
         timeout-minutes: 2
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha || needs.admission.outputs.trusted_sha }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
           CONTROLLER: ${{ needs.admission.outputs.trusted_sha }}
           EXPECTED_G: ${{ github.sha }}
         run: |
@@ -1352,15 +1353,20 @@ jobs:
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_G" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs qualification requires exact event identities"; exit 1; }
           [ "$(git rev-parse --verify HEAD^{commit})" = "$EXPECTED_G" ] || { echo "::error::Docs checkout differs from the event integration"; exit 1; }
           [ "$(git rev-parse --verify "$EXPECTED_G^1")" = "$BASE_SHA" ] || { echo "::error::Docs event base differs from the integration's first parent"; exit 1; }
-          # The event base may be provisional. Fetch the protected branch into
-          # FETCH_HEAD only; never rebind origin/main to that speculative base.
-          git fetch --no-tags --refmap= origin refs/heads/main
-          # Keep the protected plan's entire pending history even if main advanced.
-          protected_main="$CONTROLLER"
-          [[ "$protected_main" =~ ^[0-9a-f]{40}$ ]]
-          git merge-base --is-ancestor "$protected_main" FETCH_HEAD
-          git merge-base --is-ancestor "$protected_main" "$BASE_SHA"
-          printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$protected_main" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
+          # Check the issued controller against its destination without shrinking the planned scope.
+          case "$GITHUB_EVENT_NAME" in
+            merge_group) destination=refs/heads/main ;;
+            pull_request)
+              [[ "$CONTROLLER" == "$BASE_SHA" ]]
+              destination="refs/heads/${PR_BASE:?}"
+              git check-ref-format "$destination" ;;
+            *) exit 1 ;;
+          esac
+          [[ "$CONTROLLER" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags --refmap= origin "$destination"
+          git merge-base --is-ancestor "$CONTROLLER" FETCH_HEAD
+          git merge-base --is-ancestor "$CONTROLLER" "$BASE_SHA"
+          printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$CONTROLLER" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0

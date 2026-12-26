@@ -1168,35 +1168,24 @@ class NativeFactsControls(SourceFixture):
 
     def test_packed_seed_still_requires_complete_native_rust_qualification(self):
         api, _, _, _, _ = self.native(NATIVE_FIXTURES.packed_fixture())
-        original = copy.deepcopy(api.facts)
-        def packed(facts):
-            return NATIVE_FIXTURES.job(facts, SEED.NATIVE.PACKED)
-        def partition(facts):
-            return next(step for step in packed(facts)["steps"]
-                        if step["name"] == "Required Rust tests (concurrent native partitions)")
-        def add_parallel(facts):
-            row = NATIVE_FIXTURES.job(NATIVE_FIXTURES.fixture(),
-                                     f"{SEED.NATIVE.TESTS} / Rust tests shard 2 of 2")
-            facts[NATIVE_FIXTURES.JOBS]["jobs"].append(row)
-            facts[NATIVE_FIXTURES.JOBS]["total_count"] += 1
-        controls = (
-            ("missing required step", lambda facts: packed(facts)["steps"].pop()),
-            ("duplicate required step", lambda facts: packed(facts)["steps"].append(
-                copy.deepcopy(packed(facts)["steps"][-1]))),
-            ("reordered required steps", lambda facts: packed(facts)["steps"].reverse()),
-            ("skipped partition", lambda facts: partition(facts).update(conclusion="skipped")),
-            ("failed partition", lambda facts: partition(facts).update(conclusion="failure")),
-            ("cancelled producer", lambda facts: packed(facts).update(conclusion="cancelled")),
-            ("missing verifier proof", lambda facts: NATIVE_FIXTURES.job(facts, SEED.NATIVE.VERIFY)["steps"].clear()),
-            ("failed required result", lambda facts: NATIVE_FIXTURES.job(facts, SEED.NATIVE.RESULT).update(conclusion="failure")),
-            ("mixed packed and parallel", add_parallel),
-        )
-        for label, mutate in controls:
-            with self.subTest(label=label):
-                api.facts = copy.deepcopy(original)
-                mutate(api.facts)
-                with self.assertRaises(ValueError):
-                    SEED.eligible_artifact(api, KEY)
+        jobs = api.facts[NATIVE_FIXTURES.JOBS]
+        packed = NATIVE_FIXTURES.job(api.facts, SEED.NATIVE.PACKED)
+        steps = packed["steps"]
+        partition = next(s for s in steps if s["name"] == "Required Rust tests (concurrent native partitions)")
+        parallel = NATIVE_FIXTURES.job(NATIVE_FIXTURES.fixture(), f"{SEED.NATIVE.TESTS} / Rust tests shard 2 of 2")
+        for label, row, updates in (
+            ("missing step", packed, dict(steps=steps[:-1])),
+            ("duplicate step", packed, dict(steps=[*steps, steps[-1]])),
+            ("reordered steps", packed, dict(steps=steps[::-1])),
+            ("skipped partition", partition, dict(conclusion="skipped")),
+            ("failed partition", partition, dict(conclusion="failure")),
+            ("cancelled producer", packed, dict(conclusion="cancelled")),
+            ("missing proof", NATIVE_FIXTURES.job(api.facts, SEED.NATIVE.VERIFY), dict(steps=[])),
+            ("failed result", NATIVE_FIXTURES.job(api.facts, SEED.NATIVE.RESULT), dict(conclusion="failure")),
+            ("mixed layouts", jobs, dict(jobs=[*jobs["jobs"], parallel], total_count=jobs["total_count"] + 1)),
+        ):
+            with self.subTest(label=label), mock.patch.dict(row, updates), self.assertRaises(ValueError):
+                SEED.eligible_artifact(api, KEY)
 
     def test_green_docs_only_qualification_cannot_publish_a_rust_seed(self):
         facts = NATIVE_FIXTURES.fixture(docs=True)
@@ -1499,10 +1488,11 @@ class NativeFactsControls(SourceFixture):
         selected, run, observed = SEED.eligible_artifact(api, KEY)
         self.assertEqual((selected, run["id"], observed), (artifact, NATIVE_FIXTURES.RUN, anchor))
         shutil.rmtree(self.target)
-        result = SEED.restore(self.root, KEY, api, self.root,
-                              lambda _artifact, destination: shutil.copyfile(archive, destination))
-        self.assertEqual((result["status"], result["artifact_id"], result["producer"]["sha"]),
-                         ("hit", artifact["id"], sha))
+        def download(_artifact, destination):
+            shutil.copyfile(archive, destination)
+        result = SEED.restore(self.root, KEY, api, self.root, download)
+        self.assertEqual(result["status"], "hit")
+        self.assertEqual((result["artifact_id"], result["producer"]["sha"]), (artifact["id"], sha))
         self.assertEqual(result["members"], len(self.files))
         self.assertFalse((self.target / "debug" / "product").exists())
         self.assertFalse((self.target / "credentials").exists())
