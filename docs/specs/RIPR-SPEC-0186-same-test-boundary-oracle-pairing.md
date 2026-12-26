@@ -340,6 +340,16 @@ rather than credited. Rows come only from direct calls of the owner, so a
 separating input that reaches it through a wrapper function is not counted
 either.
 
+An equality-boundary input also credits nothing when both sides of the
+comparison give the same result there (#21839). A clamp does:
+`if min > 20 { return 20; } min` returns 20 for 20 with the guard, without it
+and with `>=`. The boundary reads unresolved, no equality input is asked for,
+and the repo seam grip withholds the same credit and the same request. The
+`if` must have the comparison as its whole condition, and its two sides must
+give values that read the same once one compared operand is written as the
+other. A bare `n = top;` is the same clamp. A call, other than `Some`, `Ok` or
+`Err` around such a value, keeps the reading, and so does any other shape.
+
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
 integration target relative to the owning manifest whose body has

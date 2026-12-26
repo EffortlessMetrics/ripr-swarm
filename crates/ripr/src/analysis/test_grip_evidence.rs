@@ -3873,7 +3873,15 @@ fn activate_evidence(
             &activation_credited,
         )
     });
-    let boundary_equality_observed = boundary_equality_observed && boundary_guard_unheld.is_none();
+    // #21839: a clamp gives its limit on both sides there, so a test at the
+    // limit does not check the comparison and none is asked for.
+    let boundary_sides_agree = seam.kind() == SeamKind::PredicateBoundary
+        && !related.is_empty()
+        && owner_fn.is_some_and(|owner_fn| {
+            super::classify::sides_agree_at_the_limit(owner_fn.body.as_str(), seam.expression())
+        });
+    let boundary_equality_observed =
+        boundary_equality_observed && boundary_guard_unheld.is_none() && !boundary_sides_agree;
     // A constant whose value ripr cannot see and whose declaration it
     // cannot pin to the owner's file can never be matched by a test, so
     // it routes to the unresolved-operand limitation instead of an
@@ -3891,6 +3899,7 @@ fn activate_evidence(
     let boundary_activation_operands_unresolved = boundary_constant_unresolved
         || boundary_local_unresolved
         || boundary_guard_unheld.is_some()
+        || boundary_sides_agree
         || observed_argument_selection
             .as_ref()
             .is_some_and(|selection| {
@@ -3963,6 +3972,7 @@ fn activate_evidence(
         || boundary_constant_unresolved
         || boundary_local_unresolved
         || boundary_guard_unheld.is_some()
+        || boundary_sides_agree
     {
         StageState::Unknown
     } else if !observed.is_empty()
@@ -3981,6 +3991,7 @@ fn activate_evidence(
         if !boundary_constant_unresolved
             && !boundary_local_unresolved
             && boundary_guard_unheld.is_none()
+            && !boundary_sides_agree
             && (!observed.is_empty()
                 || direct_value_insensitive_owner_call
                 || helper_value_insensitive_owner_call)
@@ -4005,6 +4016,17 @@ fn activate_evidence(
                     .next()
                     .unwrap_or(seam.expression()),
                 constant.1
+            )
+        } else if boundary_sides_agree {
+            static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);
+            format!(
+                "{}: `{}` {}",
+                BOUNDARY_INPUT_LIMIT.as_str(),
+                seam.expression()
+                    .lines()
+                    .next()
+                    .unwrap_or(seam.expression()),
+                super::classify::SIDES_AGREE_AT_THE_LIMIT
             )
         } else if boundary_local_unresolved && !related.is_empty() {
             static_limit_kind = Some(BOUNDARY_INPUT_LIMIT);

@@ -3265,6 +3265,8 @@ mod conftest_admission_tests;
 mod source_facts_tests;
 
 #[cfg(test)]
+mod agreeing_sides_tests;
+#[cfg(test)]
 mod call_variant_tests;
 #[cfg(test)]
 mod closure_argument_tests;

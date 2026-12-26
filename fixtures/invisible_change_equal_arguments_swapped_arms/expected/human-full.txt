@@ -41,7 +41,6 @@ Evidence
   - related test tests/largest.rs:4 equal_arguments_give_either uses strong exact value oracle: assert_eq!(largest(2, 2), 2);
   - source assertion argument value 2 at line 5
   - source function argument value a = 2 at line 5
-  - source function argument value a == b at line 5
   - source function argument value b = 2 at line 5
 
 Weakness

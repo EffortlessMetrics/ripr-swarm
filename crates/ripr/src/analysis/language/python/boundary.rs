@@ -67,6 +67,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod agreeing_sides;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
@@ -337,6 +338,22 @@ pub(super) fn python_boundary_evidence(
     let condition = predicate_condition(line_text);
     let changed_inequality =
         relational_operators(&condition).is_empty() && condition.contains("!=");
+    // #21910: at the limit of a clamp both sides give the same result, so a
+    // call there does not check the comparison and none is asked for.
+    if owner_source
+        .is_some_and(|source| agreeing_sides::sides_agree_at_the_limit(source, owner, &condition))
+    {
+        evidence.activation = BoundaryActivation::UnplacedOperand;
+        evidence.discriminator = None;
+        evidence.observed_calls = ObservedCalls::default();
+        evidence
+            .observed_values
+            .retain(|fact| !fact.value.contains(" == "));
+        evidence.reason = format!(
+            "`{condition}` gives the same result on both sides at its limit, so a test input there does not check the comparison; ripr can't tell yet whether a test checks it past the limit"
+        );
+        return Some(evidence);
+    }
     if evidence.activation == BoundaryActivation::Missing
         && evidence.discriminator.is_some()
         && !changed_inequality
