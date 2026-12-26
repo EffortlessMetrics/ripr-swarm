@@ -9,29 +9,43 @@ pub(super) type Sources = std::collections::HashMap<PathBuf, String>;
 
 fn javascript<'a>(sources: &'a Sources, file: &Path) -> Option<&'a str> {
     let text = sources.get(file)?;
-    (matches!(file.extension()?.to_str()?, "js" | "cjs")
-        && text.len() as u64 <= bounded_read::MAX_WITNESS_SOURCE_BYTES)
-        .then_some(text)
+    if !matches!(file.extension()?.to_str()?, "js" | "cjs")
+        || text.len() as u64 > bounded_read::MAX_WITNESS_SOURCE_BYTES
+        // Parsing can succeed for a numeric string escape that prevents
+        // the whole strict-mode script from loading (even in a test title).
+        || text.as_bytes().windows(2).any(|pair| matches!(pair, [b'\\', b'0'..=b'9']))
+    {
+        return None;
+    }
+    Some(text)
+}
+
+/// Node reads both fields during loading. Require strings when present
+/// and reject ambiguous duplicates instead of taking the last JSON value.
+#[derive(serde::Deserialize)]
+struct NodePackage {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default, rename = "name")]
+    _name: String,
 }
 
 /// A `.js` file in a module package has no CommonJS require/exports.
 /// Respect the nearest manifest in the same snapshot as the analyzed code.
 fn commonjs(root: &Path, file: &Path) -> Option<bool> {
-    if file.extension()? == "cjs" {
-        return Some(true);
-    }
     for dir in file.parent()?.ancestors() {
         let manifest = dir.join("package.json");
         // Ascend only past proven absence. A closer symlink, unsupported
         // object or failed metadata read cannot establish the package type.
         if related_tests::import_file_present(root, &manifest)? {
             let text = bounded_read::read_small_source(root, &manifest)?;
-            let package: serde_json::Value = serde_json::from_str(&text).ok()?;
+            // A .cjs entry point still needs a readable package object.
+            if !text.trim_start().starts_with('{') {
+                return None;
+            }
+            let package: NodePackage = serde_json::from_str(&text).ok()?;
             return Some(
-                package
-                    .as_object()?
-                    .get("type")
-                    .is_none_or(|kind| kind == "commonjs"),
+                file.extension()? == "cjs" || matches!(package.kind.as_str(), "" | "commonjs"),
             );
         }
     }

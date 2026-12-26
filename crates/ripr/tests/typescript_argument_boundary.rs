@@ -506,3 +506,51 @@ fn a_removed_shadow_still_wins_in_the_committed_snapshot() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn callback_check_must_load_before_the_guard_can_be_observed() -> Result<(), Box<dyn Error>> {
+    // Node rejects numeric escapes in strict mode before evaluating this test.
+    let owner = format!("{}\n{PICK}", r#""\1""#);
+    let title = CAPTURE.replace("keeps 599", r"keeps \7");
+    for row in [
+        node_boundary(&owner, CAPTURE)?,
+        node_boundary(PICK, &title)?,
+    ] {
+        assert_ne!(row["classification"], "exposed");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_package_error_is_not_a_boundary_failure() -> Result<(), Box<dyn Error>> {
+    for (dir, manifest, extension, valid) in [
+        ("lib", r#"{"name":42}"#, "js", false),
+        ("lib", r#"{"type":null,"type":"commonjs"}"#, "js", false),
+        (
+            "lib",
+            r#"{"type":"module","typ\u0065":"commonjs"}"#,
+            "js",
+            false,
+        ),
+        // A .cjs test ignores the package type but Node still reads its metadata.
+        ("test", "[]", "cjs", false),
+        ("test", r#"{"type":"module"}"#, "cjs", true),
+    ] {
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path();
+        node_files(root, CAPTURE, "{}")?;
+        if extension == "cjs" {
+            fs::rename(root.join("test/s.test.js"), root.join("test/s.test.cjs"))?;
+        }
+        fs::write(root.join(dir).join("package.json"), manifest)?;
+        let after = PICK.replace("<=", "<");
+        fs::write(root.join("lib/s.js"), &after)?;
+        let rows = check(root, "lib/s.js", PICK, &after)?;
+        assert_eq!(
+            rows[0]["classification"] == "exposed",
+            valid,
+            "{dir} {manifest}"
+        );
+    }
+    Ok(())
+}

@@ -684,11 +684,15 @@ assertion loses its unresolved dynamic argument limitation.
 
 A JavaScript test can also observe the boundary through a callback argument
 (#21728). The supported CommonJS module declares and exports one synchronous
-function. A relative require must load that file. A closer ambiguous
-package manifest, a directory request or a bare module shadow at the
-analyzed revision withholds this credit. The function’s only statement
-changes the upper bound in `if (n >= low && n <= high)` from `<=` to `<`.
-At `high` the lower bound must
+function. The relative `require` must load that file. A directory request,
+a bare module shadow at the analyzed revision or an ambiguous package
+manifest earns no credit. The nearest manifest must be a readable JSON
+object with unique string `name` and `type` fields when present. The check
+also excludes reserved bindings and possible numeric escapes, which can
+stop a strict-mode script from loading.
+
+The function's only statement changes the upper bound in
+`if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must
 allow the original branch to send `n` to a method on the first parameter.
 The new branch must call that same method on the same receiver with a
 different integer. Only a single line replacement and safe integer literals
