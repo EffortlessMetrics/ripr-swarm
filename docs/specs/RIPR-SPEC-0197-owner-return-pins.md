@@ -4181,6 +4181,12 @@ a `mut` local, a hex, octal or binary literal, a parenthesised or cast
 literal), a method name off the closed list, and an assertion that also calls
 the name on another receiver.
 
+A refused other-receiver assertion (#17875, #20159) also leaves the
+single-assertion fallback to a weak observer of the owner's result (#20176): a
+`.unwrap()` that reads that result keeps the reading it has without the refused
+assertion. An observer of anything else, a stronger assertion and a test that
+drops the owner's result gain nothing from it.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
@@ -5099,6 +5105,15 @@ assertions. This repair shares the existing callback without that larger migrati
   #19606 rows (a string argument that says `as`, and the casts that keep
   their refusal) sit in the same file.
 
+- Imported name beside a row table (#20274): a constant-row table supplies
+  no value of a name that the test reads only under an explicit block `use`
+  of it outside the loop body, so
+  `{ use k::x; assert_eq!(dbl(x), 12); } for x in [2] {}` is not judged by
+  folding `dbl(x)` at the rows. A read inside the loop body, outside the
+  importing block, under a glob or `cfg`-gated import, or a non-assert macro
+  handed the name keeps the column. The imported value itself is not read.
+  Rows in `crates/ripr/tests/literal_row_honesty.rs`; guards in
+  `crates/ripr/src/analysis/syntax/owner_pin/skipping_table_tests.rs`.
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
   (agreeing operands withheld, distinguishing and unreadable operands kept,
@@ -6427,15 +6442,20 @@ versions (`checkout(100).min(95)`, `u32::max(checkout(100), 95)`,
 `[checkout(100), 1][0]`), including where the owner-value reading cannot
 follow the owner's own call through the same shape.
 
+A call written with its path (`shop::discount(100).min(1)`,
+`shop::checkout(100).min(1)`) reads like the imported call (#20208). Every
+segment has to be a plain name: a generic argument or `<Shop as Deal>::` is
+not read. The path is not resolved. A test of another function with the same
+name earns no credit for this owner, so reading it as masked takes none away.
+
 The wrapper reading applies only to a chain whose every hop returns the inner
 call's result, and only to an assertion that does not name the owner. It only
 withholds credit.
 
 These shapes still read `exposed` although the assertion passes on both
 versions, through a wrapper and on the owner alike: a call whose argument is a
-loop variable (`for p in [100] { assert_eq!(checkout(p).min(1), 1) }`), a
-path-qualified call of the owner (`shop::discount(100).min(1)`), and a method
-from a trait the test declares. Five shapes are not read for a wrapper's
+loop variable (`for p in [100] { assert_eq!(checkout(p).min(1), 1) }`), and a
+method from a trait the test declares. Five shapes are not read for a wrapper's
 result and keep its credit: an element of a `vec!`, the length of an array, a
 range's `contains`, a closure passed to `Some(..).map`, and a helper with
 several parameters.
@@ -6518,11 +6538,21 @@ keeps its reading, and a guarded sibling test does not lower it.
 An `assert!` inside an `if` branch or a `match` arm keeps the reading it had
 before this gate, because the result that chose the branch is the test's own
 check (`if let Ok(_) = g(2) { assert!(false, "..") }` fails when `g(2)`
-starts to succeed). That holds only when the test body has no `return`, `?`,
-`break` or `continue` anywhere, even after the branch or inside a closure:
-the rule does not work out whether an exit can skip the branch, so any exit
-keeps the refusal. After `if over(5) { return; }` a branch-held `assert!` is
-still refused. A bare `assert!` whose macro name another file may rebind
+starts to succeed). That holds when the test body has no `return`, `?`,
+`break` or `continue` anywhere. It also holds (#20164) when every such exit
+is one that cannot skip the branch: it is written after the assertion, or it
+sits in a closure, `async` block or nested `fn` that does not hold the
+assertion. A closure's own `return` or `?` then no longer refuses the test
+for this assertion; every other test-wide refusal still applies.
+
+That second reading is narrow. Only `if` branches, `match` arms and plain
+blocks may hold the assertion, so a loop, closure or `async` block around it
+keeps the refusal (a later `break` in a loop can skip the next iteration).
+An exit written before the assertion keeps it too, including one in the
+condition, the scrutinee, a match guard, a `let ... else`, a sibling arm or
+an earlier loop, and so does a process exit or a root statement that never
+returns. After `if over(5) { return; }` a branch-held `assert!` is still
+refused. A bare `assert!` whose macro name another file may rebind
 (`#[macro_use] extern crate`) also keeps its earlier reading, because this
 gate is about whether the assertion runs. A test
 that also holds an unconditional `assert!(false);` fails on both versions,

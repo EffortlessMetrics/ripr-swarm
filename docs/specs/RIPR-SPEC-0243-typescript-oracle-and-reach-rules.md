@@ -55,6 +55,7 @@ Linked issues:
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
+- #20960 (a function attached to a top-level function is a node of the entry graph; rule 2)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
@@ -1461,7 +1462,10 @@ parameter or declaration named `Error`) is unread (amended 2026-12-13,
 #18868). The changed throw is left out of the owner's other sites by
 the changed file line when the owner source line is known; when several
 throws share that line, the owner is unread for this guard (amended
-2026-12-20, #19522). An anchored regex credits only when ripr can match it as a plain literal
+2026-12-20, #19522). A parameter named `reject`, as in
+`new Promise((resolve, reject) => ...)`, throws nothing and is not a site.
+A `reject` handed on (`.catch(reject)`, `fail = reject`) is one, because it
+forwards an error ripr cannot read (amended 2026-12-24, #19416). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as
@@ -1926,6 +1930,18 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Functions attached to a function (#20960).** `fn.member = (...) => ...`
+   (or a function expression) at the top level, on a function this module
+   declares, is a node of the same graph, and `fn.member(...)` is an edge to
+   it, so `export const match = (glob) => match.makeRe(glob)` with
+   `match.makeRe = (glob) => parse(glob)` reaches `parse` in two edges. The
+   property must be written exactly once in the module and never deleted; the
+   module may use `fn` only by calling it, naming its properties and exporting
+   it (`Object.assign(fn, x)`, `patch(fn)` and `fn[key] = x` could replace the
+   property), and never assigns it again; the calling function must not bind
+   the name itself. A mention that names a property of a function
+   (`parse.fast(input)`) no longer hides a bare call of it in the same scope.
+   The hop bounds and the ceiling of an entry relation are unchanged.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
    on its first row (`const reserved = new Set([`) and only closed on its
@@ -3537,12 +3553,21 @@ The condition's truthiness is read from a literal argument (a non-empty string,
 a non-zero number or `true`); a condition, argument, return position behind a
 guard, or enclosing expression the evaluator cannot decide is no witness, so
 the rule fails closed. It only withdraws credit; it never adds any. The
-missing evidence names the removed arm only when the change is shown to be that
-one line: the file's whole diff is the one replacement, or the owner holds one
-aligned replacement and every other edit in the file is an aligned replacement
-outside it. Otherwise the arm may have moved to another changed line (a guard
+missing evidence names the input that selected the removed arm only when the
+owner's change is shown to be that one line: the file's whole diff is the one
+replacement, or the owner holds one aligned replacement and every other edit in
+the file is an aligned replacement outside it. It speaks about the changed line
+only and does not say the arm is gone from the program: the arm may live on in
+a changed callee, a sibling method or another file, or an earlier guard or a
+default may already handle that input, and it says that the asked-for case is
+then no use. Otherwise the arm may have moved to another changed line (a guard
 above the `return`), so the line keeps its withheld credit and says that other
-lines changed, without naming a removed arm or an input (#20257).
+lines changed, without naming a removed arm or an input. In both cases no
+missing discriminator is named, so no repair packet is offered: the only call
+ripr could borrow for its target shape is one the related test already makes,
+and it is not shown to tell the versions apart. The next step asks for an input
+on which the versions differ and says the edit may be behavior-preserving when
+there is none (#20257).
 
 ### Static limits
 
@@ -4407,6 +4432,25 @@ rejected alternative. Any can be reversed later without touching the rest.
     computed arguments, strings, and calls inside expressions. Rule 19 reads
     the multi-statement, string and negative-argument shapes this list rejects,
     as a literal-argument rewrite of helpers this pass leaves untouched.
+19a. **Values bound outside the test (2026-12-25, #20704).** Adopted: a
+    `const` that a `describe` body or the file binds to a one-line call naming
+    an import is copied to the start of each test that reads it, on the line
+    that opens the test, before extraction. When the first statement of the
+    test is a declaration holding the only read, the call replaces the read.
+    The copy is then judged like a value the test computes itself. The source
+    stays as it is, and the test stays unlinked, when anything but that test
+    could change the value: a read outside a test (a hook, a helper, another
+    declaration), a write, an unknown method call or an escape in another
+    test, or a second binding of the name in the scope. The same holds when
+    the call reads a name the test binds or the file reassigns, `this`,
+    `arguments`, `await` or `yield`, installs a spy, or spans lines. A value
+    the call can fill (a mock, an array a callback pushes to, a store) may be
+    reset by the runner or a hook before the test, so no copy is made for a
+    test that reads one, nor when a hook, a helper or a write elsewhere
+    touches one. What Testing Library's `render` returns is never copied,
+    because the library unmounts it after each test. A
+    `<Local />` element in the test counts as a call of the default or named
+    import `Local`, as in the relation rules.
 20. **Failures a handler rethrows (2026-10-22, #9685).** Adopted. (a) A
     `try` whose handler is exactly `catch (e) { throw e; }` (one statement,
     throwing the very binding it caught, no `finally` that can replace the
@@ -5666,8 +5710,7 @@ keys); do not take the next number.
   one character. An array, object or function literal argument is
   truthy, is never strictly equal to a primitive literal, and is never loosely
   equal to `null` or `undefined`; other loose comparisons coerce and stay
-  unread. A non-literal argument, a rewritten parameter and every other member
-  read keep the verdict.
+  unread. A non-literal argument or a rewritten parameter keeps the verdict.
   `crates/ripr/tests/typescript_argument_shape_guard.rs` holds the
   production-path positives and negatives, with the fixture pairs
   `typescript_text_length_guard_skipped_input` /
@@ -5752,6 +5795,15 @@ keys); do not take the next number.
   `typescript_each_row_enters_guard` and
   `typescript_inlined_helper_leaves_guard_unmet` /
   `typescript_inlined_helper_enters_guard`.
+- #18593: for a stable parameter bound to a plain string literal, `p[n]`
+  reads one UTF-16 code unit at a nonnegative decimal index with no leading
+  zeroes. The reader leaves an out-of-range index, a surrogate code unit,
+  a computed index or an escaped string unknown. This reading requires a
+  plain argument list of literals, parameters without defaults or destructuring,
+  and no `arguments`, `eval`, `with` or escapes in the owner. Otherwise the
+  original binding or its position can be uncertain. The CLI tests in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` cover both arms of
+  the decision and a test containing calls on both sides.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
@@ -6284,7 +6336,9 @@ keys); do not take the next number.
   that keeps `exposed`, the true-arm collapse, a guarded return and a
   conditional inside a larger expression (both withheld), a changed false
   arm only, and arms that differ only by whitespace inside a string, a nested
-  template or a regex literal (still a collapse, withheld when not entered). Fixtures `typescript_vitest_collapsed_ternary_unentered` and
+  template or a regex literal (still a collapse, withheld when not entered),
+  and, for #20257, an arm that moved into a guard or a changed callee and the
+  absence of a repair packet. Fixtures `typescript_vitest_collapsed_ternary_unentered` and
   `typescript_vitest_collapsed_ternary_entered_control` pin the production
   `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
 

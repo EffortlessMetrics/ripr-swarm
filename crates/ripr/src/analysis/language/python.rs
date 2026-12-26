@@ -33,6 +33,7 @@ mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
 mod dead_local_store;
+mod except_clause;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -435,6 +436,7 @@ mod self_container_reader;
 mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
+mod sole_element;
 mod source_facts;
 mod table_readers;
 mod table_reads;
@@ -2100,6 +2102,7 @@ impl PythonAdapter {
             &workspace_read.sources,
             &options.root,
         );
+        test_activation::apply_imported_marks(&mut all_tests, &workspace_read.sources);
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`

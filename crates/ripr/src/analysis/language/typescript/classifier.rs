@@ -5,7 +5,9 @@ mod boundary_numeric_kind_tests;
 mod changed_constant;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
-use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
+use super::local_constant::{
+    BodyConstant, test_body_integer_constant, test_body_string_constant, test_file_integer_constant,
+};
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
@@ -5409,6 +5411,13 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 alias_map,
                 workspace_root,
             );
+            // #20342: `const longest = '1'.repeat(100); parse(longest)` reaches
+            // a length boundary as the string itself does.
+            let arguments = if left.ends_with(".length") || right.ends_with(".length") {
+                substitute_string_arguments(arguments, candidate.test)
+            } else {
+                arguments
+            };
             let witnessed = if let Some(operand) = left.strip_prefix("typeof ") {
                 // #11196: a `typeof <param> == "<kind>"` guard is witnessed by
                 // an input of that kind, never by the kind's name as a string.
@@ -7126,6 +7135,18 @@ pub(crate) fn substitute_constant_arguments(
                 return value;
             }
             argument
+        })
+        .collect()
+}
+
+/// Each bare-name argument the test's own callback binds once to a string
+/// built only from literals, as its initializer spells it (#20342).
+fn substitute_string_arguments(arguments: Vec<String>, test: &TypeScriptTest) -> Vec<String> {
+    arguments
+        .into_iter()
+        .map(|argument| {
+            test_body_string_constant(&test.file, &test.body_text, argument.trim())
+                .unwrap_or(argument)
         })
         .collect()
 }
@@ -9093,24 +9114,11 @@ fn object_argument_pins_operands_equal(
         if !reads_field(left) || !reads_field(right) {
             return false;
         }
-        let Some(body) = argument
-            .trim()
-            .strip_prefix('{')
-            .and_then(|rest| rest.strip_suffix('}'))
-        else {
-            return false;
-        };
-        let Some(fields) = balanced_call_arguments(&format!("{body})")) else {
-            return false;
-        };
-        let value_of = |key: &str| {
-            fields.iter().find_map(|field| {
-                let (name, value) = field.split_once(':')?;
-                (name.trim().trim_matches(['"', '\'']) == key).then(|| value.trim().to_string())
-            })
-        };
         matches!(
-            (value_of(&left_key), value_of(&right_key)),
+            (
+                object_literal_field_value(argument, &left_key),
+                object_literal_field_value(argument, &right_key),
+            ),
             (Some(left_value), Some(right_value))
                 if !left_value.is_empty() && left_value == right_value
         )
@@ -9448,8 +9456,9 @@ fn boundary_literal_reaches_read_argument(
     })
 }
 
-/// A plain string carries its JavaScript length in UTF-16 code units. Count
-/// only a whole, unescaped literal at the receiver's own position (#11137).
+/// A string built only from literals carries its JavaScript length in UTF-16
+/// code units: a quoted literal, `'1'.repeat(100)`, a template or a `+` of
+/// such strings, at the receiver's own position (#11137, #20342).
 fn argument_pins_length(
     owner: &TypeScriptOwner,
     base: &str,
@@ -9463,11 +9472,12 @@ fn argument_pins_length(
     {
         return body.trim().is_empty() && numeric_literal_value(literal).as_deref() == Some("0");
     }
-    quoted_plain_string(value)
-        && !value.contains(['\r', '\n'])
-        && super::boundary_input::integer_literal(literal)
-            .and_then(|length| usize::try_from(length).ok())
-            == Some(value[1..value.len() - 1].encode_utf16().count())
+    super::boundary_input::integer_literal(literal)
+        .and_then(|length| usize::try_from(length).ok())
+        .is_some_and(|length| {
+            super::string_argument::literal_string_value(value)
+                .is_some_and(|value| value.encode_utf16().count() == length)
+        })
         && owner.source_text.as_deref().is_some_and(|source| {
             // A later initializer can reassign an earlier parameter before
             // the body runs. A Unicode escape can hide a write from the
@@ -9582,23 +9592,39 @@ fn object_argument_pins_literal(
     if key.is_empty() {
         return false;
     }
-    let Some(body) = argument
+    object_literal_field_value(argument, key)
+        .is_some_and(|value| argument_stands_alone_as_literal(&value, literal, strict_numeric_kind))
+}
+
+/// The value text an object literal leaves in `key`, or `None` when the text
+/// does not settle it. Members apply in source order: a later spread or
+/// computed key can overwrite the field, and a later member of the same name
+/// does. `{ ...defaults, total: 50 }` still pins `total`;
+/// `{ total: 50, ...overrides }` does not.
+fn object_literal_field_value(argument: &str, key: &str) -> Option<String> {
+    let body = argument
         .trim()
         .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-    else {
-        return false;
-    };
-    let Some(fields) = balanced_call_arguments(&format!("{body})")) else {
-        return false;
-    };
-    fields.iter().any(|field| {
-        let Some((name, value)) = field.split_once(':') else {
-            return false;
-        };
-        name.trim().trim_matches(['"', '\'']) == key
-            && argument_stands_alone_as_literal(value.trim(), literal, strict_numeric_kind)
-    })
+        .and_then(|rest| rest.strip_suffix('}'))?;
+    let mut value = None;
+    for member in balanced_call_arguments(&format!("{body})"))? {
+        let member = member.trim();
+        let (head, rest) = member.split_at(member.find([':', '(']).unwrap_or(member.len()));
+        let name = head.trim();
+        if name.trim_matches(['"', '\'']) == key
+            && let Some(text) = rest.strip_prefix(':')
+        {
+            value = Some(text.trim().to_string());
+        } else if name.contains("...")
+            || name.contains(['[', '\\'])
+            || !super::mock_payload_guard::identifier_offsets(name, key).is_empty()
+        {
+            // A spread, a computed or escaped key, a shorthand, a method, an
+            // accessor or a commented key: the text names no plain value.
+            value = None;
+        }
+    }
+    value
 }
 
 /// `true` when this assertion's own matcher argument calls the owner
@@ -14835,7 +14861,7 @@ fn ts_apply_post_ladder_rules(
         verdict.discriminate_state = StageState::Weak;
         // #20257: only a change confined to this one line (in the file, or
         // in the owner while every other edit is an aligned replacement
-        // outside it) shows the arm is gone.
+        // outside it) may name the input that selected the dropped arm.
         verdict.missing = vec![if context.single_line_replacement
             || context.single_owner_replacement
         {
@@ -14843,6 +14869,11 @@ fn ts_apply_post_ladder_rules(
         } else {
             collapsed.limitation_among_other_changes(&context.owner.name)
         }];
+        // #20257: the tested input gives the same value on both versions as
+        // far as ripr can tell, so a target shape built from its call would
+        // repeat a test the user already has.
+        verdict.input_not_shown = true;
+        verdict.next_step = Some(crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP.to_string());
         return;
     }
     let Some(term) = context

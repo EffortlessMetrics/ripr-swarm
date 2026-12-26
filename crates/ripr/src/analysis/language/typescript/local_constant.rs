@@ -16,6 +16,10 @@
 //!   constants use: one top-level `const NAME = <integer literal>`, every
 //!   other occurrence in the file a plain read.
 //!
+//! The callback scope also resolves a string built only from literals
+//! (`const longest = '1'.repeat(100)`), for a `.length` boundary alone
+//! ([`test_body_string_constant`], #20342), under the same binding rules.
+//!
 //! Anything the rules do not positively recognize resolves to nothing, and
 //! the argument keeps its name: `let`/`var`, a reassigned or updated name,
 //! a shadowing parameter, catch, function or inner declaration, a
@@ -75,7 +79,15 @@ struct ParsedBody {
     source: String,
     tokens: Vec<Tok>,
     /// `(name offset, value, declarator end)` of each such declarator.
-    declarations: Vec<(usize, i64, usize)>,
+    declarations: Vec<(usize, BodyValue, usize)>,
+}
+
+/// What a recognized declarator binds.
+#[derive(Clone)]
+enum BodyValue {
+    Integer(i64),
+    /// A string built only from literals, as the initializer spells it.
+    Text(String),
 }
 
 thread_local! {
@@ -83,17 +95,37 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-#[derive(Clone, Copy)]
-struct ParsedBodyOutcome(Option<i64>, bool);
+#[derive(Clone)]
+struct ParsedBodyOutcome(Option<BodyValue>, bool);
 
 /// What the test callback's own text says about `name`.
 pub(crate) fn test_body_integer_constant(file: &Path, body: &str, name: &str) -> BodyConstant {
-    if !classifier::is_bare_identifier(name) {
-        return BodyConstant::Undeclared;
+    match body_constant(file, body, name) {
+        // The callback could not be read as code at all: nothing resolves.
+        None => BodyConstant::Refused,
+        Some(ParsedBodyOutcome(Some(BodyValue::Integer(value)), _)) => {
+            BodyConstant::Resolved(value.to_string())
+        }
+        Some(ParsedBodyOutcome(Some(BodyValue::Text(_)), _) | ParsedBodyOutcome(None, true)) => {
+            BodyConstant::Refused
+        }
+        Some(ParsedBodyOutcome(None, false)) => BodyConstant::Undeclared,
     }
+}
+
+/// The initializer of the callback's one `const <name>` that binds a string
+/// built only from literals (#20342).
+pub(crate) fn test_body_string_constant(file: &Path, body: &str, name: &str) -> Option<String> {
+    match body_constant(file, body, name)? {
+        ParsedBodyOutcome(Some(BodyValue::Text(initializer)), _) => Some(initializer),
+        _ => None,
+    }
+}
+
+fn body_constant(file: &Path, body: &str, name: &str) -> Option<ParsedBodyOutcome> {
     // Cheap exit: a callback that never spells the name binds nothing.
-    if !body.contains(name) {
-        return BodyConstant::Undeclared;
+    if !classifier::is_bare_identifier(name) || !body.contains(name) {
+        return Some(ParsedBodyOutcome(None, false));
     }
     let key = {
         use std::hash::{Hash, Hasher};
@@ -101,8 +133,8 @@ pub(crate) fn test_body_integer_constant(file: &Path, body: &str, name: &str) ->
         (file, body, name).hash(&mut hasher);
         hasher.finish()
     };
-    let cached = BODY_CACHE.with(|cache| cache.borrow().get(&key).copied());
-    let outcome = match cached {
+    let cached = BODY_CACHE.with(|cache| cache.borrow().get(&key).cloned());
+    match cached {
         Some(outcome) => outcome,
         None => {
             let outcome = compute_body_constant(file, body, name);
@@ -111,17 +143,10 @@ pub(crate) fn test_body_integer_constant(file: &Path, body: &str, name: &str) ->
                 if cache.len() >= 512 {
                     cache.clear();
                 }
-                cache.insert(key, outcome);
+                cache.insert(key, outcome.clone());
             });
             outcome
         }
-    };
-    match outcome {
-        // The callback could not be read as code at all: nothing resolves.
-        None => BodyConstant::Refused,
-        Some(ParsedBodyOutcome(Some(value), _)) => BodyConstant::Resolved(value.to_string()),
-        Some(ParsedBodyOutcome(None, true)) => BodyConstant::Refused,
-        Some(ParsedBodyOutcome(None, false)) => BodyConstant::Undeclared,
     }
 }
 
@@ -149,7 +174,7 @@ fn parse_body(file: &Path, body: &str, name: &str) -> Option<ParsedBody> {
                 return None;
             }
             let mut declarations = Vec::new();
-            collect_block_declarations(&ret.program.body, &name, &mut declarations);
+            collect_block_declarations(&ret.program.body, (source, &name), &mut declarations);
             let tokens: Vec<Tok> = ret
                 .tokens
                 .iter()
@@ -180,11 +205,11 @@ fn parse_body(file: &Path, body: &str, name: &str) -> Option<ParsedBody> {
 /// nested is entered: not a function passed to an inner call, not a nested
 /// function declaration, block, loop header or parameter list. A same-name
 /// declaration in any of those is left to the occurrence rules, which
-/// refuse the name.
+/// refuse the name. `name` is the parsed source with the name looked for.
 fn collect_block_declarations(
     statements: &[Statement<'_>],
-    name: &str,
-    out: &mut Vec<(usize, i64, usize)>,
+    name: (&str, &str),
+    out: &mut Vec<(usize, BodyValue, usize)>,
 ) {
     for statement in statements {
         match statement {
@@ -207,8 +232,8 @@ fn collect_block_declarations(
 /// The declarators among `statements` themselves.
 fn collect_direct_declarations(
     statements: &[Statement<'_>],
-    name: &str,
-    out: &mut Vec<(usize, i64, usize)>,
+    name: (&str, &str),
+    out: &mut Vec<(usize, BodyValue, usize)>,
 ) {
     for statement in statements {
         let Statement::VariableDeclaration(declaration) = statement else {
@@ -221,7 +246,7 @@ fn collect_direct_declarations(
             let BindingPattern::BindingIdentifier(id) = &declarator.id else {
                 continue;
             };
-            if id.name != name {
+            if id.name != name.1 {
                 continue;
             }
             if let Some(Expression::NumericLiteral(literal)) = &declarator.init
@@ -231,6 +256,15 @@ fn collect_direct_declarations(
                     .and_then(|raw| integer_literal(raw.as_str()))
                 && is_safe_number_integer(value)
             {
+                let value = BodyValue::Integer(value);
+                out.push((id.span.start as usize, value, declarator.span.end as usize));
+            } else if let Some(init) = &declarator.init
+                && super::string_argument::string_value(init).is_some()
+                && let Some(text) = name
+                    .0
+                    .get(init.span().start as usize..init.span().end as usize)
+            {
+                let value = BodyValue::Text(text.to_string());
                 out.push((id.span.start as usize, value, declarator.span.end as usize));
             }
         }
@@ -242,8 +276,8 @@ fn collect_direct_declarations(
 /// that one function is read.
 fn collect_callback_bodies(
     expression: &Expression<'_>,
-    name: &str,
-    out: &mut Vec<(usize, i64, usize)>,
+    name: (&str, &str),
+    out: &mut Vec<(usize, BodyValue, usize)>,
 ) {
     match expression {
         Expression::CallExpression(call) => {
@@ -259,8 +293,8 @@ fn collect_callback_bodies(
 
 fn collect_function_body(
     expression: &Expression<'_>,
-    name: &str,
-    out: &mut Vec<(usize, i64, usize)>,
+    name: (&str, &str),
+    out: &mut Vec<(usize, BodyValue, usize)>,
 ) {
     match expression {
         Expression::ParenthesizedExpression(inner) => {
@@ -312,5 +346,5 @@ fn resolve_in_body(parsed: &ParsedBody, name: &str) -> ParsedBodyOutcome {
             return refused;
         }
     }
-    ParsedBodyOutcome(Some(*value), false)
+    ParsedBodyOutcome(Some(value.clone()), false)
 }

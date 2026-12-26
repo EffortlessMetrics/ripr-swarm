@@ -7439,7 +7439,12 @@ pub(crate) fn named_import_owner_locals<'t>(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import.imported.as_deref() == Some(owner.name.as_str())
                 && import_of_owner_name_reaches_declaration(owner.name.as_str(), owner)
-                && contains_bare_call_in(test, test.execution_body(), &import.local)
+                && (contains_bare_call_in(test, test.execution_body(), &import.local)
+                    || super::jsx_render::contains_jsx_element_name(
+                        &test.file,
+                        test.execution_body(),
+                        &import.local,
+                    ))
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
                 && !enclosing_scope_shadows(test, &import.local)
@@ -7832,7 +7837,13 @@ pub(crate) fn default_import_owner_locals<'t>(
                 && import.imported.as_deref() == Some("default")
                 && import.local != owner.name
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-                && contains_bare_call_in(test, test.execution_body(), &import.local)
+                && (contains_bare_call_in(test, test.execution_body(), &import.local)
+                    // #20704: rendering `<Local />` runs the default export.
+                    || super::jsx_render::contains_jsx_element_name(
+                        &test.file,
+                        test.execution_body(),
+                        &import.local,
+                    ))
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
                 && !enclosing_scope_shadows(test, &import.local)
@@ -9972,7 +9983,7 @@ pub(crate) fn run_cached_config_directory(
     )
 }
 
-/// A linked checkout's enclosing Git index only needs one probe per run.
+/// A checkout's enclosing Git repository only needs one probe per run.
 pub(crate) fn run_cached_snapshot_superproject(
     root: &Path,
     compute: impl FnOnce() -> bool,
