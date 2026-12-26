@@ -442,3 +442,27 @@ fn erased_types_and_the_older_cut_methods_evaluate_like_javascript() {
     // A negative count cuts everything, so no input separates the two.
     assert_eq!(agree("s.substr(1, -1)", "\"\"", &["s"], &["\"foo\""]), None);
 }
+
+#[test]
+fn a_floor_multiplier_can_separate_far_from_the_asserted_input() {
+    let old = "Math.floor(n * 0.9)";
+    let new = "Math.floor(n * 0.8)";
+    let probe =
+        |expr| separating_floor_parameter(Path::new("owner.ts"), old, expr, &["n".to_string()]);
+    assert_eq!(probe(new), Some("n"));
+    assert_eq!(probe("Math.floor(n * 0.90)"), None);
+    assert_eq!(probe("Math.floor(n * 0.9000000000000001)"), Some("n"));
+    // These two spellings round to the same JavaScript number.
+    assert_eq!(probe("Math.floor(n * 0.90000000000000001)"), None);
+    // Even the largest safe integer cannot separate these products.
+    assert_eq!(
+        separating_floor_parameter(
+            Path::new("owner.ts"),
+            "Math.floor(n * 0.000000000000000001)",
+            "Math.floor(n * 0.000000000000000002)",
+            &["n".to_string()],
+        ),
+        None
+    );
+    assert_eq!(probe("Math.floor(n * 0.81) + 1"), None);
+}

@@ -14,7 +14,7 @@ mod types;
 
 pub(crate) use current_change::{ChangeSeams, PilotCurrentChange, PilotScopeLimitation};
 pub(crate) use language_routes::{
-    CheckBlocker, PilotLanguageRoute, PilotLanguageRoutes, RUST_EXCLUDED_GUIDANCE,
+    CheckBlocker, PilotLanguageRoute, PilotLanguageRoutes, RUST_EXCLUDED_GUIDANCE, RustNotAnalyzed,
 };
 pub(crate) use ranking::top_actionable_seams;
 pub(crate) use render::{
