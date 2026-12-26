@@ -419,7 +419,8 @@ preview-skipped: typescript
 ```
 
 The diff badge keeps that message only when the skipped adapter is the sole
-reason the analysis is incomplete. With any other gap it reads
+reason the analysis is incomplete. With any other gap, including a changed
+file in a language this binary was built without, it reads
 `analysis-incomplete: <kind>`.
 
 A missing preview adapter, absent packet, or limited downstream route must not

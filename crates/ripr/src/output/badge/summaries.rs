@@ -8,7 +8,7 @@ use crate::analysis_outcome::{AnalysisLimitationKind, AnalysisOutcome, AnalysisO
 use crate::app::CheckOutput;
 #[cfg(test)]
 use crate::config::{ConfigSeverity, RiprConfig};
-use crate::domain::{ExposureClass, Finding, LanguageStatus};
+use crate::domain::{ExposureClass, Finding, LanguageId, LanguageStatus};
 use crate::output::evidence_record::evidence_record_for;
 use crate::output::gap_decision_ledger;
 use crate::output::suppressions::{
@@ -109,7 +109,9 @@ fn preview_skip_status_color_message(
 /// preview-language files were not analyzed because their adapter is off.
 /// The badge then names those languages (`preview-skipped: <language>`),
 /// which says what to enable. Any other limitation keeps the
-/// `analysis-incomplete` headline.
+/// `analysis-incomplete` headline, and so does a changed file of a language
+/// this binary was built without: such a preview language gets no advisory
+/// and no limitation, so naming only the other one would hide it.
 pub(super) fn preview_skip_is_only_gap(output: &CheckOutput) -> bool {
     let Some(outcome) = output.analysis_outcome.as_ref() else {
         return false;
@@ -120,7 +122,16 @@ pub(super) fn preview_skip_is_only_gap(output: &CheckOutput) -> bool {
         .filter(|advisory| !advisory.enabled)
         .map(|advisory| advisory.not_enabled_limitation_detail())
         .collect();
+    // Perl is exempt: it advises whether or not its adapter is compiled in,
+    // so the limitation match below already covers it.
+    let unadvised_unread_language = output
+        .summary
+        .changed_files_by_language
+        .iter()
+        .filter_map(|count| LanguageId::from_wire(&count.language))
+        .any(|language| language != LanguageId::Perl && !language.is_available());
     outcome.kind == AnalysisOutcomeKind::PartialWithLimitations
+        && !unadvised_unread_language
         && !skip_details.is_empty()
         && outcome
             .limitations
