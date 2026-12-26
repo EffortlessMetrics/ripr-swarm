@@ -186,7 +186,8 @@ pub(in crate::analysis) use field_reach::{
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
     predicate_line_arms_all_agree, propagation_evidence_with_witness,
-    returned_tuple_holding_predicate, returns_bare_name_tail, same_line_arm_result_in,
+    returned_tuple_holding_predicate, returned_variant_compares_leniently, returns_bare_name_tail,
+    same_line_arm_result_in,
 };
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
@@ -247,7 +248,10 @@ pub(in crate::analysis) use owner_baseline::{
 };
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
-pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
+pub(in crate::analysis) use owner_pin::declared_variants_compare_by_value;
+pub(in crate::analysis) use owner_pin::float_tail::{
+    ArmFloatChange, FloatWidth, attributes_inert, float_literal_value as float_literal,
+};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,

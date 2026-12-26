@@ -1,9 +1,9 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
-use super::{ArmFloatChange, FloatTailChange, Width, exit_text, float_literal_value};
+use super::{ArmFloatChange, FloatTailChange, FloatWidth, exit_text, float_literal_value};
 
 #[test]
 fn reads_float_literal_spellings_by_value() {
-    let at64 = |text| float_literal_value(text, Width::F64);
+    let at64 = |text| float_literal_value(text, FloatWidth::F64);
     assert_eq!(at64("100.5"), Some(100.5));
     assert_eq!(at64("100.50"), Some(100.5));
     assert_eq!(at64("1_00.5_f64"), Some(100.5));
@@ -16,7 +16,7 @@ fn reads_float_literal_spellings_by_value() {
     assert_eq!(at64("1.5 + 1.0"), None);
     assert_eq!(at64("100."), None);
     assert_eq!(at64("1e999"), None);
-    let at32 = |text| float_literal_value(text, Width::F32);
+    let at32 = |text| float_literal_value(text, FloatWidth::F32);
     assert_eq!(at32("100.1"), Some(f64::from(100.1_f32)));
     assert_eq!(at32("100.1f32"), at32("100.1"));
     assert_eq!(at32("100.1f64"), None);
@@ -36,7 +36,7 @@ fn an_arm_pin_is_blind_only_for_a_bare_owner_call_against_neither_float() {
         tail: FloatTailChange {
             before: 100.0,
             after: 100.5,
-            width: Width::F64,
+            width: FloatWidth::F64,
         },
     };
     for blind in [
