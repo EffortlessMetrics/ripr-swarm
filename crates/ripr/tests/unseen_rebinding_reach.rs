@@ -547,6 +547,22 @@ fn a_library_name_bound_to_something_else_is_not_the_library() -> Result<(), Str
             )?,
         )?;
     }
+    let braced_gated_forward = format!(
+        "mod fx {{ {TWIN}}}\nmod common {{ pub mod fx {{ pub use ::fx::scale; }} }}\n#[test]\nfn a() {{\n    #[cfg(any(unix, windows))]\n    use common::{{fx}};\n    use fx::scale;\n    assert_eq!(scale(2), 10);\n}}\n"
+    );
+    confirm(
+        "braced import of a forward under a cfg in the body",
+        true,
+        reading(&[("tests/t.rs", &braced_gated_forward)], "src/lib.rs")?,
+    )?;
+    let self_in_body = format!(
+        "mod fx {{ {TWIN}pub fn other() {{}} }}\n#[test]\nfn a() {{\n    use fx::{{self, scale}};\n    fx::other();\n    assert_eq!(scale(2), 10);\n}}\n"
+    );
+    confirm(
+        "import of the name's own module through self in the body",
+        false,
+        reading(&[("tests/t.rs", &self_in_body)], "src/lib.rs")?,
+    )?;
     // The whole path decides, not the module at its head.
     let nested_lib = "pub mod math { pub fn scale(n: u32) -> u32 { n * 3 } }\n";
     let nested_use = with_test("mod common;\nuse common::fx;\nuse fx::math::scale;\n");

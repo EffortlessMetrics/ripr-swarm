@@ -472,7 +472,9 @@ fn body_block_uses(body: &str, first: &str) -> (Vec<UsePath>, Option<bool>, bool
                     // A nested block or a `use` tree closes; a statement
                     // that is no `use` ends with its block.
                     let statement = start.and_then(|from| masked.get(from..at));
-                    if statement.is_some_and(|text| plain_use(text).is_none()) {
+                    if statement
+                        .is_some_and(|text| !starts_with_word(without_attributes(text), "use"))
+                    {
                         start = Some(at + 1);
                     }
                 }
@@ -490,7 +492,12 @@ fn body_block_uses(body: &str, first: &str) -> (Vec<UsePath>, Option<bool>, bool
                             let (segments, _) = path_segments(use_path);
                             match use_path.alias.as_deref() {
                                 Some(alias) => strip_raw(alias) == first,
-                                None => segments.last() == Some(&first),
+                                // `use fx::{self};` names what the
+                                // enclosing scope calls `fx`.
+                                None => {
+                                    segments.last() == Some(&first)
+                                        && (segments.len() > 1 || use_path.path.starts_with("::"))
+                                }
                             }
                         });
                     }
