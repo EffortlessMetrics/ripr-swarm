@@ -5,7 +5,7 @@ use crate::analysis::classify::{
     exact_error_variant, exact_oracle_gap_next_step, is_free_function_call_at,
     is_partial_eq_method, missing_evidence, oracle_crediting_relations, recommended_next_step,
     recommended_next_step_with_boundary, self_comparison_next_step, shared_owner_call_identity,
-    stop_reasons, unresolved_guard_error_edge, wrapper_error_seam_expression,
+    stop_reasons, wrapper_error_seam_expression,
 };
 use crate::analysis::extract::mask::mask_comments_and_strings;
 
@@ -22,6 +22,9 @@ use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+
+// History-sync join: names only the import uses, apart from the lists main edits.
+use crate::analysis::classify::unresolved_guard_error_edge;
 
 const STATIC_UNKNOWN_UNREACHED_NEXT_STEP: &str = "No static test path reaches this change; a test may still reach it through paths ripr cannot follow.";
 const PROXIMITY_ONLY_INSPECTION_NEXT_STEP: &str = "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.";

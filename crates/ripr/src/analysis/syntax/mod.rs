@@ -65,10 +65,9 @@ pub(crate) use owner_pin::{
     opaque_row_names, owner_pin_assertions, owner_pin_assertions_with_default_features,
     owner_reference_count, qualified_matches_paths, repeated_table_column,
     returns_leave_the_function, skipping_table_column, source_binds_value_name,
-    source_declares_value_name, source_imported_claims_macros, source_item_builtin_name_holds,
-    standard_derive_names, supported_entry_item_context, supported_targeted_item_context,
-    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
-    trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
+    source_declares_value_name, source_imported_claims_macros, standard_derive_names,
+    supported_entry_item_context, supported_targeted_item_context, trusted_macro_binding_site_sets,
+    trusted_macro_binding_sites, trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
 };
 pub(crate) use owner_pin::{
     ClaimsMacroKind, block_expr_scope_executes, claims_macro_names, claims_payload_variant,
@@ -142,3 +141,6 @@ pub(crate) use source_snapshot::{
 };
 pub(crate) use tolerance_macro::{ToleranceCall, ToleranceOperand};
 pub(crate) use top_level_loads::rust_unconditional_top_level_loads;
+
+// History-sync join: names only the import uses, apart from the lists main edits.
+pub(crate) use owner_pin::source_item_builtin_name_holds;
