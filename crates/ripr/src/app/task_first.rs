@@ -3422,6 +3422,7 @@ pub(crate) fn held_external_test_start_file(
 /// one repair the focused test file holds the new test until it is
 /// committed, so the refusal says that is the usual cause (#15265).
 pub(crate) fn uncommitted_test_start_refusal_message(rerun: &str, file: &str) -> String {
+    let file = &crate::output::path::prose_path_text(file);
     start_refusal_with_next(
         &format!(
             "No repair attempt started. The test file `{file}` has uncommitted changes (after an earlier repair, usually the test it added). Commit or stash `{file}`, then run `{rerun}`. A repair adds tests to an existing test file only from its committed copy"
@@ -3580,7 +3581,7 @@ pub(crate) fn repair_start_refusal_for_entry(
         format!(
             "`{}` ({}:{})",
             test.test_name,
-            file.to_string_lossy().replace('\\', "/"),
+            crate::output::path::prose_path_text(&file.to_string_lossy().replace('\\', "/")),
             test.line
         )
     });

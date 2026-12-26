@@ -1767,7 +1767,10 @@ pub(in crate::cli) fn run_agent_status(options: AgentStatusOptions) -> Result<()
         print!("{rendered}");
     } else {
         let rendered = app::agent_status::render_agent_status_markdown(&report);
-        print!("{rendered}");
+        print!(
+            "{}",
+            crate::app::printed_names::keep_listed_names_on_one_line(&options.root, rendered)
+        );
     }
     Ok(())
 }
@@ -1807,7 +1810,10 @@ fn run_agent_attempt_status(options: &AgentStatusOptions, attempt: &str) -> Resu
         print!("{rendered}");
     } else {
         let rendered = app::agent_status::render_agent_attempt_status_markdown(&report);
-        print!("{rendered}");
+        print!(
+            "{}",
+            crate::app::printed_names::keep_listed_names_on_one_line(&options.root, rendered)
+        );
     }
     Ok(())
 }
@@ -1822,7 +1828,10 @@ fn run_agent_review_summary(options: AgentReviewSummaryOptions) -> Result<(), St
         print!("{rendered}");
     } else {
         let rendered = app::agent_review_summary::render_agent_review_summary_markdown(&report);
-        print!("{rendered}");
+        print!(
+            "{}",
+            crate::app::printed_names::keep_listed_names_on_one_line(&options.root, rendered)
+        );
     }
     Ok(())
 }

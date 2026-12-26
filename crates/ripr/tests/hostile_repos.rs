@@ -4292,6 +4292,12 @@ mod line_break_names {
         git(root, &["commit", "-q", "-m", "change"])
     }
 
+    /// Rows as a terminal or Markdown reader sees them: a bare carriage
+    /// return ends one too, which `str::lines` does not count.
+    fn terminal_rows(text: &str) -> impl Iterator<Item = &str> {
+        text.split(['\n', '\r'])
+    }
+
     fn run(root: &Path, args: &[&str]) -> Result<Ran, String> {
         let ran = ripr(root, args, &[])?;
         // Exit 3 is a named refusal (`repair` with nothing to start).
@@ -4299,7 +4305,7 @@ mod line_break_names {
         if !matches!(ran.code, Some(0..=3)) {
             return Err(format!("{args:?}: exit {:?}\n{}", ran.code, ran.stderr));
         }
-        for line in ran.stdout.lines().chain(ran.stderr.lines()) {
+        for line in terminal_rows(&ran.stdout).chain(terminal_rows(&ran.stderr)) {
             if line.trim_start().starts_with(MARKER) {
                 return Err(format!(
                     "{args:?}: a file name started the line {line:?}\n{}\n{}",
@@ -4385,9 +4391,8 @@ mod line_break_names {
         let mut named = false;
         for report in &reports {
             let text = fs::read_to_string(report).map_err(|e| format!("read failed: {e}"))?;
-            if let Some(line) = text
-                .lines()
-                .find(|line| line.trim_start().starts_with(MARKER))
+            if let Some(line) =
+                terminal_rows(&text).find(|line| line.trim_start().starts_with(MARKER))
             {
                 return Err(format!(
                     "{report:?}: a file name started the line {line:?}\n{text}"
@@ -4415,6 +4420,111 @@ mod line_break_names {
                 "expected a refusal naming the file\n{}",
                 refused.stderr
             ));
+        }
+        Ok(())
+    }
+
+    /// A repository whose changed module has no test of its own, so the
+    /// repair target is the integration test `tests/<test>`.
+    fn external_target_repo(root: &Path, src: &str, test: &str) -> Result<(), String> {
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        let module = |bound: &str| {
+            format!("pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 3 }} else {{ a }}\n}}\n")
+        };
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir_all(root.join("tests")).map_err(|e| format!("mkdir failed: {e}"))?;
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        write("src/lib.rs", format!("#[path = {src:?}]\npub mod extra;\n"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        write(
+            &format!("tests/{test}"),
+            "#[test]\nfn t_cap() { assert!(hx::extra::cap(9) > 0); }\n".to_string(),
+        )?;
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "change"])
+    }
+
+    fn first_seam(root: &Path) -> Result<String, String> {
+        let listed = run(root, &["pilot", "--format", "json"])?;
+        listed
+            .stdout
+            .split("\"seam_id\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').nth(1))
+            .map(str::to_string)
+            .ok_or_else(|| format!("pilot listed no seam\n{}", listed.stdout))
+    }
+
+    fn append(path: &Path, text: &str) -> Result<(), String> {
+        let mut body = fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
+        body.push_str(text);
+        fs::write(path, body).map_err(|e| format!("write failed: {e}"))
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_uncommitted_test_refusal() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-dirtytest")?;
+        for (dir, test, shown) in [
+            ("lf", "a\nZZMARK=6.rs", "tests/a\\nZZMARK=6.rs"),
+            ("cr", "a\rZZMARK=7.rs", "tests/a\\rZZMARK=7.rs"),
+        ] {
+            let root = scratch.path.join(dir);
+            fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+            external_target_repo(&root, "extra.rs", test)?;
+            let seam_id = first_seam(&root)?;
+            append(&root.join("tests").join(test), "// dirty\n")?;
+            let refused = run(&root, &["repair", &seam_id])?;
+            if refused.code == Some(0) || !refused.stderr.contains(shown) {
+                return Err(format!(
+                    "expected a refusal naming the test file\n{}",
+                    refused.stderr
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_ended_attempt_status() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-ended")?;
+        for (dir, test, shown) in [
+            ("lf", "a\nZZMARK=8.rs", "tests/a\\nZZMARK=8.rs"),
+            ("cr", "a\rZZMARK=9.rs", "tests/a\\rZZMARK=9.rs"),
+        ] {
+            let root = scratch.path.join(dir);
+            fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+            external_target_repo(&root, "extra.rs", test)?;
+            let seam_id = first_seam(&root)?;
+            let started = run(&root, &["repair", &seam_id])?;
+            if started.code != Some(0) {
+                return Err(format!("repair did not start\n{}", started.stderr));
+            }
+            // An exact assertion at a value both operators agree on: the gap
+            // stays open and status withholds the next start, naming the test.
+            append(
+                &root.join("tests").join(test),
+                "#[test]\nfn t_more() { assert_eq!(hx::extra::cap(3), 3); }\n",
+            )?;
+            run(&root, &["continue"])?;
+            for args in [&["status"][..], &["agent", "status"]] {
+                let status = run(&root, args)?;
+                if !status.stdout.contains("repair_start_withheld")
+                    || !status.stdout.contains(shown)
+                {
+                    return Err(format!(
+                        "{args:?}: expected a warning naming the test\n{}",
+                        status.stdout
+                    ));
+                }
+            }
         }
         Ok(())
     }
