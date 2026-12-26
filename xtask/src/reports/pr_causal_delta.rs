@@ -233,10 +233,21 @@ fn materialize_snapshot(
 }
 
 fn snapshot_failure_reason(label: &str, stdout: &str, stderr: &str) -> String {
+    let stderr = without_analyzer_trace(stderr);
+    // Latency tracing may surround the producer's final refusal with
+    // hundreds of lines, so read the refusal after the trace is dropped.
+    // Its count and bound stay in the phase log.
+    if let Some(reason) = stderr
+        .lines()
+        .last()
+        .and_then(|line| line.strip_prefix("ripr: pilot_cold_inventory_refused: "))
+    {
+        return format!("{label} snapshot refused: {reason}");
+    }
     format!(
         "{label} snapshot failed\nstdout:\n{}\nstderr:\n{}",
         stdout.trim(),
-        without_analyzer_trace(stderr).trim()
+        stderr.trim()
     )
 }
 
@@ -275,6 +286,20 @@ mod tests {
         assert_eq!(
             snapshot_failure_reason("base", "", &stderr),
             "base snapshot failed\nstdout:\n\nstderr:\nripr: boom"
+        );
+    }
+
+    #[test]
+    fn snapshot_failure_reason_names_a_cold_inventory_refusal_past_trailing_trace() {
+        let mut stderr =
+            "ripr_repo_exposure_latency phase=index status=ok duration_ms=1\n".repeat(14);
+        stderr.push_str(
+            "ripr: pilot_cold_inventory_refused: 3501 selected files exceed the limit 3500\n",
+        );
+        stderr.push_str("ripr_resource_cost_receipt token=t {}\n");
+        assert_eq!(
+            snapshot_failure_reason("head", "", &stderr),
+            "head snapshot refused: 3501 selected files exceed the limit 3500"
         );
     }
 
