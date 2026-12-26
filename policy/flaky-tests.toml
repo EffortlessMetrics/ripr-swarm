@@ -109,7 +109,7 @@ guard = "producer_sigint_death_is_cancellation_once_the_cli_flag_arrives"
 
 [[flake]]
 id = "workflow-publish-interruption-terminal-retention"
-test = "ripr::workflow_publish_interruption after_terminated_at_terminal_retention_stays_unknown"
+test = "ripr::suite_s_z workflow_publish_interruption::after_terminated_at_terminal_retention_stays_unknown"
 lane = "Ripr Rust Small tests on GitHub Hosted (shard 3 of 4)"
 class = "baseline-race"
 status = "fixed"
@@ -176,14 +176,14 @@ guard = "added_run_start_on_a_long_run_is_bounded"
 id = "ts-binding-names-wall-clock-bound"
 test = "analysis::language::typescript::loop_count_guard::tests::binding_names_skip_defaults_and_keys"
 lane = "Required nextest lane"
-class = "wall-clock-bound"
+class = "wall-clock-growth"
 status = "fixed"
 issue = 10483
-timing_dependent = true
+timing_dependent = false
 first_seen = "2026-10-25"
-evidence = ["run 40236320956 (job 121298726158, PR #10478; original failure)", "PR #10493 merged as 8ba2eed9e2cddfb270f377011bf9c68649efd160; required run 40241738076", "PR #10493 comment 6404897841: correct reducer accepted, input-scaled-budget mutant assertion rejected", "issue #10483 comment 6680899281: bounded acceptance reconciliation"]
-symptom = "A 2 s wall-clock bound on 20,000-deep reductions failed under a loaded runner (about 0.2 s per unit locally)."
-root_cause = "The original absolute 2 s ceiling was replaced by a calibrated 10k/20k depth comparison in #10493. The retained control accepted the correct reducer and rejected an input-scaled-budget mutant. This completes the original absolute-threshold claim; the replacement remains timing-dependent and establishes neither scheduler causality, universal scheduling immunity nor asymptotic proof."
+evidence = ["run 40236320956 (job 121298726158, PR #10478; original failure)", "PR #10493 merged as 8ba2eed9e2cddfb270f377011bf9c68649efd160; required run 40241738076", "PR #10493 comment 6404897841: correct reducer accepted, input-scaled-budget mutant assertion rejected", "issue #10483 comment 6680899281: bounded acceptance reconciliation", "issue #20279: the 10k/20k comparison from #10493 still failed on the (a, ( input"]
+symptom = "A 2 s wall-clock bound on 20,000-deep reductions failed under a loaded runner; its replacement, a 10k/20k elapsed-time ratio, still failed now and then on the (a, ( input (#20279)."
+root_cause = "The reduction is linear: (a, ( doubles with each doubling of depth from 2.5k to 160k, but it is the one unit of the old test whose parentheses balance, so it alone ran the full step budget and took hundreds of milliseconds, where elapsed time on a shared host varies by more than the 3x margin allowed. The test now counts the bytes each reduction pass rescans, over balanced shapes and three depths, and measures no time (#20279)."
 guard = "binding_names_skip_defaults_and_keys"
 
 [[flake]]
@@ -228,7 +228,7 @@ guard = "isolated_child_inherited_ignored_sigint_takes_native_death"
 
 [[flake]]
 id = "windows-help-workspace-rejects-changed-contents"
-test = "ripr::help_workspace_cleanup help_workspace_still_rejects_changed_contents"
+test = "ripr::suite_g_i help_workspace_cleanup::help_workspace_still_rejects_changed_contents"
 lane = "Windows Advisory nightly"
 class = "platform-difference"
 status = "open"
@@ -328,15 +328,15 @@ guard = "linux_wait_refuses_expired_settlement_before_reaping"
 
 [[flake]]
 id = "scale-guard-retry-baseline-masks-growth"
-test = "testing::scale::tests::real_clock_rejects_quadratic_work_at_the_guard_sizes"
+test = "testing::scale::tests::real_clock_rejects_cubic_work_at_the_guard_sizes"
 lane = "merge-queue test shard 2 (Linux, nextest)"
 class = "wall-clock-load"
 status = "fixed"
 issue = 15100
 first_seen = "2026-11-18"
-evidence = ["run 44256914948 (job 134641352128, merge group composing #14207)", "#15112"]
+evidence = ["run 44256914948 (job 134641352128, merge group composing #14207)", "#15112", "run 51684177480 (rust-coverage, 2026-12-24)"]
 symptom = "The should_panic control did not panic: the first measurement saw a 4.16x ratio, but the remeasure's small-size sample was slow (101 ms against about 65 ms expected), so the large size fit inside 3x plus the allowance and the guard accepted quadratic work."
-root_cause = "On a ratio failure the growth guard remeasured both sizes and judged the retry alone, so a small-only slowdown on a loaded runner inflated the baseline and erased the growth the first batch had observed. Fixed by #15112: the retry keeps the faster small baseline across batches, normalized for equal repetitions."
+root_cause = "On a ratio failure the growth guard remeasured both sizes and judged the retry alone, so a small-only slowdown on a loaded runner inflated the baseline and erased the growth the first batch had observed. Fixed by #15112: the retry keeps the faster small baseline across batches, normalized for equal repetitions. Run 51684177480 showed the remaining case: both sizes ran at one speed in the first batch (41.7 ms, 167.8 ms) and the large size ran faster in the retry (209.2 ms for twice the repetitions), so 4x work fit the 3x limit. The control, then named real_clock_rejects_quadratic_work_at_the_guard_sizes, now uses cubic work, 8x against 3x; the scripted-clock controls keep the exact quadratic boundary."
 guard = "inflated_retry_small_samples_cannot_hide_observed_quadratic_growth"
 
 [[flake]]
@@ -405,7 +405,7 @@ root_cause = "A procfs read after a successful native probe raced the descendant
 
 [[flake]]
 id = "hostile-repos-memory-guard-fixed-wall"
-test = "ripr::hostile_repos package_over_the_narrowing_threshold_runs_until_the_memory_guard"
+test = "ripr::suite_g_i hostile_repos::package_over_the_narrowing_threshold_runs_until_the_memory_guard"
 lane = "native Windows e2e (developer host, five concurrent cargo lanes)"
 class = "wall-clock-bound"
 status = "fixed"
@@ -428,3 +428,15 @@ first_seen = "2026-10-07"
 evidence = ["#6947 full-suite attribution run on c4c2a1a8 (8879 passed, 9 failed; no run id)"]
 symptom = "terminate_tree terminated an unrelated same-name process, once under the full parallel suite; passed in isolation."
 root_cause = "Not established; needs a quiet-machine rerun. The other three tests in #6947 were platform path spellings, not flakes."
+
+[[flake]]
+id = "python-repair-attempt-rebuilt-binary"
+test = "ripr::python_repair_attempt distinct_prepared_attempts_bind_their_exact_packet_inputs"
+lane = "cloud container (cargo test beside cargo xtask goldens check)"
+class = "shared-state"
+status = "fixed"
+first_seen = "2026-12-24"
+evidence = ["#20613 (1 failure, then 7 of 7 passes; no hosted run)"]
+symptom = "equal selections produced different before snapshot content, with no field named."
+root_cause = "The test ran the shared target/debug/ripr for both prepares, and goldens check rebuilds that file. Replacing it between the two prepares with a build of another commit reproduces the message: only analysis_inputs.analyzer_version differs. The original failure named no field, so this is the reproduced cause, not an observed one. Each fixture now runs its own link of the built binary (the #11197 rule), and the failure lists every differing field."
+guard = "a_fixture_keeps_its_ripr_when_the_built_one_is_replaced"

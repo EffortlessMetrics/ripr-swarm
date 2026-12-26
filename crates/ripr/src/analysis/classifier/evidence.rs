@@ -5,15 +5,15 @@ use crate::analysis::classify::{
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OwnerInputs, OwnerPinSyntax,
     OwnerReturnPin, ProbeContext, PropagationWitnessV1, RecordFieldLine, ReturnOracleAdmission,
     TransitiveReachIndex, WrapperEntryPairing, activation_and_boundary_input,
-    adaptor_tail_return_pairing_probe, assertion_compares_hand_built_field,
-    assertion_observes_collection_argument, assertion_observes_scope_end, assertion_out_parameter,
-    assertion_pins_pushed_collection_count, body_contains_owner_call, bool_field_assertion,
-    call_parameter_names, call_text_may_call_free_function, callee_is_unique,
-    chain_entry_pin_admits, chain_forwards_to_observed_hops,
-    chain_passes_effect_target_to_observed_hops, classify, confidence_score,
-    constructor_starts_empty, contains_as_whole_word, current_path_witness_with_operators,
-    diff_flow_sinks, direct_collection_mutation_receiver, error_path_arm_probe,
-    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    adaptor_tail_return_pairing_probe, assertion_calls_only_a_free_function_namesake,
+    assertion_compares_hand_built_field, assertion_observes_collection_argument,
+    assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
+    body_contains_owner_call, bool_field_assertion, call_parameter_names,
+    call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
+    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
+    confidence_score, constructor_starts_empty, contains_as_whole_word,
+    current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
+    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
@@ -262,6 +262,74 @@ impl ClassifiedProbeEvidence {
         self.assertion_refusal = None;
         ExposureClass::Exposed
     }
+
+    /// #5334: replace the stage evidence of a changed `Display` text with the
+    /// assertion that pins it whole.
+    pub(in crate::analysis) fn apply_display_text_flow(
+        &mut self,
+        flow: &crate::analysis::classify::DisplayTextFlow,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.reach = stage(format!(
+            "`{}` formats the `{}` that `{}` returns",
+            flow.test, flow.error_type, flow.producer
+        ));
+        self.infect = stage(if flow.expects_new {
+            format!("Only the changed line can write {:?}", flow.text)
+        } else {
+            format!("Only the replaced line could write {:?}", flow.text)
+        });
+        self.propagate = stage("`Display` output is the whole text the test reads".to_string());
+        self.observe = stage(format!("`{}` compares the whole text", flow.assertion));
+        self.discriminate = stage(format!(
+            "`{}` {}",
+            flow.assertion,
+            if flow.expects_new {
+                "fails with the old text"
+            } else {
+                "fails with the new text"
+            }
+        ));
+        for row in self
+            .related_tests
+            .iter_mut()
+            .chain(self.direct_rows.iter_mut())
+            .filter(|row| row.name == flow.test && row.file == flow.file && row.line == flow.line)
+        {
+            if row
+                .oracle
+                .as_deref()
+                .is_none_or(|oracle| oracle == flow.assertion)
+            {
+                row.oracle = Some(flow.assertion.clone());
+                row.oracle_kind = OracleKind::ExactValue;
+                row.oracle_strength = OracleStrength::Strong;
+                row.miss = None;
+                row.miss_support = None;
+                row.role = RelatedTestRole::Contributing;
+            }
+        }
+        self.ripr = RiprEvidence {
+            reach: self.reach.clone(),
+            infect: self.infect.clone(),
+            propagate: self.propagate.clone(),
+            reveal: RevealEvidence {
+                observe: self.observe.clone(),
+                discriminate: self.discriminate.clone(),
+            },
+        };
+        self.evidence = evidence_summaries([
+            &self.reach,
+            &self.infect,
+            &self.propagate,
+            &self.observe,
+            &self.discriminate,
+        ]);
+        self.assertion_refusal = None;
+        ExposureClass::Exposed
+    }
+
     pub(in crate::analysis) fn gather(
         context: &ProbeContext<'_>,
         reveal_expression: &str,
@@ -401,6 +469,17 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
+        let owned_text_witness = context.owner_fn.and_then(|owner| {
+            crate::analysis::classify::owned_text_return_witness(
+                context.probe,
+                owner,
+                context.index,
+                &flow_sinks,
+            )
+        });
+        // The text's own words in an assertion say nothing about which exit the
+        // call took (`assert_eq!(f(3), "0sec")` beside a changed `f(0)`).
+        let owned_text_pin_required = owned_text_witness.is_some();
         let propagation_witness = current_path_witness_with_operators(
             context.probe,
             &flow_sinks,
@@ -423,6 +502,8 @@ impl ClassifiedProbeEvidence {
                 })
             },
         )
+        .filter(|_| !owned_text_pin_required)
+        .or(owned_text_witness)
         .or_else(|| {
             fallible_checks
                 .iter()
@@ -722,7 +803,7 @@ impl ClassifiedProbeEvidence {
             context.probe.family,
             ProbeFamily::Predicate | ProbeFamily::ReturnValue
         ) {
-            pin_syntax.input_assertion_rebinding(context.index)
+            pin_syntax.input_assertion_rebinding(context.index, &test_summaries)
         } else {
             Default::default()
         };
@@ -932,63 +1013,97 @@ impl ClassifiedProbeEvidence {
             context.index,
             owner_has_other_callers,
         );
-        // #15770: every related call must skip this exact edit. Confirm that
-        // replacing the expression did not also move the guard.
-        let infect = if infect.state == StageState::Yes
-            && context.probe.family == ProbeFamily::ReturnValue
-            && context.workspace_complete
-            && !owner_has_other_callers
-            && !assertion_rebinding.after_module_resolution
-            && let Some(owner) = context.owner_fn
-            && let Some(old) = context.owner_sole_change.as_deref()
-            && !old.contains(['{', '}', ';'])
-            && context.probe.before.as_deref().map(str::trim) == Some(old.trim())
-            && context
-                .probe
-                .location
-                .line
-                .checked_sub(owner.start_line)
-                .and_then(|line| owner.body.lines().nth(line))
-                .map(str::trim)
-                == Some(context.probe.expression.trim())
-            && !owner_reaching_tests.is_empty()
-            && owner_reaching_tests.iter().all(|(test, reason)| {
-                *reason == RelationReason::DirectOwnerCall
-                    && crate::analysis::test_grip_evidence::tuple_branch_reached(
-                        owner,
-                        &context.probe.expression,
-                        context.probe.location.line,
-                        test,
-                        context.index,
-                        true,
-                    ) == Some(false)
-            }) {
-            StageEvidence::new(
-                StageState::Weak,
-                Confidence::Medium,
-                "Every related test that can run the owner selects the other branch of the tuple-field guard",
-            )
-        } else {
-            infect
-        };
-        // #16524: a changed line inside one `if` branch runs only when the
-        // call selects that branch. When every related test's owner calls
-        // fold every condition on the path away from the line, the test runs
-        // the old and the new owner alike, whatever it asserts.
-        let infect = if infect.state == StageState::Yes
-            && context.workspace_complete
-            && !owner_has_other_callers
-            && !assertion_rebinding.after_module_resolution
-            && let Some(old) = context.owner_sole_change.as_deref()
-            && let Some(owner) = context.owner_fn
-            && let Some(reason) = crate::analysis::test_grip_evidence::skipped_branch_change(
+        let every_related_test_skips_the_change = |unread| {
+            if !context.workspace_complete
+                || owner_has_other_callers
+                || assertion_rebinding.after_module_resolution
+            {
+                return None;
+            }
+            let owner = context.owner_fn?;
+            let old = context.owner_sole_change.as_deref()?;
+            // #15770: every related call must skip this exact edit. Confirm
+            // that replacing the expression did not also move the guard.
+            let skips_tuple_branch = context.probe.family == ProbeFamily::ReturnValue
+                && !old.contains(['{', '}', ';'])
+                && context.probe.before.as_deref().map(str::trim) == Some(old.trim())
+                && context
+                    .probe
+                    .location
+                    .line
+                    .checked_sub(owner.start_line)
+                    .and_then(|line| owner.body.lines().nth(line))
+                    .map(str::trim)
+                    == Some(context.probe.expression.trim())
+                && !owner_reaching_tests.is_empty()
+                && owner_reaching_tests.iter().all(|(test, reason)| {
+                    *reason == RelationReason::DirectOwnerCall
+                        && crate::analysis::test_grip_evidence::tuple_branch_reached(
+                            owner,
+                            &context.probe.expression,
+                            context.probe.location.line,
+                            test,
+                            context.index,
+                            true,
+                            unread,
+                        ) == Some(false)
+                });
+            if skips_tuple_branch {
+                return Some(
+                    "Every related test that can run the owner selects the other branch of the tuple-field guard",
+                );
+            }
+            // #16524: a changed line inside one `if` branch runs only when
+            // the call selects that branch. When every related test's owner
+            // calls fold every condition on the path away from the line, the
+            // test runs the old and the new owner alike, whatever it asserts.
+            crate::analysis::test_grip_evidence::skipped_branch_change(
                 owner,
                 context.probe,
                 old,
                 &owner_reaching_tests,
                 context.index,
-            ) {
+                unread,
+            )
+        };
+        let infect = if infect.state == StageState::Yes
+            && let Some(reason) =
+                every_related_test_skips_the_change(crate::analysis::classify::UnreadItems::Refuse)
+        {
             StageEvidence::new(StageState::Weak, Confidence::Medium, reason)
+        } else {
+            infect
+        };
+        // #16197: the owner-value pin looks past an unread `include!` or
+        // macro call that cannot rebind the test's own assertion, while the
+        // readings above stand down for it, since it may run the owner with
+        // an input no test shows. That input would not be the related tests',
+        // so when each of them skips the change the credit is not theirs.
+        let infect = if infect.state == StageState::Yes
+            && crate::analysis::classify::unread_expansion_looked_past(
+                context.index,
+                &test_summaries,
+            )
+            && (every_related_test_skips_the_change(
+                crate::analysis::classify::UnreadItems::LookPast,
+            )
+            .is_some()
+                || crate::analysis::classify::missing_guard_entry_discriminator(
+                    context.probe,
+                    context.owner_fn,
+                    &test_summaries,
+                    &flow_sinks,
+                    context.index,
+                    context.workspace_complete,
+                    crate::analysis::classify::UnreadItems::LookPast,
+                )
+                .is_some())
+        {
+            StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                "Every related test calls the owner with inputs that skip the change, and the workspace holds an `include!` or macro ripr cannot read that may run the owner with other inputs",
+            )
         } else {
             infect
         };
@@ -1333,6 +1448,18 @@ impl ClassifiedProbeEvidence {
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
+        let resolved_owner = context.owner_fn.or_else(|| {
+            super::owner::resolve_owner_function_by_enclosing_line(context.probe, context.index)
+        });
+        let tuple_rule6_withhold_pin = resolved_owner.and_then(|owner| {
+            OwnerReturnPin::establish_tuple_rule6_token_withhold(
+                context.probe,
+                owner,
+                context.index,
+                context.owner_file_changed_lines.as_deref(),
+                context.owner_old_body.as_deref(),
+            )
+        });
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
@@ -1375,6 +1502,16 @@ impl ClassifiedProbeEvidence {
                     context.owner_sole_change.is_some(),
                     context.owner_old_body.as_deref(),
                     context.owner_suffix_unchanged,
+                )
+            })
+            // #18826: a Display rendering reads the same swapped-back owner.
+            .map(|pin| {
+                pin.confirm_display_sole_change(
+                    context.owner_sole_change.is_some(),
+                    context
+                        .owner_fn
+                        .map_or(std::path::Path::new(""), |owner| owner.file.as_path()),
+                    context.changed_line_counts,
                 )
             })
             .and_then(|pin| {
@@ -1524,6 +1661,12 @@ impl ClassifiedProbeEvidence {
         let owner_parameters = context
             .owner_fn
             .map(owner_parameter_names)
+            .unwrap_or_default();
+        // #20413: result-side variants of a changed arm the owner also
+        // yields elsewhere confirm nothing by name.
+        let arm_result_variants_shared = context
+            .owner_fn
+            .map(|owner| crate::analysis::classify::shared_result_variants(context.probe, owner))
             .unwrap_or_default();
         // RIPR-SPEC-0228 keyed reads: only a map insert reads these names,
         // and only one at the owner's top level (not under a branch, loop or
@@ -1699,6 +1842,15 @@ impl ClassifiedProbeEvidence {
                             )
                     })
             });
+        // #20273: an early `return Err(..);` is the only source of the
+        // pinned error only when the owner's other exits cannot build it
+        // (RIPR-SPEC-0197's early `Err` gates). An assertion that names the
+        // variant does not show that: the tail `s.parse().map_err(|_| E::V)`
+        // returns the same `Err(E::V)`, so the pin passes on both versions.
+        // Where the gates hold, the earlier reading stays.
+        let early_err_pin_required = context.owner_fn.is_some_and(|owner| {
+            crate::analysis::classify::early_err_may_share_its_value(context.probe, owner)
+        });
         let map_callback_pin_required = context.whole_function_arm.is_some()
             || inline_tail_if_arm_pin_required
             || matches!(
@@ -2086,6 +2238,19 @@ impl ClassifiedProbeEvidence {
             owner_pin_admits(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
+        let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
+            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|pin| {
+                    pin.agreeing_tuple_rule6_withholds_token(
+                        test,
+                        assertion,
+                        context.index,
+                        pin_syntax,
+                    )
+                })
+        };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
         // guard whose entry makes a pin of the removed variant observe it.
@@ -2125,6 +2290,9 @@ impl ClassifiedProbeEvidence {
                 )
             })
         };
+        // Only from here on: the chain entry's own pin above still counts for an
+        // owned text return, as it does for a literal one.
+        let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2149,9 +2317,10 @@ impl ClassifiedProbeEvidence {
                     owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
                 }),
                 owner_return_pin: &owner_return_pin_admits,
+                agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                owner_return_pin_required: map_callback_pin_required,
+                owner_return_pin_required: map_callback_pin_required || early_err_pin_required,
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {
@@ -2295,6 +2464,7 @@ impl ClassifiedProbeEvidence {
                     .as_ref()
                     .map(|change| (change, &standard_equality as _)),
                 owner_parameters: &owner_parameters,
+                arm_result_variants_shared: &arm_result_variants_shared,
                 owner_value_helper_ignores_argument: &helper_ignores_argument,
                 asserted_operand_collapses_change: &|test, assertion| {
                     let Some(owner) = context.owner_fn else {
@@ -2307,7 +2477,7 @@ impl ClassifiedProbeEvidence {
                         .map(|before| (before, context.probe.expression.as_str()));
                     // The test's file, the owner's and each wrapper's hold the
                     // text the reading evaluates.
-                    let rebind_a_read_name = || {
+                    let rebind_a_read_name = |returned_values: bool| {
                         context
                             .helper_chain
                             .iter()
@@ -2317,6 +2487,7 @@ impl ClassifiedProbeEvidence {
                                 context.index.files().get(file).is_none_or(|facts| {
                                     crate::analysis::test_grip_evidence::rebinds_a_read_name(
                                         facts.data().source.as_ref(),
+                                        returned_values,
                                     )
                                 })
                             })
@@ -3428,6 +3599,9 @@ impl ClassifiedProbeEvidence {
         // matter: the reveal is not fully established. See
         // `preferred_refusal_note` for which one.
         let owner_name = context.owner_fn.map_or("", |owner| owner.name.as_str());
+        let owner_is_free_function = context.owner_fn.is_some_and(|owner| {
+            owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+        });
         let is_limit = |refusal: &AssertionRefusal, test: &TestSummary| {
             super::super::classify::assertion_refusal_counts_as_analyzer_limit(
                 context, test, refusal,
@@ -3447,6 +3621,16 @@ impl ClassifiedProbeEvidence {
                 let mut crediting_owner_refusals: Vec<bool> = Vec::new();
                 for (test, reason) in &context.related_tests {
                     for assertion in &test.assertions {
+                        // #6929: an assertion on a namesake of a free owner
+                        // cannot stand for the changed function's oracle, so
+                        // its refusal is not the note to show.
+                        if assertion_calls_only_a_free_function_namesake(
+                            &assertion.text,
+                            owner_name,
+                            owner_is_free_function,
+                        ) {
+                            continue;
+                        }
                         let Some(refusal) = pin_syntax.equality_assertion_refusal(
                             context.probe,
                             context.owner_fn,
@@ -3571,6 +3755,15 @@ impl ClassifiedProbeEvidence {
                 .filter(|(_, reason)| credits(*reason))
                 .flat_map(|(test, _)| {
                     test.assertions.iter().filter_map(move |assertion| {
+                        // #6929: a namesake's refusal neither keeps nor
+                        // withholds the changed owner's gap.
+                        if assertion_calls_only_a_free_function_namesake(
+                            &assertion.text,
+                            owner_name,
+                            owner_is_free_function,
+                        ) {
+                            return None;
+                        }
                         pin_syntax
                             .equality_assertion_refusal(
                                 context.probe,
@@ -4999,7 +5192,12 @@ fn owner_reaching_related_tests<'a>(
     // struct field holding it, or a `macro_rules!` body naming it lets a
     // dropped test call it without spelling it (#18328 review).
     let kept_tests = kept.iter().map(|(test, _)| *test).collect::<Vec<_>>();
-    if crate::analysis::classify::owner_named_outside_related_tests(index, name, &kept_tests) {
+    if crate::analysis::classify::owner_named_outside_related_tests(
+        index,
+        name,
+        &kept_tests,
+        crate::analysis::classify::UnreadItems::Refuse,
+    ) {
         return related.to_vec();
     }
     kept
