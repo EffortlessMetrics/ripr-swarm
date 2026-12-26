@@ -239,7 +239,10 @@ impl GapRow {
             column: finding.probe.location.column,
             class: finding.class.as_str(),
             family: finding.probe.family.as_str(),
-            expression: single_line(&finding.probe.expression),
+            expression: single_line(
+                super::flow_sink_line::wrapped_python_preview(finding)
+                    .unwrap_or(&finding.probe.expression),
+            ),
             missing: single_line(missing),
         }
     }
