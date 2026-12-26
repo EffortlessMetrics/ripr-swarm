@@ -32,12 +32,13 @@ original licenses and the native SBOM. Staging cannot rebuild or relabel them.
 
 ## Read-only qualification
 
-`npm-package-qualification.yml` calls the existing
-`python-wheel-qualification.yml` from the same source commit. Its entire native
-build/pip/uv dependency must succeed before npm packaging begins. A separate
-three-file native artifact contains the wheel, `qualification.json` and
-`wheel-receipt.json`; the larger Python tooling/negative-control bundle stays
-with its existing consumers. Caller-aware concurrency keeps the independent
+Dispatch `npm-package-qualification.yml` from public main for a Cargo
+prerelease. It calls `source-wheel-qualification.yml` from the same source
+commit as the npm controller. That producer builds with Rust 1.100.0. The
+native build and both pip and uv installs must succeed before packaging.
+A separate three-file native artifact contains the wheel, `qualification.json` and
+`wheel-receipt.json`. Python consumers retain the larger tooling and
+negative-control bundle. Separate concurrency groups keep the independent
 Python and npm runs from cancelling one another.
 
 The npm controller independently validates the native artifact's run/attempt,
@@ -45,12 +46,22 @@ source, version, lockfile, features and toolchain, then verifies wheel hash,
 metadata, RECORD, inventory, ELF architecture, payload hash and notices. Pinned
 npm creates the tarball; inspection checks exact files, bytes, executable mode,
 version, platform metadata, public access and `next` tag. Missing or stale
-native inputs fail closed; there is no public-wheel or PATH fallback.
+native inputs fail closed. There is no public-wheel or PATH fallback.
+
+An artifact ZIP must fit in 40,000,000 bytes, with at most 50 entries and
+60,000,000 bytes after decompression. Only the exact wheel or tarball in its
+own run and attempt can occupy up to 40,000,000 bytes as a single entry.
+Other entries keep their 30,000,000-byte limit. Inside either package the
+single native executable can occupy up to 96,000,000 bytes. The remaining
+members together must fit in fewer than 30,000,000 bytes. A changed inventory,
+digest or executable mode still fails inspection.
 
 Separate checkout-free Node 20/npm 10 and Node 24/npm 11 jobs install the same
 artifact with lifecycle scripts disabled. They verify project-local, global,
 explicit npm exec and npx routes, each with a nonzero-subject Python-preview
-analysis and a real follow-up explanation. Rust and source checkouts are absent from native execution; npm runs offline
+analysis and a real follow-up explanation. The local and reinstalled global commands
+must report the receipt's native version and full product source commit.
+Native execution uses neither Rust nor a source checkout. npm runs offline
 and HTTP(S) proxy variables point to a closed loopback port. This is a client
 network control, not an operating-system network sandbox. The proof also checks planted PATH
 and project Python, nonzero exit, clean LSP stdin/stdout, explicit preview
@@ -82,18 +93,19 @@ ShellCheck/Pyflakes dimensions; it does not claim embedded-script lint coverage.
 Python consumer authority is the exact successful native pip/uv job set; npm
 consumer authority also parses retained nonempty output receipts. Reusable npm
 runs cannot authorize PyPI publication: that publisher still requires its own
-standalone manual-main Python workflow identity. PR runs are rehearsal only. Final publication consumes a
-successful source-main manual qualification and exact hashes, never a rebuild.
+standalone manual-main Python workflow identity. The npm workflow accepts
+manual dispatch only. Final publication consumes a successful source-main
+qualification and exact hashes.
 
 Run the same workflow checks locally without a project dependency:
 
 ```text
-uvx --from jactionlint==2.5.0 jactionlint --config-file .github/jactionlint.yaml --profile correctness --no-online --shellcheck= --pyflakes= .github/workflows/publish-npm.yml .github/workflows/npm-package-qualification.yml .github/workflows/python-wheel-qualification.yml
+uvx --from jactionlint==2.5.0 jactionlint --config-file .github/jactionlint.yaml --profile correctness --no-online --shellcheck= --pyflakes= .github/workflows/publish-npm.yml .github/workflows/npm-package-qualification.yml .github/workflows/python-wheel-qualification.yml .github/workflows/source-wheel-qualification.yml
 ```
 
 The repository-owned config replaces personal global defaults; it adds no
-rule suppressions, inherited config or baseline. Config changes are included in
-the qualification workflow's PR path filter. If a checked workflow uses
+rule suppressions, inherited config or baseline. Run this check locally when
+changing the config or a workflow. If a checked workflow uses
 `actions/github-script`, its `github-script-syntax` check needs Node 20 or newer
 on `PATH`. Record that dimension as omitted when Node is unavailable; a local
 exit 0 alone does not establish JavaScript syntax coverage.

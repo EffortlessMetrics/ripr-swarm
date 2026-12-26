@@ -5,20 +5,22 @@ use std::fs;
 use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-const WORKFLOW: &str = include_str!("../../../../.github/workflows/python-wheel-qualification.yml");
+const SOURCE: &str = include_str!("../../../../.github/workflows/source-wheel-qualification.yml");
+const SWARM: &str = include_str!("../../../../.github/workflows/python-wheel-qualification.yml");
 
 #[test]
 fn wheel_traps_preserve_literal_marker_paths_and_native_status() -> TestResult {
     let root = std::env::temp_dir().join(format!("wheel-trap-markers-{}", std::process::id()));
     fs::create_dir(&root)?;
-    let result = exercise_traps(&root);
+    let result = exercise_traps(&root.join("swarm"), SWARM)
+        .and_then(|()| exercise_traps(&root.join("source"), SOURCE));
     let cleanup = fs::remove_dir_all(&root);
     result?;
     cleanup?;
     Ok(())
 }
 
-fn exercise_traps(root: &std::path::Path) -> TestResult {
+fn exercise_traps(root: &std::path::Path, workflow: &str) -> TestResult {
     for (variable, target, status, message) in [
         (
             "planted_marker",
@@ -34,8 +36,8 @@ fn exercise_traps(root: &std::path::Path) -> TestResult {
         ),
     ] {
         let start = format!("          cat > \"{target}\" <<SH\n");
-        assert_eq!(WORKFLOW.matches(&start).count(), 1);
-        let (_, tail) = WORKFLOW.split_once(&start).ok_or("trap start")?;
+        assert_eq!(workflow.matches(&start).count(), 1);
+        let (_, tail) = workflow.split_once(&start).ok_or("trap start")?;
         let (body, _) = tail.split_once("          SH\n").ok_or("trap end")?;
         let source = format!("{start}{body}          SH\n");
         let source = source
