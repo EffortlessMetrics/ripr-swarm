@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ pub fn zone(country: &str) -> u32 {
+     match country {
+         "US" => 1,
+-        "CA" => 3,
++        "CA" => 2,
+         _ => 9,
+     }
+ }

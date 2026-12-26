@@ -107,14 +107,15 @@ use crate::analysis::syntax::ra::LineIndex;
 use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
-    RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_settles_test_outcome,
-    cfg_if_module_name, claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
-    eager_doctest_let_macros, empty_macro_binding_ambiguities, err_return_guard_key,
-    generated_test_pins, is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan,
-    module_path_targets, owner_pin_assertions, owner_pin_assertions_with_default_features,
-    parse_clean_source_file, pattern_pins, qualified_matches_paths, returns_leave_the_function,
-    source_binds_value_name, source_declares_value_name, source_imported_claims_macros,
-    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
+    RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_ignores_test,
+    attribute_settles_test_outcome, cfg_if_module_name, claims_macro_names, claims_payload_variant,
+    drop_in_assertion_leaf, eager_doctest_let_macros, empty_macro_binding_ambiguities,
+    err_return_guard_key, generated_test_pins, is_test_scoped_trusted_macro,
+    local_empty_macro_names, macro_binding_scan, module_path_targets, owner_pin_assertions,
+    owner_pin_assertions_with_default_features, parse_clean_source_file, pattern_pins,
+    qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
+    source_declares_value_name, source_imported_claims_macros, trusted_macro_binding_site_sets,
+    trusted_macro_binding_sites,
 };
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
@@ -1242,6 +1243,50 @@ impl OwnerPinSyntax {
             && self
                 .matches_expected_panic_refusal(probe, test, assertion, index)
                 .is_none()
+            && self.never_run_refusal(test, assertion, index).is_none()
+    }
+
+    /// #21248: the refusal of an assertion whose test a default `cargo test`
+    /// never runs: `#[ignore]` on the test, or a `cfg` gate that is provably
+    /// off on the test or an item enclosing it. The family admission above
+    /// gates only some macro and family pairs (a match-arm `assert_eq!` reads
+    /// the macro binding alone; an `assert!(matches!(..))` or
+    /// `assert_matches!` on a constructed field is not gated at all), so
+    /// without this such an assertion credited `exposed` for a test that
+    /// cannot fail. Every other refusal keeps its family's reading.
+    fn never_run_refusal(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> Option<AssertionRefusal> {
+        // The test's own `#[ignore]` is read from its attributes, not from
+        // the scan's first refusal: an earlier `#[should_panic]`, a gated
+        // `mod` declaration or an attribute macro on the test would otherwise
+        // be named first and hide it. `is_ignored` also reads a
+        // `cfg_attr` that applies `ignore` in a test build.
+        if super::gap_admission::is_ignored(test) && every_generated_case_is_ignored(&test.attrs) {
+            let attribute = test
+                .attrs
+                .iter()
+                .find(|attr| attribute_ignores_test(attr))
+                .cloned()
+                .unwrap_or_else(|| "#[ignore]".to_string());
+            return Some(AssertionRefusal::Syntax(
+                AssertionContextRefusal::TestAttribute(attribute),
+            ));
+        }
+        // A per-case `rstest` ignore the scan names leaves other cases
+        // running, so it is not a never-run refusal either.
+        let per_case_ignore = |refusal: &AssertionRefusal| {
+            matches!(
+                refusal,
+                AssertionRefusal::Syntax(AssertionContextRefusal::TestAttribute(attribute))
+                    if attribute_ignores_test(attribute)
+            ) && !every_generated_case_is_ignored(&test.attrs)
+        };
+        self.refusal(test, assertion, index)
+            .filter(|refusal| refusal.test_never_runs() && !per_case_ignore(refusal))
     }
 
     /// The execution and macro-binding admission for a plain returned-value
@@ -1658,6 +1703,16 @@ impl OwnerPinSyntax {
             return None;
         }
         let matches_context = matches_return_assertion(&probe.family, assertion);
+        // #21248: when the family admits the assertion and only the
+        // never-run rule refused it, name that rule.
+        if self.admits_assertion_family(probe.family.clone(), owner, test, assertion, index)
+            && self
+                .matches_expected_panic_refusal(probe, test, assertion, index)
+                .is_none()
+            && let Some(refusal) = self.never_run_refusal(test, assertion, index)
+        {
+            return Some(refusal);
+        }
         let refusal = self
             .assertion_family_refusal(
                 probe.family.clone(),
@@ -4892,6 +4947,43 @@ pub(in crate::analysis) enum AssertionRefusal {
     ExpectedPanicUnresolved,
 }
 
+/// Whether an ignore attribute among `attrs` covers every test the function
+/// generates (#21248). `rstest` hands the attributes written before a
+/// `#[case(..)]` to that case alone and leaves the ones after the last case
+/// on every case, so `#[ignore] #[case(1)] #[case(2)]` still runs the second
+/// case. True when no `#[case]` attribute is present, when an ignore follows
+/// the last case, or when each case has its own ignore before it.
+fn every_generated_case_is_ignored(attrs: &[String]) -> bool {
+    let is_case = |attr: &String| {
+        let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let name = compact
+            .trim_start_matches("#[")
+            .trim_start_matches("rstest::");
+        name == "case]" || name.starts_with("case(") || name.starts_with("case::")
+    };
+    let Some(last_case) = attrs.iter().rposition(is_case) else {
+        return true;
+    };
+    if attrs[last_case + 1..]
+        .iter()
+        .any(|attr| attribute_ignores_test(attr))
+    {
+        return true;
+    }
+    let mut ignored = false;
+    for attr in &attrs[..=last_case] {
+        if is_case(attr) {
+            if !ignored {
+                return false;
+            }
+            ignored = false;
+        } else if attribute_ignores_test(attr) {
+            ignored = true;
+        }
+    }
+    true
+}
+
 impl AssertionRefusal {
     /// The call a [`Self::ValueGuard`] reads, so a caller can require it to
     /// be the owner's.
@@ -4944,6 +5036,26 @@ impl AssertionRefusal {
             Self::MacroBinding { site, .. } => {
                 !site.as_ref().is_some_and(|(_, site)| rebinds(site))
             }
+        }
+    }
+
+    /// #21248: whether the refusal says a default `cargo test` never runs
+    /// the test at all: `#[ignore]`, or a `cfg` gate that is provably off on
+    /// the test or on an item enclosing it. `#[should_panic]` is not one: the
+    /// test runs, and its families read it themselves.
+    pub(in crate::analysis) fn test_never_runs(&self) -> bool {
+        let never_runs = |attribute: &str| {
+            attribute_ignores_test(attribute)
+                || crate::analysis::facts::cfg_predicates::attribute_test_build_availability(
+                    attribute,
+                ) == Some(false)
+        };
+        match self {
+            Self::Syntax(
+                AssertionContextRefusal::TestAttribute(attribute)
+                | AssertionContextRefusal::GatedItem(attribute),
+            ) => never_runs(attribute),
+            _ => false,
         }
     }
 
