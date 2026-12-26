@@ -1,7 +1,8 @@
 //! The values a typed run holds, and the integer arithmetic on them.
 
 use super::super::declared_integer_range;
-use super::{lists, texts};
+use super::decimals::{self, FloatType};
+use super::{characters, lists, texts};
 use ra_ap_syntax::ast::{self, ArithOp, CmpOp};
 use std::rc::Rc;
 
@@ -43,15 +44,23 @@ impl IntType {
         (!self.pointer_sized()).then_some((self.low, self.high))
     }
 
-    fn signed(self) -> bool {
+    pub(super) fn signed(self) -> bool {
         self.low < 0
     }
 
-    fn pointer_sized(self) -> bool {
+    pub(super) fn spelling(self) -> &'static str {
+        self.spelling
+    }
+
+    pub(super) fn pointer_sized(self) -> bool {
         self.spelling.ends_with("size")
     }
 
-    fn bits(self) -> u32 {
+    pub(super) fn is_byte(self) -> bool {
+        self.spelling == "u8"
+    }
+
+    pub(super) fn bits(self) -> u32 {
         let magnitude = 128 - self.high.leading_zeros();
         magnitude + u32::from(self.signed())
     }
@@ -82,6 +91,8 @@ impl IntType {
 pub(super) struct Unlinked {
     signed_low: i128,
     high: i128,
+    /// A decimal number of no known type is an `f64`.
+    pub(super) only_doubles: bool,
 }
 
 impl Unlinked {
@@ -89,6 +100,7 @@ impl Unlinked {
         let mut unlinked = Self {
             signed_low: i128::from(i32::MIN),
             high: i128::from(i32::MAX),
+            only_doubles: !texts.iter().any(|text| text.contains("f32")),
         };
         for ty in INTEGER_TYPES {
             if let Some(ty) = IntType::named(ty)
@@ -125,6 +137,8 @@ pub(super) struct Shape {
 pub(super) enum Data {
     /// An integer, with its type where a declaration or a suffix gave one.
     Int(i128, Option<IntType>),
+    /// A decimal number, with its type where one is known.
+    Float(f64, Option<FloatType>),
     Bool(bool),
     Text(String),
     Char(char),
@@ -134,6 +148,8 @@ pub(super) enum Data {
     Array(Vec<Data>),
     /// What `collect()` gathered, until a declared type says into what.
     Gathered(Vec<Data>),
+    /// What `parse()` says is wrong with a text.
+    Refusal(String),
     /// `Some(..)`, `None`, `Ok(..)` or `Err(..)`.
     Variant(&'static str, Option<Box<Data>>),
 }
@@ -198,6 +214,10 @@ impl Data {
                 self.shared_type(other)?;
                 Some(left == right)
             }
+            (Data::Float(left, ty), Data::Float(right, other)) => {
+                decimals::compared((*left, *ty), (*right, *other), by_operator)
+            }
+            (Data::Refusal(left), Data::Refusal(right)) => Some(left == right),
             (Data::Bool(left), Data::Bool(right)) => Some(left == right),
             (Data::Text(left), Data::Text(right)) => Some(left == right),
             (Data::Char(left), Data::Char(right)) => Some(left == right),
@@ -258,6 +278,9 @@ pub(super) fn fitting(
 }
 
 pub(super) fn negate(value: &Data, unlinked: Unlinked) -> Option<Data> {
+    if let Data::Float(value, ty) = value {
+        return Some(Data::Float(-value, *ty));
+    }
     let Data::Int(value, ty) = value else {
         return None;
     };
@@ -286,6 +309,9 @@ pub(super) fn arithmetic(
 ) -> Option<Data> {
     let (left_value, right_value) = match (left, right) {
         (Data::Int(left, _), Data::Int(right, _)) => (*left, *right),
+        (Data::Float(left, ty), Data::Float(right, other)) => {
+            return decimals::arithmetic(op, (*left, *ty), (*right, *other), unlinked);
+        }
         (Data::Text(left), Data::Text(right)) if op == ArithOp::Add => {
             return texts::joined(left, right);
         }
@@ -350,6 +376,13 @@ pub(super) fn compare(op: CmpOp, left: &Data, right: &Data) -> Option<bool> {
                 left.shared_type(right)?;
                 left_value.cmp(right_value)
             }
+            (Data::Float(left, ty), Data::Float(right, other)) => {
+                match decimals::ordering((*left, *ty), (*right, *other))? {
+                    Some(ordering) => ordering,
+                    // Nothing is less or greater than what is no number.
+                    None => return Some(false),
+                }
+            }
             (Data::Bool(left), Data::Bool(right)) => left.cmp(right),
             (Data::Text(left), Data::Text(right)) => left.cmp(right),
             (Data::Char(left), Data::Char(right)) => left.cmp(right),
@@ -369,7 +402,7 @@ pub(super) fn compare(op: CmpOp, left: &Data, right: &Data) -> Option<bool> {
     })
 }
 
-/// `value as ty`.
+/// `value as ty`, between integers.
 pub(super) fn cast(value: &Data, ty: IntType) -> Option<Data> {
     let cast = match value {
         Data::Int(value, Some(_)) => ty.cast(*value)?,
@@ -400,15 +433,17 @@ pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Dat
     match (value, arguments) {
         (_, []) if name == "clone" => value.clones_by_part().then(|| value.clone()),
         (Data::Text(text), _) => texts::method(name, text, arguments),
-        (Data::Char(character), []) if name == "to_string" => {
-            Some(Data::Text(character.to_string()))
-        }
+        (Data::Char(character), _) => characters::method(name, *character, arguments),
+        (Data::Float(value, Some(ty)), _) => decimals::method(name, *value, *ty, arguments),
+        (Data::Int(value, _), []) if name == "to_string" => Some(Data::Text(value.to_string())),
+        (Data::Bool(value), []) if name == "to_string" => Some(Data::Text(value.to_string())),
         (Data::Array(parts), _) => lists::method(name, parts, arguments),
         (Data::Bool(holds), [value]) if name == "then_some" => {
             Some(optional(holds.then(|| value.clone())))
         }
         (Data::Variant(variant, payload), _) => variant_method(name, variant, payload, arguments),
-        (Data::Int(value, Some(ty)), _) => integer_method(name, *value, *ty, arguments),
+        (Data::Int(value, Some(ty)), _) => (integer_method(name, *value, *ty, arguments))
+            .or_else(|| characters::byte_method(name, *value, *ty, arguments)),
         // `Ord` chooses alike whatever type the literals have.
         (Data::Int(value, None), [Data::Int(other, ty)]) if name == "min" => {
             Some(Data::Int(*value.min(other), *ty))
