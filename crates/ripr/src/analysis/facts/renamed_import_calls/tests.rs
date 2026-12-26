@@ -175,8 +175,8 @@ fn kept_name_scopes_equal_a_fresh_reading_and_follow_the_text() -> Result<(), Bo
 }
 
 /// #13754: the pass itself asks the memo under the text of the file whose
-/// tests it visits, and a pass over kept scopes leaves the index as a pass
-/// without a memo does.
+/// tests it visits and keeps an answer there. The index is already written,
+/// so the passes here change nothing in it with or without a memo.
 #[test]
 fn the_pass_keeps_scopes_under_the_visited_file_text() -> Result<(), Box<dyn Error>> {
     use super::{ScopeMemo, normalize_renamed_import_calls_through};
@@ -213,6 +213,10 @@ fn the_pass_keeps_scopes_under_the_visited_file_text() -> Result<(), Box<dyn Err
         normalize_renamed_import_calls_through(&mut index, Some(&memo))?;
         assert_eq!(calls(&index), built);
         assert_eq!(memo.held().0, 1, "one visited file renames an import");
+        assert!(
+            memo.held().1 > source.len(),
+            "an answer is kept beside the text"
+        );
     }
     // The remembered text is the file's own: asking for it adds nothing.
     assert!(memo.text(&source).is_some());
