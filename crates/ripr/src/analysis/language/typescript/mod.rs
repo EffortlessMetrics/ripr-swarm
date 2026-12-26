@@ -296,6 +296,7 @@ mod row_miss_tests;
 mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
+mod runtime_skip;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;

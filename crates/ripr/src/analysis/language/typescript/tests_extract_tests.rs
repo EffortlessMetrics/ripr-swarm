@@ -1415,11 +1415,11 @@ test("real skip", (t) => {
     assert_eq!(names, ["comment", "string", "parent"], "{tests:?}");
 }
 
-/// Rule 17 is textual by contract: only the `t.skip(` / `t.todo(` spelling
-/// withdraws a test. Computed (`t["skip"]`) and optional-chained (`t?.skip()`)
-/// calls are not matched; changing that must be a deliberate, AST-precise edit.
+/// Rule 17 reads the call from the syntax tree (#21749): a literal member name
+/// (`t["skip"]`) and an optional chain (`t?.skip()`) end the test like
+/// `t.skip()`. A name known only at run time is not read.
 #[test]
-fn context_skip_through_computed_or_optional_access_is_not_matched() {
+fn context_skip_through_literal_or_optional_access_withdraws_the_test() {
     let source = r#"
 import test from "node:test";
 test("computed", (t) => {
@@ -1430,10 +1430,14 @@ test("optional", (t) => {
     t?.skip();
     assert.equal(price(150), 130);
 });
+test("dynamic", (t) => {
+    t[method]("x");
+    assert.equal(price(150), 130);
+});
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
     let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
-    assert_eq!(names, ["computed", "optional"], "{tests:?}");
+    assert_eq!(names, ["dynamic"], "{tests:?}");
 }
 
 #[test]

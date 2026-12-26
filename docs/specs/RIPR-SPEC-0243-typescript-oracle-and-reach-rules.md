@@ -3110,7 +3110,34 @@ message. After the message, only literals, `undefined` and an object
 literal whose `skip` and `todo` are absent, `false` or `undefined` keep the
 credit. A name, a call, a spread, a computed key, an accessor or `__proto__`
 gives none. The same property reader decides a registration's options, which
-may also be written with a cast (`{ skip: true } as any`).
+may also be written with a cast (`{ skip: true } as any`). Fixtures
+`javascript_tape_assertion_switched_off` and
+`javascript_tape_assertion_left_on_control`.
+
+Amended 2026-12-26 (#21749): the same calls count under another spelling. A
+context destructured in the parameter (`({ skip }) =>`, `({ skip: bail }) =>`)
+or in the body (`const { skip } = ctx`, `const bail = ctx.skip`) withdraws the
+test when the name is called, and so do `t['skip']()` and `t?.skip()`. Four more
+shapes keep the test for reach, but its
+assertions give no credit, as for a registration under a condition:
+
+- mocha's `this.skip()` in the callback, or in an arrow function inside it, and
+  Playwright's `test.skip()`, `test.skip(condition)` and `test.fixme()` in a
+  running test;
+- any of these calls in a `before`, `beforeAll`, `beforeEach`, `setup` or
+  `suiteSetup` hook, for every test of that suite and its nested suites,
+  wherever the hook is written; a hook of a sibling suite and an `after` hook
+  change nothing;
+- `.each(table)` or `.for(table)` where the table is, or names in the same
+  file, an empty array or object literal that the file never fills or hands on,
+  or the result of `.filter(..)`; `map`, `slice`, `sort`, `reverse`, `flat`,
+  `Object.entries` and a spread are read through;
+- a suite registered by `describe.each` over such a table.
+
+A conditional skip withholds the credit too: whether it is taken is not read. A
+table imported from another file, returned by a call, or filled by `push` keeps
+its reading. Fixtures `typescript_setup_hook_skips_suite` and
+`typescript_setup_hook_runs_suite_control`.
 
 **Rule 18. A returned expression that agrees on every asserted input is
 unexercised (#9497, #12380).** For a changed complete one-line `return <expr>;`
