@@ -103,6 +103,8 @@ pub use ripr_contract::domain::LanguageStatus;
 pub(crate) use ripr_contract::domain::MISSING_DISCRIMINATOR_VALUE_PREFIX;
 pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
+/// Diff guidance on one package of a larger Cargo workspace (#20826).
+pub(crate) const UNREAD_WORKSPACE_PACKAGES_NEXT_STEP: &str = "ripr read only this package, and no test in it reaches this change. A test in another package of the same Cargo workspace may: rerun with `--root` set to the workspace directory. If none reaches it there, add a test that does and that checks the result or effect you expect.";
 /// Diff guidance when the complete Rust workspace index contains no tests.
 pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
 /// The inspection a TypeScript `no_static_path` Next step asks for before any
