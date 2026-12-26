@@ -45,3 +45,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guard_return_literal_parameter_tail_input_control (5)
+
+Reason:
+RIPR-SPEC-0005: #21486 compares the two versions of a body that has an `if` before its tail; `capped(2)` returns `2` on both, so infection now reads weak instead of yes (the class stays `weakly_exposed`)
+
+Command:
+`cargo xtask goldens bless guard_return_literal_parameter_tail_input_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

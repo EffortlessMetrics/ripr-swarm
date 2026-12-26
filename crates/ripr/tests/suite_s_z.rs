@@ -72,6 +72,8 @@ mod terminal_styling_inert;
 mod test_file_macro_crate_path;
 #[path = "test_file_type_call_identity.rs"]
 mod test_file_type_call_identity;
+#[path = "tests_run_on_both_versions_21085.rs"]
+mod tests_run_on_both_versions_21085;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
 #[path = "trait_owner_rival_receiver.rs"]

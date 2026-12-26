@@ -138,6 +138,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// added line with no positional replacement or a removed line that
     /// replaces nothing, so its old text is not shown.
     pub owner_old_body: Option<String>,
+    /// #21085: the owner's text with every line the diff replaced put back.
+    pub owner_whole_old_body: Option<String>,
     /// #19572: no diff line after the probe's field line changed inside the
     /// owner, so the rebuilt old owner's suffix matches the new one.
     pub owner_suffix_unchanged: bool,
@@ -214,6 +216,7 @@ impl<'a> ProbeContext<'a> {
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
             owner_old_body: None,
+            owner_whole_old_body: None,
             owner_suffix_unchanged: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,

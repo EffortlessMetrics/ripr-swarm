@@ -1,0 +1,853 @@
+//! Turns the syntax of a function into what a typed run evaluates, or refuses
+//! it.
+
+use super::context::Context;
+use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
+use crate::analysis::syntax::{parse_clean_expression, parse_clean_source_file};
+use ra_ap_syntax::ast::{
+    self, ArithOp, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasGenericParams, HasLoopBody,
+    HasName, LogicOp, UnaryOp,
+};
+use ra_ap_syntax::{AstNode, SyntaxKind};
+use std::rc::Rc;
+
+/// How deep the read nests, so neither the read nor the run can overflow the
+/// stack.
+const MAX_DEPTH: usize = 48;
+
+/// The most functions one owner may reach.
+const MAX_FUNCTIONS: usize = 16;
+
+/// An owner and the functions it calls, the owner first.
+pub(super) struct Program {
+    pub(super) functions: Vec<Function>,
+    pub(super) unlinked: Unlinked,
+}
+
+pub(super) struct Function {
+    pub(super) parameters: Vec<(Option<String>, Type)>,
+    pub(super) returns: Type,
+    pub(super) body: Block,
+}
+
+/// A declared type, as far as a run uses it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Type {
+    Int(IntType),
+    Bool,
+    Text,
+    Record(String),
+    /// Any other type: a value keeps what is known of it.
+    Other,
+}
+
+pub(super) struct Block {
+    pub(super) statements: Vec<Statement>,
+    pub(super) tail: Option<Box<Expression>>,
+}
+
+pub(super) enum Statement {
+    Let(Pattern, Type, Expression),
+    Expression(Expression),
+}
+
+pub(super) enum Step {
+    Field(String),
+    Index(Box<Expression>),
+}
+
+pub(super) enum Expression {
+    Constant(Data),
+    Local(String),
+    Typed(Type, Box<Expression>),
+    Cast(IntType, Box<Expression>),
+    Convert(IntType, Box<Expression>),
+    Negate(Box<Expression>),
+    Not(Box<Expression>),
+    And(Box<Expression>, Box<Expression>),
+    Or(Box<Expression>, Box<Expression>),
+    Compare(CmpOp, Box<Expression>, Box<Expression>),
+    Arithmetic(ArithOp, Box<Expression>, Box<Expression>),
+    /// A local, the path to the part of it, and the value it takes.
+    Assign(String, Vec<Step>, Option<ArithOp>, Box<Expression>),
+    /// `let pattern = value` as a condition.
+    Matches(Pattern, Box<Expression>),
+    If(Box<Expression>, Block, Option<Box<Expression>>),
+    Match(Box<Expression>, Vec<Arm>),
+    Block(Block),
+    While(Box<Expression>, Block),
+    Loop(Block),
+    For(Pattern, Box<Expression>, Block),
+    /// `start..end`, read only as what a `for` runs over.
+    Range(Box<Expression>, Box<Expression>, bool),
+    Return(Option<Box<Expression>>),
+    Try(Box<Expression>),
+    Break,
+    Continue,
+    Part(Box<Expression>, Step),
+    /// The fields spelled, and the value the others come from.
+    Record(
+        Rc<Shape>,
+        Vec<(String, Expression)>,
+        Option<Box<Expression>>,
+    ),
+    Tuple(Vec<Expression>),
+    Array(Vec<Expression>),
+    Variant(&'static str, Option<Box<Expression>>),
+    Call(usize, Vec<Expression>),
+    /// `receiver.name(..)` where `name` is the owner, a method of this type.
+    OwnerMethod(String, Vec<Expression>),
+    Method(String, Box<Expression>, Vec<Expression>),
+    /// `assert!`, or `assert_eq!`/`assert_ne!` as the comparison it makes.
+    Assert(Box<Expression>),
+}
+
+pub(super) struct Arm {
+    pub(super) pattern: Pattern,
+    pub(super) guard: Option<Expression>,
+    pub(super) value: Expression,
+}
+
+pub(super) enum Pattern {
+    Any,
+    Name(String),
+    /// A closed range of integers.
+    Range(i128, i128),
+    Exactly(Data),
+    Either(Vec<Pattern>),
+    Tuple(Vec<Pattern>),
+    Record(String, Vec<(String, Pattern)>),
+    Variant(&'static str, Option<Box<Pattern>>),
+}
+
+/// The functions read so far; a name keeps its place while its body is read,
+/// so a function may call itself.
+#[derive(Default)]
+struct Library {
+    names: Vec<String>,
+    functions: Vec<Option<Function>>,
+}
+
+impl Program {
+    /// The owner `text`, read with what `context` says of the names it uses.
+    /// `None` for every shape the module documentation refuses.
+    pub(super) fn read(text: &str, context: &Context<'_>, also: &[&str]) -> Option<Self> {
+        let parse = parse_clean_source_file(text)?;
+        let owner = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        let mut library = Library::default();
+        read_function(&owner, context, &mut library, MAX_DEPTH)?;
+        let mut texts = vec![text, context.source()];
+        texts.extend(also);
+        Some(Self {
+            functions: library.functions.into_iter().collect::<Option<_>>()?,
+            unlinked: Unlinked::over(&texts),
+        })
+    }
+
+    /// The body of a test that calls this program's owner and no other
+    /// function. `None` when anything in it is not read.
+    pub(super) fn read_test(&self, text: &str, context: &Context<'_>) -> Option<Block> {
+        let parse = parse_clean_source_file(text)?;
+        let test = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        if test.async_token().is_some() || test.param_list()?.params().next().is_some() {
+            return None;
+        }
+        let mut library = Library {
+            names: vec![context.owner().to_string()],
+            functions: Vec::new(),
+        };
+        Reader {
+            context,
+            library: &mut library,
+            in_test: true,
+        }
+        .block(&test.body()?, MAX_DEPTH)
+    }
+}
+
+/// Reads `function` into `library` and returns its place there.
+fn read_function(
+    function: &ast::Fn,
+    context: &Context<'_>,
+    library: &mut Library,
+    depth: usize,
+) -> Option<usize> {
+    if function.async_token().is_some()
+        || function.gen_token().is_some()
+        || function.generic_param_list().is_some()
+        || library.names.len() == MAX_FUNCTIONS
+    {
+        return None;
+    }
+    let place = library.names.len();
+    library.names.push(function.name()?.text().to_string());
+    library.functions.push(None);
+    let mut reader = Reader {
+        context,
+        library,
+        in_test: false,
+    };
+    let list = function.param_list()?;
+    let mut parameters = Vec::new();
+    if let Some(receiver) = list.self_param() {
+        // `&mut self` and `mut self` write the record; `self: Box<Self>` is
+        // another type.
+        if receiver.mut_token().is_some() || receiver.ty().is_some() {
+            return None;
+        }
+        let ty = Type::Record(context.self_type()?.to_string());
+        parameters.push((Some("self".to_string()), ty));
+    }
+    for parameter in list.params() {
+        let name = match reader.pattern(&parameter.pat()?)? {
+            Pattern::Any => None,
+            Pattern::Name(name) => Some(name),
+            _ => return None,
+        };
+        parameters.push((name, reader.declared(&parameter.ty()?)?));
+    }
+    let returns = match function.ret_type() {
+        Some(returned) => reader.declared(&returned.ty()?)?,
+        None => Type::Other,
+    };
+    let body = reader.block(&function.body()?, depth)?;
+    *library.functions.get_mut(place)? = Some(Function {
+        parameters,
+        returns,
+        body,
+    });
+    Some(place)
+}
+
+/// The declared type, a shared reference as what it points to. `None` for
+/// `&mut`, and for the 128-bit integers, whose results an `i128` does not hold.
+pub(super) fn declared(ty: &ast::Type, context: &Context<'_>) -> Option<Type> {
+    Some(match ty {
+        ast::Type::RefType(reference) if reference.mut_token().is_some() => return None,
+        ast::Type::RefType(reference) => declared(&reference.ty()?, context)?,
+        ast::Type::ParenType(inner) => declared(&inner.ty()?, context)?,
+        ast::Type::PathType(path) => {
+            let name = path.syntax().text().to_string();
+            match name.as_str() {
+                "bool" => Type::Bool,
+                "str" | "String" => Type::Text,
+                "Self" => Type::Record(context.self_type()?.to_string()),
+                name if IntType::named(name).is_some() => Type::Int(IntType::named(name)?),
+                "u128" | "i128" => return None,
+                name if context.record(name).is_some() => Type::Record(name.to_string()),
+                _ => Type::Other,
+            }
+        }
+        _ => Type::Other,
+    })
+}
+
+struct Reader<'a, 'c> {
+    context: &'a Context<'c>,
+    library: &'a mut Library,
+    /// Assertions are read in a test, and no function but the owner is.
+    in_test: bool,
+}
+
+impl Reader<'_, '_> {
+    fn declared(&self, ty: &ast::Type) -> Option<Type> {
+        declared(ty, self.context)
+    }
+
+    fn block(&mut self, block: &ast::BlockExpr, depth: usize) -> Option<Block> {
+        let depth = depth.checked_sub(1)?;
+        if block.modifier().is_some() {
+            return None;
+        }
+        let list = block.stmt_list()?;
+        let mut statements = Vec::new();
+        for statement in list.statements() {
+            statements.push(match statement {
+                ast::Stmt::LetStmt(statement) => {
+                    if statement.let_else().is_some() || has_attribute(statement.syntax()) {
+                        return None;
+                    }
+                    let declared = match statement.ty() {
+                        Some(ty) => self.declared(&ty)?,
+                        None => Type::Other,
+                    };
+                    let value = self.expression(&statement.initializer()?, depth)?;
+                    Statement::Let(self.pattern(&statement.pat()?)?, declared, value)
+                }
+                ast::Stmt::ExprStmt(statement) => {
+                    Statement::Expression(self.expression(&statement.expr()?, depth)?)
+                }
+                ast::Stmt::Item(ast::Item::Use(item))
+                    if self.in_test && imports_only_types(&item) =>
+                {
+                    continue;
+                }
+                ast::Stmt::Item(_) => return None,
+            });
+        }
+        let tail = match list.tail_expr() {
+            Some(tail) => Some(Box::new(self.expression(&tail, depth)?)),
+            None => None,
+        };
+        Some(Block { statements, tail })
+    }
+
+    fn boxed(&mut self, expression: Option<ast::Expr>, depth: usize) -> Option<Box<Expression>> {
+        self.expression(&expression?, depth).map(Box::new)
+    }
+
+    fn all(
+        &mut self,
+        expressions: impl Iterator<Item = ast::Expr>,
+        depth: usize,
+    ) -> Option<Vec<Expression>> {
+        expressions
+            .map(|expression| self.expression(&expression, depth))
+            .collect()
+    }
+
+    fn expression(&mut self, expression: &ast::Expr, depth: usize) -> Option<Expression> {
+        let depth = depth.checked_sub(1)?;
+        if has_attribute(expression.syntax()) {
+            return None;
+        }
+        Some(match expression {
+            ast::Expr::Literal(literal) => Expression::Constant(constant(literal)?),
+            ast::Expr::PathExpr(path) => self.path(&path.path()?, depth)?,
+            ast::Expr::ParenExpr(inner) => self.expression(&inner.expr()?, depth)?,
+            // A shared reference reads as what it points to.
+            ast::Expr::RefExpr(inner) => {
+                if inner.mut_token().is_some() || inner.raw_token().is_some() {
+                    return None;
+                }
+                self.expression(&inner.expr()?, depth)?
+            }
+            ast::Expr::PrefixExpr(prefix) => {
+                let inner = self.boxed(prefix.expr(), depth)?;
+                match prefix.op_kind()? {
+                    UnaryOp::Neg => Expression::Negate(inner),
+                    UnaryOp::Not => Expression::Not(inner),
+                    UnaryOp::Deref => *inner,
+                }
+            }
+            ast::Expr::BinExpr(binary) => self.binary(binary, depth)?,
+            ast::Expr::CastExpr(cast) => {
+                let Type::Int(ty) = self.declared(&cast.ty()?)? else {
+                    return None;
+                };
+                Expression::Cast(ty, self.boxed(cast.expr(), depth)?)
+            }
+            ast::Expr::BlockExpr(block) if block.label().is_none() => {
+                Expression::Block(self.block(block, depth)?)
+            }
+            ast::Expr::LetExpr(condition) => Expression::Matches(
+                self.pattern(&condition.pat()?)?,
+                self.boxed(condition.expr(), depth)?,
+            ),
+            ast::Expr::IfExpr(branch) => {
+                let otherwise = match branch.else_branch() {
+                    Some(ast::ElseBranch::Block(block)) => {
+                        Some(Box::new(Expression::Block(self.block(&block, depth)?)))
+                    }
+                    Some(ast::ElseBranch::IfExpr(next)) => {
+                        Some(Box::new(self.expression(&next.into(), depth)?))
+                    }
+                    None => None,
+                };
+                Expression::If(
+                    self.boxed(branch.condition(), depth)?,
+                    self.block(&branch.then_branch()?, depth)?,
+                    otherwise,
+                )
+            }
+            ast::Expr::MatchExpr(matched) => {
+                let subject = self.boxed(matched.expr(), depth)?;
+                let mut arms = Vec::new();
+                for arm in matched.match_arm_list()?.arms() {
+                    if has_attribute(arm.syntax()) {
+                        return None;
+                    }
+                    arms.push(Arm {
+                        pattern: self.pattern(&arm.pat()?)?,
+                        guard: match arm.guard() {
+                            Some(guard) => Some(self.expression(&guard.condition()?, depth)?),
+                            None => None,
+                        },
+                        value: self.expression(&arm.expr()?, depth)?,
+                    });
+                }
+                Expression::Match(subject, arms)
+            }
+            ast::Expr::WhileExpr(repeated) if repeated.label().is_none() => Expression::While(
+                self.boxed(repeated.condition(), depth)?,
+                self.block(&repeated.loop_body()?, depth)?,
+            ),
+            ast::Expr::LoopExpr(repeated) if repeated.label().is_none() => {
+                Expression::Loop(self.block(&repeated.loop_body()?, depth)?)
+            }
+            ast::Expr::ForExpr(repeated) if repeated.label().is_none() => Expression::For(
+                self.pattern(&repeated.pat()?)?,
+                self.iterable(&repeated.iterable()?, depth)?,
+                self.block(&repeated.loop_body()?, depth)?,
+            ),
+            ast::Expr::ReturnExpr(returned) => Expression::Return(match returned.expr() {
+                Some(value) => Some(self.boxed(Some(value), depth)?),
+                None => None,
+            }),
+            ast::Expr::TryExpr(tried) => Expression::Try(self.boxed(tried.expr(), depth)?),
+            ast::Expr::BreakExpr(left) if left.expr().is_none() && left.lifetime().is_none() => {
+                Expression::Break
+            }
+            ast::Expr::ContinueExpr(next) if next.lifetime().is_none() => Expression::Continue,
+            ast::Expr::FieldExpr(field) => Expression::Part(
+                self.boxed(field.expr(), depth)?,
+                Step::Field(field_name(&field.name_ref()?)),
+            ),
+            ast::Expr::IndexExpr(index) => Expression::Part(
+                self.boxed(index.base(), depth)?,
+                Step::Index(self.boxed(index.index(), depth)?),
+            ),
+            ast::Expr::TupleExpr(tuple) => Expression::Tuple(self.all(tuple.fields(), depth)?),
+            ast::Expr::ArrayExpr(array) if array.semicolon_token().is_none() => {
+                Expression::Array(self.all(array.exprs(), depth)?)
+            }
+            ast::Expr::RecordExpr(record) => self.record(record, depth)?,
+            ast::Expr::CallExpr(call) => self.call(call, depth)?,
+            ast::Expr::MethodCallExpr(call) => self.method(call, depth)?,
+            ast::Expr::MacroExpr(invoked) => self.invocation(&invoked.macro_call()?, depth)?,
+            _ => return None,
+        })
+    }
+
+    /// What a `for` runs over: a range, or a value that is an array.
+    fn iterable(&mut self, iterable: &ast::Expr, depth: usize) -> Option<Box<Expression>> {
+        use ra_ap_syntax::ast::RangeItem;
+        Some(match iterable {
+            ast::Expr::ParenExpr(inner) => self.iterable(&inner.expr()?, depth.checked_sub(1)?)?,
+            ast::Expr::RangeExpr(range) => Box::new(Expression::Range(
+                self.boxed(range.start(), depth)?,
+                self.boxed(range.end(), depth)?,
+                range.op_kind()? == ast::RangeOp::Inclusive,
+            )),
+            other => self.boxed(Some(other.clone()), depth)?,
+        })
+    }
+
+    fn path(&mut self, path: &ast::Path, depth: usize) -> Option<Expression> {
+        if let Some(name) = path.as_single_name_ref() {
+            let name = name.text().to_string();
+            if let Some(variant) = prelude_variant(&name) {
+                return (variant == "None").then_some(Expression::Variant(variant, None));
+            }
+            // A constant is not read in a test, whose file is another one.
+            if !starts_lower(&name) && !self.in_test {
+                let (ty, value) = self.context.constant(&name)?;
+                let ty = self.declared(&ty)?;
+                return Some(Expression::Typed(ty, self.boxed(Some(value), depth)?));
+            }
+            return starts_lower(&name).then_some(Expression::Local(name));
+        }
+        if path.segment()?.self_token().is_some() && path.qualifier().is_none() {
+            return Some(Expression::Local("self".to_string()));
+        }
+        // `i32::MAX`.
+        let ty = IntType::named(&path.qualifier()?.syntax().text().to_string())?;
+        let value = match path.segment()?.name_ref()?.text().to_string().as_str() {
+            "MAX" => ty.limits()?.1,
+            "MIN" => ty.limits()?.0,
+            _ => return None,
+        };
+        Some(Expression::Constant(Data::Int(value, Some(ty))))
+    }
+
+    fn binary(&mut self, binary: &ast::BinExpr, depth: usize) -> Option<Expression> {
+        let right = self.boxed(binary.rhs(), depth)?;
+        if let BinaryOp::Assignment { op } = binary.op_kind()? {
+            let (name, steps) = self.place(binary.lhs()?, depth)?;
+            return Some(Expression::Assign(name, steps, op, right));
+        }
+        let left = self.boxed(binary.lhs(), depth)?;
+        Some(match binary.op_kind()? {
+            BinaryOp::LogicOp(LogicOp::And) => Expression::And(left, right),
+            BinaryOp::LogicOp(LogicOp::Or) => Expression::Or(left, right),
+            BinaryOp::CmpOp(op) => Expression::Compare(op, left, right),
+            BinaryOp::ArithOp(op) => Expression::Arithmetic(op, left, right),
+            BinaryOp::Assignment { .. } => return None,
+        })
+    }
+
+    /// The local an assignment writes, and the path to the part of it.
+    fn place(&mut self, mut target: ast::Expr, depth: usize) -> Option<(String, Vec<Step>)> {
+        let mut steps = Vec::new();
+        loop {
+            target = match target {
+                ast::Expr::ParenExpr(inner) => inner.expr()?,
+                ast::Expr::FieldExpr(field) => {
+                    steps.push(Step::Field(field_name(&field.name_ref()?)));
+                    field.expr()?
+                }
+                ast::Expr::IndexExpr(index) => {
+                    steps.push(Step::Index(self.boxed(index.index(), depth)?));
+                    index.base()?
+                }
+                ast::Expr::PathExpr(path) => {
+                    steps.reverse();
+                    let name = path.path()?.as_single_name_ref()?.text().to_string();
+                    return Some((name, steps));
+                }
+                _ => return None,
+            };
+        }
+    }
+
+    /// The record type a literal or pattern names, `Self` included.
+    fn record_name(&self, path: &ast::Path) -> Option<String> {
+        let name = path.segment()?.name_ref()?.text().to_string();
+        if name == "Self" {
+            return self.context.self_type().map(str::to_string);
+        }
+        Some(name)
+    }
+
+    fn record(&mut self, record: &ast::RecordExpr, depth: usize) -> Option<Expression> {
+        let name = self.record_name(&record.path()?)?;
+        let list = record.record_expr_field_list()?;
+        let declaration = self.context.record(&name)?;
+        let mut fields = Vec::new();
+        for field in list.fields() {
+            if has_attribute(field.syntax()) {
+                return None;
+            }
+            let name = field.field_name()?;
+            let name = name.text().trim_start_matches("r#").to_string();
+            let value = self.expression(&field.expr()?, depth)?;
+            fields.push((name.clone(), self.field(&declaration, &name, value)?));
+        }
+        let rest = match (list.spread(), list.dotdot_token()) {
+            (Some(rest), _) => Some(self.boxed(Some(rest), depth)?),
+            (None, Some(_)) => return None,
+            (None, None) => None,
+        };
+        Some(Expression::Record(declaration.shape(), fields, rest))
+    }
+
+    /// `value` held to the type that `declaration` gives `field`.
+    fn field(
+        &self,
+        declaration: &super::context::Record,
+        field: &str,
+        value: Expression,
+    ) -> Option<Expression> {
+        let (_, ty) = declaration
+            .fields()
+            .iter()
+            .find(|(name, _)| name == field)?;
+        Some(Expression::Typed(
+            self.declared(&ty.clone())?,
+            Box::new(value),
+        ))
+    }
+
+    fn call(&mut self, call: &ast::CallExpr, depth: usize) -> Option<Expression> {
+        let ast::Expr::PathExpr(callee) = call.expr()? else {
+            return None;
+        };
+        let path = callee.path()?;
+        let mut arguments = self.all(call.arg_list()?.args(), depth)?;
+        let segment = path.segment()?;
+        if segment.generic_arg_list().is_some() {
+            return None;
+        }
+        let name = segment.name_ref()?.text().to_string();
+        let qualifier = path
+            .qualifier()
+            .map(|qualifier| qualifier.syntax().text().to_string());
+        if let Some(qualifier) = &qualifier {
+            let argument = |arguments: &mut Vec<Expression>| {
+                let argument = arguments.pop()?;
+                arguments.is_empty().then(|| Box::new(argument))
+            };
+            if name == "from" {
+                if let Some(ty) = IntType::named(qualifier) {
+                    return Some(Expression::Convert(ty, argument(&mut arguments)?));
+                }
+                if qualifier == "String" {
+                    return Some(Expression::Typed(Type::Text, argument(&mut arguments)?));
+                }
+            }
+        }
+        if qualifier.is_none() {
+            if let Some(variant) = prelude_variant(&name) {
+                let payload = arguments.pop()?;
+                return arguments
+                    .is_empty()
+                    .then(|| Expression::Variant(variant, Some(Box::new(payload))));
+            }
+            if let Some(declaration) = self.context.record(&name) {
+                // `Meters(3)`, by position.
+                let fields = arguments
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, value)| {
+                        let name = at.to_string();
+                        Some((name.clone(), self.field(&declaration, &name, value)?))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(Expression::Record(declaration.shape(), fields, None));
+            }
+        }
+        let place = if name == self.context.owner() {
+            // `crate::m::f(..)`, or `Row::f(..)` for an associated function.
+            let last = qualifier
+                .as_deref()
+                .map(|qualifier| qualifier.rsplit("::").next().unwrap_or(qualifier).trim());
+            let of_self = last.is_some_and(|last| {
+                self.context.self_type() == Some(last)
+                    || !self.in_test && last == "Self" && self.context.self_type().is_some()
+            });
+            let free = self.context.self_type().is_none() && last.is_none_or(starts_lower);
+            if !of_self && !free {
+                return None;
+            }
+            0
+        } else {
+            if self.in_test || qualifier.is_some() {
+                return None;
+            }
+            match self.library.names.iter().position(|known| *known == name) {
+                Some(place) => place,
+                None => {
+                    let function = self.context.function(&name)?;
+                    read_function(&function, self.context, self.library, depth)?
+                }
+            }
+        };
+        Some(Expression::Call(place, arguments))
+    }
+
+    fn method(&mut self, call: &ast::MethodCallExpr, depth: usize) -> Option<Expression> {
+        if call.generic_arg_list().is_some() {
+            return None;
+        }
+        let name = call.name_ref()?.text().to_string();
+        let receiver = self.expression(&call.receiver()?, depth)?;
+        let mut arguments = self.all(call.arg_list()?.args(), depth)?;
+        if name == self.context.owner() {
+            arguments.insert(0, receiver);
+            let ty = self.context.self_type()?.to_string();
+            return Some(Expression::OwnerMethod(ty, arguments));
+        }
+        Some(Expression::Method(name, Box::new(receiver), arguments))
+    }
+
+    /// `vec![..]`, and in a test the assertions. An assertion's message is
+    /// evaluated only when it fails, which ends the reading.
+    fn invocation(&mut self, invoked: &ast::MacroCall, depth: usize) -> Option<Expression> {
+        let name = invoked.path()?.as_single_name_ref()?.text().to_string();
+        let mut operands = macro_operands(invoked)?.into_iter();
+        if name == "vec" {
+            return Some(Expression::Array(self.all(operands, depth)?));
+        }
+        if !self.in_test {
+            return None;
+        }
+        let first = self.boxed(operands.next(), depth)?;
+        let negated = match name.as_str() {
+            "assert" | "debug_assert" => return Some(Expression::Assert(first)),
+            "assert_eq" | "debug_assert_eq" => false,
+            "assert_ne" | "debug_assert_ne" => true,
+            _ => return None,
+        };
+        let second = self.boxed(operands.next(), depth)?;
+        let compared = Expression::Compare(CmpOp::Eq { negated }, first, second);
+        Some(Expression::Assert(Box::new(compared)))
+    }
+
+    fn pattern(&self, pattern: &ast::Pat) -> Option<Pattern> {
+        Some(match pattern {
+            ast::Pat::WildcardPat(_) => Pattern::Any,
+            ast::Pat::ParenPat(inner) => self.pattern(&inner.pat()?)?,
+            ast::Pat::RefPat(inner) if inner.mut_token().is_none() => {
+                self.pattern(&inner.pat()?)?
+            }
+            ast::Pat::IdentPat(ident) if ident.pat().is_none() && ident.ref_token().is_none() => {
+                let name = ident.name()?.text().to_string();
+                if name == "None" {
+                    Pattern::Variant("None", None)
+                } else {
+                    // Any other capital could be a constant.
+                    starts_lower(&name).then_some(Pattern::Name(name))?
+                }
+            }
+            ast::Pat::LiteralPat(literal) => match literal_pattern(literal)? {
+                Data::Int(value, _) => Pattern::Range(value, value),
+                other => Pattern::Exactly(other),
+            },
+            ast::Pat::RangePat(range) => {
+                use ra_ap_syntax::ast::RangeItem;
+                let bound = |pattern: ast::Pat| match pattern {
+                    ast::Pat::LiteralPat(literal) => match literal_pattern(&literal)? {
+                        Data::Int(value, _) => Some(value),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let low = match range.start() {
+                    Some(start) => bound(start)?,
+                    None => i128::MIN,
+                };
+                let high = match (range.end(), range.op_kind()?) {
+                    (Some(end), ast::RangeOp::Inclusive) => bound(end)?,
+                    (Some(end), ast::RangeOp::Exclusive) => bound(end)?.checked_sub(1)?,
+                    (None, _) => i128::MAX,
+                };
+                Pattern::Range(low, high)
+            }
+            ast::Pat::OrPat(alternatives) => Pattern::Either(self.patterns(alternatives.pats())?),
+            ast::Pat::TuplePat(tuple) => Pattern::Tuple(self.patterns(tuple.fields())?),
+            ast::Pat::TupleStructPat(parts) => {
+                let name = self.record_name(&parts.path()?)?;
+                let mut fields = self.patterns(parts.fields())?;
+                if let Some(variant) = prelude_variant(&name) {
+                    let payload = fields.pop()?;
+                    fields
+                        .is_empty()
+                        .then(|| Pattern::Variant(variant, Some(Box::new(payload))))?
+                } else {
+                    self.context.record(&name)?;
+                    let fields = fields.into_iter().enumerate();
+                    let fields = fields.map(|(at, part)| (at.to_string(), part)).collect();
+                    Pattern::Record(name, fields)
+                }
+            }
+            ast::Pat::RecordPat(record) => {
+                let name = self.record_name(&record.path()?)?;
+                self.context.record(&name)?;
+                let mut fields = Vec::new();
+                for field in record.record_pat_field_list()?.fields() {
+                    let pattern = field.pat()?;
+                    let name = match field.name_ref() {
+                        Some(name) => field_name(&name),
+                        // `Row { total }` binds the field's own name.
+                        None => match &pattern {
+                            ast::Pat::IdentPat(ident) => ident.name()?.text().to_string(),
+                            _ => return None,
+                        },
+                    };
+                    if has_attribute(field.syntax()) {
+                        return None;
+                    }
+                    fields.push((name, self.pattern(&pattern)?));
+                }
+                Pattern::Record(name, fields)
+            }
+            _ => return None,
+        })
+    }
+
+    fn patterns(&self, patterns: impl Iterator<Item = ast::Pat>) -> Option<Vec<Pattern>> {
+        patterns.map(|pattern| self.pattern(&pattern)).collect()
+    }
+}
+
+/// An attribute may remove what it stands on (`#[cfg(..)]`).
+fn has_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    node.children()
+        .any(|child| ast::Attr::can_cast(child.kind()))
+}
+
+/// Whether each name of `item` is a type's. An imported constant or function
+/// would hide a local of an outer block.
+fn imports_only_types(item: &ast::Use) -> bool {
+    !has_attribute(item.syntax())
+        && item
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .filter(|tree| tree.use_tree_list().is_none())
+            .all(|tree| {
+                let renamed = tree.rename().map(|rename| rename.name());
+                let name = match renamed {
+                    Some(name) => name.map(|name| name.text().to_string()),
+                    None => tree
+                        .path()
+                        .and_then(|path| path.segment()?.name_ref())
+                        .map(|name| name.text().to_string()),
+                };
+                tree.star_token().is_none() && name.is_some_and(|name| !starts_lower(&name))
+            })
+}
+
+pub(super) fn starts_lower(name: &str) -> bool {
+    name.trim_start_matches("r#")
+        .starts_with(|first: char| first.is_ascii_lowercase() || first == '_')
+}
+
+fn field_name(name: &ast::NameRef) -> String {
+    let text = name.syntax().text().to_string();
+    text.trim_start_matches("r#").to_string()
+}
+
+fn literal_pattern(literal: &ast::LiteralPat) -> Option<Data> {
+    match (
+        literal.minus_token().is_some(),
+        constant(&literal.literal()?)?,
+    ) {
+        (true, Data::Int(value, ty)) => Some(Data::Int(value.checked_neg()?, ty)),
+        (true, _) => None,
+        (false, value) => Some(value),
+    }
+}
+
+fn constant(literal: &ast::Literal) -> Option<Data> {
+    match literal.kind() {
+        ast::LiteralKind::Bool(value) => Some(Data::Bool(value)),
+        ast::LiteralKind::String(text) => Some(Data::Text(text.value().ok()?.into_owned())),
+        ast::LiteralKind::IntNumber(number) => {
+            let value = i128::try_from(number.value().ok()?).ok()?;
+            let ty = match number.suffix() {
+                Some(suffix) => Some(IntType::named(suffix)?),
+                None => None,
+            };
+            // `-128i8` spells 128, one past the type.
+            ty.is_none_or(|ty| value <= ty.high.saturating_add(1))
+                .then_some(Data::Int(value, ty))
+        }
+        _ => None,
+    }
+}
+
+/// The expressions between the top-level commas of a macro's arguments.
+fn macro_operands(invoked: &ast::MacroCall) -> Option<Vec<ast::Expr>> {
+    let tree = invoked.token_tree()?;
+    let mut texts = vec![String::new()];
+    for part in tree.syntax().children_with_tokens() {
+        match part.kind() {
+            SyntaxKind::COMMA => texts.push(String::new()),
+            // `vec![0; n]`.
+            SyntaxKind::SEMICOLON => return None,
+            _ => texts.last_mut()?.push_str(&part.to_string()),
+        }
+    }
+    // The delimiters are the first and the last token of the tree.
+    let first = texts.first_mut()?;
+    *first = first.strip_prefix(['(', '[', '{'])?.to_string();
+    let last = texts.last_mut()?;
+    *last = last.strip_suffix([')', ']', '}'])?.to_string();
+    // A trailing comma ends the list, and an empty list has no operand.
+    if texts.last()?.trim().is_empty() {
+        texts.pop();
+    }
+    texts
+        .iter()
+        .map(|text| parse_clean_expression(text.trim()))
+        .collect()
+}

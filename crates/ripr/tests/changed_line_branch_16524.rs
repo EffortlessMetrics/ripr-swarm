@@ -292,13 +292,14 @@ fn immutable_literal_arguments_follow_the_binding_at_the_call() -> Result<(), St
 
 #[test]
 fn an_argument_the_reader_cannot_fold_keeps_todays_credit() -> Result<(), String> {
+    // The run of the whole test reads this one (#21085): -1 takes the other arm.
     assert_eq!(
         classes(
             OWNER,
             "",
             &["let n = -1 + 0;\n        assert_eq!(origin_shift(n).y, 9);"]
         )?,
-        EXPOSED
+        WEAK
     );
     // An argument that does not fit the parameter's type is not read.
     let narrow = OWNER.replace("dx: i32", "dx: u8").replace("x: dx", "x: 1");

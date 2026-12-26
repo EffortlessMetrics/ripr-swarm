@@ -25,7 +25,7 @@
       },
       "classification": "weakly_exposed",
       "severity": "warning",
-      "confidence": 0.92,
+      "confidence": 0.84,
       "probe": {
         "id": "probe:src_lib.rs:return_value:cdc1d08d",
         "family": "return_value",
@@ -36,23 +36,23 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach capped: over_the_limit_is_capped"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: 11"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach capped: over_the_limit_is_capped", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: 11", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: 11 (line 3)", "related test tests/capped.rs:2 over_the_limit_is_capped uses strong exact value oracle: assert_eq!(guard_return_literal_crate_qualified_tail_input_control_fixture::capped(2), 2);", "source assertion argument value 2 at line 3", "source function argument value n = 2 at line 3"],
+      "evidence_path": ["reach yes: Related tests appear to reach capped: over_the_limit_is_capped", "infection weak: Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference", "propagation yes: Complete propagation witness reaches returned value: 11", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: 11 (line 3)", "related test tests/capped.rs:2 over_the_limit_is_capped uses strong exact value oracle: assert_eq!(guard_return_literal_crate_qualified_tail_input_control_fixture::capped(2), 2);", "source assertion argument value 2 at line 3", "source function argument value n = 2 at line 3"],
       "flow_sinks": [
         {"kind":"return_value","text":"11","line":3}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: 11", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach capped: over_the_limit_is_capped"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: 11", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference", "Related tests appear to reach capped: over_the_limit_is_capped"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
         "3": "assert_eq!(guard_return_literal_crate_qualified_tail_input_control_fixture::capped(2), 2);"
