@@ -1378,23 +1378,23 @@ impl ClassifiedProbeEvidence {
             let graded = crate::analysis::classify::equality_twin::graded_as_assert_eq(assertion)?;
             // Only for a test whose call is known to tell the versions apart.
             // Where the condition is not read (`x > 0.5`), an `assert_eq!` may be
-            // credited for a call that shows nothing, and this form is not.
-            crate::analysis::test_grip_evidence::call_that_separates_the_edit(
-                context.owner_fn?,
-                (
-                    context.probe.before.as_deref()?.trim(),
-                    context.probe.expression.trim(),
-                ),
-                &[test],
-                Some(context.index),
-                &|name| {
-                    crate::analysis::classify::constant_of_owner(
-                        context.index,
-                        context.owner_fn?,
-                        name,
-                    )
-                },
-            )?;
+            // credited for a call that shows nothing, and this form is not. New
+            // code has no old version to pass on.
+            if let Some(before) = context.probe.before.as_deref() {
+                crate::analysis::test_grip_evidence::call_that_separates_the_edit(
+                    context.owner_fn?,
+                    (before.trim(), context.probe.expression.trim()),
+                    &[test],
+                    Some(context.index),
+                    &|name| {
+                        crate::analysis::classify::constant_of_owner(
+                            context.index,
+                            context.owner_fn?,
+                            name,
+                        )
+                    },
+                )?;
+            }
             let guard = crate::analysis::extract::err_return_guard_twin(&assertion.text).is_some();
             let facts = context.index.files().get(&test.file)?;
             (!guard || !crate::analysis::syntax::source_binds_value_name(&facts.source, "Err"))

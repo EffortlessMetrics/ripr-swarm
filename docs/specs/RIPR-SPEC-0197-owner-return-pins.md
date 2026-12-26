@@ -2514,7 +2514,8 @@ For a changed condition no return pin is needed (#21408): there a plain
 that call, is graded as `assert_eq!(owner(..), v)`, under the same macro
 admission and rule 5. It is graded so only when a call of that test is read and
 answers the old and the new condition differently. Where the condition is not
-read (`x > 0.5`, `i.abs() > 2`), the check keeps the grade of a comparison.
+read (`x > 0.5`, `i.abs() > 2`), the check keeps the grade of a comparison. New
+code has no old version to compare with and is graded as that assertion.
 
 ### Literal `matches!` pins
 
