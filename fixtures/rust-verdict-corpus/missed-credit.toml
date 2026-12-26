@@ -625,6 +625,10 @@ case = "tokens-inner-rate-macro-reach"
 reason = "Tests discriminate the change but ripr abstains because the test reaches the owner only through a path ripr cannot bind statically (no test path found, or tests share only a name token or file with the owner) (#12769; parent #12766). Delete this entry when the row credits."
 
 [[entry]]
+case = "tokens-long-flag-strip-prefix"
+reason = "Discriminated at runtime, abstained since #19481: the edit writes `name.len() >= 2` as `2 <= name.len()`, and the returned-comparison view now reads the mirrored literal as its plain spelling. The plain spellings on this subject (`name.len() > 1`, `name.len() > 2`) already read infection_unknown on main, because a local's `len()` after `strip_prefix` is not evaluated; the earlier credit came only from the mirror skipping the view. Delete this entry when a local `len()` boundary credits."
+
+[[entry]]
 case = "tokens-recursive-label-arm"
 reason = "Tests discriminate the change but ripr abstains because propagation is not established: the owner is reached through a caller that does not forward its result, or the flow is not syntactically obvious (#12773; parent #12766). Delete this entry when the row credits."
 

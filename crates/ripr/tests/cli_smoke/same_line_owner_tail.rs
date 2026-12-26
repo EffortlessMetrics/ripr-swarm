@@ -77,7 +77,7 @@ fn postimage() -> String {
 }
 
 #[test]
-fn retained_split_boundary_tail_keeps_the_predicate_gap_and_exposed_return()
+fn retained_split_boundary_tail_keeps_the_predicate_gap_and_withholds_the_return()
 -> Result<(), Box<dyn std::error::Error>> {
     let report = check(&postimage(), DIFF)?;
     let predicate = finding(&report, "predicate")?;
@@ -110,7 +110,17 @@ fn retained_split_boundary_tail_keeps_the_predicate_gap_and_exposed_return()
     for jargon in ["admitted", "discriminator"] {
         assert!(!summary.to_ascii_lowercase().contains(jargon), "{summary}");
     }
-    assert_eq!(returned["classification"], "exposed", "{returned}");
+    // #19481: `10 <= input` is `input >= 10`, so the far pin `gate(100)`
+    // returns `true` under both lines and confirms the returned comparison no
+    // more than the predicate (RIPR-SPEC-0226 example 1, corrected).
+    assert_eq!(returned["classification"], "weakly_exposed", "{returned}");
+    assert!(
+        returned["ripr"]["discriminate"]["summary"]
+            .as_str()
+            .ok_or("missing return discriminate summary")?
+            .contains("same_test_pairing_missing"),
+        "{returned}"
+    );
     for row in [predicate, returned] {
         assert_eq!(row["related_tests_total"], 2);
         let tests = row["related_tests"]

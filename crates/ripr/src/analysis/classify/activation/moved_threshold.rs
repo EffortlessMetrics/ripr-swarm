@@ -85,7 +85,17 @@ impl ThresholdMove {
     /// integers that lies from the lower threshold to the upper one, so one
     /// of the lower threshold, its successor and the upper threshold
     /// separates whenever any integer does.
+    #[cfg(test)]
     pub(super) fn separating_input(&self) -> Option<i128> {
+        self.separating_input_where(|_| true)
+    }
+
+    /// `separating_input`, restricted to inputs `keep` accepts
+    /// (#20308: inputs where the two branches also return different values).
+    /// One step inside the upper end is tried as well, so a run of two or
+    /// more separating integers still names one when `keep` refuses a
+    /// single point of it.
+    pub(super) fn separating_input_where(&self, keep: impl Fn(i128) -> bool) -> Option<i128> {
         let direction = |operator: &str| match operator {
             ">" | ">=" => Some(true),
             "<" | "<=" => Some(false),
@@ -96,9 +106,15 @@ impl ThresholdMove {
         }
         let (low, high) = (self.old.min(self.new), self.old.max(self.new));
         // The old threshold first: it is the value the line used to name.
-        [self.old, self.new, low.checked_add(1)?, high]
-            .into_iter()
-            .find(|value| self.separates(*value))
+        [
+            self.old,
+            self.new,
+            low.checked_add(1)?,
+            high,
+            high.checked_sub(1)?,
+        ]
+        .into_iter()
+        .find(|value| self.separates(*value) && keep(*value))
     }
 
     /// The new comparison with its threshold replaced by `value`.
