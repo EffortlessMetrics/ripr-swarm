@@ -154,6 +154,12 @@ pub(crate) struct RustModuleTreeScan {
     /// them and so add no top-level name (#20729).
     #[serde(default)]
     pub(crate) root_modules_complete: bool,
+    /// The top-level inline module around each item macro the scan could
+    /// not expand. The macro may declare file modules under that name, so
+    /// a reader of `root_modules_complete` counts the name as declared
+    /// (#20729).
+    #[serde(default)]
+    pub(crate) macro_module_roots: Vec<String>,
 }
 
 /// Upper bound on the key text (plus a charge per edge) the scan memo keeps. The cargo pin
@@ -276,6 +282,7 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
         complete: true,
         items_complete: true,
         root_modules_complete: true,
+        macro_module_roots: Vec::new(),
     };
     let mut nested_item_macro = false;
     for module in tree.syntax().descendants().filter_map(ast::Module::cast) {
@@ -431,6 +438,24 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                         .is_some_and(|parent| parent.kind() == SyntaxKind::ITEM_LIST)
                     {
                         nested_item_macro = true;
+                        let root = macro_call
+                            .syntax()
+                            .ancestors()
+                            .filter_map(ast::Module::cast)
+                            .last()
+                            .and_then(|module| module.name())
+                            .map(|name| {
+                                crate::analysis::syntax::unraw_identifier(&name.text()).to_string()
+                            });
+                        match root {
+                            Some(root) if !scan.macro_module_roots.contains(&root) => {
+                                scan.macro_module_roots.push(root);
+                            }
+                            Some(_) => {}
+                            // No named module around it: read it as a
+                            // top-level macro, which may add any name.
+                            None => scan.items_complete = false,
+                        }
                     } else {
                         scan.items_complete = false;
                     }

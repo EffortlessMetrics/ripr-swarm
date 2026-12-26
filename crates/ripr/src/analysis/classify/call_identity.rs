@@ -4513,7 +4513,9 @@ fn declared_first_segments(source: &str) -> Option<BTreeSet<String>> {
     if !scan.root_modules_complete {
         return None;
     }
-    let mut names = BTreeSet::new();
+    // An item macro inside an inline module may declare file modules under
+    // that module's name, so the root owns the name (#20729).
+    let mut names: BTreeSet<String> = scan.macro_module_roots.into_iter().collect();
     for edge in scan.edges {
         match edge {
             RustModuleTreeEdge::Default { inline, name } => {

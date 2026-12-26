@@ -340,6 +340,20 @@ fn settle(index: &RustIndex, owner_suffix: &str, test_name: &str) -> Option<Call
     Some(identity.resolve_test(test?, index))
 }
 
+/// [`settle`] for an owner that has no rival in its own crate (#9218): the
+/// identity that settles a `crate::` path by the crate the calling file is in.
+fn settle_solo(index: &RustIndex, owner_suffix: &str, test_name: &str) -> Option<CallTarget> {
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.id.0.ends_with(owner_suffix));
+    assert!(owner.is_some(), "owner `{owner_suffix}` must be indexed");
+    let test = index.tests().iter().find(|test| test.name == test_name);
+    assert!(test.is_some(), "test `{test_name}` must be indexed");
+    let identity = OwnerCallIdentity::new_with(owner?, index.functions().iter(), index, true)?;
+    Some(identity.resolve_test(test?, index))
+}
+
 const RENDER_LIB: &str = "\
 pub mod a {
     pub fn render(x: i32) -> i32 {
@@ -4025,6 +4039,44 @@ fn an_item_macro_in_an_inline_module_keeps_the_root_split() {
     assert_eq!(
         settle(&index, "src/wasm.rs::shout", "calls_root"),
         Some(CallTarget::Other)
+    );
+}
+
+/// #20729 review: an item macro inside the binary root's inline module may
+/// mount a file under that module's name, so the library's `mod shared;`
+/// does not make `src/shared/checks.rs` a library file and its
+/// `crate::limit` call does not settle on the library's `limit`.
+#[test]
+fn an_inline_module_item_macro_keeps_its_name_for_its_own_root() {
+    let checks = "#[test]\nfn pins() { assert!(crate::limit(10)); }\n";
+    let lib = "mod shared;\npub fn limit(n: u32) -> bool { n > 10 }\n";
+    let main = "#[macro_use]\nmod mac;\nmod shared { mount_checks!(); }\n\
+        fn limit(n: u32) -> bool { n > 9 }\nfn main() {}\n";
+    let mac = "macro_rules! mount_checks { () => { #[cfg(test)] mod checks; }; }\n";
+    let mounted = index(&[
+        ("src/lib.rs", lib),
+        ("src/main.rs", main),
+        ("src/mac.rs", mac),
+        ("src/shared.rs", ""),
+        ("src/shared/checks.rs", checks),
+    ]);
+    assert_ne!(
+        settle_solo(&mounted, "src/lib.rs::limit", "pins"),
+        Some(CallTarget::Owner),
+        "the binary root may own the file"
+    );
+    // Control: without the macro the library's declaration owns the file.
+    let plain_main = "fn limit(n: u32) -> bool { n > 9 }\nfn main() {}\n";
+    let lib_mounts = "mod shared;\npub fn limit(n: u32) -> bool { n > 10 }\n";
+    let plain = index(&[
+        ("src/lib.rs", lib_mounts),
+        ("src/main.rs", plain_main),
+        ("src/shared.rs", "#[cfg(test)]\nmod checks;\n"),
+        ("src/shared/checks.rs", checks),
+    ]);
+    assert_eq!(
+        settle_solo(&plain, "src/lib.rs::limit", "pins"),
+        Some(CallTarget::Owner)
     );
 }
 

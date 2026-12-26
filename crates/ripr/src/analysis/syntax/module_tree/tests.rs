@@ -341,6 +341,25 @@ fn only_a_top_level_item_macro_can_add_a_top_level_module() {
     }
 }
 
+/// #20729: the scan names the top-level inline module around an item macro
+/// it cannot expand, since the macro may declare file modules under it.
+#[test]
+fn an_inline_module_item_macro_names_its_top_level_module() {
+    for (source, expected) in [
+        ("mod a;\nmod tests { cases!(one); }\n", vec!["tests"]),
+        ("mod outer { mod inner { cases!(one); } }\n", vec!["outer"]),
+        (
+            "mod r#shared { mount!(); }\nmod shared2 { mount!(); mount!(); }\n",
+            vec!["shared", "shared2"],
+        ),
+        ("mod a;\nfn f() { log!(); }\n", vec![]),
+    ] {
+        let scan = rust_module_tree_scan(source);
+        assert!(scan.root_modules_complete, "`{source}`");
+        assert_eq!(scan.macro_module_roots, expected, "`{source}`");
+    }
+}
+
 /// #13738: the edges-only reader answers exactly what a fresh scan finds,
 /// for texts the word check passes on to the scan and for texts it answers
 /// alone.
