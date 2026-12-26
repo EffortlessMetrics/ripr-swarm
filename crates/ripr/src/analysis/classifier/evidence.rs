@@ -4349,7 +4349,10 @@ fn only_the_owner_on(text: &str, owner: &FunctionSummary, line: usize) -> bool {
 /// Whether `before` can stand where the probe's expression does: a field takes
 /// the place of a field, not of the whole line that built no record.
 fn of_the_same_field(before: &str, probe: &Probe) -> bool {
-    let field = |text: &str| text.split_once(':').map(|(name, _)| name.trim().to_string());
+    let field = |text: &str| {
+        text.split_once(':')
+            .map(|(name, _)| name.trim().to_string())
+    };
     probe.family != ProbeFamily::FieldConstruction || field(before) == field(&probe.expression)
 }
 

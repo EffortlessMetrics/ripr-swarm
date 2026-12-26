@@ -878,6 +878,24 @@ fn an_order_and_the_parts_of_a_text_or_a_list_are_those_rust_gives() {
             );
             assert!(found.same(&expected), "{body} at {value}: {found:?}");
         }
+        let order = value.cmp(&2);
+        for (name, expected) in [
+            ("is_lt", order.is_lt()),
+            ("is_le", order.is_le()),
+            ("is_gt", order.is_gt()),
+            ("is_ge", order.is_ge()),
+            ("is_eq", order.is_eq()),
+            ("is_ne", order.is_ne()),
+        ] {
+            let found = answer(
+                &format!("fn f(a: i32) -> bool {{ a.cmp(&2).{name}() }}"),
+                Data::Int(value.into(), IntType::named("i32")),
+            );
+            assert!(
+                found.same(&Data::Bool(expected)),
+                "{name} at {value}: {found:?}"
+            );
+        }
     }
     let text = |text: &str| Data::Text(text.to_string());
     for (body, expected) in [

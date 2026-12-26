@@ -164,6 +164,10 @@ pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
     if asks("numeric") || asks("digit") {
         texts.push("7z8".to_string());
     }
+    // Another number, or none, in each other radix.
+    if asks("from_str_radix") {
+        texts.push("12".to_string());
+    }
     // One that another of these equals in all but its case.
     if asks("case") {
         texts.push("A".to_string());

@@ -1227,6 +1227,24 @@ fn what_the_body_declares_is_evaluated() -> Result<(), String> {
             "assert_eq!(value(\"7\"), Some(7));",
             "assert_eq!(value(\"10\"), Some(10));",
         ),
+        // Two radixes that give every text without a digit past 7 a number.
+        (
+            "(a: &str) -> Option<u32>",
+            "",
+            (
+                "u32::from_str_radix(a, 10).ok()",
+                "u32::from_str_radix(a, 8).ok()",
+            ),
+            "assert_eq!(value(\"7\"), Some(7));",
+            "assert_eq!(value(\"10\"), Some(8));",
+        ),
+        (
+            "(a: i32, b: i32) -> bool",
+            "",
+            ("a.cmp(&b).is_eq()", "a.cmp(&b).is_lt()"),
+            "assert_eq!(value(3, 1), false);",
+            "assert_eq!(value(1, 3), true);",
+        ),
         (
             "(a: u8) -> u8",
             "",

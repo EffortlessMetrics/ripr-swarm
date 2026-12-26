@@ -581,6 +581,17 @@ fn variant_method(
         }),
         ("then", [other]) if variant == "Equal" => Some(other.clone()),
         ("then", [_]) if matches!(variant, "Less" | "Greater") => Some(whole()),
+        ("is_lt" | "is_le" | "is_gt" | "is_ge" | "is_eq" | "is_ne", []) => {
+            let order = ordered(&whole())?;
+            Some(Data::Bool(match name {
+                "is_lt" => order.is_lt(),
+                "is_le" => order.is_le(),
+                "is_gt" => order.is_gt(),
+                "is_ge" => order.is_ge(),
+                "is_eq" => order.is_eq(),
+                _ => order.is_ne(),
+            }))
+        }
         ("copied" | "as_ref" | "as_deref", []) => Some(whole()),
         ("cloned", []) => whole().clones_by_part().then(whole),
         ("unwrap", []) | ("expect", [_]) if holds => payload,
