@@ -2883,6 +2883,13 @@ closure of the name, a second function of it, a wrapped, borrowed, generic or
 `impl` return type and a path before the function's name (`crate::unit()`) keep
 the reading they had.
 
+### Decimal in an inline receiver (#21780)
+
+`Square(3.0).area()` and `Square { side: 3.0 }.area()` are read as calls of
+`area` on that object, as `Square(3).area()` is: the point of a decimal and a
+dot in a string do not end the receiver. A dot that reads a member inside the
+receiver (`Square(row.side).area()`) still refuses the operand.
+
 ### Early error-variant pins (#7063)
 
 Rule 3 pins a changed early `return Err(..);` only when it is the body's one

@@ -11636,6 +11636,22 @@ fn inline_method_receiver(receiver: &str) -> bool {
     receiver[closing + 1..].trim().is_empty()
 }
 
+/// The first dot of `operand` that reads a member: not one in a string or a
+/// comment, and not the point of a decimal (`Square(3.0).area()`, #21780).
+fn first_member_dot(operand: &str) -> Option<usize> {
+    let masked = mask_comments_and_strings(operand);
+    let digit = |ch: char| ch.is_ascii_digit();
+    let is_point = |at: usize| {
+        let of_a_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let whole = masked[..at].trim_end_matches(of_a_word);
+        masked[whole.len()..at].starts_with(digit)
+            && !whole.ends_with('.')
+            && masked[at + 1..].starts_with(digit)
+    };
+    let mut dots = masked.match_indices('.').map(|(at, _)| at);
+    dots.find(|at| !is_point(*at))
+}
+
 /// The operand as a complete call of `name`: `name(..)` or `recv.name(..)`
 /// with a plain identifier receiver and nothing chained after the call.
 fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
@@ -11673,7 +11689,7 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
     let (call_start, constructed) = if operand.starts_with(name) {
         (0, false)
     } else {
-        let dot = operand.find('.')?;
+        let dot = first_member_dot(operand)?;
         let receiver = operand[..dot].trim();
         if receiver == "self" || !operand[dot + 1..].starts_with(name) {
             return None;

@@ -1,0 +1,10 @@
+# A decimal in an object built inside the assertion (#21780).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/decimal_receiver_21780.rs::a_decimal_in_the_receiver_leaves_the_call_readable",
+  "crates/ripr/tests/decimal_receiver_21780.rs::another_call_or_an_agreeing_input_earns_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]
