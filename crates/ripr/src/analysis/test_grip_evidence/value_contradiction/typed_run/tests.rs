@@ -82,9 +82,8 @@ macro_rules! agrees {
 #[test]
 fn a_run_gives_integers_the_types_rust_gives_them() {
     agrees! {
-        fn cast_down(a: i32, b: i32) -> i32 { (a - b) as u8 as i32 }
+        fn cast_down(a: u32, b: u32) -> u32 { (a * 3 + b) as u8 as u32 }
         fn cast_signed(a: i32, b: i32) -> i32 { (a * b) as i8 as i32 }
-        fn cast_unsigned(a: i32, b: u8) -> i64 { (a - b as i32) as u32 as i64 }
         fn mixed(a: u8, b: i32) -> i32 { i32::from(a) + b }
         fn widened(a: u8, b: u32) -> u64 { u64::from(a) * u64::from(b) }
         fn wrapped(a: u8, b: u8) -> u8 { a.wrapping_add(b).wrapping_mul(3) }
@@ -97,11 +96,15 @@ fn a_run_gives_integers_the_types_rust_gives_them() {
         fn shifted(a: u8, b: u32) -> u8 { a << b }
         fn shifted_back(a: i8, b: u32) -> i8 { a >> b }
         fn flipped(a: i8, b: u8) -> (i8, u8) { (!a, !b) }
-        fn low_bits(a: i32, b: i32) -> i32 { a & b | a ^ 12 }
+        fn low_bits(a: i32, b: i32) -> i32 { a & b | a ^ 0xc }
         fn remainder(a: i32, b: i32) -> i32 { a % (b + 1) - a / (b + 1) }
         fn limits(a: i32, b: i32) -> bool { a > i32::MIN + b && b < i32::MAX }
         fn counted(a: u8, b: i32) -> i32 { (a > 3) as i32 + b }
     }
+    let signed = "fn f(a: i32) -> i64 { a as u32 as i64 }";
+    assert!(run(signed, &[-1]).is_some_and(|found| found.same(&u32::MAX.held())));
+    let kept = "fn f(a: i32) -> i32 { let kept = Some(a); kept.unwrap() + 1 }";
+    assert!(run(kept, &[5]).is_some_and(|found| found.same(&6u8.held())));
 }
 
 #[test]
@@ -110,8 +113,7 @@ fn a_run_takes_values_apart() {
         fn swapped(a: i32, b: i32) -> (i32, i32) { let (x, y) = (b, a); (x, y) }
         fn indexed(a: i32, b: i32) -> i32 { let row = [a, b, a + b]; row[2] - row[0] }
         fn written(a: i32, b: i32) -> i32 { let mut row = [a, b]; row[1] += 1; row[1] }
-        fn unwrapped(a: i32, b: i32) -> i32 { let kept = Some(a); kept.unwrap() + b }
-        fn chosen(a: i32, b: i32) -> i32 { if let Some(x) = a.checked_div(b) { x } else { -1 } }
+        fn chosen(a: i32, b: i32) -> i32 { if let Some(x) = a.checked_div(b) { x + 1 } else { -1 } }
         fn chained(a: i32, b: i32) -> i32 {
             if let Some(x) = a.checked_div(b) && x > 1 { x } else { 0 }
         }
@@ -156,14 +158,14 @@ fn a_run_follows_statements() {
         }
         fn flagged(a: i32, n: i32) -> bool { let big = a > 3; let odd = n % 2 != 0; big ^ odd && !big || a == n }
         fn negative(a: i32, n: i32) -> i32 { let d = a - n; if d < 0 { return -d; } d }
-        fn bits(a: i32, n: i32) -> i32 { let x = a << 2; (x | n) >> 1 & 13 }
+        fn bits(a: i32, n: i32) -> i32 { let x = a << 2; (x | n) >> 1 & 0xd }
         fn returned_early_in_an_operand(a: i32, n: i32) -> i32 { a + if n > 3 { return 1 } else { n } }
-        fn powered(n: i32, _b: i32) -> i32 { let m = n.pow(2); m }
-        fn narrowed(a: i32, n: i32) -> i32 { let m = (a * 30 - n * 40) as u8; m as i32 }
+        fn powered(n: i32, _b: i32) -> i32 { let m = n.pow(2); m + 1 }
+        fn narrowed(a: i32, n: i32) -> i32 { let m = (a * 30 - n * 40) as i8; m as i32 }
         fn from_the_limit(n: i32, _b: i32) -> i32 { let m = i32::MAX; m - n }
         fn taken_apart(a: i32, n: i32) -> i32 { let (x, y) = (n, a); x * 2 + y }
         fn borrowed(n: i32, _b: i32) -> i32 { let m = &n; *m + 1 }
-        fn flipped(n: i32, _b: i32) -> i32 { let m = !n; m }
+        fn flipped(n: i32, _b: i32) -> i32 { let m = !n; m - 1 }
         fn another_type(n: i32, _b: i32) -> i32 { let m: i64 = 3; if m > 2 { n } else { 0 } }
         fn suffixed(n: i32, _b: i32) -> i32 { let m = 3u8; if m > 2 { n } else { 0 } }
         fn ends_in_a_return(a: i32, _b: i32) -> i32 { let b = a * 2; return b; }
@@ -214,7 +216,7 @@ fn the_deepest_read_and_run_fit_a_small_stack() -> Result<(), String> {
         })
         .map_err(|error| error.to_string())?
         .join()
-        .map_err(|_| "the run overflowed".to_string())?;
+        .map_err(|panic| format!("the run overflowed: {panic:?}"))?;
     assert_eq!(deepest, (true, false, false));
     Ok(())
 }
