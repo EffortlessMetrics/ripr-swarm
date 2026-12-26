@@ -31,7 +31,7 @@ as it is when the earlier statement ends in a semicolon: `'FULL'` provably
 skips the `'HALF'` block and the assertion cannot notice the change.
 
 ```expected-classes
-PROBE -> reachable_unrevealed
+probe:src_price.ts:typescript_preview:6c65f07a -> reachable_unrevealed
 ```
 
 ## Must Not
