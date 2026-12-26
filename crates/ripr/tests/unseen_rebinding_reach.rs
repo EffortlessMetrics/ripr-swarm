@@ -932,6 +932,59 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
             )?,
         )?;
     }
+    // One helper file in two targets: only the first brings a local
+    // definition into scope, so the call in the second is the standard
+    // library's and its test reaches the function.
+    let shared = with_test("use fx::*;\nthread_local! { static TL: u32 = 0; }\n");
+    confirm(
+        "helper file two targets mount under different macros",
+        true,
+        reading(
+            &[
+                (
+                    "tests/a.rs",
+                    "#[macro_use]\n#[path = \"dt.rs\"]\nmod defs;\nmod common;\n",
+                ),
+                ("tests/dt.rs", &local_thread_local),
+                ("tests/b.rs", "mod common;\n"),
+                ("tests/common/mod.rs", &shared),
+            ],
+            "src/lib.rs",
+        )?,
+    )?;
+    // The pasted file defines the macro it calls.
+    let pastes_own = with_test("use fx::*;\n#[macro_use]\nmod d;\ninclude!(\"own.in\");\n");
+    let outer_twin = format!("macro_rules! m {{ () => {{ {TWIN} }} }}\n");
+    for (case, wanted, own) in [
+        (
+            "pasted file with its own definition of the macro",
+            true,
+            "macro_rules! m { () => { pub fn helper() -> u32 { 1 } } }\nm!();\n",
+        ),
+        ("pasted file that calls the mounted macro", false, "m!();\n"),
+    ] {
+        confirm(
+            case,
+            wanted,
+            reading(
+                &[
+                    ("tests/t/main.rs", &pastes_own),
+                    ("tests/t/d.rs", &outer_twin),
+                    ("tests/t/own.in", own),
+                ],
+                "src/lib.rs",
+            )?,
+        )?;
+    }
+    let by_raw_path = "use fx::*;\ninclude!(\"tw.in\");\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n    assert_eq!(fx::r#scale(2), 10);\n}\n";
+    confirm(
+        "test that also names the function by its raw path",
+        true,
+        reading(
+            &[("tests/t.rs", by_raw_path), ("tests/tw.in", TWIN)],
+            "src/lib.rs",
+        )?,
+    )?;
     // The same test also calls the function by path.
     let by_path = "use fx::*;\ninclude!(\"tw.in\");\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n    assert_eq!(fx::scale(2), 10);\n}\n";
     confirm(

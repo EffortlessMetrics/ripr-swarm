@@ -359,81 +359,76 @@ pub(super) fn module_items(index: &RustIndex, file: &Path, stack: &[String]) -> 
     level
 }
 
-/// Whether a `macro_rules!` at the top of `definition_file` is in
-/// textual scope at `call_offset` in `scope_file`: a top-level
-/// `#[macro_use] mod` under no `cfg` mounts the definition's file, in
-/// the calling file before the call, or in a file above it before the
-/// `mod` that leads to the calling file.
-pub(super) fn macro_use_mount_reaches(
+/// From which offset of `scope_file` on a `macro_rules!` at the top of
+/// `definition_file` is in textual scope there: after a top-level
+/// `#[macro_use] mod` under no `cfg` in that file that mounts the
+/// definition's file, or everywhere when a file above it has such a `mod`
+/// before the one that leads to `scope_file`. A file several parents
+/// mount is not read by what one of them brings into scope.
+pub(super) fn macro_use_mount_offset(
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
     definition_file: &Path,
     scope_file: &Path,
-    call_offset: u32,
-) -> bool {
+) -> Option<u32> {
     let table = mounts(index, syntax);
     let above = ancestry(index, syntax, scope_file);
-    table.iter().any(|((parent, name), children)| {
-        // Only the calling file and the files above it can bring the
-        // definition into scope there.
-        if (parent != scope_file && !above.iter().any(|(upper, _)| upper == parent))
-            || !children.iter().any(|(child, _)| child == definition_file)
-        {
-            return false;
-        }
-        let Some(tree) = index
-            .source_syntax
-            .get(index, parent)
-            .and_then(|syntax| syntax.tree())
-        else {
-            return false;
+    let shared = Walk::new("", "", scope_file, index, syntax).mounted_more_than_once(scope_file, 8);
+    let reaches_from =
+        |((parent, name), children): (&(PathBuf, String), &Vec<(PathBuf, usize)>)| {
+            // Only the calling file and the files above it can bring the
+            // definition into scope there.
+            if (parent != scope_file && (shared || !above.iter().any(|(upper, _)| upper == parent)))
+                || !children.iter().any(|(child, _)| child == definition_file)
+            {
+                return None;
+            }
+            let tree = index.source_syntax.get(index, parent)?.tree()?;
+            let file_modules: Vec<(String, u32, bool)> = tree
+                .items()
+                .filter_map(|item| match item {
+                    ast::Item::Module(module)
+                        if module.item_list().is_none() && !gated(&module, true) =>
+                    {
+                        let macro_use = module.attrs().any(|attr| {
+                            attr.syntax()
+                                .text()
+                                .to_string()
+                                .split_whitespace()
+                                .collect::<String>()
+                                == "#[macro_use]"
+                        });
+                        Some((
+                            strip_raw(module.name()?.text()).to_string(),
+                            module.syntax().text_range().start().into(),
+                            macro_use,
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mounted_at = file_modules
+                .iter()
+                .find(|(module, _, macro_use)| module == name && *macro_use)
+                .map(|(_, offset, _)| *offset)?;
+            if parent == scope_file {
+                return Some(mounted_at);
+            }
+            file_modules
+                .iter()
+                .filter(|(_, offset, _)| *offset > mounted_at)
+                .any(|(module, _, _)| {
+                    table
+                        .get(&(parent.clone(), module.clone()))
+                        .into_iter()
+                        .flatten()
+                        .any(|(child, _)| {
+                            child == scope_file || above.iter().any(|(upper, _)| upper == child)
+                        })
+                })
+                .then_some(0)
         };
-        let file_modules: Vec<(String, u32, bool)> = tree
-            .items()
-            .filter_map(|item| match item {
-                ast::Item::Module(module)
-                    if module.item_list().is_none() && !gated(&module, true) =>
-                {
-                    let macro_use = module.attrs().any(|attr| {
-                        attr.syntax()
-                            .text()
-                            .to_string()
-                            .split_whitespace()
-                            .collect::<String>()
-                            == "#[macro_use]"
-                    });
-                    Some((
-                        strip_raw(module.name()?.text()).to_string(),
-                        module.syntax().text_range().start().into(),
-                        macro_use,
-                    ))
-                }
-                _ => None,
-            })
-            .collect();
-        let Some(mounted_at) = file_modules
-            .iter()
-            .find(|(module, _, macro_use)| module == name && *macro_use)
-            .map(|(_, offset, _)| *offset)
-        else {
-            return false;
-        };
-        if parent == scope_file {
-            return mounted_at < call_offset;
-        }
-        file_modules
-            .iter()
-            .filter(|(_, offset, _)| *offset > mounted_at)
-            .any(|(module, _, _)| {
-                table
-                    .get(&(parent.clone(), module.clone()))
-                    .into_iter()
-                    .flatten()
-                    .any(|(child, _)| {
-                        child == scope_file || above.iter().any(|(upper, _)| upper == child)
-                    })
-            })
-    })
+    table.iter().filter_map(reaches_from).min()
 }
 
 /// Whether some target compiles both files.

@@ -9,20 +9,27 @@
 //! computed path, metavariables, several arms or definitions, another
 //! crate's macro, anything under `cfg`) is left as it was read before.
 
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
-use ra_ap_syntax::{AstNode, SyntaxKind};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 
-use super::unseen_rebinding::{gated, macro_use_mount_reaches, module_items, share_a_root};
-use super::{OwnerPinSyntax, RustIndex, flattened_use_paths, strip_raw, unindexed_fragment};
+use super::unseen_rebinding::{gated, macro_use_mount_offset, module_items, share_a_root};
+use super::{
+    OwnerPinSyntax, RustIndex, flattened_use_paths, mask_comments_and_strings, strip_raw,
+    unindexed_fragment, whole_word_offsets,
+};
 use crate::analysis::facts::repository_relative_target;
 use crate::analysis::syntax::parse_clean_source_file;
 
 /// How many pastes and expansions one reading follows.
 const MAX_HOPS: usize = 8;
+
+/// How many pasted files are searched for macro definitions per file.
+const MAX_PASTED_FILES: usize = 64;
 
 /// Every `macro_rules!` of the indexed files by name: its file and, when
 /// it sits at module level under no `cfg` and has one arm, the text
@@ -38,7 +45,17 @@ pub(super) struct Definition {
     /// Whether it sits among the file's own items.
     top_level: bool,
     /// The text inside its one arm's expansion.
-    expansion: Option<String>,
+    expansion: Option<Arc<str>>,
+}
+
+/// The names one file may give to another macro.
+#[derive(Debug, Default)]
+pub(super) struct MacroRebinds {
+    /// Last segments and aliases of its imports.
+    imported: BTreeSet<String>,
+    modules: BTreeSet<String>,
+    /// Whether any name may be taken (`#[macro_use] extern crate`).
+    any: bool,
 }
 
 /// Verdicts per (file, module stack, owner name).
@@ -66,6 +83,7 @@ pub(super) fn scope_writes_twin(
         name,
         call_offset: Cell::new(0),
         scope_read: Cell::new(false),
+        local_macros: RefCell::default(),
     };
     let verdict = reading.items_write_twin(&module_items(index, file, stack), file, 0, false);
     syntax.glob_twin_memo.borrow_mut().insert(key, verdict);
@@ -82,6 +100,8 @@ struct Reading<'a> {
     call_offset: Cell<u32>,
     /// Whether the reading asked what is in scope at that call.
     scope_read: Cell<bool>,
+    /// [`Reading::local_macro`] answers.
+    local_macros: RefCell<BTreeMap<String, Option<(Arc<str>, u32)>>>,
 }
 
 impl Reading<'_> {
@@ -136,15 +156,15 @@ impl Reading<'_> {
         let Some(arguments) = call.token_tree() else {
             return false;
         };
-        // An import, a module or another crate's macros may give the
-        // name to something else in the file that writes the call.
-        if self.file_may_rebind_macro(origin, &called) {
-            return false;
-        }
         if matches!(
             called.as_str(),
             "include" | "std::include" | "core::include" | "::std::include" | "::core::include"
         ) {
+            // An import, a module or another crate's macros may give the
+            // name to something else in the file that writes the call.
+            if self.file_may_rebind_macro(origin, &called) {
+                return false;
+            }
             // A local `include` macro would take the bare name.
             // Which crate reads the paste decides, so a paste holding such
             // a call is not remembered for other crates.
@@ -182,12 +202,7 @@ impl Reading<'_> {
     }
 
     fn pasted_file_writes_twin(&self, target: &Path, hops: usize) -> Option<bool> {
-        let source = match self.index.files().get(target) {
-            Some(facts) => facts.data().source.to_string(),
-            None => unindexed_fragment(self.index, target)?,
-        };
-        // The compiler drops a byte-order mark.
-        let parse = parse_clean_source_file(source.strip_prefix('\u{feff}').unwrap_or(&source))?;
+        let parse = parse_clean_source_file(&fragment_source(self.index, target)?)?;
         let items: Vec<ast::Item> = parse.tree().items().collect();
         Some(self.items_write_twin(&items, target, hops + 1, true))
     }
@@ -196,35 +211,14 @@ impl Reading<'_> {
         if called.contains("::") {
             return false;
         }
-        // The one definition of the macro in this crate, with one arm
-        // whose expansion is plain items.
         self.scope_read.set(true);
-        let definitions = self.definitions(called);
-        let [definition] = definitions.as_slice() else {
+        let Some((expansion, reaches_from)) = self.local_macro(called) else {
             return false;
         };
-        let Some(expansion) = &definition.expansion else {
-            return false;
-        };
-        // The definition is shown to be in textual scope at the call:
-        // earlier in the same file, or in a file a `#[macro_use] mod`
-        // mounts before it.
-        let in_scope = definition.top_level
-            && if definition.file == self.crate_file {
-                definition.offset < self.call_offset.get()
-            } else {
-                macro_use_mount_reaches(
-                    self.index,
-                    self.syntax,
-                    &definition.file,
-                    self.crate_file,
-                    self.call_offset.get(),
-                )
-            };
-        if !in_scope {
+        if reaches_from > self.call_offset.get() || self.file_may_rebind_macro(origin, called) {
             return false;
         }
-        let Some(parse) = parse_clean_source_file(expansion) else {
+        let Some(parse) = parse_clean_source_file(&expansion) else {
             return false;
         };
         let items: Vec<ast::Item> = parse.tree().items().collect();
@@ -232,49 +226,63 @@ impl Reading<'_> {
         self.items_write_twin(&items, origin, hops + 1, true)
     }
 
+    /// The expansion of the one definition of `called` in this crate and
+    /// the offset in the calling file from which it is shown to be in
+    /// textual scope: after it in the same file, or after a
+    /// `#[macro_use] mod` that mounts its file. Kept per name, since a
+    /// file may call one macro thousands of times.
+    fn local_macro(&self, called: &str) -> Option<(Arc<str>, u32)> {
+        if let Some(known) = self.local_macros.borrow().get(called) {
+            return known.clone();
+        }
+        let found = self.find_local_macro(called);
+        self.local_macros
+            .borrow_mut()
+            .insert(called.to_string(), found.clone());
+        found
+    }
+
+    fn find_local_macro(&self, called: &str) -> Option<(Arc<str>, u32)> {
+        let definitions = self.definitions(called);
+        let [definition] = definitions.as_slice() else {
+            return None;
+        };
+        let expansion = definition.expansion.as_ref()?;
+        if !definition.top_level {
+            return None;
+        }
+        let reaches_from = if definition.file == self.crate_file {
+            definition.offset
+        } else {
+            macro_use_mount_offset(self.index, self.syntax, &definition.file, self.crate_file)?
+        };
+        Some((Arc::clone(expansion), reaches_from))
+    }
+
     /// Whether `file` spells something that may take the macro name
     /// `called` from the builtin or from the crate's own definition: an
     /// import or alias of its last segment, a module named like its
     /// first, or `#[macro_use] extern crate`. A file the index does not
-    /// hold is taken to.
+    /// hold is taken to spell none.
     fn file_may_rebind_macro(&self, file: &Path, called: &str) -> bool {
-        let Some(tree) = self
-            .index
-            .source_syntax
-            .get(self.index, file)
-            .and_then(|syntax| syntax.tree())
-        else {
-            return self.index.files().get(file).is_some();
-        };
+        let known = self.syntax.macro_rebinds.borrow().get(file).cloned();
+        let rebinds = known.unwrap_or_else(|| {
+            let rebinds = Arc::new(macro_rebinds(self.index, file));
+            self.syntax
+                .macro_rebinds
+                .borrow_mut()
+                .insert(file.to_path_buf(), Arc::clone(&rebinds));
+            rebinds
+        });
         let last = called.rsplit("::").next().unwrap_or(called);
         let first = called
             .trim_start_matches("::")
             .split("::")
             .next()
             .filter(|_| called.contains("::"));
-        tree.syntax().descendants().any(|node| {
-            if let Some(item) = ast::Use::cast(node.clone()) {
-                return flattened_use_paths(&item.syntax().text().to_string())
-                    .iter()
-                    .any(|use_path| match use_path.alias.as_deref() {
-                        Some(alias) => strip_raw(alias) == last,
-                        None => use_path
-                            .path
-                            .rsplit("::")
-                            .next()
-                            .is_some_and(|segment| strip_raw(segment) == last),
-                    });
-            }
-            if let Some(module) = ast::Module::cast(node.clone()) {
-                return first.is_some_and(|first| {
-                    module
-                        .name()
-                        .is_some_and(|name| strip_raw(name.text()) == first)
-                });
-            }
-            ast::ExternCrate::cast(node)
-                .is_some_and(|item| item.syntax().text().to_string().contains("macro_use"))
-        })
+        rebinds.any
+            || rebinds.imported.contains(last)
+            || first.is_some_and(|first| rebinds.modules.contains(first))
     }
 
     fn macro_table(&self) -> &MacroTable {
@@ -285,7 +293,7 @@ impl Reading<'_> {
 
     /// The definitions of `called` in the files some target compiles
     /// together with the crate's file.
-    fn definitions(&self, called: &str) -> Vec<Definition> {
+    fn definitions(&self, called: &str) -> Vec<&Definition> {
         self.macro_table()
             .get(called)
             .into_iter()
@@ -294,15 +302,49 @@ impl Reading<'_> {
                 definition.file == self.crate_file
                     || share_a_root(self.index, self.syntax, &definition.file, self.crate_file)
             })
-            .cloned()
             .collect()
     }
+}
+
+/// What `file` spells that may take a macro name.
+fn macro_rebinds(index: &RustIndex, file: &Path) -> MacroRebinds {
+    let mut rebinds = MacroRebinds::default();
+    let Some(tree) = index
+        .source_syntax
+        .get(index, file)
+        .and_then(|syntax| syntax.tree())
+    else {
+        rebinds.any = index.files().get(file).is_some();
+        return rebinds;
+    };
+    for node in tree.syntax().descendants() {
+        if let Some(item) = ast::Use::cast(node.clone()) {
+            for use_path in flattened_use_paths(&item.syntax().text().to_string()) {
+                let name = use_path
+                    .alias
+                    .as_deref()
+                    .or_else(|| use_path.path.rsplit("::").next());
+                rebinds
+                    .imported
+                    .extend(name.map(|name| strip_raw(name).to_string()));
+            }
+        } else if let Some(module) = ast::Module::cast(node.clone()) {
+            rebinds
+                .modules
+                .extend(module.name().map(|name| strip_raw(name.text()).to_string()));
+        } else if let Some(item) = ast::ExternCrate::cast(node) {
+            rebinds.any |= item.syntax().text().to_string().contains("macro_use");
+        }
+    }
+    rebinds
 }
 
 fn macro_table(index: &RustIndex) -> MacroTable {
     let mut table = MacroTable::new();
     for (path, facts) in index.files().iter() {
-        if !facts.data().source.contains("macro_rules") {
+        let source = &facts.data().source;
+        let defines = source.contains("macro_rules");
+        if !defines && !source.contains("include") {
             continue;
         }
         let Some(tree) = index
@@ -313,10 +355,16 @@ fn macro_table(index: &RustIndex) -> MacroTable {
             continue;
         };
         // An inner `cfg` may drop the whole file.
-        let file_dropped = tree.attrs().any(|attr| {
-            let text = attr.syntax().text().to_string();
-            text.contains("cfg")
-        });
+        let file_dropped = tree
+            .attrs()
+            .any(|attr| attr.syntax().text().to_string().contains("cfg"));
+        // Definitions the items do not show: inside another macro's
+        // arguments or expansion, or in a file pasted here.
+        let mut unread = if defines {
+            spelled_macro_names(source)
+        } else {
+            Vec::new()
+        };
         for rules in tree
             .syntax()
             .descendants()
@@ -325,24 +373,106 @@ fn macro_table(index: &RustIndex) -> MacroTable {
             let Some(name) = rules.name() else {
                 continue;
             };
+            let name = strip_raw(name.text()).to_string();
+            if let Some(at) = unread.iter().position(|spelled| *spelled == name) {
+                unread.swap_remove(at);
+            }
             let top_level = rules
                 .syntax()
                 .parent()
                 .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
             let dropped = file_dropped || gated(&rules, true);
             let expansion = (!dropped).then(|| sole_arm_expansion(&rules)).flatten();
-            table
-                .entry(strip_raw(name.text()).to_string())
-                .or_default()
-                .push(Definition {
-                    file: path.clone(),
-                    offset: rules.syntax().text_range().start().into(),
-                    top_level,
-                    expansion,
-                });
+            table.entry(name).or_default().push(Definition {
+                file: path.clone(),
+                offset: rules.syntax().text_range().start().into(),
+                top_level,
+                expansion: expansion.map(Arc::from),
+            });
+        }
+        let mut pasted = BTreeSet::new();
+        pasted_macro_names(index, path, tree.syntax(), &mut pasted, &mut unread);
+        for name in unread {
+            table.entry(name).or_default().push(Definition {
+                file: path.clone(),
+                offset: 0,
+                top_level: false,
+                expansion: None,
+            });
         }
     }
     table
+}
+
+/// Adds the macro names spelled in the files that `include!`s of a
+/// literal path under `node` paste into `origin`, and in those they paste.
+fn pasted_macro_names(
+    index: &RustIndex,
+    origin: &Path,
+    node: &SyntaxNode,
+    seen: &mut BTreeSet<PathBuf>,
+    names: &mut Vec<String>,
+) {
+    for call in node.descendants().filter_map(ast::MacroCall::cast) {
+        let include = call
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| strip_raw(name.text()) == "include");
+        if !include {
+            continue;
+        }
+        let Some(target) = call
+            .token_tree()
+            .and_then(|arguments| sole_string_literal(&arguments))
+            .and_then(|literal| repository_relative_target(origin, Path::new(&literal)))
+        else {
+            continue;
+        };
+        if seen.len() >= MAX_PASTED_FILES || !seen.insert(target.clone()) {
+            continue;
+        }
+        let Some(source) = fragment_source(index, &target) else {
+            continue;
+        };
+        names.extend(spelled_macro_names(&source));
+        if source.contains("include")
+            && let Some(parse) = parse_clean_source_file(&source)
+        {
+            pasted_macro_names(index, &target, parse.tree().syntax(), seen, names);
+        }
+    }
+}
+
+/// The name after every `macro_rules!` that `source` spells outside
+/// comments and strings.
+fn spelled_macro_names(source: &str) -> Vec<String> {
+    let masked = mask_comments_and_strings(source);
+    whole_word_offsets(&masked, "macro_rules")
+        .into_iter()
+        .filter_map(|offset| {
+            let rest = masked[offset + "macro_rules".len()..].trim_start();
+            let rest = rest.strip_prefix('!')?.trim_start();
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
+            let end = rest
+                .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+                .unwrap_or(rest.len());
+            (end > 0).then(|| rest[..end].to_string())
+        })
+        .collect()
+}
+
+/// The text of a pasted file without the byte-order mark, which the
+/// compiler drops.
+fn fragment_source(index: &RustIndex, target: &Path) -> Option<String> {
+    let source = match index.files().get(target) {
+        Some(facts) => facts.data().source.to_string(),
+        None => unindexed_fragment(index, target)?,
+    };
+    Some(match source.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => source,
+    })
 }
 
 /// The text inside the expansion of a `macro_rules!` with exactly one

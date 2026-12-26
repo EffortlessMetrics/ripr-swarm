@@ -923,7 +923,10 @@ wrong credits.
      call, or among the items of a file that a top-level
      `#[macro_use] mod` under no `cfg` mounts, in the calling file
      before the call or in a file above it before the `mod` that leads
-     to the calling file. A test whose body also names the owner as the
+     to the calling file; what a file above brings into scope is not read
+     for a file that several parents mount. A definition spelled in a file
+     that one of those files pastes, or inside another macro, counts as a
+     further definition of the name. A test whose body also names the owner as the
      last segment of a path (`fx::scale(2)`, `use fx::scale as real;`)
      keeps its reading. Pastes and such macro calls inside the pasted file
      or expansion are followed for a bounded number of steps; a paste

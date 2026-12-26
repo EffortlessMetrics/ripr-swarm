@@ -612,6 +612,7 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     twin_memo: SyncMemo<unseen_rebinding::TwinMemo>,
     glob_twin_memo: SyncMemo<unseen_glob_twin::GlobTwinMemo>,
     macro_table: OnceLock<unseen_glob_twin::MacroTable>,
+    macro_rebinds: SyncMemo<BTreeMap<PathBuf, std::sync::Arc<unseen_glob_twin::MacroRebinds>>>,
     /// #21514: every `mod` declaration that mounts a file, per (parent
     /// file, name), with its line; unlike `mod_children` it keeps a file
     /// that is mounted more than once.
@@ -4124,7 +4125,14 @@ fn names_by_path(body: &str, name: &str) -> bool {
     let masked = mask_comments_and_strings(body);
     whole_word_offsets(&masked, strip_raw(name))
         .into_iter()
-        .any(|offset| masked[..offset].trim_end().ends_with("::"))
+        .any(|offset| {
+            let before = &masked[..offset];
+            before
+                .strip_suffix("r#")
+                .unwrap_or(before)
+                .trim_end()
+                .ends_with("::")
+        })
 }
 
 /// The text of a fragment the index does not hold, when it resolves inside
