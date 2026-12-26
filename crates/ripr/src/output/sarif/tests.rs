@@ -1387,8 +1387,8 @@ weakly_exposed = "note"
 /// #17756: a reached-class finding whose reach is not established is a
 /// `note` result, the level the human report prints, not a configured
 /// `warning`. Reach `yes` keeps `warning` (above), a configured `off` still
-/// drops the result, and the JSON contract's configured severity is not
-/// this renderer's concern.
+/// drops the result, and check JSON's matching `severity` is pinned in
+/// `output::render::tests` (#17794).
 #[test]
 fn sarif_lowers_an_unconfirmed_reach_warning_to_note_like_the_human_report() -> Result<(), String> {
     for class in [
@@ -3357,7 +3357,7 @@ fn anchored_sarif_uris_name_member_root_files_from_the_checkout_top_level() -> R
 
 #[test]
 fn sarif_lowers_infection_unknown_without_established_reach_to_note() -> Result<(), String> {
-    // #18971: JSON keeps the configured severity; SARIF shows the effective one.
+    // #18971: SARIF shows the effective severity, not the configured one.
     for (reach, level) in [
         (
             stage(StageState::Weak, "tests share only a name token"),

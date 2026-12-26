@@ -24,7 +24,7 @@
 
       },
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:build.rs:match_arm:31fe6477",
@@ -161,7 +161,7 @@
 
       },
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.35,
       "probe": {
         "id": "probe:build.rs:static_unknown:fe80a74b",
@@ -218,7 +218,7 @@
     {
       "id": "probe:src_display.rs:match_arm:334ca474",
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:src_display.rs:match_arm:334ca474",
@@ -2999,7 +2999,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_impls.rs:return_value:cb506e85",
@@ -3067,7 +3067,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_impls.rs:match_arm:fe7f100b",
@@ -3136,7 +3136,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.35,
       "probe": {
         "id": "probe:src_impls.rs:return_value:812ee51b",
@@ -3205,7 +3205,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_impls.rs:match_arm:6099d08e",
@@ -3274,7 +3274,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_impls.rs:return_value:301d2326",

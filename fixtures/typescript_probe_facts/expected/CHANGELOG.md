@@ -1105,3 +1105,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_probe_facts (57)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/check.json`

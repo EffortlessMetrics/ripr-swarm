@@ -24,7 +24,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:error_path:3c99e167",
@@ -105,7 +105,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:return_value:9659b9fa",
@@ -185,7 +185,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:return_value:94904a64",

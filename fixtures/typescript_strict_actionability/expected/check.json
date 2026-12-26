@@ -140,7 +140,7 @@
       "id": "probe:src_observed.ts:typescript_preview:d09a8abb",
       "canonical_gap_id": "gap:typescript:typescript_preview:d09a8abb",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -291,7 +291,7 @@
       "id": "probe:src_pricing.ts:typescript_preview:eaef2ad8",
       "canonical_gap_id": "gap:typescript:typescript_preview:eaef2ad8",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},

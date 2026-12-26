@@ -1496,15 +1496,17 @@ rule applies inside `[[overrides]]`.
 
 `warning` is the only stronger level. `info` and `note` render the same way
 everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`
-result and an LSP Information diagnostic. The configured word itself is still
-printed in human output and JSON `severity`. A configured `warning` is shown
-at note level for base-side evidence or an unconfirmed test link (a
-`weakly_exposed` or `reachable_unrevealed` finding whose reach is not
-established, or an `infection_unknown` finding whose reach is not `yes`,
-#18971): `note` in human output, a GitHub `notice` annotation, a SARIF
-`note` result and an LSP Information diagnostic, so neither CI nor the editor
-reports an analyzer limit as a test gap (#17756). JSON `severity` keeps the
-configured word. In `ripr agent brief` seam ordering, `info` sorts ahead of `note`.
+result and an LSP Information diagnostic. Human output and JSON `severity`
+print the configured word, except that a configured `warning` is shown at note
+level for base-side evidence, an unconfirmed test link (a `weakly_exposed` or
+`reachable_unrevealed` finding whose reach is not established, or an
+`infection_unknown` finding whose reach is not `yes`, #18971) or a TypeScript
+`weakly_exposed` finding whose related tests hold a strong oracle ripr cannot
+tie to the changed line (#19531): `note` in human output, check JSON and `ripr
+context` `severity`, a GitHub `notice` annotation, a SARIF `note` result and an
+LSP Information diagnostic, so neither CI nor the editor reports an analyzer
+limit as a test gap (#17756, #17794). In `ripr agent brief` seam ordering,
+`info` sorts ahead of `note`.
 
 | Key | Default |
 | --- | --- |

@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_effect_unrelated_state_assertion (3)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless typescript_effect_unrelated_state_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`

@@ -137,7 +137,7 @@
 
       },
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.92,
       "probe": {
         "id": "probe:src_lib.rs:return_value:9e0c05e4",

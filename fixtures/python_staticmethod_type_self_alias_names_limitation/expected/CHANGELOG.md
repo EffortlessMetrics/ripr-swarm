@@ -80,3 +80,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (7)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/check.json`

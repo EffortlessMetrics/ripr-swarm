@@ -223,7 +223,7 @@
 
       },
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:src_lib.rs:call_deletion:e24e8dec",

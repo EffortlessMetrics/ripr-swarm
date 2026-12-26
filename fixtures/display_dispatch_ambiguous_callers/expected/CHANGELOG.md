@@ -44,3 +44,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — display_dispatch_ambiguous_callers (5)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless display_dispatch_ambiguous_callers --reason "..."`
+
+Updated:
+- `expected/check.json`

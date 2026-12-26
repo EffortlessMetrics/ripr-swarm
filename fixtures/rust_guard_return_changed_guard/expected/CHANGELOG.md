@@ -121,3 +121,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_guard_return_changed_guard (12)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless rust_guard_return_changed_guard --reason "..."`
+
+Updated:
+- `expected/check.json`

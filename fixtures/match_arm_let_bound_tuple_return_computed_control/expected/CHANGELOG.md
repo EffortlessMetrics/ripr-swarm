@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_let_bound_tuple_return_computed_control (3)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless match_arm_let_bound_tuple_return_computed_control --reason "..."`
+
+Updated:
+- `expected/check.json`

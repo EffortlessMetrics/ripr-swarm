@@ -2325,8 +2325,8 @@ fn untied_strong_oracle_finding_renders_at_note_severity() {
 /// #15336: the `State:` words follow the selected finding's reach, and
 /// the first-run legend (the same render `--legend` forces), the repeat
 /// pointer and the `human-full` `Terms:` line never say these buckets
-/// prove a reaching test. The rendered check JSON keeps the same summary,
-/// class and severity for both cases.
+/// prove a reaching test. The rendered check JSON keeps the same summary and
+/// class for both cases; its severity follows the reach (#17794).
 #[test]
 fn unconfirmed_reach_state_and_glossaries_do_not_claim_reach() -> Result<(), String> {
     let confirmed = sample_finding();
@@ -2384,7 +2384,16 @@ fn unconfirmed_reach_state_and_glossaries_do_not_claim_reach() -> Result<(), Str
             "{repeat}"
         );
     }
-    assert_eq!(json[0], json[1], "machine classes and counts must not move");
+    let [confirmed, unconfirmed] = json.as_slice() else {
+        return Err(format!("expected two rendered cases, got {}", json.len()));
+    };
+    assert_eq!(
+        (&confirmed.0, &confirmed.1),
+        (&unconfirmed.0, &unconfirmed.1),
+        "machine classes and counts must not move"
+    );
+    assert_eq!(confirmed.2, "warning");
+    assert_eq!(unconfirmed.2, "note");
     Ok(())
 }
 

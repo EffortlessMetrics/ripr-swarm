@@ -92,7 +92,7 @@
 
       },
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.35,
       "probe": {
         "id": "probe:src_lib.rs:static_unknown:8e9320f2",

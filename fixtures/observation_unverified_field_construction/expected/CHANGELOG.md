@@ -748,3 +748,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — observation_unverified_field_construction (63)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless observation_unverified_field_construction --reason "..."`
+
+Updated:
+- `expected/check.json`

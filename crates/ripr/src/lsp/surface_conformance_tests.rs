@@ -85,14 +85,14 @@ const CASES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Fixtures whose finding is configured `warning` (JSON `severity`) but whose
-/// reach is unconfirmed, so SARIF, GitHub and the LSP diagnostic render the
-/// effective `note` / `notice` / Information like the human report (#17756).
-/// Stated per fixture, not derived from the production severity helper. Every
-/// other visible case renders its configured JSON severity, including
+/// Fixtures whose finding is configured `warning` but whose reach is
+/// unconfirmed, so JSON `severity` reads `note` (#17794) and SARIF, GitHub and
+/// the LSP diagnostic render `note` / `notice` / Information like the human
+/// report (#17756). Stated per fixture, not derived from the production
+/// severity helper. Every visible case renders its JSON severity, including
 /// confirmed-reach `reachable_unrevealed` warnings such as
 /// `typescript_infection_shapes`.
-const RENDERED_NOTE_WHILE_CONFIGURED_WARNING: &[&str] = &[
+const LOWERED_FROM_CONFIGURED_WARNING: &[&str] = &[
     "compile_time_marker_test_no_observation",
     "python_patched_callee_reachable_unrevealed",
 ];
@@ -486,13 +486,12 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                     same(name, "JSON/SARIF", field, &json[field], &properties[field]);
                 }
                 // Literal contract mapping, independent of SARIF's mapper.
-                // JSON keeps the configured severity; the rendered level is
-                // the effective one, stated per fixture above.
-                let lowered = RENDERED_NOTE_WHILE_CONFIGURED_WARNING.contains(&name);
-                if lowered {
-                    assert_eq!(severity, "warning", "{name}: configured JSON severity");
+                // JSON carries the effective severity, the same one every
+                // rendered level follows; lowered fixtures are stated above.
+                if LOWERED_FROM_CONFIGURED_WARNING.contains(&name) {
+                    assert_eq!(severity, "note", "{name}: effective JSON severity");
                 }
-                let rendered_warning = severity == "warning" && !lowered;
+                let rendered_warning = severity == "warning";
                 let level = if rendered_warning { "warning" } else { "note" };
                 assert_eq!(result["level"], level, "{name}: JSON/SARIF severity");
                 // The editor diagnostic shows the same effective level, so an
@@ -541,7 +540,7 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
             );
         }
     }
-    for &lowered in RENDERED_NOTE_WHILE_CONFIGURED_WARNING {
+    for &lowered in LOWERED_FROM_CONFIGURED_WARNING {
         assert!(
             CASES.iter().any(|&(name, _, _)| name == lowered),
             "{lowered}: lowered-severity fixture is not a conformance case"

@@ -2400,6 +2400,13 @@ SARIF consumes configured severity from `ripr.toml`:
 | `note` | `level: "note"` |
 | `off` | omitted |
 
+For a finding (not a seam), a configured `warning` is lowered to `note` when
+the finding is base-side evidence, is `weakly_exposed`/`reachable_unrevealed`
+without an established test reach, is `infection_unknown` without reach, or is a
+TypeScript `weakly_exposed` finding whose strong related oracle is not tied to
+the changed line. Human output, check JSON, `ripr context`, GitHub and LSP show
+the same effective severity for it (#17794).
+
 The opt-in baseline policy compares current SARIF against a checked-in baseline
 using `ruleId` plus `partialFingerprints.riprFingerprintV1`.
 

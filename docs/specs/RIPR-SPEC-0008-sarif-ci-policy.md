@@ -183,11 +183,13 @@ A finding result uses the effective severity the human report prints
 (`output::finding_severity`): a configured `warning` on base-side evidence, or
 on a `weakly_exposed` or `reachable_unrevealed` finding whose reach is not
 established (reach not `yes`, or callee-only), or on an `infection_unknown`
-finding whose reach is not `yes` (#18971), emits `level: "note"`. That is a
-possible gap the static evidence cannot confirm, not a configured-warning test
-gap. GitHub annotations (`notice`) and LSP finding diagnostics
-(Information, RIPR-SPEC-0076) apply the same rule. A finding with established
-reach keeps its configured level (#17756).
+finding whose reach is not `yes` (#18971), or on a TypeScript `weakly_exposed`
+finding whose strong related oracle is not tied to the changed line (#19531),
+emits `level: "note"`. That is a possible gap the static evidence cannot
+confirm, not a configured-warning test gap. GitHub annotations (`notice`), LSP
+finding diagnostics (Information, RIPR-SPEC-0076), check JSON `severity` and
+`ripr context` packets (#17794) apply the same rule. A finding with established
+reach and none of these conditions keeps its configured level (#17756).
 
 `ripr` SARIF does not emit `level: "error"` in v1. Static exposure evidence is
 advisory unless an explicit CI policy command treats new configured-warning
@@ -407,7 +409,9 @@ This spec does not require:
 ```text
 Given ripr.toml configures weakly_exposed findings as warning,
 when a weakly_exposed Finding is rendered as SARIF,
+and its reach stage is `yes` (not callee-only),
 then the result uses ruleId ripr.finding.weakly_exposed and level warning.
+When the reach is not established, the result uses level note (#17756).
 ```
 
 ### Seam SARIF omits off severity

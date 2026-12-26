@@ -34,3 +34,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_method_call_on_test_module_class_not_owner_reach (4)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless python_method_call_on_test_module_class_not_owner_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
