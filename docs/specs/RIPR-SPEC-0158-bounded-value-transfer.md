@@ -650,7 +650,8 @@ other file, and a second declaration of the name anywhere, still do.
     `infection_unknown`.
 19. Accept: the same shape with a second caller of the owner that no test
     reaches (`method-hop-multi-caller-hit`, a `Display::fmt`).
-20. Reject: one helper call reaching two callers of the owner
+20. Reject: one helper call reaching two callers of the owner, which carries
+    reach and no value
     (`method-hop-multi-caller-both-reached`, `infection_unknown`); a method
     that transforms the result (`method-hop-transformed-result`) and a
     helper that drops it (`method-hop-unobserved-result`), both

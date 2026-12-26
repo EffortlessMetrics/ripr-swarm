@@ -28,6 +28,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::syntax::{parse_clean_source_file_memoized, rust_nesting_refusal};
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
+use ra_ap_syntax::ast::RangeItem;
 use ra_ap_syntax::{
     AstNode, ast,
     ast::{ArithOp, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering},
@@ -36,6 +37,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 mod body_owner;
+mod part_read;
 
 use body_owner::BodyOwner;
 
@@ -639,6 +641,21 @@ impl Reading<'_> {
                 element(eval(field.expr())?, position)
             }
             ast::Expr::IndexExpr(index) => {
+                if let Some(ast::Expr::RangeExpr(range)) = index.index() {
+                    let position = |at: Option<ast::Expr>| match at {
+                        None => Some(None),
+                        Some(at) => match eval(Some(at))? {
+                            Operand::Int { value, .. } => usize::try_from(value).ok().map(Some),
+                            _ => None,
+                        },
+                    };
+                    let start = position(range.start())?;
+                    let end = match (position(range.end())?, range.op_kind()?) {
+                        (Some(end), ast::RangeOp::Inclusive) => Some(end.checked_add(1)?),
+                        (end, _) => end,
+                    };
+                    return part_read::slice(eval(index.base())?, start, end);
+                }
                 let Operand::Int { value, .. } = eval(index.index())? else {
                     return None;
                 };
@@ -658,6 +675,7 @@ impl Reading<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let name = call.name_ref()?;
                 body_owner::container_method(name.text(), &receiver, &arguments)
+                    .or_else(|| part_read::part_method(call, name.text(), &receiver, &arguments))
                     .or_else(|| method_value(name.text(), receiver, &arguments))
             }
             ast::Expr::CallExpr(call) => {
@@ -852,7 +870,9 @@ fn literal_value(literal: &ast::Literal) -> Option<Operand> {
 /// The element at `position` of a tuple or an array.
 fn element(of: Operand, position: usize) -> Option<Operand> {
     match of {
-        Operand::List(mut elements) if position < elements.len() => {
+        Operand::List(mut elements) | Operand::Vector(mut elements)
+            if position < elements.len() =>
+        {
             Some(elements.swap_remove(position))
         }
         _ => None,

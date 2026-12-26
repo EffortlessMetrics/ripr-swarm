@@ -1262,6 +1262,19 @@ nor withholds the gap through the analyzer-limit refusal scope. Its test row kee
 its own refusal tag. A refused assertion that calls no `parse` at all keeps its
 reading.
 
+### A test that fails on both versions (#10980, #21553)
+
+A test whose assertions fail on the old and on the new version of the owner
+cannot notice the change, so its inputs give no activation credit, and the
+infection summary says so. Each version needs its own evidence: at least one
+assertion that contradicts the owner's value there and that the owner pin
+admits. Different assertions may show the two failures.
+
+An assertion the pin refuses counts for neither version, as in `if false { .. }`,
+after a `return`, or under a macro that may be rebound. It does not make a
+passing test look broken, and it does not excuse live assertions that fail on
+both versions.
+
 ### A TypeScript workspace walk cut short at its source cap or entry backstop (#11767)
 
 TypeScript discovery counts at most `RIPR_TS_MAX_WORKSPACE_FILES` candidate

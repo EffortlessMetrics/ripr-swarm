@@ -6503,6 +6503,20 @@ named constant (`n >= LIMIT`), a `match` or `format!` tail, a method owner,
 
 The tests are `crates/ripr/tests/equal_branch_projection_20307.rs`.
 
+#### One part of a list or text (#21523)
+
+`vec![7]` and `vec![7, 1]` share their first element, so
+`assert_eq!(list(5).get(0), Some(&7))` passes on both versions and the finding
+reads `weakly_exposed`. `list(5).get(1)` differs and keeps `exposed`, and so
+does a test that also compares the whole list or its length.
+
+The reads are `get` and `nth` with a position, `next`, `min`, `max`, a range
+index (`[..1]`), `bytes`, `as_bytes`, `lines`, `split`, `find` and `rfind`. An
+index or a range past the end has no value, because it may panic on one version
+only. `get(&key)` looks up a key and is not read as a position.
+
+The tests are `crates/ripr/tests/part_read_21523.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

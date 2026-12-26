@@ -163,6 +163,9 @@ pub(crate) struct MemberCrates {
     /// Every package or workspace manifest in the analyzed tree, by
     /// root-relative directory, read once per analysis (#17464).
     tree_manifests: Arc<OnceLock<Option<Arc<TreeManifests>>>>,
+    /// Per source directory: the directory of its nearest package manifest,
+    /// read once per analysis (#21601).
+    package_directories: Arc<Mutex<BTreeMap<PathBuf, Option<PathBuf>>>>,
 }
 
 /// Parsed manifests by root-relative directory.
@@ -187,6 +190,7 @@ impl MemberCrates {
             native_host_test_build: Arc::default(),
             possible_features: Arc::default(),
             tree_manifests: Arc::default(),
+            package_directories: Arc::default(),
         }
     }
 
@@ -611,6 +615,33 @@ impl MemberCrates {
         let file = lexical(&root.join(file));
         file.parent()
             .is_some_and(|directory| nearest_package(&root, directory).is_some())
+    }
+
+    /// Whether the nearest package manifests of `left` and `right`,
+    /// root-relative files, are read and are two different ones (#21601).
+    pub(crate) fn of_two_packages(&self, left: &Path, right: &Path) -> bool {
+        self.package_directory(left)
+            .zip(self.package_directory(right))
+            .is_some_and(|(left, right)| left != right)
+    }
+
+    fn package_directory(&self, file: &Path) -> Option<PathBuf> {
+        let root = lexical(self.root.as_ref()?);
+        let file = lexical(&root.join(file));
+        let directory = file.parent()?;
+        if let Some(known) = self
+            .package_directories
+            .lock()
+            .ok()
+            .and_then(|known| known.get(directory).cloned())
+        {
+            return known;
+        }
+        let package = nearest_package(&root, directory).map(|(package, _)| package.directory);
+        if let Ok(mut known) = self.package_directories.lock() {
+            known.insert(directory.to_path_buf(), package.clone());
+        }
+        package
     }
 
     /// Whether `file` (root-relative, `tests/<name>.rs`) is an integration

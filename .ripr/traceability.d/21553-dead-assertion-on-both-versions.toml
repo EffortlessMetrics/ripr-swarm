@@ -1,0 +1,8 @@
+# Registers the #21553 controls under RIPR-SPEC-0240: an assertion that never
+# runs shows a failure on neither version of a change.
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/both_versions_failure_21553.rs::a_dead_assertion_does_not_hide_the_live_check",
+  "crates/ripr/tests/both_versions_failure_21553.rs::a_dead_assertion_does_not_excuse_checks_that_fail_on_both_versions",
+]
