@@ -26,6 +26,10 @@
 //!   other method call, no argument passing);
 //! - the test holds no nested function, lambda or class.
 //!
+//! The changed comparison must also decide its line alone
+//! ([`comparison_decides_line`]): in `flag and self.x > 4` the other operand
+//! can settle the condition before the field is compared.
+//!
 //! Any other shape leaves the rows as they were, so the gate keeps its
 //! reading. A receiver supplied by a fixture or a setup hook is not read.
 
@@ -45,6 +49,36 @@ use crate::analysis::language::python::sink_alignment::parse_test_function_scope
 use crate::analysis::language::python::source_facts::{extract_source_facts, parse_module_result};
 use rustpython_parser::ast::{Expr, Stmt};
 use std::collections::BTreeSet;
+
+/// Whether the changed line is one whole statement whose comparison nothing
+/// else on it can short-circuit: no `and`/`or`, and at most one conditional
+/// expression. A line that is part of a longer statement (`self.x > 4):`
+/// under `if (flag and`) is not whole, so what precedes it is unknown.
+pub(in crate::analysis::language::python) fn comparison_decides_line(line_text: &str) -> bool {
+    let line = line_text.trim();
+    let line = match line.strip_prefix("el") {
+        Some(rest) if rest.starts_with("if ") || rest.starts_with("if(") => rest,
+        _ => line,
+    };
+    let path = std::path::Path::new("line.py");
+    // A header needs a body to parse.
+    let Ok(rustpython_parser::ast::Mod::Module(module)) = parse_module_result(path, line)
+        .or_else(|_| parse_module_result(path, &format!("{line}\n    pass\n")))
+    else {
+        return false;
+    };
+    let [statement] = module.body.as_slice() else {
+        return false;
+    };
+    let mut chained = matches!(statement, Stmt::Expr(_));
+    let mut conditionals = 0usize;
+    visit_statement_exprs(statement, &mut |expression| match expression {
+        Expr::BoolOp(_) => chained = true,
+        Expr::IfExp(_) => conditionals += 1,
+        _ => {}
+    });
+    !chained && conditionals <= 1
+}
 
 /// Adds a `self.<field>` binding to each of `rows` whose test builds the
 /// owner's receiver in a way this module reads. `fields` are the attribute

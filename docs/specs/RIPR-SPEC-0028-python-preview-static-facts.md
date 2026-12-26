@@ -1502,7 +1502,9 @@ rows read whole, and calls the method only on that object: inline
 build and used for nothing else. A test with a nested function, lambda or
 class, a receiver from a fixture or setup hook, a second build, or a test
 that writes the field or hands the object on lends no field value, and the
-call keeps the earlier reading.
+call keeps the earlier reading. So does a comparison in an `and`/`or` chain
+or on one line of a longer statement, where another operand can decide the
+condition before the field is compared.
 
 A boundary input that a test passes as a plain name resolves like a literal
 when the name is bound once in the test body, by a top-level single-target

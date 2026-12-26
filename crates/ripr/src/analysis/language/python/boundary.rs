@@ -472,7 +472,7 @@ fn boundary_evidence_from_test_calls(
             .filter_map(|operand| operand_name(operand).strip_prefix("self."))
             .filter(|field| is_bare_name(field))
             .collect();
-        if !fields.is_empty() {
+        if !fields.is_empty() && constructor_rows::comparison_decides_line(line_text) {
             let strong = strong_candidates(related_candidates, focus);
             constructor_rows::bind_receiver_fields(
                 owner, source, &constants, &strong, &mut rows, &fields,

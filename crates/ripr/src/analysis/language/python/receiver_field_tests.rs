@@ -152,3 +152,45 @@ fn a_same_named_class_of_another_module_lends_no_field() -> Result<(), String> {
     assert_ne!(classify(&account(""), tests)?, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn a_comparison_another_operand_can_decide_first_reads_no_field() -> Result<(), String> {
+    // `flag` is false, so the test passes on both versions of the bound.
+    let tests =
+        "from src.bank import Gate\n\n\ndef test_ok():\n    assert Gate(4).ok(False) == 0\n";
+    let owners = [
+        // The chain is split: the changed line holds only its last operand.
+        ("        if (flag and\n", "            self.x > 4):\n"),
+        ("        if flag and \\\n", "            self.x > 4:\n"),
+        ("        pass\n", "        if flag and self.x > 4:\n"),
+        ("        pass\n", "        if self.x > 4 and flag:\n"),
+    ];
+    let test_facts = extract_tests(Path::new(TEST_FILE), tests);
+    for (before, line) in owners {
+        let owner = format!(
+            "class Gate:\n    def __init__(self, x):\n        self.x = x\n\n    def ok(self, flag):\n{before}{line}            return 1\n        return 0\n"
+        );
+        let facts = extract_owners(Path::new(OWNER_FILE), &owner);
+        let finding = classify::classify_change_with_context(
+            Path::new(OWNER_FILE),
+            7,
+            line.trim_end_matches('\n'),
+            Some(line.trim_end_matches('\n').replace("> 4", "> 3").as_str()),
+            &facts,
+            &test_facts,
+            classify::PythonNoBehaviorContext::default(),
+            Some(&owner),
+        )
+        .ok_or_else(|| format!("no finding for {line}"))?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{before}{line}");
+        assert!(
+            finding
+                .activation
+                .observed_values
+                .iter()
+                .all(|value| !value.value.starts_with("self.x")),
+            "{before}{line}"
+        );
+    }
+    Ok(())
+}
