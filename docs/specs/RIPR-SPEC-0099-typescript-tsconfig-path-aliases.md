@@ -451,8 +451,8 @@ import that no source file answers names the directory's `index`.
   come from `src/<p>`. An import whose source has an override for that build
   (`<p>-cjs.cts`, `<p>-<dialect>.ts`) is not tied.
 - With `rootDir` set as before, except that no mapping is made when the build
-  runs a known bundler, or under `noEmit`, `emitDeclarationOnly` or `outFile`,
-  where `tsc` writes no such file.
+  runs a known bundler and never `tsc` on this config, or under `noEmit`, `emitDeclarationOnly` or `outFile`,
+  where `tsc` writes no such file (unless a script passes `--noEmit false`).
 - A package below the workspace root is read through its own `tsconfig.json`
   and `package.json`.
 

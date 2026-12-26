@@ -176,6 +176,32 @@ fn a_build_script_is_followed_to_tsc() -> Result<(), String> {
     Ok(())
 }
 
+/// A stated layout holds while the build runs `tsc`, whatever else it runs.
+#[test]
+fn an_explicit_layout_holds_beside_a_bundler() -> Result<(), String> {
+    let plain = r#"{"compilerOptions":{"outDir":"dist","rootDir":"src"}}"#;
+    let no_emit = r#"{"compilerOptions":{"outDir":"dist","rootDir":"src","noEmit":true}}"#;
+    for (config, scripts) in [
+        (plain, r#""build":"tsc && vite build web""#),
+        (plain, r#""test":"tsc && node --test","dev":"vite""#),
+        (INFERRED, r#""test":"tsc && node --test","dev":"vite""#),
+        (no_emit, r#""build":"tsc --noEmit false""#),
+    ] {
+        let package = format!(r#"{{"scripts":{{{scripts}}}}}"#);
+        let files = [
+            ("tsconfig.json", config),
+            ("package.json", package.as_str()),
+            ("src/index.ts", ""),
+        ];
+        assert_eq!(
+            locate("explicit", &files, "dist/index.js")?,
+            source("src/index"),
+            "{scripts}"
+        );
+    }
+    Ok(())
+}
+
 /// An input that imports a file above the package moves `rootDir` there.
 #[test]
 fn a_source_above_the_package_is_a_candidate() -> Result<(), String> {

@@ -168,6 +168,8 @@ pub(super) struct BuildOutputLayouts {
     inferred: Option<InferredOutDir>,
     no_javascript: Option<&'static str>,
     other_build: Option<UnmappedCause>,
+    /// The build also runs `tsc` on this config.
+    runs_tsc: bool,
 }
 
 /// `outDir` with no usable `rootDir`.
@@ -194,8 +196,13 @@ impl BuildOutputLayouts {
         let json = |name: &str| read_json(workspace, &join(directory, name));
         let config = json("tsconfig.json");
         let package = json("package.json");
-        let no_javascript = config.as_ref().and_then(writes_no_javascript);
-        let other_build = package.as_ref().and_then(other_build);
+        let scripts = package
+            .as_ref()
+            .and_then(|package| package.get("scripts")?.as_object());
+        let no_javascript = config
+            .as_ref()
+            .and_then(|config| writes_no_javascript(config, scripts));
+        let (other_build, runs_tsc) = scripts.map_or((None, false), other_build);
         Self {
             tshy: package.as_ref().and_then(TshyLayout::read),
             explicit: config.as_ref().and_then(TsOutDirMap::from_config),
@@ -207,6 +214,7 @@ impl BuildOutputLayouts {
             }),
             no_javascript,
             other_build,
+            runs_tsc,
         }
     }
 
@@ -228,9 +236,10 @@ impl BuildOutputLayouts {
             if let Some(option) = self.no_javascript {
                 return BuildOutput::Unmapped(UnmappedCause::NoJavaScript { option });
             }
-            // The config states its layout, so only a bundler known to write
-            // files of its own choice stands against it.
-            if let Some(cause @ UnmappedCause::OtherBuild { tool, .. }) = &self.other_build
+            // The config states its layout, so only a build that runs a known
+            // bundler and never `tsc` stands against it.
+            if !self.runs_tsc
+                && let Some(cause @ UnmappedCause::OtherBuild { tool, .. }) = &self.other_build
                 && OTHER_BUILDERS.contains(&tool.as_str())
             {
                 return BuildOutput::Unmapped(cause.clone());
@@ -274,10 +283,33 @@ fn in_project(directory: &str, located: BuildOutput) -> BuildOutput {
     }
 }
 
-/// The option under which `tsc` writes no JavaScript file per source file.
-fn writes_no_javascript(config: &serde_json::Value) -> Option<&'static str> {
+type Scripts = serde_json::Map<String, serde_json::Value>;
+
+/// The option under which `tsc` writes no JavaScript file per source file,
+/// unless a script turns it off (`tsc --noEmit false`).
+fn writes_no_javascript(
+    config: &serde_json::Value,
+    scripts: Option<&Scripts>,
+) -> Option<&'static str> {
     let options = config.get("compilerOptions")?;
-    let on = |name: &&str| options.get(*name) == Some(&serde_json::Value::Bool(true));
+    let turned_off = |name: &str| {
+        scripts
+            .into_iter()
+            .flat_map(Scripts::values)
+            .filter_map(serde_json::Value::as_str)
+            .flat_map(steps)
+            .any(|step| {
+                step.windows(2).any(|pair| {
+                    pair[1] == "false"
+                        && pair[0]
+                            .strip_prefix("--")
+                            .is_some_and(|option| option.eq_ignore_ascii_case(name))
+                })
+            })
+    };
+    let on = |name: &&str| {
+        options.get(*name) == Some(&serde_json::Value::Bool(true)) && !turned_off(name)
+    };
     ["noEmit", "emitDeclarationOnly"]
         .into_iter()
         .find(on)
@@ -356,15 +388,21 @@ fn with_ancestors(directory: String) -> Vec<String> {
 /// or another project file can name its output after any entry, so the root
 /// config then says nothing about the layout. With a `build` script only what
 /// that runs counts: a `tsc` elsewhere can be a type check.
-fn other_build(package: &serde_json::Value) -> Option<UnmappedCause> {
-    let scripts = package.get("scripts")?.as_object()?;
+/// The second answer is whether a script that counts runs `tsc` on that config.
+fn other_build(scripts: &Scripts) -> (Option<UnmappedCause>, bool) {
     let build = scripts.get("build").and_then(serde_json::Value::as_str);
     let mut other: Option<(String, String)> = None;
     // Scripts that run `tsc` on the root config and nothing else that builds.
     let mut plain: Vec<&str> = Vec::new();
+    let mut runs_tsc = false;
     let reached = match build {
         Some(_) => scripts_run_by("build", scripts),
-        None => scripts.keys().map(String::as_str).collect(),
+        // A development server writes nothing the tests load.
+        None => scripts
+            .keys()
+            .map(String::as_str)
+            .filter(|name| !matches!(*name, "dev" | "start" | "serve" | "preview" | "watch"))
+            .collect(),
     };
     for script in reached {
         let Some(command) = scripts.get(script).and_then(serde_json::Value::as_str) else {
@@ -390,6 +428,7 @@ fn other_build(package: &serde_json::Value) -> Option<UnmappedCause> {
                 }
             }
         }
+        runs_tsc |= runs_plain;
         if runs_plain && !bundles {
             plain.push(script);
         }
@@ -400,18 +439,19 @@ fn other_build(package: &serde_json::Value) -> Option<UnmappedCause> {
         Some(_) => plain.iter().any(|script| is_build_script(script)),
     };
     if settled {
-        return None;
+        return (None, runs_tsc);
     }
     // A `build` script that reaches no `tsc` runs something not known here.
-    let (script, tool) = other.or_else(|| {
+    let other = other.or_else(|| {
         let command = build?;
         let mut shown: String = command.chars().take(MAX_SHOWN_COMMAND).collect();
         if shown.len() < command.len() {
             shown.push('…');
         }
         Some(("build".to_string(), shown.replace('`', "'")))
-    })?;
-    Some(UnmappedCause::OtherBuild { script, tool })
+    });
+    let cause = other.map(|(script, tool)| UnmappedCause::OtherBuild { script, tool });
+    (cause, runs_tsc)
 }
 
 /// How much of an unknown build command a message repeats.
@@ -445,10 +485,7 @@ fn runs_scripts(step: &[&str]) -> bool {
 }
 
 /// `script`, its `pre` and `post` scripts, and every script they run by name.
-fn scripts_run_by<'a>(
-    script: &'a str,
-    scripts: &'a serde_json::Map<String, serde_json::Value>,
-) -> Vec<&'a str> {
+fn scripts_run_by<'a>(script: &'a str, scripts: &'a Scripts) -> Vec<&'a str> {
     let mut found: Vec<&str> = Vec::new();
     let mut pending = vec![script];
     while let Some(script) = pending.pop() {
@@ -489,7 +526,7 @@ enum BuildStep {
     Bundler(String),
 }
 
-fn build_step(words: &[&str], scripts: &serde_json::Map<String, serde_json::Value>) -> BuildStep {
+fn build_step(words: &[&str], scripts: &Scripts) -> BuildStep {
     if words.first() == Some(&"cd") {
         return BuildStep::ChangesDirectory;
     }
@@ -512,7 +549,11 @@ fn build_step(words: &[&str], scripts: &serde_json::Map<String, serde_json::Valu
     while let Some(word) = words.next() {
         // Compiler options are read in any case.
         match word.to_ascii_lowercase().as_str() {
-            "--noemit" | "--emitdeclarationonly" => return BuildStep::Nothing,
+            "--noemit" | "--emitdeclarationonly" => {
+                if words.next_if(|value| **value == "false").is_none() {
+                    return BuildStep::Nothing;
+                }
+            }
             "--rootdir" | "--outdir" | "--outfile" => {
                 return BuildStep::OtherProject(tool.to_string());
             }
