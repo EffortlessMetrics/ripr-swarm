@@ -1041,7 +1041,7 @@ fn conflict_recovery(
             String::new()
         };
         return Some(format!(
-            "{detail} `{git} status`{place} lists the conflicted files: resolve each and `git add` it, then retry ripr_refresh with {retry}{meanwhile}"
+            "{detail} `{git} status`{place} lists the conflicted files: resolve each and `git add` it, then retry ripr_refresh with {retry}; markers committed earlier in other files fail that retry too, and its answer says how to find them{meanwhile}"
         ));
     }
     // The committed read sees `HEAD`; the saved-worktree read sees the files.
@@ -1056,7 +1056,7 @@ fn conflict_recovery(
         RefreshSource::Worktree => "",
     };
     Some(format!(
-        "{detail} Find the marker lines with `{find}`{place}, remove them{commit}, then retry ripr_refresh with {retry}. If none is left, the markers read are in lines the diff removes: commit the removal, then call ripr_refresh with {}; when the removal is already committed, retry with `base` set to that commit or a later one instead",
+        "{detail} Find the marker lines with `{find}`{place}, remove those in files this comparison changes{commit}, then retry ripr_refresh with {retry}. If none is left in those files, the markers read are in lines the diff removes: commit the removal, then call ripr_refresh with {}; when the removal is already committed, retry with `base` set to that commit or a later one instead",
         refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree)
     ))
 }
@@ -3409,16 +3409,6 @@ fn head_is_unborn(root: &Path) -> bool {
     )
 }
 
-/// Whether no ref holds a commit. A probe that fails claims commits exist.
-fn repository_has_no_commit(root: &Path) -> bool {
-    crate::git::run_git_output_with_deadline(
-        root,
-        &["rev-list", "--max-count=1", "--all"],
-        mcp_git_timeout().ok().flatten(),
-    )
-    .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
-}
-
 /// Leads a shared-check detail that names the CLI's `--base` flag (#15105),
 /// so an agent reading the detail alone maps it to this server.
 const CLI_BASE_FLAG_NOTE: &str = "CLI wording: `--base <ref>` is ripr_refresh's `base` argument, `--worktree` is `source: \"worktree\"`, commands run outside MCP";
@@ -3521,18 +3511,14 @@ fn check_failure(
 }
 
 /// The route for a branch with no commit (#20434): the staged files against
-/// `HEAD` is the first-commit read the detail prints for the CLI. A first
-/// commit is not offered as the step: that branch is then the only one, or
-/// shares no history with the others, and the default retry can still fail.
+/// `HEAD` is the first-commit read the detail prints for the CLI. It is the
+/// one step that completes whatever else the repository holds: a first
+/// commit, or a checkout of another branch, still needs a default base that
+/// resolves, which this failure does not establish.
 fn unborn_head_recovery(root: &Path) -> String {
     let (git, place) = git_at(root);
-    let switch = if repository_has_no_commit(root) {
-        ""
-    } else {
-        "; or check out a branch that has commits, then retry ripr_refresh"
-    };
     format!(
-        "the current branch has no commit yet, so it has no committed history to compare: stage the files to analyze with `{git} add <path>`{place}, then call ripr_refresh with {}{switch}",
+        "the current branch has no commit yet, so it has no committed history to compare: stage the files to analyze with `{git} add <path>`{place}, then call ripr_refresh with {}",
         refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
     )
 }

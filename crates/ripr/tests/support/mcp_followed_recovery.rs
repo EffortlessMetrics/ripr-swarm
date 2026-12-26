@@ -329,7 +329,7 @@ fn unborn_repository_recovery_names_steps_that_work() -> Result<(), String> {
         json!({"source": "worktree"}),
     ] {
         recovery = failure_text(&refresh(&mut session, arguments.clone())?, "recovery")?;
-        if !recovery.contains("no commit yet") || !recovery.contains("check out a branch") {
+        if !recovery.contains("no commit yet") || !recovery.contains("add <path>`") {
             return Err(format!(
                 "wrong recovery beside main for {arguments}: {recovery}"
             ));
