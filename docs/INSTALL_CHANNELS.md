@@ -67,6 +67,21 @@ generated workflow. **Do not substitute bare `ripr init --force`: that can
 reset configuration customizations.** Reapply intentional workflow edits and
 review the diff before committing. See [CI](CI.md).
 
+### Upgrade CI and every teammate before changing shared files
+
+Move CI and all teammates to 0.11 first. Only then add settings that are new in
+0.11, replace suppression IDs or re-create the baseline. 0.11 reads the files
+0.10 left, but 0.10.0 cannot read everything 0.11 writes:
+
+- **Settings.** 0.10.0 exits `2` on keys it does not know, such as
+  `[analysis] base_ref`, `[lsp] diagnostic_profile`, `[languages.python]` or the
+  `javascript` language name. It names the key.
+- **Suppressions.** A Rust suppression with a 0.11 ID matches nothing in 0.10.0,
+  so the finding comes back there.
+- **Baseline.** 0.11 records only the gaps it still reports, so the 0.10.0
+  `baseline-check` gate blocks on older gaps missing from it. The 0.10 baseline
+  keeps working in 0.11.
+
 ### Re-select the diff and review suppressions
 
 Use the installed `check --help` (`check --help --all` lists every option) and
@@ -190,8 +205,12 @@ No universal install-time or warm-analysis speed is promised by this guide.
 
 In VS Code, check the installed extension and the server version/path shown in
 RIPR's status/output. Updating the CLI does not update the extension, and an
-explicit `ripr.server.path` can keep selecting an older server. The 0.11
-extension forwards `ripr.seamDiagnostics` and `ripr.diagnosticProfile` to the
+explicit `ripr.server.path` or `ripr.server.version` keeps selecting the server
+it names. The 0.11 extension refuses a 0.10.0 server, so ripr's editor features
+stop until you update that binary or version, or clear the setting. A 0.10.0
+`ripr` on `PATH` is passed over for the automatic download; it stops the editor
+features only when `ripr.server.autoDownload` is off or the download fails. The
+0.11 extension forwards `ripr.seamDiagnostics` and `ripr.diagnosticProfile` to the
 server only when a VS Code settings layer sets them, so `ripr.toml`
 `[lsp] seam_diagnostics = false` applies again. Check explicit
 user, workspace and folder settings when `[lsp]` configuration appears ignored;
