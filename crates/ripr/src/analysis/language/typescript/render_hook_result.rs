@@ -51,22 +51,59 @@ fn strip_member<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         .then_some(rest)
 }
 
-/// `true` when every line after the one that renders the hook is an
-/// assertion: it starts with `expect(`, continues a chain, or only closes
-/// one, and holds one statement. Anything else (a returned function called,
-/// `act`, a rerender, timers, an awaited wait) can change the hook's state
-/// between the render and the assertion, and a direct call does not model
-/// that.
+/// `true` when nothing but assertions follows the render: the `renderHook`
+/// call ends its line, and every later line starts with `expect(`, continues
+/// a chain, or only closes one, holds one statement, and has no callback
+/// and no assignment in it. Anything else (a returned function called,
+/// `act`, a rerender, a store written, timers, an awaited wait) can change
+/// the hook's state between the render and the assertion, and a direct call
+/// does not model that.
 fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
-    let Some(line_end) = masked[call_at..].find('\n') else {
-        return true;
+    let after_name = &masked[call_at + "renderHook".len()..];
+    let Some(open) = after_name.find('(') else {
+        return false;
     };
-    masked[call_at + line_end..].lines().all(|line| {
+    let mut depth = 0usize;
+    let mut close = None;
+    for (offset, c) in after_name[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close = Some(open + offset + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return false;
+    };
+    let rest = &after_name[close..];
+    let (render_line_tail, later) = rest.split_once('\n').unwrap_or((rest, ""));
+    if !matches!(render_line_tail.trim(), "" | ";") {
+        return false;
+    }
+    later.lines().all(|line| {
         let line = line.trim();
         let one_statement = line
             .find(';')
             .is_none_or(|at| line[at + 1..].trim().is_empty());
+        let bytes = line.as_bytes();
+        let assigns = bytes.iter().enumerate().any(|(at, byte)| {
+            *byte == b'='
+                && !matches!(bytes.get(at + 1), Some(b'=' | b'>'))
+                && !matches!(
+                    at.checked_sub(1).and_then(|before| bytes.get(before)),
+                    Some(b'=' | b'!' | b'<' | b'>')
+                )
+        });
         one_statement
+            && !assigns
+            && !line.contains("=>")
+            && bare_occurrences(line, "function").is_empty()
             && (line.starts_with("expect(")
                 || line.starts_with('.')
                 || line
@@ -256,7 +293,9 @@ fn reading(body: &str) -> Option<Reading<'_>> {
         Binding::Result(local) => (local, &["current"]),
         Binding::View(local) => (local, &["result", "current"]),
     };
-    if !only_assertions_follow(&masked, call_at) {
+    // The declaration binds the result alone: a destructured `rerender` or
+    // `unmount` would be a way to change it inside an assertion line.
+    if masked[pattern_at..call_at].contains(',') || !only_assertions_follow(&masked, call_at) {
         return None;
     }
     // The hook is called by the callback alone. A second call (a value to
@@ -472,6 +511,10 @@ const MAPPING_CONFIGS: &[&str] = &[
     "package.json",
     "tsconfig.json",
     "jsconfig.json",
+    "tsconfig.base.json",
+    "babel.config.js",
+    "babel.config.json",
+    ".babelrc",
     "jest.config.js",
     "jest.config.cjs",
     "jest.config.mjs",
@@ -481,6 +524,8 @@ const MAPPING_CONFIGS: &[&str] = &[
     "vitest.config.mjs",
     "vitest.config.ts",
     "vitest.config.mts",
+    "vitest.config.cts",
+    "vite.config.cts",
     "vite.config.js",
     "vite.config.mjs",
     "vite.config.ts",

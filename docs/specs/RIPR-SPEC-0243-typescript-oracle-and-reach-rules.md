@@ -2867,16 +2867,23 @@ read the call's arguments see them. The test must establish the reading:
   file (or a setup file) names that package, no namespace or default import
   binds it, no analyzed source spells `renderHook` as a quoted string (a
   `spyOn` names its member that way), no `__mocks__/@testing-library/`
-  stand-in is among the analyzed sources, and no `package.json`, `tsconfig`,
-  Jest, Vitest or Vite config in the test's directory or above it has a
-  module mapping (`moduleNameMapper`, `alias`, `paths`) that mentions Testing
-  Library.
-- Only assertions follow the render: every later line starts with `expect(`,
-  continues a matcher chain or closes one, and holds one statement. A
-  returned function called (`result.current.open()`), `act`, a rerender, a
-  timer advance or a wait can change the hook's state between the render and
-  the assertion, and a direct call does not model that, so such a test keeps
-  its own spelling.
+  stand-in is among the analyzed sources, and none of the usual config
+  files (`package.json`, `tsconfig.json`, `tsconfig.base.json`, `jsconfig.json`,
+  `jest.config.*`, `vitest.config.*`, `vite.config.*`, `babel.config.*`,
+  `.babelrc`) in the test's directory or above it, up to the analysis root,
+  spells `testing-library` inside a `moduleNameMapper`, `alias` or `paths`
+  value. This is a text read of those names only: a mapping held in a
+  variable, a pattern that matches the package without spelling it, or a
+  config under another name is not seen.
+- Only assertions follow the render: the declaration binds the result alone
+  (`const { result } = ..`, `const { result: hook } = ..` or `const view =
+  ..`), the `renderHook` call ends its line, and every later line starts with
+  `expect(`, continues a matcher chain or closes one, holds one statement,
+  and has no callback and no assignment in it. A returned function called
+  (`result.current.open()`), `act`, a rerender, a store written, a timer
+  advance or a wait can change the hook's state between the render and the
+  assertion, and a direct call does not model that, so such a test keeps its
+  own spelling.
 - Outside its declaration, every use of the bound name is an asserted pure
   read: `expect(` directly followed by `<name>.current` and then only plain
   members, non-null marks and literal number indexes up to the end of the

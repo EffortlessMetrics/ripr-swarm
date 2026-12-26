@@ -262,6 +262,12 @@ fn a_value_the_test_can_change_after_the_render_keeps_its_reading() -> Result<()
         "  const { result, rerender } = renderHook(() => useLabel());\n  rerender();\n  expect(result.current.label).toBe('yes');",
         "  const view = renderHook(() => useLabel());\n  view.rerender();\n  expect(view.result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBe('yes'); result.current.reset();",
+        // A statement hidden on the render line or inside an assertion line.
+        "  const { result, rerender } = renderHook(() => useLabel()); useOther().label = 'x'; rerender();\n  expect(result.current.label).toBe('yes');",
+        "  const { result, rerender } = renderHook(() => useLabel());\n  expect(rerender()).toBeUndefined();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(() => (useOther().label = 'x')).not.toThrow();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1), (useOther().label = 'x');\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1)\n    .toBe((useOther().label = 'x', 1));\n  expect(result.current.label).toBe('yes');",
         // No asserted read of the value at all.
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1);",
     ] {
