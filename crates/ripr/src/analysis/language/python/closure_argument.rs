@@ -107,6 +107,7 @@ pub(super) fn python_inactive_closure_argument_evidence(
         guard.operand.clone()
     };
     Some(PythonTermEvidence {
+        unread_result: false,
         reason: format!(
             "static evidence settles `{callee}` on `{operand}` in every strong related test call ({free} is bound to a value that returns before the argument is read), so `{callee}({old})` and `{callee}({new})` give those calls the same result",
             callee = call.callee,
@@ -119,7 +120,7 @@ pub(super) fn python_inactive_closure_argument_evidence(
             "Related tests reach the changed call, but every strong related test call settles `{}` before it reads its argument.",
             call.callee
         ),
-        discriminator,
+        discriminator: Some(discriminator),
         observed_values,
     })
 }

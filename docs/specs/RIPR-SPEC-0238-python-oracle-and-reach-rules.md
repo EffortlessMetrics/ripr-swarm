@@ -3475,6 +3475,58 @@ mutant calibrates the rule; ripr reports only the static shape.
     owner names and non-discriminating absent-key pins keep
     the imported-name limitation.
 
+37. **An assertion that only one version passes is credited** (#21049).
+    When a one-line edit of a module-level, undecorated function would stay
+    `weakly_exposed` although an assertion on its result reaches it, both versions
+    of the function are evaluated on the calls a related test makes. The
+    finding becomes `exposed`, with every stage yes, when one `assert` of
+    `==`, `is` or a bare truth value, or one `assertEqual`, `assertIs`,
+    `assertIsNone`, `assertTrue` or `assertFalse`, holds for exactly one
+    version while its other side has the same value on both. So after
+    `text = value.strip()`, `assert f(" abc ") == "short"` is credited for
+    `len(text) <= 3` made `len(text) < 3`, and `f(" ab ")` is not. The
+    test's statements are read in order, through literal locals,
+    parametrize rows and `for` over a literal table, up to the first one
+    that may leave the test; a name the test binds to something unread has
+    no value. The function's `for` and `while` loops run, within a limit of
+    steps, and a list or dict it builds changes in place under the one local
+    that owns it. A second name for the same list, a parameter changed in
+    place, a method, an imported call and everything else the evaluation does
+    not read keep the class as it was.
+    The finding names the assertion and both results. The tests are
+    `crates/ripr/tests/python_computed_value_21049.rs`.
+
+38. **An edit that every tested call answers alike is not credited**
+    (#21137). The evaluation of rule 37 also reads the other way. When a
+    one-line edit of a module-level, undecorated function would be `exposed`,
+    ripr runs every call the related tests make on both versions. When it
+    has read every call and each returns the same value both times, no
+    assertion on a result can notice the edit, and the finding is
+    `weakly_exposed`. So `max(n, 0)` made `max(n, 1)` is not credited by
+    `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
+    same test or another. The message names one call with its value. ripr then
+    runs nearby inputs, and asks for one that returned two different values;
+    when it finds none, as for `sum(n)` made `sum(n, 0)`, it asks for no test
+    and says that the edit may not change a result. The credit stays when any
+    call, argument or loop is not read, when the function may be reached
+    another way (a helper, a fixture, a module-level call, another function
+    of its module), when a test may replace a name the function reads, and
+    when a test could tell equal values apart: `2` and `2.0` are one value
+    only to `==`, and a list and its copy only where the test does nothing
+    but compare. The tests are
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+
+39. **A test that reads only what both versions share is not credited**
+    (#20639). A related call may return two different values while the test
+    looks at a part that is the same in both: `f(1, 2, 3)[-1] == 9` after
+    `xs = [a, b, c]` and `xs.append(9)`, `len(f(x)) == 2`, or
+    `round(f(1), 2) == 0.33`. ripr then runs such a test whole on both versions.
+    When every statement was read and every assertion holds both times, the
+    test counts as one that notices nothing, and rule 38 decides with it. The
+    message shows both results of one call and asks for an assertion on the
+    whole result. One assertion that fails on either version, or one statement
+    that is not read, keeps the class as it was.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only

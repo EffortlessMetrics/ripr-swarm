@@ -539,7 +539,11 @@ fn bracket_depth(line: &str) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PythonTermEvidence {
     /// The equality that would activate the term (`shipping_fee(subtotal_cents) != 0`).
-    pub(super) discriminator: String,
+    /// None where no such input is known.
+    pub(super) discriminator: Option<String>,
+    /// The tested calls already return a value that differs, and the
+    /// discriminator is an assertion that would read it.
+    pub(super) unread_result: bool,
     pub(super) observed_values: Vec<ValueFact>,
     pub(super) reason: String,
     /// The infection-stage summary the downgrade reports.
@@ -654,8 +658,9 @@ pub(super) fn python_inactive_term_evidence(
         .collect::<Vec<_>>()
         .join(" and ");
     Some(PythonTermEvidence {
+        unread_result: false,
         infection: "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string(),
-        discriminator: format!("{} != 0", term.text),
+        discriminator: Some(format!("{} != 0", term.text)),
         reason: format!(
             "static evidence gives the changed term `{}` the value 0 in every strong related test call a strong assertion observes ({}; `{}` {branch}), so those calls read the same asserted result with or without it",
             term.text,
