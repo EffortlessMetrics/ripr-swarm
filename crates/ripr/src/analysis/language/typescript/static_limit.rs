@@ -684,18 +684,31 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     "the importing file's nearest package tsconfig.json/jsconfig.json declares compilerOptions.paths but cannot be followed exactly (an unreadable references entry, a package-name extends form, an unreadable or invalid config, or both tsconfig.json and jsconfig.json declaring paths)".to_string(),
                     "declare compilerOptions.paths together with compilerOptions.baseUrl in that package config, or extend only relative config files inside the workspace, for credit".to_string(),
                 ),
+                // The test does call it, and no relation was found: a mock or
+                // a spy of the owner, or a chain ripr cannot follow. Telling
+                // the reader to call it would be untrue.
+                _ if resolved_module.is_some()
+                    && super::related_tests::contains_test_call_name(test, &import.local) =>
+                {
+                    (
+                        format!(
+                            "ripr cannot tell whether the call of `{}` in that test reaches the changed owner (a mock, a spy, a wrapper, a re-export or another function of that name may stand between them)",
+                            import.local
+                        ),
+                        String::new(),
+                    )
+                }
                 _ if let Some(module) = &resolved_module => {
-                    let name = import.imported.as_deref().unwrap_or(&owner.name);
-                    let call = if *module == normalized_module_path(&owner.file) {
-                        "call"
-                    } else {
-                        "if that module re-exports the changed owner, call"
+                    // A default import is known to the reader by its local name.
+                    let name = match import.imported.as_deref() {
+                        Some(name) if name != "default" => name,
+                        _ => &import.local,
                     };
                     (
                         format!(
                             "ripr found no call of `{name}` from `{module}` that it can follow in that test"
                         ),
-                        format!("{call} it directly in the test for credit"),
+                        "a direct call there, with the real module loaded, lets ripr check whether the test reaches the changed owner".to_string(),
                     )
                 }
                 _ if package_dir.is_some() => {
@@ -732,7 +745,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 sample_source,
                 why_not_actionable: format!(
                     "test `{}` imports `{}` from non-relative specifier `{}` \
-                     which plausibly targets owner `{}` in `{}`, {}; {recovery_hint}",
+                     which plausibly targets owner `{}` in `{}`, {}{}",
                     test.name,
                     imported,
                     import.source,
@@ -745,6 +758,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
                             "but the adapter could not resolve the specifier to a unique workspace file because {cause_text}"
                         )
                     },
+                    advice_clause(&recovery_hint),
                 ),
                 repair_route: "analysis/typescript-tsconfig-path-alias-resolution",
             };
@@ -760,6 +774,15 @@ pub(crate) fn alias_gap_for_unresolved_import(
         }
     }
     None
+}
+
+/// `recovery_hint` as a closing clause; nothing when there is no true advice.
+fn advice_clause(recovery_hint: &str) -> String {
+    if recovery_hint.is_empty() {
+        String::new()
+    } else {
+        format!("; {recovery_hint}")
+    }
 }
 
 /// Where `mock` is declared, as `file:line`; the file alone without a line.
@@ -799,18 +822,21 @@ impl TsAliasGapDisclosure {
     /// No-reach `missing` summary naming the importing test, the specifier
     /// and the typed cause.
     pub(crate) fn no_static_path_missing(&self, owner_name: &str) -> String {
+        // A resolved import may well be called, so only the relation is denied.
+        let (link, rest) = if self.resolved {
+            (
+                "resolves to a workspace file, but",
+                format!("ripr related no test to `{owner_name}`"),
+            )
+        } else {
+            (
+                "ripr did not resolve to a workspace file because",
+                format!("no resolved test references `{owner_name}(`"),
+            )
+        };
         format!(
-            "Test `{}` imports `{}` through non-relative specifier `{}`, which {} {}; no resolved test references `{}(`.",
-            self.test_name,
-            self.imported,
-            self.specifier,
-            if self.resolved {
-                "resolves to a workspace file, but"
-            } else {
-                "ripr did not resolve to a workspace file because"
-            },
-            self.cause,
-            owner_name
+            "Test `{}` imports `{}` through non-relative specifier `{}`, which {link} {}; {rest}.",
+            self.test_name, self.imported, self.specifier, self.cause,
         )
     }
 
@@ -818,7 +844,7 @@ impl TsAliasGapDisclosure {
     /// `static_unknown` (#16971).
     pub(crate) fn static_unknown_recommendation(&self) -> String {
         format!(
-            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which {} {}; {}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
+            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which {} {}{}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
             self.test_name,
             self.imported,
             self.specifier,
@@ -828,7 +854,7 @@ impl TsAliasGapDisclosure {
                 "ripr did not resolve because"
             },
             self.cause,
-            self.recovery_hint
+            advice_clause(&self.recovery_hint)
         )
     }
 }
