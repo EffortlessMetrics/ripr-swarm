@@ -124,6 +124,11 @@ impl<'s> Context<'s> {
         self.source
     }
 
+    /// Whether the file gives the macro `name` a meaning of its own.
+    pub(super) fn defines_macro(&self, name: &str) -> bool {
+        self.only::<ast::MacroRules>(name).is_some()
+    }
+
     pub(super) fn owner(&self) -> &str {
         &self.owner
     }
@@ -456,9 +461,9 @@ fn plain(function: &ast::Fn) -> bool {
 }
 
 /// The names a run gives the meaning they have in every file.
-const KNOWN_NAMES: [&str; 14] = [
-    "Arc", "Box", "Rc", "bool", "char", "f32", "f64", "Err", "None", "Ok", "Option", "Some",
-    "String", "Vec",
+const KNOWN_NAMES: [&str; 15] = [
+    "Arc", "Box", "Duration", "Rc", "bool", "char", "f32", "f64", "Err", "None", "Ok", "Option",
+    "Some", "String", "Vec",
 ];
 
 /// Whether the file gives one of the known names, or an integer type's, a

@@ -1,0 +1,6 @@
+# Statements that end or note a call, cuts and durations in a whole test run (#21662).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_function_that_asserts_logs_or_cuts_is_evaluated",
+]

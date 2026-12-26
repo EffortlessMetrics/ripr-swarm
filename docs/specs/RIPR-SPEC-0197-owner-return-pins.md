@@ -6116,7 +6116,9 @@ into a `Vec` or a `String`, and `push`, `sort` and the like on a local
 gives it. A decimal function whose result depends on the platform, such as
 `sin` or `powf`, is not. An enum of the owner's file is read like a struct, in
 a pattern and in `matches!` too, and `Box`, `Rc` and `Arc` as the value they
-hold (#21660). It
+hold (#21660). `println!` and the macros of `log` and `tracing` count for the
+values they take, `panic!` gives no answer where it is reached, and a cut
+`[a..b]` and `std::time::Duration` are read (#21662). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct

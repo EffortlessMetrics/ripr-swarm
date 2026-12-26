@@ -3,6 +3,7 @@
 
 use super::context::{Context, Record, function_in};
 use super::decimals::{self, FloatType};
+use super::durations;
 use super::imports::{Imports, imported_in_a_block};
 use super::inputs::default_value;
 use super::lists;
@@ -17,6 +18,7 @@ use ra_ap_syntax::ast::{
 };
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// How deep the read nests, so neither the read nor the run can overflow the
 /// stack.
@@ -24,6 +26,11 @@ const MAX_DEPTH: usize = 48;
 
 /// The most functions one owner may reach.
 const MAX_FUNCTIONS: usize = 16;
+
+/// Whatever these write, the function goes on as it would without them.
+const PRINT_MACROS: [&str; 4] = ["print", "println", "eprint", "eprintln"];
+const LOG_MACROS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
+const PANIC_MACROS: [&str; 4] = ["panic", "unreachable", "todo", "unimplemented"];
 
 /// An owner and the functions it calls, the owner first.
 pub(super) struct Program {
@@ -60,6 +67,8 @@ pub(super) enum Type {
     Float(FloatType),
     Bool,
     Char,
+    /// `std::time::Duration`.
+    Duration,
     Text,
     Tuple(Vec<Type>),
     Option(Box<Type>),
@@ -153,6 +162,14 @@ pub(super) enum Expression {
     Total(ArithOp, Type, Box<Expression>),
     /// Only as the last argument of a method.
     Closure(Vec<(Pattern, Type)>, Box<Expression>),
+    /// The operands of `println!` or `log::debug!`.
+    Dropped(Vec<Expression>),
+    /// `panic!` and the like.
+    Panic,
+    /// `whole[start..end]`, and whether the end belongs to it.
+    Cut(Box<Expression>, [Option<Box<Expression>>; 2], bool),
+    /// `Duration::from_millis(..)`, by the unit.
+    Duration(&'static str, Box<Expression>),
     /// `assert!`, or `assert_eq!`/`assert_ne!` as the comparison it makes.
     Assert(Box<Expression>),
 }
@@ -409,6 +426,7 @@ pub(super) fn declared(
             match name.as_str() {
                 "bool" => Type::Bool,
                 "char" => Type::Char,
+                "Duration" | "std::time::Duration" | "core::time::Duration" => Type::Duration,
                 "str" | "String" => Type::Text,
                 "Self" => type_of_the_file(self_type?, context),
                 name if IntType::named(name).is_some() => Type::Int(IntType::named(name)?),
@@ -442,10 +460,17 @@ pub(super) fn declared(
 
 /// `Rc` for `std::rc::Rc`.
 fn without_the_library(path: &str) -> &str {
-    ["std::rc::", "std::sync::", "std::boxed::", "std::vec::"]
-        .into_iter()
-        .find_map(|module| path.strip_prefix(module))
-        .unwrap_or(path)
+    [
+        "std::rc::",
+        "std::sync::",
+        "std::boxed::",
+        "std::vec::",
+        "std::time::",
+        "core::time::",
+    ]
+    .into_iter()
+    .find_map(|module| path.strip_prefix(module))
+    .unwrap_or(path)
 }
 
 /// A struct or an enum; a value of a type that is not read fits neither.
@@ -646,10 +671,13 @@ impl Reader<'_, '_> {
                 self.boxed(field.expr(), depth)?,
                 Step::Field(field_name(&field.name_ref()?)),
             ),
-            ast::Expr::IndexExpr(index) => Expression::Part(
-                self.boxed(index.base(), depth)?,
-                Step::Index(self.boxed(index.index(), depth)?),
-            ),
+            ast::Expr::IndexExpr(index) => {
+                let whole = self.boxed(index.base(), depth)?;
+                match index.index()? {
+                    ast::Expr::RangeExpr(range) => self.cut(whole, &range, depth)?,
+                    at => Expression::Part(whole, Step::Index(self.boxed(Some(at), depth)?)),
+                }
+            }
             ast::Expr::TupleExpr(tuple) => Expression::Tuple(self.all(tuple.fields(), depth)?),
             ast::Expr::ArrayExpr(array) if array.semicolon_token().is_none() => {
                 Expression::Array(self.all(array.exprs(), depth)?)
@@ -667,6 +695,24 @@ impl Reader<'_, '_> {
             ast::Expr::MacroExpr(invoked) => self.invocation(&invoked.macro_call()?, depth)?,
             _ => return None,
         })
+    }
+
+    fn cut(
+        &mut self,
+        whole: Box<Expression>,
+        range: &ast::RangeExpr,
+        depth: usize,
+    ) -> Option<Expression> {
+        use ra_ap_syntax::ast::RangeItem;
+        let mut bound = |bound: Option<ast::Expr>| {
+            Some(match bound {
+                Some(bound) => Some(self.boxed(Some(bound), depth)?),
+                None => None,
+            })
+        };
+        let bounds = [bound(range.start())?, bound(range.end())?];
+        let inclusive = range.op_kind()? == ast::RangeOp::Inclusive;
+        Some(Expression::Cut(whole, bounds, inclusive))
     }
 
     /// What a `for` runs over: a range, or a value that is an array.
@@ -716,6 +762,9 @@ impl Reader<'_, '_> {
         // `i32::MAX`.
         let qualifier = path.qualifier()?.syntax().text().to_string();
         let name = path.segment()?.name_ref()?.text().to_string();
+        if name == "ZERO" && without_the_library(&qualifier) == "Duration" {
+            return Some(Expression::Constant(Data::Duration(Duration::ZERO)));
+        }
         if let Some(value) = decimals::constant(&qualifier, &name) {
             return Some(Expression::Constant(value));
         }
@@ -919,6 +968,23 @@ impl Reader<'_, '_> {
                 }
             }
             let pointer = without_the_library(qualifier);
+            if pointer == "Duration" && arguments.len() == 1 {
+                let unit = durations::UNITS.into_iter().find(|unit| *unit == name)?;
+                return Some(Expression::Duration(unit, argument(&mut arguments)?));
+            }
+            if ["std::cmp", "core::cmp", "cmp"].contains(&pointer)
+                && matches!(name.as_str(), "max" | "min")
+            {
+                let other = arguments.pop()?;
+                let receiver = argument(&mut arguments)?;
+                return Some(Expression::Method(
+                    name,
+                    receiver,
+                    vec![other],
+                    Vec::new(),
+                    None,
+                ));
+            }
             if name == "new" && ["Box", "Rc", "Arc"].contains(&pointer) {
                 return Some(*argument(&mut arguments)?);
             }
@@ -1167,7 +1233,22 @@ impl Reader<'_, '_> {
     }
 
     fn operands(&mut self, invoked: &ast::MacroCall, depth: usize) -> Option<Expression> {
-        let name = invoked.path()?.as_single_name_ref()?.text().to_string();
+        let path = invoked.path()?;
+        let name = path.segment()?.name_ref()?.text().to_string();
+        let of_a_log = LOG_MACROS.contains(&name.as_str());
+        if let Some(holder) = path.qualifier() {
+            let holder = holder.syntax().text().to_string();
+            let known =
+                holder == "std" || of_a_log && ["log", "tracing"].contains(&holder.as_str());
+            if !known {
+                return None;
+            }
+        } else if self.context.defines_macro(&name) {
+            return None;
+        }
+        if PANIC_MACROS.contains(&name.as_str()) {
+            return Some(Expression::Panic);
+        }
         let (texts, repeated) = operand_texts(invoked)?;
         if name == "matches" {
             let [value, pattern] = texts.as_slice() else {
@@ -1190,8 +1271,12 @@ impl Reader<'_, '_> {
         if repeated {
             return None;
         }
-        if !self.in_test {
-            return None;
+        if of_a_log || PRINT_MACROS.contains(&name.as_str()) {
+            // The first one is the text that says how to write the others.
+            if operands.len() > 0 && !matches!(operands.next(), Some(ast::Expr::Literal(_))) {
+                return None;
+            }
+            return Some(Expression::Dropped(self.all(operands, depth)?));
         }
         let first = self.boxed(operands.next(), depth)?;
         let negated = match name.as_str() {
@@ -1244,6 +1329,7 @@ impl Reader<'_, '_> {
                 let bound = |pattern: ast::Pat| match pattern {
                     ast::Pat::LiteralPat(literal) => match literal_pattern(&literal)? {
                         Data::Int(value, _) => Some(value),
+                        Data::Char(character) => Some(i128::from(u32::from(character))),
                         _ => None,
                     },
                     _ => None,

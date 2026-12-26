@@ -5,7 +5,7 @@ use super::reader::{
     Arm, Block, Expression, Function, Pattern, Place, Program, Statement, Step, Test, Type,
 };
 use super::values::{self, Data};
-use super::{decimals, parsing};
+use super::{decimals, durations, parsing};
 use ra_ap_syntax::ast::ArithOp;
 
 /// Expressions and statements one run may evaluate. A longer run gives no
@@ -273,8 +273,29 @@ impl<'p> Machine<'p> {
                 };
                 part(&mut whole, &step)?.clone()
             }
+            Expression::Dropped(values) => {
+                for value in values {
+                    value_of!(self.expression(value));
+                }
+                Data::Unit
+            }
+            // A panic that a run reaches ends it without an answer.
+            Expression::Panic => return None,
+            Expression::Cut(whole, bounds, inclusive) => {
+                let whole = value_of!(self.expression(whole));
+                let mut found = [None, None];
+                for (bound, found) in bounds.iter().zip(&mut found) {
+                    if let Some(bound) = bound {
+                        *found = Some(value_of!(self.expression(bound)).index()?);
+                    }
+                }
+                cut(&whole, found, *inclusive)?
+            }
+            Expression::Duration(unit, amount) => {
+                durations::from_units(unit, &value_of!(self.expression(amount)))?
+            }
             Expression::Assert(claim) => {
-                self.asserted = true;
+                self.asserted |= self.calls == 0;
                 if !value_of!(self.expression(claim)).truth()? {
                     return None;
                 }
@@ -671,6 +692,9 @@ impl<'p> Machine<'p> {
                 self.locals.push((name.clone(), value.clone()));
                 true
             }
+            (Pattern::Range(low, high), Data::Char(character)) => {
+                (*low..=*high).contains(&i128::from(u32::from(*character)))
+            }
             (Pattern::Range(low, high), Data::Int(value, ty)) => {
                 // A bound past the type wraps under `allow(overflowing_literals)`.
                 for bound in [*low, *high] {
@@ -762,6 +786,27 @@ fn part<'d>(whole: &'d mut Data, step: &PathStep<'_>) -> Option<&'d mut Data> {
     }
 }
 
+/// `whole[start..end]`. A cut outside the whole or inside a character panics.
+fn cut(whole: &Data, [start, end]: [Option<usize>; 2], inclusive: bool) -> Option<Data> {
+    let start = start.unwrap_or(0);
+    let until = |length: usize| match end {
+        Some(end) if inclusive => end.checked_add(1),
+        Some(end) => Some(end),
+        None => Some(length),
+    };
+    match whole {
+        Data::Array(parts) => {
+            let parts = parts.get(start..until(parts.len())?)?;
+            Some(Data::Array(parts.to_vec()))
+        }
+        Data::Text(text) => {
+            let part = text.get(start..until(text.len())?)?;
+            Some(Data::Text(part.to_string()))
+        }
+        _ => None,
+    }
+}
+
 /// The integers from `start` to `end`.
 fn numbers(start: &Data, end: &Data, inclusive: bool) -> Option<Data> {
     let (Data::Int(from, from_type), Data::Int(to, to_type)) = (start, end) else {
@@ -803,9 +848,10 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
             Some(values::optional(Some(typed(ty, (**payload).clone())?)))
         }
         (Type::Text, Data::Gathered(parts)) => lists::gathered_text(parts).map(Data::Text),
-        (Type::Bool, Data::Bool(_)) | (Type::Char, Data::Char(_)) | (Type::Text, Data::Text(_)) => {
-            Some(value)
-        }
+        (Type::Duration, Data::Duration(_))
+        | (Type::Bool, Data::Bool(_))
+        | (Type::Char, Data::Char(_))
+        | (Type::Text, Data::Text(_)) => Some(value),
         (Type::Record(name), Data::Record(shape, _)) if shape.name == *name => Some(value),
         (Type::Enum(name), Data::Record(shape, _)) if shape.ty() == name => Some(value),
         (Type::Array(ty, length), Data::Array(parts)) if parts.len() == *length => {

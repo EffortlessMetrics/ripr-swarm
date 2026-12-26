@@ -3,6 +3,7 @@
 use super::super::code_name_tokens;
 use super::context::{Context, Record};
 use super::decimals::{self, FloatType};
+use super::durations;
 use super::grid::separation_grid;
 use super::lists::{MAX_PARTS, example_lists};
 use super::machine::Machine;
@@ -11,6 +12,7 @@ use super::texts::example_texts;
 use super::values::{Data, optional};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast};
+use std::time::Duration;
 
 /// The parameters, and parts of parameters, whose values are varied.
 const MAX_INPUTS: usize = 4;
@@ -140,6 +142,7 @@ impl Examples<'_, '_> {
             Type::Float(ty) => self.decimals(*ty),
             Type::Bool => vec![Data::Bool(false), Data::Bool(true)],
             Type::Char => self.characters(),
+            Type::Duration => durations::examples(),
             Type::Text => {
                 let texts = example_texts(self.varied, self.versions);
                 texts.into_iter().map(Data::Text).collect()
@@ -299,6 +302,7 @@ fn example(ty: &Type, context: &Context<'_>, derived: bool, depth: usize) -> Opt
         Type::Float(ty) => decimals::literal(0.0, Some(*ty)),
         Type::Bool => Data::Bool(false),
         Type::Char => Data::Char('\0'),
+        Type::Duration => Data::Duration(Duration::ZERO),
         Type::Text => Data::Text(String::new()),
         Type::Option(_) => optional(None),
         Type::List(_) => Data::Array(Vec::new()),

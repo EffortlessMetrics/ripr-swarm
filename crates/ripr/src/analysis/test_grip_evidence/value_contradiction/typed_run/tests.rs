@@ -184,8 +184,6 @@ fn what_the_text_does_not_decide_gives_no_answer() {
         "fn f(a: i32) -> i32 { let mut b = a; let c = &mut b; *c += 1; b }",
         "fn f<T>(a: T) -> T { a }",
         "fn f(a: u128) -> u128 { a }",
-        "fn f(a: i32) -> i32 { println!(); a }",
-        "fn f(a: i32) -> i32 { assert!(a > 0); a }",
         "fn f(a: i32) -> i32 { if a > 0 { panic!() } a }",
         "fn f(a: usize) -> usize { usize::MAX - a }",
         "fn f(a: usize) -> usize { (0 - a as i64) as usize }",
@@ -648,5 +646,103 @@ fn a_conversion_takes_the_type_that_its_value_goes_to() {
     ] {
         let found = answer(owner, argument.clone());
         assert!(found.same(&expected), "{owner}: {found:?}");
+    }
+}
+
+/// The expected values are computed by the standard library.
+#[test]
+fn an_integer_a_cut_or_a_duration_gives_what_rust_gives() {
+    let int = |value: i64| Data::Int(i128::from(value), None);
+    for value in [-128i8, -7, -1, 0, 1, 5, 127] {
+        for (body, expected) in [
+            ("a.count_ones()", int(value.count_ones().into())),
+            ("a.count_zeros()", int(value.count_zeros().into())),
+            ("a.leading_zeros()", int(value.leading_zeros().into())),
+            ("a.trailing_zeros()", int(value.trailing_zeros().into())),
+            ("a.unsigned_abs() as u32", int(value.unsigned_abs().into())),
+            (
+                "a.signum() as u32",
+                int(i64::from(i32::from(value.signum()).cast_unsigned())),
+            ),
+            ("a.rem_euclid(3) as u32", int(value.rem_euclid(3).into())),
+            (
+                "a.div_euclid(-1) as u32",
+                match value.checked_div_euclid(-1) {
+                    Some(found) => int(i64::from(i32::from(found).cast_unsigned())),
+                    None => Data::Unit,
+                },
+            ),
+        ] {
+            let owner = format!("fn f(a: i8) -> u32 {{ {body} }}");
+            let found = answer(&owner, Data::Int(value.into(), IntType::named("i8")));
+            assert!(found.same(&expected), "{body} at {value}: {found:?}");
+        }
+    }
+    let number = Data::Int(1_500, IntType::named("u64"));
+    for (returns, body, expected) in [
+        ("u64", "Duration::from_millis(a).as_secs()", int(1)),
+        (
+            "u64",
+            "Duration::from_millis(a).as_millis() as u64",
+            int(1_500),
+        ),
+        (
+            "bool",
+            "std::time::Duration::from_secs(a) > Duration::ZERO",
+            Data::Bool(true),
+        ),
+        (
+            "Duration",
+            "Duration::from_secs(1) - Duration::from_secs(a)",
+            Data::Unit,
+        ),
+        ("u64", "a.div_ceil(1_000)", int(2)),
+        ("u64", "a.abs_diff(2_000)", int(500)),
+        ("u64", "std::cmp::min(a, 7)", int(7)),
+        ("u64", "{ assert!(a > 5, \"{a}\"); a }", int(1_500)),
+        ("u64", "{ assert!(a < 5); a }", Data::Unit),
+        (
+            "u64",
+            "if a > 5 { a } else { panic!(\"small {a}\") }",
+            int(1_500),
+        ),
+        ("u64", "if a < 5 { a } else { unreachable!() }", Data::Unit),
+        (
+            "u64",
+            "{ println!(\"{a} {}\", a + 1); log::debug!(\"x\"); a }",
+            int(1_500),
+        ),
+        ("u64", "{ println!(\"{}\", other(a)); a }", Data::Unit),
+        ("u64", "{ mine::info!(\"{a}\"); a }", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(a: u64) -> {returns} {{ {body} }}"),
+            number.clone(),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    for (character, expected) in [('b', true), ('g', false), ('Z', false)] {
+        let body = "matches!(c, 'a'..='f')";
+        let found = answer(
+            &format!("fn f(c: char) -> bool {{ {body} }}"),
+            Data::Char(character),
+        );
+        assert!(found.same(&Data::Bool(expected)), "{character}: {found:?}");
+    }
+    let text = |text: &str| Data::Text(text.to_string());
+    for (body, expected) in [
+        ("&s[1..]", text("b\u{e9}")),
+        ("&s[..=1]", text("ab")),
+        ("&s[..]", text("ab\u{e9}")),
+        // Inside a character, past the end, and a start behind the end.
+        ("&s[3..]", Data::Unit),
+        ("&s[..9]", Data::Unit),
+        ("&s[2..1]", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(s: &str) -> &str {{ {body} }}"),
+            text("ab\u{e9}"),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
     }
 }

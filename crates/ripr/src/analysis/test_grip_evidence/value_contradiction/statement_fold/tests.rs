@@ -12,7 +12,7 @@ fn a_shape_the_text_does_not_decide_gives_no_answer() {
         // The token fold reads this one.
         "fn f(n: i32) -> i32 { n + 1 }",
         "fn f(n: i32) -> i32 { let m = other(n); m }",
-        "fn f(n: i32) -> i32 { if n > 90 { panic!() } let m = n; m }",
+        "fn f(n: i32) -> i32 { let m = n; if n > 0 { panic!() } m }",
         "fn f(n: i32) -> i32 { let m = LIMIT; m + n }",
         "fn f(n: i32) -> i32 { #[cfg(unix)] return 1; n }",
         "fn f(n: i32) -> i32 { let mut m = n; { #[cfg(unix)] { m += 1; } } m }",

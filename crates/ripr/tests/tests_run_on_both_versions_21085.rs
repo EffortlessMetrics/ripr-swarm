@@ -893,3 +893,50 @@ fn an_enum_array_or_box_that_agrees_is_not_exposed() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21662: statements that end or note a call, cuts and durations.
+#[test]
+fn a_function_that_asserts_logs_or_cuts_is_evaluated() -> Result<(), String> {
+    for (signature, before, change, agrees, separates) in [
+        (
+            "(a: i32) -> i32",
+            "assert!(a > 0);\n    if a > 90 { panic!(\"{a}\") }\n    println!(\"{a}\");",
+            ("a * 2", "a + 2"),
+            "assert_eq!(value(2), 4);",
+            "assert_eq!(value(3), 5);",
+        ),
+        (
+            "(a: i32) -> i32",
+            "let a = std::cmp::max(a, 0);",
+            ("a * 2", "a + 2"),
+            "assert_eq!(value(2), 4);",
+            "assert_eq!(value(3), 5);",
+        ),
+        (
+            "(s: &str) -> &str",
+            "",
+            ("&s[1..]", "&s[..1]"),
+            "assert_eq!(value(\"aa\"), \"a\");",
+            "assert_eq!(value(\"ab\"), \"a\");",
+        ),
+        (
+            "(a: u64) -> std::time::Duration",
+            "",
+            (
+                "std::time::Duration::from_secs(a)",
+                "std::time::Duration::from_millis(a)",
+            ),
+            "assert_eq!(value(0), std::time::Duration::ZERO);",
+            "assert_eq!(value(1), std::time::Duration::from_millis(1));",
+        ),
+    ] {
+        let lib = format!(
+            "pub fn value{signature} {{\n    {before}\n    {}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}

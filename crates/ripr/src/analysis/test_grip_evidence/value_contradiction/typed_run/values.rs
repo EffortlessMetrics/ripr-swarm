@@ -2,9 +2,10 @@
 
 use super::super::declared_integer_range;
 use super::decimals::{self, FloatType};
-use super::{characters, lists, texts};
+use super::{characters, durations, integers, lists, texts};
 use ra_ap_syntax::ast::{self, ArithOp, CmpOp};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// A primitive integer type, by its spelling. The size of `usize` and `isize`
 /// depends on the target, so their values are held to 32 bits.
@@ -158,6 +159,7 @@ pub(super) enum Data {
     Array(Vec<Data>),
     /// What `collect()` gathered, until a declared type says into what.
     Gathered(Vec<Data>),
+    Duration(Duration),
     /// What `parse()` says is wrong with a text.
     Refusal(String),
     /// `Some(..)`, `None`, `Ok(..)` or `Err(..)`.
@@ -228,6 +230,7 @@ impl Data {
                 decimals::compared((*left, *ty), (*right, *other), by_operator)
             }
             (Data::Refusal(left), Data::Refusal(right)) => Some(left == right),
+            (Data::Duration(left), Data::Duration(right)) => Some(left == right),
             (Data::Bool(left), Data::Bool(right)) => Some(left == right),
             (Data::Text(left), Data::Text(right)) => Some(left == right),
             (Data::Char(left), Data::Char(right)) => Some(left == right),
@@ -325,6 +328,7 @@ pub(super) fn arithmetic(
         (Data::Float(left, ty), Data::Float(right, other)) => {
             return decimals::arithmetic(op, (*left, *ty), (*right, *other), unlinked);
         }
+        (Data::Duration(left), right) => return durations::arithmetic(op, *left, right),
         (Data::Text(left), Data::Text(right)) if op == ArithOp::Add => {
             return texts::joined(left, right);
         }
@@ -399,6 +403,7 @@ pub(super) fn compare(op: CmpOp, left: &Data, right: &Data) -> Option<bool> {
             (Data::Bool(left), Data::Bool(right)) => left.cmp(right),
             (Data::Text(left), Data::Text(right)) => left.cmp(right),
             (Data::Char(left), Data::Char(right)) => left.cmp(right),
+            (Data::Duration(left), Data::Duration(right)) => left.cmp(right),
             _ => return None,
         },
     };
@@ -456,6 +461,7 @@ pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Dat
         }
         (Data::Variant(variant, payload), _) => variant_method(name, variant, payload, arguments),
         (Data::Int(value, Some(ty)), _) => (integer_method(name, *value, *ty, arguments))
+            .or_else(|| integers::method(name, *value, *ty, arguments))
             .or_else(|| characters::byte_method(name, *value, *ty, arguments)),
         // `Ord` chooses alike whatever type the literals have.
         (Data::Int(value, None), [Data::Int(other, ty)]) if name == "min" => {
@@ -464,6 +470,7 @@ pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Dat
         (Data::Int(value, None), [Data::Int(other, ty)]) if name == "max" => {
             Some(Data::Int(*value.max(other), *ty))
         }
+        (Data::Duration(value), _) => durations::method(name, *value, arguments),
         _ => None,
     }
 }

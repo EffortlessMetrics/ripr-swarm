@@ -109,7 +109,7 @@ pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
     let mut texts: Vec<String> = ["", "a", " A\u{c9}b "].map(str::to_string).into();
     if versions.iter().any(|version| version.contains("parse")) {
         texts.truncate(1);
-        texts.extend([" 7 ", "12", "-3.5", "true"].map(str::to_string));
+        texts.extend([" 7 ", "12", "-3.5", "true", "-4", "0"].map(str::to_string));
     }
     let spelled: Vec<String> = versions.into_iter().flat_map(spelled_texts).collect();
     let within = spelled.iter().map(|text| format!("a{text}b{text}c"));
