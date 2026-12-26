@@ -136,6 +136,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod one_value_check;
 mod passed_closure_guard;
 mod push_argument_guard;
 mod returned_member_effect;
@@ -143,6 +144,7 @@ mod returned_member_effect;
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
+mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);

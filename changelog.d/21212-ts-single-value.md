@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+- TypeScript: checks that accept one value only now count as exact, as `toBe(true)` does: `toBeNull()`, `toBeUndefined()`, AVA `t.true(x)` and `t.false(x)`, chai `assert.isTrue(x)`, `isFalse`, `isNull`, `isUndefined`, and `expect(x).to.be.true`, `.false`, `.null`, `.undefined`. ripr used to call them loose checks and asked for an exact assertion the test already had (#21212).
+- TypeScript: a changed value written to an argument (`m.set("a", 2)`, `m.push(2)`) is no longer credited to an exact check that cannot see it: a read of another key of a plain `Map`, the size, an element that was there before, or a call that has nothing to do with `m`. Those checks pass on both versions (#21457).
