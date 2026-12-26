@@ -48,6 +48,9 @@ use crate::analysis::language::python::{OwnerKind, PythonParameter};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 
+mod receiver_fields;
+pub(super) use receiver_fields::bind_receiver_fields;
+
 /// Rows read from constructor calls, or None when the owner is not a
 /// constructor dunder this module models or any strong related test is not
 /// read whole.

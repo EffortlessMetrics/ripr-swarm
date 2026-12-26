@@ -626,10 +626,14 @@ fn assigns_imported_attribute(text: &str, imports: &[PythonImport]) -> bool {
         let Some((root, _)) = target.split_once('.') else {
             return false;
         };
+        // `import p.m` binds `p`, so `p.m.Account.__init__ = ...` writes
+        // through that import as well (#21435 review).
         target
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
-            && imports.iter().any(|import| import.alias == root)
+            && imports
+                .iter()
+                .any(|import| import.alias == root || import.alias.split('.').next() == Some(root))
     })
 }
 

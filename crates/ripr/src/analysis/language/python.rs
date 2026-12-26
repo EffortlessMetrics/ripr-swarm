@@ -3448,6 +3448,8 @@ mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
 #[cfg(test)]
+mod receiver_field_tests;
+#[cfg(test)]
 mod replaced_checks_tests;
 #[cfg(test)]
 mod table_readers_tests;
