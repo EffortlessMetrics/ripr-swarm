@@ -14,7 +14,7 @@ Spec: RIPR-SPEC-0238
 
 The finding is `weakly_exposed`: the comparison relates the method to itself.
 
-Why the cards: the finding keeps a strong oracle that does not discriminate the change, so it carries one repair card.
+Why the cards: the comparison is read as a weak relational check, which leaves the finding without a strong oracle, so it carries one `NoStrongOracle` repair card.
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):

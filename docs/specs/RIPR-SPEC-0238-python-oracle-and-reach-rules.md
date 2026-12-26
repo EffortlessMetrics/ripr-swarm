@@ -319,7 +319,7 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `assert k.size() == expected` is weak. The class name must reach the
    test through one import of the owner's own module (`from ver import K`,
    `import ver` then `ver.K()`) and be bound or defined by nothing else in
-   the test file; the method must directly follow the construction; and the
+   the test file nor be a test parameter; the method must directly follow the construction; and the
    receiver name must be no test parameter, share no line of the file with
    a walrus, `global`, `nonlocal`, `case`, `as`, `for`, `import` or `del`,
    and be used by the test for nothing but its construction and calls of
@@ -328,9 +328,12 @@ one changed raise only (#12952); the general class-only table row stays weak.
    of the same name (`statistics.mean(..)`, `REF.mean()`, a class the test
    file defines, a same-named class of another module), a method of an
    attribute (`K().log.count(1)`), a before-and-after comparison around a
-   mutation of the receiver (`before = s.count(); s.push(1)`), and a
+   mutation the test writes through the receiver (`before = s.count();
+   s.push(1)`), and a
    receiver the test did not build from the class keep their credit
-   (#21738). Residual credit kept by these guards: inherited methods, a
+   (#21738). A method that mutates its own receiver, or a mutation through an
+   object handed to the constructor, is still read as relational, as the
+   same function comparison is. Residual credit kept by these guards: inherited methods, a
    receiver from a fixture, a method name several classes define, and a
    forwarder to the method. Known limits, all keeping credit rather
    than demoting: bindings and forwarder bodies are followed to a fixed depth

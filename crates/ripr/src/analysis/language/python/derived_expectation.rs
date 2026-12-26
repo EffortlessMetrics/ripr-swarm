@@ -325,6 +325,11 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
         .then_some(*owner)
     }
 
+    /// Whether exactly one workspace owner is called `name`.
+    fn has_sole_site(&self, name: &str) -> bool {
+        self.sites.get(name).is_some_and(|sites| sites.len() == 1)
+    }
+
     fn has_rival(&self, name: &str) -> bool {
         self.sites.get(name).is_some_and(|sites| sites.len() > 1)
     }
@@ -1581,10 +1586,12 @@ impl<'a> TestScope<'a> {
         method: &str,
         index: &OwnerIndex<'_, '_>,
     ) -> bool {
-        if self.test.fixtures.iter().any(|fixture| fixture == receiver)
-            || self
-                .names
-                .is_none_or(|names| names.rebound.contains(receiver))
+        // Most dotted calls name no workspace method: decide those first.
+        if !index.has_sole_site(method)
+            || self.test.fixtures.iter().any(|fixture| fixture == receiver)
+            || self.names.is_none_or(|names| {
+                names.rebound.contains(receiver) || names.defined.contains(receiver)
+            })
         {
             return false;
         }
@@ -1640,6 +1647,10 @@ impl<'a> TestScope<'a> {
         let (Some(import), None) = (imports.next(), imports.next()) else {
             return false;
         };
+        if !index.has_sole_site(method) || self.test.fixtures.iter().any(|fixture| fixture == first)
+        {
+            return false;
+        }
         // Without the file's text no shadowing can be ruled out.
         let shadowed = !self.bound(first).is_empty()
             || self.names.is_none_or(|names| names.defined.contains(first));
