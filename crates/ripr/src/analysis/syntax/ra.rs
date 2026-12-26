@@ -12,12 +12,12 @@ mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
 pub(crate) use closure_callbacks::{
-    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, call_making_closure_positions,
-    closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
-    opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
-    passes_call_making_closure_many, unconditionally_invoked_param_positions,
-    visible_module_static_names,
+    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, ModuleStaticsByFn,
+    call_making_closure_positions, closure_argument_positions, closure_argument_positions_many,
+    forwarded_callback_params, invoked_callback_params, invoked_callback_params_many,
+    lendable_names, macro_call_columns, module_statics_by_fn, opaque_callable_param_names,
+    param_never_mentioned, passes_call_making_closure, passes_call_making_closure_many,
+    unconditionally_invoked_param_positions,
 };
 pub(crate) use owner_scopes::{EnclosingScopeKind, enclosing_scopes};
 use probe_shapes::extract_parser_probe_shapes;
@@ -2409,7 +2409,7 @@ fn production_owner_module_paths_in(
     paths
 }
 
-pub(super) fn module_attributes_require_test(module: &ast::Module) -> bool {
+pub(in crate::analysis) fn module_attributes_require_test(module: &ast::Module) -> bool {
     cfg_predicates::attributes_require_test(
         module.attrs().map(|attr| attr.syntax().text().to_string()),
     )
@@ -3363,7 +3363,7 @@ fn path_last_segment_name(path: &ast::Path) -> Option<String> {
     Some(ident_name(name_ref.text()).to_string())
 }
 
-fn use_tree_binds_name(tree: &ast::UseTree, name: &str) -> bool {
+pub(super) fn use_tree_binds_name(tree: &ast::UseTree, name: &str) -> bool {
     if let Some(rename) = tree.rename() {
         return rename
             .name()

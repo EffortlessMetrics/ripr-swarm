@@ -173,6 +173,51 @@ fn markdown_selector_keeps_provisional_contract_paths() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn workflow_settings_change_requires_a_nonempty_libtest_receipt() -> TestResult {
+    let fixture = Fixture::new()?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("README.md", "Earlier sort key\n")?;
+    fixture.write("docs/CI.md", "Workflow settings\n")?;
+    let base = fixture.commit()?;
+    fixture.write("docs/how-to/triage-a-finding.md", "Prose tip\n")?;
+    let head = fixture.commit()?;
+    let script = docs_scope_shell("Markdown contract tests (ripr and repo-policy asserted docs)")?;
+    let (empty, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "0")?;
+    let name = "cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract";
+    assert_eq!(
+        calls,
+        format!("test --locked -p ripr --lib {name} -- --exact --format=pretty --color=never\n")
+    );
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8(empty.stdout)?.contains("missing exact CI settings contract result"));
+
+    let receipt = format!("test {name} ... ok");
+    let (passed, calls) =
+        capability_calls_with_receipt(&fixture, &script, &protected, &base, &head, "0", &receipt)?;
+    assert!(passed.status.success(), "{passed:?}");
+    assert_eq!(
+        calls.lines().count(),
+        3,
+        "both existing Markdown test commands must still run"
+    );
+    let (failed, calls) =
+        capability_calls_with_receipt(&fixture, &script, &protected, &base, &head, "37", &receipt)?;
+    assert_eq!(
+        failed.status.code(),
+        Some(37),
+        "a passing line cannot override cargo failure"
+    );
+    assert_eq!(calls.lines().count(), 1);
+
+    // Once the prefix is landed, the same prose tip has no new settings obligation.
+    let (prose, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
+    assert!(prose.status.success(), "{prose:?}");
+    assert!(calls.is_empty());
+    Ok(())
+}
+
 fn capability_calls(
     fixture: &Fixture,
     script: &str,
@@ -190,6 +235,18 @@ fn capability_calls_for_cohort(
     base: &str,
     head: &str,
     cargo_exit: &str,
+) -> TestResult<(Output, String)> {
+    capability_calls_with_receipt(fixture, script, protected_main, base, head, cargo_exit, "")
+}
+
+fn capability_calls_with_receipt(
+    fixture: &Fixture,
+    script: &str,
+    protected_main: &str,
+    base: &str,
+    head: &str,
+    cargo_exit: &str,
+    receipt: &str,
 ) -> TestResult<(Output, String)> {
     let calls = fixture.root.join(".git/capability-calls");
     fs::write(&calls, "")?;
@@ -223,7 +280,7 @@ fn capability_calls_for_cohort(
     };
     fs::write(fixture.root.join(".git/scope-paths"), bytes)?;
     let script = format!(
-        "cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then cat .git/scope-paths; return \"$SCOPE_EXIT\"; fi; printf '%s\\n' \"$*\" >> .git/capability-calls; return \"$CARGO_EXIT\"; }}\n{script}"
+        "cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then cat .git/scope-paths; return \"$SCOPE_EXIT\"; fi; printf '%s\\n' \"$*\" >> .git/capability-calls; if [ -n \"$TEST_RECEIPT\" ]; then printf '%s\\n' \"$TEST_RECEIPT\"; fi; return \"$CARGO_EXIT\"; }}\n{script}"
     );
     let output = fixture.run(
         &script,
@@ -231,6 +288,7 @@ fn capability_calls_for_cohort(
             ("BASE_SHA", base),
             ("HEAD_SHA", head),
             ("CARGO_EXIT", cargo_exit),
+            ("TEST_RECEIPT", receipt),
             ("SCOPE_EXIT", scope_exit),
             ("TMPDIR", ".git/selector-temp"),
         ],
@@ -967,6 +1025,8 @@ fn missing_disjoint_ambiguous_merge_bases_and_partial_diff_fail_closed() -> Test
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 fn routed_result(
     fixture: &Fixture,
     event: &str,
@@ -986,6 +1046,7 @@ fn routed_result(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn routed_result_admitted(
     fixture: &Fixture,
     event: &str,
@@ -1013,6 +1074,7 @@ fn routed_result_admitted(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn routed_result_with_vscode(
     fixture: &Fixture,
     event: &str,
@@ -1127,6 +1189,8 @@ fn actual_result_block_treats_other_labels_as_a_nonrequest_that_never_qualifies(
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_verdict() -> TestResult
 {
@@ -1159,6 +1223,8 @@ fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_ver
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn actual_result_block_requires_successful_detection_and_selected_proof() -> TestResult {
     let fixture = Fixture::new()?;
@@ -1405,6 +1471,7 @@ fn extension_history_select(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn extension_history_has_only_commits_and_trees(
     fixture: &Fixture,
     history: &str,
@@ -1423,6 +1490,8 @@ fn extension_history_has_only_commits_and_trees(
         .all(|kind| matches!(kind, "commit" | "tree")))
 }
 
+// The fetch step is Linux runner shell and needs GNU `timeout`, which macOS lacks.
+#[cfg(target_os = "linux")]
 #[test]
 fn extension_blobless_history_preserves_selection_and_fresh_prefix_settlement() -> TestResult {
     let fixture = Fixture::new()?;
@@ -1823,10 +1892,19 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
             ("push", "", "success", "admitted", false),
             ("workflow_dispatch", "", "success", "admitted", false),
         ] {
-            for phase in ["qualification", "admission", ""] {
+            for (phase, repository) in
+                ["qualification", "admission", ""]
+                    .into_iter()
+                    .flat_map(|phase| {
+                        ["EffortlessMetrics/ripr-swarm", "EffortlessMetrics/ripr"]
+                            .map(move |repository| (phase, repository))
+                    })
+            {
                 // These production predicates use only string equality, conjunction,
                 // disjunction and parentheses, whose decisions match Bash [[ ... ]].
+                // The repository guard admits ripr-swarm only (policy/repository-guard.toml).
                 let expression = condition
+                    .replace("github.repository", &format!("'{repository}'"))
                     .replace("needs.admission.result", &format!("'{result}'"))
                     .replace("needs.admission.outputs.status", &format!("'{status}'"))
                     .replace("needs.admission.outputs.proof_phase", &format!("'{phase}'"))
@@ -1841,8 +1919,12 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
                 assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
                 assert_eq!(
                     output.status.success(),
-                    expected && phase == "qualification",
-                    "{condition}: {event}/{label}/{result}/{status}/{phase}"
+                    expected
+                        && phase == "qualification"
+                        // A step condition inside a guarded job carries no guard of its own.
+                        && (repository == "EffortlessMetrics/ripr-swarm"
+                            || !condition.contains("github.repository")),
+                    "{condition}: {event}/{label}/{result}/{status}/{phase}/{repository}"
                 );
             }
         }

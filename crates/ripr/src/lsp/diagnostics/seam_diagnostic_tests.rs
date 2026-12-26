@@ -1454,6 +1454,155 @@ fn gap_diagnostic_commands_bind_the_selected_root_not_the_server_cwd() -> Result
     result
 }
 
+const PORTABLE_REGENERATION: &str = "ripr check --root . --mode instant --format repo-exposure-json > target/ripr/reports/repo-exposure.json";
+
+/// A record whose legacy regeneration strings are `commands`, with one typed
+/// spec whose route is the canonical repo-exposure check and whose display is
+/// `spec_display`.
+fn regeneration_record(commands: &[&str], spec_display: &str) -> Result<GapRecord, String> {
+    let mut spec = crate::agent::command_specs::report_regeneration_command_spec_from_display(
+        PORTABLE_REGENERATION,
+        Path::new("."),
+    )
+    .ok_or("the repo-exposure check route was not recoverable")?;
+    spec.display = spec_display.to_string();
+    let mut record = gap_record(true);
+    record.regeneration_commands = commands.iter().map(|text| text.to_string()).collect();
+    record
+        .command_specs
+        .get_or_insert_with(Default::default)
+        .regeneration = vec![spec];
+    Ok(record)
+}
+
+fn regeneration_data(root: &Path, record: &GapRecord) -> serde_json::Value {
+    gap_record_diagnostic_data_with_causal(
+        root,
+        Path::new("target/ripr/reports/gap-decision-ledger.json"),
+        record,
+        None,
+    )
+}
+
+fn regeneration_diagnostic(data: serde_json::Value) -> Diagnostic {
+    Diagnostic {
+        range: Range::default(),
+        message: "gap".to_string(),
+        code: Some(NumberOrString::String("ripr-gap-Test".to_string())),
+        source: Some("ripr".to_string()),
+        data: Some(data),
+        ..Diagnostic::default()
+    }
+}
+
+fn regeneration_hover(data: serde_json::Value) -> Result<String, String> {
+    let hover = crate::lsp::hover::diagnostic_hover_response(&regeneration_diagnostic(data));
+    match hover.contents {
+        tower_lsp_server::ls_types::HoverContents::Markup(markup) => Ok(markup.value),
+        other => Err(format!("expected markup hover, got {other:?}")),
+    }
+}
+
+/// #4001 controls 8 and 11: the regeneration strings and the typed spec's
+/// display name the selected root in the diagnostic data and the hover, while
+/// the typed route and the normalized identity stay portable.
+#[test]
+fn regeneration_displays_bind_the_selected_root_and_keep_a_portable_route() -> Result<(), String> {
+    let record = regeneration_record(&[PORTABLE_REGENERATION], PORTABLE_REGENERATION)?;
+    let recorded = record
+        .command_specs
+        .as_ref()
+        .and_then(|specs| specs.regeneration.first())
+        .ok_or("fixture record lost its typed spec")?;
+    let mut digests = Vec::new();
+    // The second root needs quoting where the first does not.
+    for root in [Path::new("/workspace"), Path::new("/relocated & checkout")] {
+        let data = regeneration_data(root, &record);
+        let expected = crate::agent::loop_commands::check_repo_exposure_command(
+            &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
+            "instant",
+            "target/ripr/reports/repo-exposure.json",
+        );
+        assert_eq!(data["regeneration_commands"], serde_json::json!([expected]));
+        let projected: CommandSpec =
+            serde_json::from_value(data["regeneration_command_specs"][0].clone())
+                .map_err(|err| format!("projected spec does not parse: {err}"))?;
+        assert_eq!(projected.display, expected);
+        assert!(projected.same_route(recorded), "{projected:?}");
+        assert!(data.get("regeneration_commands_withheld").is_none());
+
+        let hover = regeneration_hover(data.clone())?;
+        for line in [
+            format!("- regenerate (shell_required): `{expected}`"),
+            format!("- regenerate: `{expected}`"),
+        ] {
+            if !hover.contains(&line) {
+                return Err(format!("missing {line:?} in:\n{hover}"));
+            }
+        }
+        if hover.contains("--root . ") || hover.contains("not shown") {
+            return Err(format!("hover kept a portable root:\n{hover}"));
+        }
+        digests.push(normalized_diagnostic_payload_digest(
+            root,
+            &[regeneration_diagnostic(data)],
+        ));
+    }
+    assert_eq!(
+        digests[0], digests[1],
+        "relocated checkouts must share one diagnostic identity"
+    );
+    Ok(())
+}
+
+/// #4001: an unsafe or foreign-root regeneration command is withheld from the
+/// data and the hover says so; a sibling command that binds is still shown.
+#[test]
+fn unbindable_regeneration_commands_are_withheld_with_a_reason() -> Result<(), String> {
+    let root = Path::new("/workspace");
+    let withheld =
+        "- regenerate: not shown: the recorded command cannot be bound to this workspace root";
+    for (refused, leak) in [
+        ("ripr check --root . --json; echo injected", "injected"),
+        ("ripr check --root /elsewhere --json", "elsewhere"),
+        ("ripr check --root elsewhere --json", "elsewhere"),
+    ] {
+        let sibling = "cargo xtask ripr-pr --check";
+        let data = regeneration_data(root, &regeneration_record(&[refused, sibling], refused)?);
+        assert_eq!(data["regeneration_commands"], serde_json::json!([sibling]));
+        assert_eq!(data["regeneration_command_specs"], serde_json::json!([]));
+        assert_eq!(data["regeneration_commands_withheld"], true);
+        let hover = regeneration_hover(data)?;
+        if !hover.contains(withheld) || !hover.contains(&format!("- regenerate: `{sibling}`")) {
+            return Err(format!(
+                "{refused:?} was not withheld with a reason:\n{hover}"
+            ));
+        }
+        if hover.contains(leak) {
+            return Err(format!("hover prints a withheld command:\n{hover}"));
+        }
+
+        // Only the typed display is refused: the string still shows, and the
+        // withheld spec is still disclosed.
+        let data = regeneration_data(root, &regeneration_record(&[sibling], refused)?);
+        assert_eq!(data["regeneration_command_specs"], serde_json::json!([]));
+        assert!(regeneration_hover(data)?.contains(withheld));
+    }
+    Ok(())
+}
+
+/// A bound display past the `CommandSpec` limit is no longer a valid spec, so
+/// it is withheld rather than projected as one.
+#[test]
+fn regeneration_spec_that_outgrows_its_display_limit_is_withheld() -> Result<(), String> {
+    let record = regeneration_record(&[], PORTABLE_REGENERATION)?;
+    let long_root = PathBuf::from(format!("/{}", "deep/".repeat(110)));
+    let data = regeneration_data(&long_root, &record);
+    assert_eq!(data["regeneration_command_specs"], serde_json::json!([]));
+    assert_eq!(data["regeneration_commands_withheld"], true);
+    Ok(())
+}
+
 #[test]
 fn gap_diagnostic_projects_only_producer_owned_discriminator() -> Result<(), String> {
     let root = temp_gap_root()?;

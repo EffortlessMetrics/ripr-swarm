@@ -1,4 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
+use serde_json::json;
+
 use super::{
     BaselineUpdateInput, baseline_update_after_entry_count, baseline_update_before_entry_count,
     baseline_update_ignored_new_current_count, baseline_update_migrated_count,
@@ -947,5 +949,57 @@ fn reverted_guard_unconditional_remove_resolved_still_drops_build_crossing_debt(
         baseline_update_removed_resolved_count(&report),
         "if production restores the pre-#7941 None arm, removed_resolved becomes {old_removed} and this control fails"
     );
+    Ok(())
+}
+
+#[test]
+fn baseline_update_joins_the_same_gaps_as_the_gate() -> Result<(), String> {
+    let entry = |canonical: &str, seam: Option<&str>| {
+        json!({
+            "identity": {"canonical_gap_id": canonical, "seam_id": seam},
+            "review": {"owner": "team"},
+        })
+    };
+    let baseline = json!({"schema_version": "0.1", "kind": "gate_baseline", "entries": [
+        // #20364: the code at this offset changed.
+        entry("gap:10", Some("seam:a")),
+        // #20363: a whole-repository entry, named as `ripr check` names it.
+        entry("gap:rust:src/lib.rs:f:x", None),
+        // Two entries for two gaps that share an id and moved.
+        entry("gap:twin", Some("old:a")),
+        entry("gap:twin", Some("old:b")),
+    ]});
+    let decision = |canonical: &str, seam: &str| json!({"decision": "advisory", "canonical_gap_id": canonical, "seam_id": seam});
+    let mut checked = decision("gap:hash", "seam:f");
+    checked["check_gap_id"] = json!("gap:rust:src/lib.rs:f:x");
+    let current = json!({"schema_version": "0.1", "decisions": [
+        decision("gap:500", "seam:a"),
+        checked,
+        decision("gap:twin", "new:a"),
+        decision("gap:twin", "new:b"),
+    ]});
+    let report = build_baseline_update_remove_resolved(BaselineUpdateInput {
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: baseline.to_string(),
+        current_gate_decision_json: current.to_string(),
+        remove_resolved: true,
+        migrate_legacy_identities: false,
+    })?;
+    let rendered = render_baseline_update_json(&report)?;
+    // Nothing is dropped, only the edited gap is stale, and only its
+    // replacement is new.
+    assert_eq!(baseline_update_after_entry_count(&report), 4, "{rendered}");
+    assert_eq!(
+        baseline_update_preserved_stale_count(&report),
+        1,
+        "{rendered}"
+    );
+    assert_eq!(
+        baseline_update_ignored_new_current_count(&report),
+        1,
+        "{rendered}"
+    );
+    assert!(rendered.contains("gap:10 -> gap:500"), "{rendered}");
     Ok(())
 }
