@@ -10,4 +10,5 @@ tests = [
   "crates/ripr/tests/free_module_path_reach.rs::a_module_another_file_or_build_may_replace_stays_undecided",
   "crates/ripr/tests/free_module_path_reach.rs::a_test_main_already_credits_keeps_its_credit",
   "crates/ripr/tests/free_module_path_reach.rs::a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided",
+  "crates/ripr/tests/free_module_path_reach.rs::an_attribute_or_derive_that_may_write_the_name_stays_undecided",
 ]
