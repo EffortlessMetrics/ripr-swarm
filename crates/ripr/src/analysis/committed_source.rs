@@ -65,6 +65,11 @@ pub(crate) struct CommittedSourceOverlay {
     /// A runner config in an ancestor shared by all tests under this root
     /// differs from HEAD. Its name is outside the overlay's source namespace.
     parent_snapshot_config_changed: bool,
+    #[cfg(feature = "lang-typescript")]
+    /// The enclosing superproject's revision or runner configs could not be
+    /// verified. Only the snapshot runner-config walk reads this, so ordinary
+    /// submodule development does not disturb other manifest readers.
+    superproject_unverified: bool,
     /// Root-relative paths of every regular file at `HEAD`, listed once on
     /// first use (#20414). `None` inside the cell means the listing failed;
     /// lookups then ask git about one path at a time.
@@ -209,6 +214,8 @@ impl CommittedSourceOverlay {
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
             parent_snapshot_config_changed: false,
+            #[cfg(feature = "lang-typescript")]
+            superproject_unverified: false,
             head_regular_files: OnceLock::new(),
             unsupported_head: BTreeSet::new(),
             entries: entries
@@ -399,6 +406,17 @@ pub(crate) fn snapshot_inputs_differ_in(root: &Path, directory: &Path) -> bool {
         slot.borrow()
             .as_ref()
             .is_some_and(|overlay| overlay.snapshot_inputs_differ_in(root, directory))
+    })
+}
+
+/// `true` when the installed overlay for `root` could not verify the
+/// superproject above a submodule checkout (RIPR-SPEC-0258).
+#[cfg(feature = "lang-typescript")]
+pub(crate) fn superproject_unverified(root: &Path) -> bool {
+    CURRENT_OVERLAY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|overlay| overlay.serves(root) && overlay.superproject_unverified)
     })
 }
 
@@ -677,6 +695,9 @@ pub(crate) fn unsupported_head_object(root: &Path, relative: &Path) -> bool {
     })
 }
 
+#[cfg(feature = "lang-typescript")]
+mod snapshot_superproject;
+
 /// Probe `root` for paths that differ from `HEAD` (tracked edits and
 /// untracked adapter-routed files) and load their committed content. Returns
 /// `Ok(None)` when the tree matches `HEAD` for every such path.
@@ -698,25 +719,14 @@ pub(crate) fn probe(
         } else {
             Some(repository_prefix(root, deadline)?)
         };
-    let parent_specs = parent_snapshot_pathspecs(nested_prefix.as_deref().unwrap_or(""));
-    let mut args = Vec::new();
-    if !parent_specs.is_empty() {
-        // Our explicit glob pathspecs must work under GIT_LITERAL_PATHSPECS.
-        args.push("--no-literal-pathspecs");
-    }
-    args.extend([
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=all",
-        "--ignored=matching",
-        "--",
-        ".",
-    ]);
-    args.extend(parent_specs.iter().map(String::as_str));
-    let status = git_bytes(root, &args, deadline)?;
-    let records = parse_porcelain_z(&status)?;
-    if records.dirty.is_empty()
+    let relative_root = nested_prefix.as_deref().unwrap_or("");
+    let records = status_records(root, relative_root, true, deadline)?;
+    #[cfg(feature = "lang-typescript")]
+    let superproject_unverified = snapshot_superproject::unverified(root, relative_root, deadline);
+    #[cfg(not(feature = "lang-typescript"))]
+    let superproject_unverified = false;
+    if !superproject_unverified
+        && records.dirty.is_empty()
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
@@ -771,6 +781,7 @@ pub(crate) fn probe(
         && ignored.directories.is_empty()
         && snapshot_inputs.is_empty()
         && !parent_snapshot_config_changed
+        && !superproject_unverified
     {
         return Ok(None);
     }
@@ -825,6 +836,8 @@ pub(crate) fn probe(
         snapshot_inputs,
         #[cfg(any(test, feature = "lang-typescript"))]
         parent_snapshot_config_changed,
+        #[cfg(feature = "lang-typescript")]
+        superproject_unverified,
         head_regular_files: OnceLock::new(),
     }))
 }
@@ -842,13 +855,46 @@ fn repository_prefix(root: &Path, deadline: Option<Duration>) -> Result<String, 
     Ok(prefix.trim_end_matches(['\n', '\r']).to_owned())
 }
 
+/// A source probe already covers the local config names through ".".
+/// A superproject probe selects only config names, starting in this directory.
+fn status_records(
+    root: &Path,
+    prefix: &str,
+    include_sources: bool,
+    deadline: Option<Duration>,
+) -> Result<StatusRecords, CoreError> {
+    let parent_specs = parent_snapshot_pathspecs(prefix, !include_sources);
+    let mut args = Vec::new();
+    if !parent_specs.is_empty() {
+        // Our explicit glob pathspecs must work under GIT_LITERAL_PATHSPECS.
+        args.push("--no-literal-pathspecs");
+    }
+    args.extend([
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--",
+    ]);
+    if include_sources {
+        args.push(".");
+    }
+    args.extend(parent_specs.iter().map(String::as_str));
+    let status = git_bytes(root, &args, deadline)?;
+    Ok(parse_porcelain_z(&status)?)
+}
+
 /// Select immediate files, including deleted names absent from read_dir.
 /// The existing snapshot_input predicate decides which returned names count.
-fn parent_snapshot_pathspecs(prefix: &str) -> Vec<String> {
+fn parent_snapshot_pathspecs(prefix: &str, include_current: bool) -> Vec<String> {
     let mut specs = Vec::new();
-    let mut parent = String::new();
-    for _ in Path::new(prefix).components().take(SNAPSHOT_PARENT_LIMIT) {
-        parent.push_str("../");
+    let depth = Path::new(prefix)
+        .components()
+        .count()
+        .min(SNAPSHOT_PARENT_LIMIT);
+    for distance in usize::from(!include_current)..=depth {
+        let parent = "../".repeat(distance);
         specs.push(format!(":(literal){parent}package.json"));
         specs.push(format!(":(glob){parent}*.config.*"));
         specs.push(format!(":(glob){parent}vitest.workspace.*"));

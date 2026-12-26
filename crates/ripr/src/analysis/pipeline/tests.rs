@@ -48,6 +48,16 @@ fn changed_file(path: &str) -> diff::ChangedFile {
     }
 }
 
+#[test]
+fn committed_dirty_disclosure_is_silent_without_dirty_paths() {
+    assert_eq!(super::committed_dirty_disclosure(&[]), None);
+    assert!(
+        super::committed_dirty_disclosure(&["src/a.ts"]).is_some_and(
+            |line| line.ends_with("1 tracked file(s) with uncommitted changes: src/a.ts")
+        )
+    );
+}
+
 /// Draft-mode diff-text options over a temp root, the shape every
 /// `run_pipeline_for_diff_text` behavioral test below uses.
 fn draft_diff_options(root: PathBuf) -> AnalysisOptions {
