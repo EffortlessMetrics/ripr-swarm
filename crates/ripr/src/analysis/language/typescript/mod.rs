@@ -135,7 +135,6 @@ mod fact_store;
 mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
-mod keyed_write;
 mod named_object_calls;
 mod one_value_check;
 mod passed_closure_guard;

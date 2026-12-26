@@ -1310,12 +1310,6 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   expression give the tested literal input the same value
   (`one_value_check.rs`). Pinned by
   `crates/ripr/tests/typescript_single_value_check.rs`.
-- A keyed write (#21457): when the changed side-effect line is one call of
-  `set`, `setItem`, `setAttribute`, `setHeader`, `append`, `delete`,
-  `removeItem` or `removeAttribute` with a literal first argument, an assertion
-  on one `get`, `getItem`, `getAttribute`, `getHeader`, `has` or `hasAttribute`
-  call with another literal key reads `exact_value` / weak: it passes on both
-  versions. A key that is no literal on either side changes nothing.
 - A value written to an argument (#21457): the changed side-effect line is one
   call of `set`, `add`, `push` or `unshift` on a parameter, with arguments that
   run no code on both sides. The test makes that argument as a plain `Map`,
@@ -1324,8 +1318,13 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   then stays in the container, so these exact checks are withheld: one that
   names neither the container, the owner nor a local built from them; its
   `.size` or `.length` when the change adds as many values under the same key;
-  and, for `push`, an element inside the literal the test started with. If any
-  of these facts is not established, the reading stays as it was. Pinned by
+  one `get` or `has` call with a literal key that a `set` writes neither before
+  nor after the change; and, for `push`, an element inside the literal the test
+  started with. If any of these facts is not established, the reading stays as
+  it was: `Headers` ignore the case of a key, and a class of the test may add a
+  prefix to it or sum its values. A test file that imports a `Map` or `Set` of
+  its own is not read; one that declares such a class itself is not noticed.
+  Pinned by
   `crates/ripr/tests/typescript_unseen_write.rs`.
 - AVA `t.snapshot(value)` or `t.snapshot(value, message)`, in a test
   registered through AVA's own `test` import where every mention of the
@@ -6351,9 +6350,8 @@ keys); do not take the next number.
 - #21212: `single_value_matcher` in
   `crates/ripr/src/analysis/language/typescript/one_value_check.rs`,
   asked by the Jest, AVA and chai assertion builders in `oracle.rs`.
-- #21457: `unseen_write.rs` and `keyed_write.rs` in
-  `crates/ripr/src/analysis/language/typescript/`, asked by
-  `push_argument_guard.rs`.
+- #21457: `crates/ripr/src/analysis/language/typescript/unseen_write.rs`,
+  asked by `push_argument_guard.rs`.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness

@@ -12,6 +12,5 @@ tests = [
 code = [
   "crates/ripr/src/analysis/language/typescript/one_value_check.rs::single_value_matcher",
   "crates/ripr/src/analysis/language/typescript/one_value_check.rs::SingleValueReach::is_missed_by",
-  "crates/ripr/src/analysis/language/typescript/keyed_write.rs::KeyedWrite::leaves_alone",
   "crates/ripr/src/analysis/language/typescript/unseen_write.rs::UnseenWrite::missed_by",
 ]

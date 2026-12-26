@@ -2,19 +2,19 @@
 //! can reach it (#21457).
 //!
 //! `m.set("a", 2)` changed and the test says `const m = new Map(); save(m);`.
-//! Then `expect(Math.max(1, 2))`, `expect(m.size)` and, for a `push`, an
-//! element that was there before pass on both versions. An exact check credits
+//! Then `expect(Math.max(1, 2))`, `expect(m.size)`, `expect(m.get("b"))` and,
+//! for a `push`, an element that was there before pass on both versions. An exact check credits
 //! an effect it does not name (a log, a counter), so each of them read as a
 //! witness.
 //!
 //! Three facts together show that the value stays in the container: the test
 //! makes a plain `Map`, `Set` or array and hands it only to the owner, the
 //! owner only ever adds to it, and the changed arguments run no code. If one
-//! is not established, the reading stays as it was.
+//! is not established, the reading stays as it was: another object may ignore
+//! the case of a key (`Headers`), add a prefix to it or sum its values.
 
 use super::classifier::{ts_mask_literals_and_comments, ts_single_initializer};
 use super::function_replacement::top_level_arguments;
-use super::keyed_write::KeyedWrite;
 use super::{TypeScriptAssertion, TypeScriptOwner, TypeScriptTest};
 
 /// Methods of a `Map`, a `Set` or an array that only change the container.
@@ -33,10 +33,7 @@ pub(super) enum Unseen {
 
 /// The changed call, when it writes to its receiver and nothing else.
 #[derive(Default)]
-pub(super) struct UnseenWrite {
-    keyed: KeyedWrite,
-    argument: Option<ArgumentWrite>,
-}
+pub(super) struct UnseenWrite(Option<ArgumentWrite>);
 
 /// `m.push(1)` on a parameter `m` the owner only adds to.
 struct ArgumentWrite {
@@ -45,14 +42,13 @@ struct ArgumentWrite {
     position: usize,
     appends: bool,
     keeps_size: bool,
+    /// The literal keys that a `set` writes, before and after the change.
+    keys: Option<[String; 2]>,
 }
 
 impl UnseenWrite {
     pub(super) fn read(old: Option<&str>, new: &str, owner: &TypeScriptOwner) -> Self {
-        Self {
-            keyed: KeyedWrite::read(old, new),
-            argument: old.and_then(|old| ArgumentWrite::read(old, new, owner)),
-        }
+        Self(old.and_then(|old| ArgumentWrite::read(old, new, owner)))
     }
 
     /// What `assertion` reads instead of the changed value, when it cannot
@@ -63,10 +59,7 @@ impl UnseenWrite {
         assertion: &TypeScriptAssertion,
     ) -> Option<Unseen> {
         let observed = assertion.observed_expression.as_deref()?;
-        if self.keyed.leaves_alone(observed) {
-            return Some(Unseen::OtherKey);
-        }
-        self.argument.as_ref()?.missed_by(test, observed)
+        self.0.as_ref()?.missed_by(test, observed)
     }
 }
 
@@ -85,6 +78,7 @@ impl ArgumentWrite {
         only_adds_to(owner.source_text.as_deref()?, receiver).then_some(())?;
         let arguments = top_level_arguments(arguments);
         let old_arguments = top_level_arguments(old_arguments);
+        let key = |arguments: &[&str]| literal_key(arguments.first()?);
         Some(Self {
             owner: owner.name.clone(),
             position,
@@ -94,10 +88,21 @@ impl ArgumentWrite {
                 "set" => arguments.first() == old_arguments.first(),
                 _ => false,
             },
+            keys: (method == "set")
+                .then(|| Some([key(&old_arguments)?, key(&arguments)?]))
+                .flatten(),
         })
     }
 
     fn missed_by(&self, test: &TypeScriptTest, observed: &str) -> Option<Unseen> {
+        // `import { Map } from "immutable"` is another class of that name.
+        if test
+            .imports_in_file
+            .iter()
+            .any(|import| matches!(import.local.as_str(), "Map" | "Set"))
+        {
+            return None;
+        }
         let body = ts_mask_literals_and_comments(&test.body_text);
         let mut container = None;
         let mut calls = 0;
@@ -140,6 +145,14 @@ impl ArgumentWrite {
         let read = observed.trim().strip_prefix(container)?.trim();
         if matches!(read, ".size" | ".length") {
             return self.keeps_size.then_some(Unseen::Size);
+        }
+        // `new Map(..)` holds the value under the written key only.
+        if let Some(key) = read
+            .strip_prefix(".get(")
+            .or_else(|| read.strip_prefix(".has("))
+        {
+            let key = literal_key(key.strip_suffix(')')?)?;
+            return (!self.keys.as_ref()?.contains(&key)).then_some(Unseen::OtherKey);
         }
         let index = read
             .strip_prefix('[')
@@ -270,6 +283,14 @@ fn arguments_at(code: &str, at: usize) -> Option<&str> {
         }
     }
     None
+}
+
+/// The text of a string literal without escapes.
+fn literal_key(text: &str) -> Option<String> {
+    let text = text.trim();
+    let quote = text.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
+    let key = text.get(1..)?.strip_suffix(quote)?;
+    (!key.contains([quote, '\\'])).then(|| key.to_string())
 }
 
 /// Names, literals and member reads: nothing that calls, assigns or spreads.

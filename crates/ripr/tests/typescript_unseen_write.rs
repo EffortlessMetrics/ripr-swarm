@@ -112,22 +112,15 @@ const UNSEEN: &[Row] = &[
         old: "m.set('a', 1);",
         new: "m.set('a', 2);",
         then: "",
-        setup: "save(m);",
+        setup: "const m = new Map(); save(m);",
         check: "expect(m.get('b')).toBe(7)",
     },
     Row {
         old: "m.set('a', 1);",
         new: "m.set('a', 2);",
         then: "",
-        setup: "save(m);",
+        setup: "const m = new Map(); save(m);",
         check: "expect(m.has(\"b\")).toBe(false)",
-    },
-    Row {
-        old: "localStorage.setItem('a', '1');",
-        new: "localStorage.setItem('a', '2');",
-        then: "",
-        setup: "save(m);",
-        check: "expect(localStorage.getItem('b')).toBeNull()",
     },
 ];
 
@@ -308,6 +301,55 @@ const SEEN: &[Row] = &[
         setup: "const m = new Map(); const r = save(m);",
         check: "expect(first(r)).toBe(2)",
     },
+    Row {
+        old: "localStorage.setItem('a', '1');",
+        new: "localStorage.setItem('a', '2');",
+        then: "",
+        setup: "save(m);",
+        check: "expect(localStorage.getItem('b')).toBeNull()",
+    },
+    Row {
+        old: "m.set('X-Mode', '1');",
+        new: "m.set('X-Mode', '2');",
+        then: "",
+        setup: "const m = new Headers(); save(m);",
+        check: "expect(m.get('x-mode')).toBe('2')",
+    },
+    Row {
+        old: "m.append('X-Mode', '1');",
+        new: "m.append('X-Mode', '2');",
+        then: "",
+        setup: "const m = new Headers(); save(m);",
+        check: "expect(m.get('x-mode')).toBe('2')",
+    },
+    Row {
+        old: "m.set('a', 1);",
+        new: "m.set('a', 2);",
+        then: "m.set('b', m.get('a'));",
+        setup: "const m = new Map(); save(m);",
+        check: "expect(m.get('b')).toBe(2)",
+    },
+    Row {
+        old: "m.set('a', 1);",
+        new: "m.set('a', 2);",
+        then: "",
+        setup: "const raw = new Map(); const m = new Prefixed(raw); save(m);",
+        check: "expect(raw.get('app:a')).toBe(2)",
+    },
+    Row {
+        old: "m.set('a', 1);",
+        new: "m.set('a', 2);",
+        then: "",
+        setup: "const m = new Sum(); save(m);",
+        check: "expect(m.get('b')).toBe(2)",
+    },
+    Row {
+        old: "m.set('a', 1);",
+        new: "m.set('b', 1);",
+        then: "",
+        setup: "const m = new Map(); save(m);",
+        check: "expect(m.get('a')).toBeUndefined()",
+    },
 ];
 
 struct Workspace(PathBuf);
@@ -335,10 +377,18 @@ export const read = (m: any) => m.get('a');
 export const seen = () => kept[0];
 export const next = () => kept.push(1);
 export class Spy { set(_key: any, value: any) { kept.push(value); } }
+export class Prefixed { constructor(private raw: any) {} set(key: any, value: any) { this.raw.set('app:' + key, value); } }
+export class Sum { n = 0; set(_key: any, value: any) { this.n += value; } get(_key: any) { return this.n; } }
 "#;
 
 /// The class of the changed line of every row, or what is wrong with it.
 fn classes(name: &str, rows: &[Row]) -> Result<Vec<String>, String> {
+    let import = "import { Prefixed, Spy, Sum } from '../src/state';";
+    classes_with(name, rows, import)
+}
+
+/// The same with `import` as one more import of every test file.
+fn classes_with(name: &str, rows: &[Row], import: &str) -> Result<Vec<String>, String> {
     let root = std::env::temp_dir().join(format!("ripr-ts-unseen-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
     let workspace = Workspace(root);
@@ -361,7 +411,7 @@ fn classes(name: &str, rows: &[Row]) -> Result<Vec<String>, String> {
             root,
             &format!("test/save{index}.test.ts"),
             &format!(
-                "import {{ expect, test }} from 'vitest';\nimport {{ save }} from '../src/save{index}';\nimport {{ add, first, kept, read, seen, Spy, total }} from '../src/state';\n\ntest('saves', () => {{\n  {}\n  {};\n}});\n",
+                "import {{ expect, test }} from 'vitest';\nimport {{ save }} from '../src/save{index}';\nimport {{ add, first, kept, read, seen, total }} from '../src/state';\n{import}\n\ntest('saves', () => {{\n  {}\n  {};\n}});\n",
                 row.setup.replace("; ", ";\n  "),
                 row.check
             ),
@@ -436,4 +486,30 @@ fn a_check_that_cannot_reach_the_written_value_stays_a_gap() -> Result<(), Strin
 #[test]
 fn a_check_that_may_reach_the_written_value_keeps_its_credit() -> Result<(), String> {
     assert_all("credit", SEEN, "exposed")
+}
+
+/// `Map` is another class where the test file imports one.
+#[test]
+fn an_imported_map_keeps_its_credit() -> Result<(), String> {
+    let row = |check| Row {
+        old: "m.set('a', 1);",
+        new: "m.set('a', 2);",
+        then: "",
+        setup: "const m = new Map(); save(m);",
+        check,
+    };
+    let rows = [
+        row("expect(m.get('b')).toBe(2)"),
+        row("expect(m.size).toBe(1)"),
+    ];
+    let class = |import: &str, name: &str| classes_with(name, &rows, import);
+    assert_eq!(
+        class("import { Sum as Map } from '../src/state';", "own-map")?,
+        ["exposed", "exposed"]
+    );
+    assert_eq!(
+        class("import { Sum } from '../src/state';", "plain-map")?,
+        ["weakly_exposed", "weakly_exposed"]
+    );
+    Ok(())
 }
