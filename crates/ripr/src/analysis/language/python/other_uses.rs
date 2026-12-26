@@ -15,47 +15,165 @@ use super::owners_tests::import_source_module;
 use super::related_tests::{owner_import_modules_for, owner_module_paths};
 use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
+use crate::analysis::diff::ChangedFile;
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function of a changed file.
+/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function
+/// whose lines changed.
+///
+/// Each file is read once for all of them: asking function by function parsed
+/// the whole workspace again for each, once it outgrew the parse memo (#21962).
 pub(super) fn mark_other_uses<'c>(
     owners: &mut [PythonOwner],
-    changed: impl Iterator<Item = &'c Path>,
+    changed: impl Iterator<Item = &'c ChangedFile>,
     sources: &HashMap<PathBuf, String>,
     tests: &[PythonTest],
 ) {
+    let mut open: Vec<usize> = changed
+        .flat_map(|changed| changed_functions(owners, changed))
+        .collect();
+    if open.is_empty() {
+        return;
+    }
     let modules = Modules::of(sources);
-    for file in changed {
-        for owner in owners.iter_mut().filter(|owner| {
-            owner.file == file
-                && owner.class_path.is_empty()
-                && owner.owner_kind == Some(OwnerKind::Function)
-        }) {
+    let mut collected: HashMap<&Path, HashSet<&str>> = HashMap::new();
+    for test in tests {
+        collected
+            .entry(test.file.as_path())
+            .or_default()
+            .insert(test.name.as_str());
+    }
+    for (file, source) in sources {
+        let words = Words::of(source, open.iter().map(|&at| owners[at].name.as_str()));
+        // A use beyond `raises` is also a use, so a function that has one is
+        // settled, and any other stays open for the files that follow.
+        let mut otherwise: Vec<usize> = Vec::new();
+        let mut settled: Vec<usize> = Vec::new();
+        for &at in &open {
+            let owner = &owners[at];
+            if !words.mention(&owner.name) {
+                continue;
+            }
             let used = |raises_are_read: bool| {
-                sources.iter().any(|(path, source)| {
-                    mentions_word(source, &owner.name)
-                        && used_otherwise(path, source, owner, tests, &modules, raises_are_read)
-                })
+                let collected = collected.get(file.as_path());
+                used_otherwise(
+                    file,
+                    source,
+                    owner,
+                    tests,
+                    collected,
+                    &modules,
+                    raises_are_read,
+                )
             };
-            let otherwise = used(false);
-            let beyond_raises = otherwise && used(true);
-            owner.used_otherwise = otherwise;
-            owner.used_beyond_raises = beyond_raises;
+            if used(false) {
+                otherwise.push(at);
+                if used(true) {
+                    settled.push(at);
+                }
+            }
+        }
+        for at in otherwise {
+            owners[at].used_otherwise = true;
+        }
+        for &at in &settled {
+            owners[at].used_beyond_raises = true;
+        }
+        open.retain(|at| !settled.contains(at));
+        if open.is_empty() {
+            return;
         }
     }
 }
 
+/// Positions of the top-level functions of a changed file that a finding of
+/// the file can belong to: those that hold an added line or the place of a
+/// removed one, and the last one above that place, whose end may have gone
+/// (`deleted_lines.rs`).
+fn changed_functions(owners: &[PythonOwner], changed: &ChangedFile) -> Vec<usize> {
+    let functions: Vec<(usize, &PythonOwner)> = owners
+        .iter()
+        .enumerate()
+        .filter(|(_, owner)| {
+            owner.file == changed.path
+                && owner.class_path.is_empty()
+                && owner.owner_kind == Some(OwnerKind::Function)
+        })
+        .collect();
+    let mut held = BTreeSet::new();
+    let lines = changed.added_lines.iter().chain(&changed.removed_lines);
+    for line in lines.map(|line| line.new_side_line) {
+        held.extend(
+            functions
+                .iter()
+                .filter(|(_, owner)| {
+                    let first = owner
+                        .decorator_lines
+                        .map_or(owner.start_line, |(first, _)| first.min(owner.start_line));
+                    first <= line && line <= owner.end_line
+                })
+                .map(|(at, _)| *at),
+        );
+    }
+    for line in changed.removed_lines.iter().map(|line| line.new_side_line) {
+        let above = |owner: &PythonOwner| owner.end_line < line;
+        let last = functions
+            .iter()
+            .filter(|(_, owner)| above(owner))
+            .map(|(_, owner)| owner.end_line)
+            .max();
+        held.extend(
+            functions
+                .iter()
+                .filter(|(_, owner)| Some(owner.end_line) == last)
+                .map(|(at, _)| *at),
+        );
+    }
+    held.into_iter().collect()
+}
+
+/// Which of some names a text mentions, as [`mentions_word`] tells it, from
+/// one pass over the text.
+struct Words<'n> {
+    mentioned: HashSet<&'n str>,
+}
+
+impl<'n> Words<'n> {
+    fn of(source: &str, names: impl Iterator<Item = &'n str>) -> Self {
+        let is_word = |c: char| c == '_' || c.is_alphanumeric();
+        // A name of word characters is mentioned where it is a whole run of
+        // them. Any other name is searched for by itself.
+        let (plain, other): (HashSet<&str>, HashSet<&str>) =
+            names.partition(|name| !name.is_empty() && name.chars().all(is_word));
+        let mut mentioned: HashSet<&str> = other
+            .into_iter()
+            .filter(|name| mentions_word(source, name))
+            .collect();
+        for run in source.split(|c| !is_word(c)) {
+            if let Some(name) = plain.get(run) {
+                mentioned.insert(name);
+            }
+        }
+        Self { mentioned }
+    }
+
+    fn mention(&self, name: &str) -> bool {
+        self.mentioned.contains(name)
+    }
+}
+
 /// Whether the file uses the owner in a way no walk follows. A file that does
-/// not parse may. `raises_are_read` when `raises(Error, f, ...)` in a test is
-/// no such use.
+/// not parse may. `collected` names the tests the run reads from the file.
+/// `raises_are_read` when `raises(Error, f, ...)` in a test is no such use.
 fn used_otherwise(
     file: &Path,
     source: &str,
     owner: &PythonOwner,
     tests: &[PythonTest],
+    collected: Option<&HashSet<&str>>,
     modules: &Modules<'_>,
     raises_are_read: bool,
 ) -> bool {
@@ -80,9 +198,7 @@ fn used_otherwise(
     let uncollected = |function: &str, body: &[Stmt]| {
         function.starts_with("test")
             && locals.iter().any(|name| names(body, name).spelled > 0)
-            && !tests
-                .iter()
-                .any(|test| test.file == file && test.name == function)
+            && !collected.is_some_and(|tests| tests.contains(function))
     };
     let mut found = false;
     visit_statements(&module.body, &mut |stmt| {
@@ -102,7 +218,7 @@ fn used_otherwise(
     }
     // A file without a test of its own (`tests/util.py`) works for the tests
     // of other files: it calls the function for them, or renames it.
-    let collects = tests.iter().any(|test| test.file == file);
+    let collects = collected.is_some();
     !collects && !aliases.is_empty()
         || locals.iter().any(|name| {
             let uses = names(&module.body, name);

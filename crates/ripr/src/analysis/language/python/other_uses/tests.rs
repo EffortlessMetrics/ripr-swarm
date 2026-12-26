@@ -1,8 +1,10 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 
-use super::{Modules, is_test_file, used_otherwise};
+use super::{Modules, Words, is_test_file, mark_other_uses, mentions_word, used_otherwise};
+use crate::analysis::diff::{ChangedFile, ChangedLine};
+use crate::analysis::language::python::module_parse::uncached_module_parses;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const F: &str = "def f(n):\n    return n\n";
@@ -33,11 +35,12 @@ fn otherwise_beside(
     } else {
         Vec::new()
     };
+    let names: HashSet<&str> = tests.iter().map(|test| test.name.as_str()).collect();
     Ok(used_otherwise(
         file,
         source,
         owner,
-        &tests,
+        Some(&names).filter(|names| !names.is_empty()),
         &Modules::of(&sources),
         raises_are_read,
     ))
@@ -286,4 +289,131 @@ fn another_modules_function_of_the_same_name_is_no_use() -> Result<(), String> {
     let own = "def f(n):\n    return n\n\n\nREG = [f]\n";
     assert!(!otherwise("report.py", own)?);
     Ok(())
+}
+
+fn line_at(line: usize) -> ChangedLine {
+    ChangedLine {
+        line,
+        text: "    return 1".to_string(),
+        new_side_line: line,
+    }
+}
+
+/// Names of the functions of `lib.py` marked after a change of its `added`
+/// and `removed` lines.
+fn marked(
+    lib: &str,
+    rest: &[(String, String)],
+    (added, removed): (&[usize], &[usize]),
+) -> Vec<String> {
+    let file = PathBuf::from("lib.py");
+    let mut sources: HashMap<PathBuf, String> = rest
+        .iter()
+        .map(|(file, source)| (PathBuf::from(file), source.clone()))
+        .collect();
+    sources.insert(file.clone(), lib.to_string());
+    let changed = ChangedFile {
+        path: file.clone(),
+        added_lines: added.iter().copied().map(line_at).collect(),
+        removed_lines: removed.iter().copied().map(line_at).collect(),
+    };
+    let mut owners = extract_owners(&file, lib);
+    mark_other_uses(&mut owners, std::iter::once(&changed), &sources, &[]);
+    owners
+        .iter()
+        .filter(|owner| owner.used_otherwise)
+        .map(|owner| owner.name.clone())
+        .collect()
+}
+
+/// More modules than the parse memo holds, and many changed functions they
+/// all mention: each module is parsed about once, not once a function
+/// (#21962).
+#[test]
+fn many_functions_read_a_large_workspace_once() {
+    let names: Vec<String> = (0..12).map(|at| format!("job{at}")).collect();
+    let lib: String = names
+        .iter()
+        .map(|name| format!("def {name}(n):\n    return n\n"))
+        .collect();
+    let words = names.join(" ");
+    let mut rest: Vec<(String, String)> = (0..300)
+        .map(|at| {
+            (
+                format!("m{at}.py"),
+                format!("# {words}\ndef own{at}(a):\n    return a\n"),
+            )
+        })
+        .collect();
+    rest.push((
+        "table.py".to_string(),
+        "from lib import job3\nTABLE = [job3]\n".to_string(),
+    ));
+    let lines: Vec<usize> = (1..=lib.lines().count()).collect();
+    let before = uncached_module_parses();
+    assert_eq!(marked(&lib, &rest, (&lines, &[])), ["job3"]);
+    let parses = uncached_module_parses() - before;
+    assert!(
+        (300..=310).contains(&parses),
+        "302 files for 12 functions took {parses} parses"
+    );
+}
+
+/// A function is asked about where a finding can belong to it: it holds a
+/// changed line, or a removed line stood just below its end.
+#[test]
+fn only_a_function_with_changed_lines_is_asked_about() {
+    let lib =
+        "@wrap\ndef one(n):\n    return n\n\n\ndef two(n):\n    return n\n\n# end\nLIMIT = 3\n";
+    let rest = [(
+        "table.py".to_string(),
+        "from lib import one, two\nTABLE = [one, two]\n".to_string(),
+    )];
+    let none: &[usize] = &[];
+    let both: &[&str] = &["one", "two"];
+    for (added, removed, wanted) in [
+        (&[3][..], none, &both[..1]),
+        (&[1], none, &both[..1]),
+        (&[7], none, &both[1..]),
+        (&[3, 7], none, both),
+        (&[10], none, &[]),
+        (none, &[3], &both[..1]),
+        // The end of `one`, then the end of `two` across a comment.
+        (none, &[4], &both[..1]),
+        (none, &[10], &both[1..]),
+        (none, &[7], both),
+        (none, none, &[]),
+    ] {
+        assert_eq!(
+            marked(lib, &rest, (added, removed)),
+            wanted,
+            "added {added:?}, removed {removed:?}"
+        );
+    }
+}
+
+#[test]
+fn one_pass_mentions_what_a_search_for_each_name_does() {
+    let names = ["f", "get", "é", "a_b", "x\u{301}", "1", "_"];
+    for text in [
+        "",
+        "f(get)",
+        "forget f",
+        "fé get_ _get",
+        "é.a_b",
+        "ab_a_b",
+        "x\u{301}(1)",
+        "x1 _",
+        "f\u{301}",
+        "getget get",
+    ] {
+        let words = Words::of(text, names.into_iter());
+        for name in names {
+            assert_eq!(
+                words.mention(name),
+                mentions_word(text, name),
+                "{name:?} in {text:?}"
+            );
+        }
+    }
 }
