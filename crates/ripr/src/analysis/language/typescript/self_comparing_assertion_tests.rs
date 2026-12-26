@@ -103,9 +103,8 @@ fn ts_self_comparing_one_hop_local_downgrades() -> Result<(), String> {
 /// Exact assertions on `plural(1)` and `plural(3)` pass on both versions; only
 /// an assertion holding `plural(0)`'s result can notice it.
 fn plural_class_with_zero_row(label: &str, zero_row: &str) -> Result<ExposureClass, String> {
-    let line = |operator: &str| {
-        format!("  return `${{n}} item${{n {operator} 1 ? \"\" : \"s\"}}`;")
-    };
+    let line =
+        |operator: &str| format!("  return `${{n}} item${{n {operator} 1 ? \"\" : \"s\"}}`;");
     let root = ts_unique_tempdir(label)?;
     ts_write_file(
         &root.join("src/plural.ts"),
