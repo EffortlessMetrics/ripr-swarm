@@ -142,7 +142,7 @@ fn decision(root: &Path) -> Result<Value, String> {
 }
 
 /// Runs `gate check` and asserts its exit code and the report's status.
-fn expect(
+fn gate_outcome(
     root: &Path,
     label: &str,
     args: &[&str],
@@ -219,7 +219,7 @@ fn a_gap_closed_in_the_same_change_and_an_empty_diff_pass() -> Result<(), String
     let fixture = base_repo("closed-gap")?;
     let root = fixture.0.as_path();
     commit_gap(root)?;
-    expect(
+    gate_outcome(
         root,
         "control: the gap alone",
         &["--base", "main"],
@@ -228,14 +228,14 @@ fn a_gap_closed_in_the_same_change_and_an_empty_diff_pass() -> Result<(), String
     )?;
     // The exact `pass` status matters: a change that only touches a reaching
     // test also exits 0, but reads `advisory`, not `pass`.
-    expect(root, "empty diff", &["--base", "HEAD"], 0, "pass")?;
+    gate_outcome(root, "empty diff", &["--base", "HEAD"], 0, "pass")?;
     write(
         root,
         "tests/pricing.rs",
         &format!("{FAR_TEST}{BOUNDARY_TEST}"),
     )?;
     commit_all(root, "pin the boundary")?;
-    expect(
+    gate_outcome(
         root,
         "gap with its boundary test",
         &["--base", "main"],
@@ -271,7 +271,7 @@ fn a_base_that_moved_does_not_hide_or_add_gaps() -> Result<(), String> {
         &two.replace("amount >= limit", "amount > limit"),
     )?;
     commit_all(root, "a gap on main")?;
-    let main_alone = expect(
+    let main_alone = gate_outcome(
         root,
         "control: main's own gap",
         &["--base", "HEAD~1"],
@@ -284,7 +284,7 @@ fn a_base_that_moved_does_not_hide_or_add_gaps() -> Result<(), String> {
         ));
     }
     fixture_git_ok(root, &["checkout", "-q", "pr"])?;
-    let behind = expect(
+    let behind = gate_outcome(
         root,
         "branch behind main",
         &["--base", "main"],
@@ -308,7 +308,7 @@ fn a_base_that_moved_does_not_hide_or_add_gaps() -> Result<(), String> {
             "main",
         ],
     )?;
-    let rebased = expect(
+    let rebased = gate_outcome(
         root,
         "branch rebased onto main",
         &["--base", "main"],
@@ -394,7 +394,7 @@ fn only_the_exact_waiver_label_acknowledges_a_gap() -> Result<(), String> {
     let fixture = base_repo("labels")?;
     let root = fixture.0.as_path();
     commit_gap(root)?;
-    expect(
+    gate_outcome(
         root,
         "waiver label",
         &["--base", "main", "--label", "ripr-waive"],
@@ -402,7 +402,7 @@ fn only_the_exact_waiver_label_acknowledges_a_gap() -> Result<(), String> {
         "acknowledged",
     )?;
     for label in ["RIPR-WAIVE", "ripr-waive-later", "waive"] {
-        expect(
+        gate_outcome(
             root,
             &format!("label {label}"),
             &["--base", "main", "--label", label],
@@ -420,7 +420,7 @@ fn an_unreadable_baseline_is_a_config_error_not_a_pass() -> Result<(), String> {
     commit_gap(root)?;
     // Control: a readable baseline that does not list the gap is read, and
     // the gap blocks. Only the unreadable ones below are a config_error.
-    expect(root, "no changes", &["--base", "HEAD"], 0, "pass")?;
+    gate_outcome(root, "no changes", &["--base", "HEAD"], 0, "pass")?;
     let created = ripr(
         root,
         &["baseline", "create"],
@@ -429,7 +429,7 @@ fn an_unreadable_baseline_is_a_config_error_not_a_pass() -> Result<(), String> {
     if !created.status.success() {
         return Err(diagnose("baseline create", &created));
     }
-    expect(
+    gate_outcome(
         root,
         "readable baseline without the gap",
         &[
@@ -476,7 +476,7 @@ fn a_rust_gap_still_blocks_beside_a_python_change() -> Result<(), String> {
     commit_gap(root)?;
     write(root, "py/m.py", "def f(a):\n    return a > 3\n")?;
     commit_all(root, "add python")?;
-    let report = expect(
+    let report = gate_outcome(
         root,
         "rust gap and a python file",
         &["--base", "main"],
