@@ -538,6 +538,39 @@ fn removed_bound_preserves_composed_test_file_exclusion() -> Result<(), String> 
     result
 }
 
+/// #21393: the old file costs as much to read as the new one, and three
+/// readers want it: removed functions, removed type bounds and removed lines.
+#[test]
+fn the_old_file_is_read_once_for_all_its_readers() -> Result<(), String> {
+    let source = "fn subject<T>()\nwhere\n    T: Clone,\n{}\n";
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,8 +1,4 @@\n-fn gone(n: u32) -> bool {\n-    n > 3\n-}\n fn subject<T>()\n where\n-    T: Send,\n     T: Clone,\n {}\n";
+    let changed = crate::analysis::diff::parse_unified_diff(diff)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing changed file".to_string())?;
+    let facts = RaRustSyntaxAdapter.summarize_file(&changed.path, source)?;
+    let index = RustIndex::from_owned(OwnedRustIndex {
+        files: BTreeMap::from([(changed.path.clone(), facts)]),
+        ..Default::default()
+    });
+    let _ = super::classify::take_old_file_reads();
+    let probes = probes_for_file(Path::new("."), &changed, &index);
+    assert_eq!(super::classify::take_old_file_reads(), 1);
+    // Control: the bound and the removed function both reached a reader.
+    for before in ["T: Send,", "n > 3"] {
+        assert!(
+            probes.iter().any(|probe| {
+                probe
+                    .before
+                    .as_deref()
+                    .is_some_and(|text| text.contains(before))
+            }),
+            "{before}: {probes:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn removed_bounds_use_normalized_test_attributes() -> Result<(), String> {
     let stamp = std::time::SystemTime::now()
@@ -853,7 +886,13 @@ fn inline_bound_owner_cannot_admit_shared_runtime_or_type_expressions() -> Resul
             });
             let admitted = if removed {
                 let old = super::classify::old_source(&index, &changed);
-                super::classify::removed_type_bounds(Path::new("."), &[], old.as_deref(), &changed)
+                let old_index = super::classify::reconstructed_old_index(
+                    Path::new("."),
+                    &[],
+                    old.as_deref(),
+                    &changed,
+                );
+                super::classify::removed_type_bounds(old_index.as_ref(), old.as_deref(), &changed)
                     .lines
             } else {
                 super::classify::added_type_bound_lines(&index, &changed)
@@ -931,8 +970,14 @@ fn removed_inline_test_bound_preserves_old_test_exclusion() -> Result<(), String
                 ..Default::default()
             });
             let old = super::classify::old_source(&index, &changed);
+            let old_index = super::classify::reconstructed_old_index(
+                Path::new("."),
+                &[],
+                old.as_deref(),
+                &changed,
+            );
             let admission =
-                super::classify::removed_type_bounds(Path::new("."), &[], old.as_deref(), &changed);
+                super::classify::removed_type_bounds(old_index.as_ref(), old.as_deref(), &changed);
             assert!(
                 admission.lines[subject_index],
                 "old inline item did not reach declaration admission: {item}"
