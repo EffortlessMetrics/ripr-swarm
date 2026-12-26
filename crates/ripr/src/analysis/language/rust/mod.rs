@@ -3807,7 +3807,7 @@ impl RustAdapter {
         // the changed packages' index, reuse it as the main index: only
         // the admitted extras (and any file whose bytes moved since the
         // probe read them) are parsed, through the same fact cache, and
-        // post-processing re-runs once over the merged index. Without an
+        // post-processing runs once over the merged parsed index. Without an
         // admission probe the main build is the only build, as before.
         let main_index_started = std::time::Instant::now();
         let admission_reused = admission_core.is_some();

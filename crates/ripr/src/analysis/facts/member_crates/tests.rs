@@ -215,7 +215,7 @@ fn an_unrelated_external_library_root_does_not_hide_a_local_macro_export() -> Re
 #[test]
 fn unchanged_index_reuse_refreshes_warmed_auxiliary_macro_export_witnesses() -> Result<(), String> {
     use crate::analysis::facts::{
-        build_analysis_index_from_loaded_files, index_build_probe,
+        build_extensible_analysis_index_from_loaded_files, index_build_probe,
         reuse_cached_index_with_loaded_files,
     };
     let manifest = "[package]\nname='consumer'\nversion='0.0.0'\n[dev-dependencies]\nother={path='target/other'}\n";
@@ -242,7 +242,7 @@ fn unchanged_index_reuse_refreshes_warmed_auxiliary_macro_export_witnesses() -> 
         (PathBuf::from("tests/pin.rs"), test.as_bytes().to_vec()),
     ];
     assert!(files.iter().all(|(path, _)| !path.starts_with("target")));
-    let mut cached = build_analysis_index_from_loaded_files(&root, &files, &[])?;
+    let mut cached = build_extensible_analysis_index_from_loaded_files(&root, &files, &[])?;
     let original_hash = cached.files_content_hash.clone();
     assert!(
         cached
