@@ -1,0 +1,8 @@
+# Pins the unseen-rebinding refusals (#21514, first slice) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unseen_rebinding_reach.rs::a_library_name_bound_to_something_else_is_not_the_library",
+  "crates/ripr/tests/unseen_rebinding_reach.rs::a_first_line_the_compiler_reads_as_an_attribute_is_not_a_shebang",
+  "crates/ripr/tests/unseen_rebinding_reach.rs::a_cfg_under_its_raw_spelling_is_a_cfg",
+]
