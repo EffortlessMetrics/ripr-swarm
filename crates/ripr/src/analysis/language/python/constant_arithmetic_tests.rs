@@ -412,6 +412,34 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
     .ok_or_else(|| "a literal change should classify".to_string())?;
     assert_eq!(finding.class, ExposureClass::Exposed);
 
+    // The package gives the function another name (#20411).
+    let source = "def months(days):\n    return round(days / 30.4)\n";
+    let owners = extract_owners(Path::new("pkg/core.py"), source);
+    for (called, class) in [
+        ("label(137) == 4", ExposureClass::Exposed),
+        ("label is not None", ExposureClass::WeaklyExposed),
+    ] {
+        let mut tests = extract_tests(
+            Path::new("tests/test_core.py"),
+            "from pkg.core import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+        );
+        tests.extend(extract_tests(
+            Path::new("tests/test_label.py"),
+            &format!("from pkg import label\n\n\ndef test_label():\n    assert {called}\n"),
+        ));
+        let finding = classify_change_with_source(
+            Path::new("pkg/core.py"),
+            2,
+            "    return round(days / 30.4)",
+            Some("    return round(days / 30.5)"),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or_else(|| "a literal change should classify".to_string())?;
+        assert_eq!(finding.class, class, "{called}");
+    }
+
     // A source-module caller the caller walk leaves unfollowed (#18927): it
     // sits past the walk's caller bound, and its test passes the separating
     // input.
