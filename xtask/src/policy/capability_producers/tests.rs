@@ -130,6 +130,13 @@ fn only_the_dormant_go_pair_can_lack_a_registry_producer() -> Result<(), String>
     let mut reg = registry();
     assert!(capability_violations(&reg, &inv).is_empty());
 
+    let mut feature_only = inventory();
+    feature_only.lang_features.insert("lang-go".into());
+    only(&capability_violations(&reg, &feature_only), "`lang-go`")?;
+    let mut directory_only = inventory();
+    directory_only.adapter_dirs.insert("go".into());
+    only(&capability_violations(&reg, &directory_only), "/go`")?;
+
     reg["languages"][0]["required_feature"] = json!("lang-go");
     assert!(
         capability_violations(&reg, &inv)

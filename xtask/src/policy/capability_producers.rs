@@ -19,8 +19,10 @@
 //! - the `lang-*` Cargo features, the registry's `required_feature` values and
 //!   the adapter directories under `analysis/language/` name the same
 //!   producer set, so a new adapter or feature cannot land without a
-//!   registered language (and so a cell). The paired dormant Go parser
-//!   directory and feature (#6352) must have no registry producer;
+//!   registered language (and so a cell). One named exception (#6352): the
+//!   `lang-go` feature together with the `go/` directory is accepted while no
+//!   registry language claims either; the gate compares those names only and
+//!   does not inspect whether the parser is dormant;
 //! - every cell `proof_refs` entry resolves to a spec file;
 //! - adapter_compiled matches the selected Cargo language features, including
 //!   minimal and individual language builds (JavaScript shares TypeScript).
@@ -97,6 +99,7 @@ pub(crate) fn check_capability_producers(args: &[String]) -> Result<(), String> 
         intro: format!("{source_note}. Registry digest: `{digest}`. Expected compiled language features: `{enabled:?}`."),
         items: vec![
             "Enforced: LanguageId variants vs registry languages; cells per language; lang-* features vs required_feature vs adapter directories; proof_refs resolve to spec files; adapter_compiled matches selected Cargo language features.".to_string(),
+            "Exception (#6352): `lang-go` plus `analysis/language/go/` is accepted with no registered language. A lone half, or a registration naming either, fails. Dormancy of that parser is not checked here.".to_string(),
             "Not enforced here: cell states and tiers (in-crate tests), docs text (check-support-tiers and the drift test), framework-level producers (per-language disposition tests), metrics/capabilities.toml. Only the selected build is checked; other feature combinations require separate invocations.".to_string(),
             "The suggested rerun rebuilds the selected feature configuration. To replay offline input, also pass --registry-json with the original saved file; a rebuild does not reproduce saved bytes.".to_string(),
         ],

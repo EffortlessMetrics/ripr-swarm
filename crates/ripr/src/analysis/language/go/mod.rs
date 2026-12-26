@@ -1,4 +1,12 @@
 //! Dormant Go syntax substrate (ADR 0025). No language dispatch consumes it.
+#![cfg_attr(
+    any(not(test), ripr_lib_test_skip = "analysis::language::go"),
+    expect(
+        dead_code,
+        reason = "#6352: the Go parser is dormant until adapter dispatch (#6355) consumes it"
+    )
+)]
+
 mod parser;
 
 struct GoAdapter;
@@ -8,9 +16,6 @@ impl GoAdapter {
         parser::parse(&source, cancelled)
     }
 }
-
-// Check the owned-source entry point until adapter dispatch (#6355) consumes it.
-const _: fn(String, fn() -> bool) -> parser::Outcome = GoAdapter::parse;
 
 #[cfg(test)]
 mod tests;
