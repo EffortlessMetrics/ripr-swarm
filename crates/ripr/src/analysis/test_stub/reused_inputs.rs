@@ -6,10 +6,10 @@
 //! same inline module already calls the owner with literals. This module
 //! copies those literals for the parameters the boundary leaves open:
 //!
-//! - the owner is a free function (no receiver, not in an `impl` or trait),
-//!   and the stub goes into an existing inline test module;
-//! - the call is the first one in that module, in source order, through the
-//!   owner's bare name with exactly one literal argument per parameter
+//! - the owner is a free function or a method or associated function of an
+//!   inherent impl, and the stub goes into an existing inline test module;
+//! - the call is the first one in that module, in source order, that targets
+//!   the owner (see `Target`), with exactly one literal argument per parameter
 //!   (`5`, `-3`, `"w"`, `true`, `1.5`), authored at the top level of the
 //!   test's own body: a statement or `let` initializer, or an asserted
 //!   operand (not a message argument) of a statement `assert!`, `assert_eq!`
@@ -19,7 +19,8 @@
 //!   blocks and `cfg`, and the module (inside or on it) carries no attribute
 //!   or derive macro;
 //! - nothing in the module declares, imports or renames another item or
-//!   binding of the owner's name;
+//!   binding of the owner's name (for a method or associated function, of
+//!   its type's name);
 //! - the module calls only standard macros (`assert_eq!`, `vec!`,
 //!   `println!` and the like), since any other macro or `include!` may emit
 //!   a function of the owner's name, and the file defines, imports or
@@ -37,10 +38,12 @@
 use super::StubScope;
 use super::expected_value::condition_value;
 use super::match_inputs::{parse_integer, unraw};
-use super::receiver::{is_ripr_stub, literal_argument, proven_test_call, scope_shadows};
-use crate::analysis::syntax::fn_signature::OwnerSignature;
+use super::receiver::{
+    constructor_names, is_ripr_stub, literal_argument, proven_test_call, scope_shadows,
+};
+use crate::analysis::syntax::fn_signature::{OwnerContainer, OwnerReceiver, OwnerSignature};
 use crate::analysis::syntax::parse_clean_source_file;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
+use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName};
 use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 
 /// The assertion macros whose asserted operands are evaluated on every pass.
@@ -58,6 +61,27 @@ const MODULE_ATTRIBUTES: [&str; 4] = ["cfg", "should_panic", "ignore", "derive"]
 /// The attributes that leave an owner's body as written.
 const OWNER_ATTRIBUTES: [&str; 8] = [
     "allow", "expect", "warn", "deny", "doc", "inline", "must_use", "cfg",
+];
+
+/// Traits whose impls on the owner's type do not block a method-call copy:
+/// their methods either have `&self` receivers or cannot be called with the
+/// literal arguments a copy needs. `Iterator` is left out on purpose.
+const HARMLESS_TRAITS: [&str; 15] = [
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Display",
+    "Drop",
+    "Eq",
+    "From",
+    "FromStr",
+    "Hash",
+    "Into",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "TryFrom",
 ];
 
 /// The primitive integer types.
@@ -112,6 +136,22 @@ pub(super) struct ReusedInputs {
     pub(super) test: String,
 }
 
+/// What an existing call must name to count as a call of the owner.
+struct Target<'a> {
+    name: &'a str,
+    /// The impl type's bare name; `None` for a free function.
+    type_name: Option<&'a str>,
+    receiver: Option<OwnerReceiver>,
+}
+
+/// An existing call of the owner's name: its literal arguments, and the
+/// expression it runs on when it is written `receiver.name(..)`, whose type
+/// still has to be established.
+struct OwnerCall {
+    arguments: Vec<String>,
+    method_receiver: Option<ast::Expr>,
+}
+
 /// Literals from an existing test's call for each binding in `open`, the
 /// parameters the boundary left unwritten. `bindings` names every parameter
 /// in order, as the stub spells it.
@@ -127,7 +167,26 @@ pub(super) fn reused_inputs(
         return None;
     }
     let name = signature.name.as_str();
-    if scope_shadows(scope, name) {
+    let type_name = match &signature.container {
+        OwnerContainer::Free => None,
+        OwnerContainer::Inherent { self_type } => {
+            let base = self_type.split('<').next().unwrap_or(self_type).trim();
+            if base.is_empty() || base.contains("::") || base.contains('&') {
+                return None;
+            }
+            Some(base)
+        }
+        _ => return None,
+    };
+    let target = Target {
+        name,
+        type_name,
+        receiver: signature.receiver,
+    };
+    // The name a test module could rebind: the free function's own, or the
+    // type a method or associated function is reached through.
+    let anchor = type_name.unwrap_or(name);
+    if scope_shadows(scope, anchor) {
         return None;
     }
     let parse = parse_clean_source_file(scope.parse_unit)?;
@@ -159,7 +218,40 @@ pub(super) fn reused_inputs(
                     .find_map(ast::Fn::cast)
                     .is_some_and(|function| is_ripr_stub(&function)))
         })
-        .any(|bound| unraw(bound.text()) == unraw(name));
+        .any(|bound| unraw(bound.text()) == unraw(anchor));
+    let owner_impl = owner
+        .syntax()
+        .parent()
+        .and_then(ast::AssocItemList::cast)
+        .and_then(|list| list.syntax().parent())
+        .and_then(ast::Impl::cast);
+    if type_name.is_some() != owner_impl.is_some() {
+        return None;
+    }
+    // A generic type may have a same-named method on another instantiation,
+    // which the spelling of a call does not tell apart.
+    if let Some((owner_impl, base)) = owner_impl.as_ref().zip(type_name)
+        && !declared_without_type_parameters(owner_impl, base)
+    {
+        return None;
+    }
+    let constructors = owner_impl
+        .as_ref()
+        .zip(type_name)
+        .map(|(owner_impl, base)| constructor_names(owner_impl, base))
+        .unwrap_or_default();
+    // Method lookup tries `T`, then `&T`, then `&mut T`. A by-value `self`
+    // owner always wins. A `&self` owner loses to a by-value trait method,
+    // and a `&mut self` owner also to a `&self` one, which may be a default
+    // method declared in another file.
+    let trait_may_capture = match signature.receiver {
+        Some(OwnerReceiver::Ref) => {
+            type_name.is_some()
+                && (trait_declares_method(&file, name) || implements_other_trait(&file))
+        }
+        Some(OwnerReceiver::RefMut) => true,
+        _ => false,
+    };
     // With `overflowing_literals` allowed, a literal may wrap, so neither a
     // copied value nor a guard's comparison reads as written.
     let wraps = file
@@ -174,10 +266,17 @@ pub(super) fn reused_inputs(
             _ => true,
         })
     });
-    // An attribute macro on the owner, or on a module around it, may
+    // An attribute macro on the owner, its impl, or a module around it, may
     // rewrite its body, for example to add a precondition on a copied value.
     let rewritable = owner
         .attrs()
+        .chain(
+            owner
+                .syntax()
+                .ancestors()
+                .filter_map(ast::Impl::cast)
+                .flat_map(|item| item.attrs().collect::<Vec<_>>()),
+        )
         .chain(
             owner
                 .syntax()
@@ -226,9 +325,16 @@ pub(super) fn reused_inputs(
         .descendants()
         .filter(|node| in_scope(node))
         .find_map(|node| {
-            let arguments = match node.kind() {
-                SyntaxKind::CALL_EXPR => owner_call(&ast::CallExpr::cast(node.clone())?, name),
-                SyntaxKind::MACRO_CALL => asserted_call(&ast::MacroCall::cast(node.clone())?, name),
+            let OwnerCall {
+                arguments,
+                method_receiver,
+            } = match node.kind() {
+                SyntaxKind::CALL_EXPR | SyntaxKind::METHOD_CALL_EXPR => {
+                    owner_call(&ast::Expr::cast(node.clone())?, &target)
+                }
+                SyntaxKind::MACRO_CALL => {
+                    asserted_call(&ast::MacroCall::cast(node.clone())?, &target)
+                }
                 _ => None,
             }?;
             if arguments.len() != bindings.len() || !runs_in_test_body(&node) {
@@ -256,6 +362,16 @@ pub(super) fn reused_inputs(
                     })
                 });
             if leaves_first || exits_inside {
+                return None;
+            }
+            // `x.check(5)` counts only when `x` is provably the owner's type;
+            // another type may have a method of the same name.
+            if let Some(receiver) = &method_receiver
+                && (trait_may_capture
+                    || !type_name.is_some_and(|base| {
+                        receiver_has_type(receiver, &node, &function, base, &constructors)
+                    }))
+            {
                 return None;
             }
             // An ignored test never ran the call, and an attribute macro may
@@ -410,28 +526,313 @@ fn standard_macros_only(
     calls_standard && !replaced && plain_attributes
 }
 
-/// The literal arguments of `name(..)`, a call through the bare name.
-fn owner_call(call: &ast::CallExpr, name: &str) -> Option<Vec<String>> {
-    let ast::Expr::PathExpr(callee) = call.expr()? else {
-        return None;
+/// The literal arguments of a call of the owner: `name(..)` for a free
+/// function; `Type::name(..)` for an associated function or, with the
+/// receiver first, a method; `receiver.name(..)` for a method.
+fn owner_call(expr: &ast::Expr, target: &Target<'_>) -> Option<OwnerCall> {
+    let named = |name: ast::NameRef| unraw(name.text()) == unraw(target.name);
+    let (arguments, method_receiver): (Vec<ast::Expr>, _) = match expr {
+        ast::Expr::CallExpr(call) => {
+            let ast::Expr::PathExpr(callee) = call.expr()? else {
+                return None;
+            };
+            let path = callee.path()?;
+            let segment = path.segment()?;
+            if segment.generic_arg_list().is_some() || !named(segment.name_ref()?) {
+                return None;
+            }
+            match (target.type_name, path.qualifier()) {
+                (None, None) => {}
+                (Some(base), Some(qualifier)) if is_bare_path(&qualifier, base) => {}
+                _ => return None,
+            }
+            let mut arguments: Vec<ast::Expr> = call.arg_list()?.args().collect();
+            if target.receiver.is_some() {
+                // The path fixes the type, so the receiver only has to be a
+                // plain value; it is not copied.
+                if arguments.is_empty() || !plain_receiver(&arguments.remove(0)) {
+                    return None;
+                }
+            }
+            (arguments, None)
+        }
+        ast::Expr::MethodCallExpr(call) => {
+            if target.receiver.is_none()
+                || call.generic_arg_list().is_some()
+                || !named(call.name_ref()?)
+            {
+                return None;
+            }
+            (call.arg_list()?.args().collect(), Some(call.receiver()?))
+        }
+        _ => return None,
     };
-    let path = callee.path()?;
-    let segment = path.segment()?;
-    if path.qualifier().is_some()
-        || segment.generic_arg_list().is_some()
-        || unraw(segment.name_ref()?.text()) != unraw(name)
-    {
-        return None;
-    }
-    call.arg_list()?
-        .args()
-        .map(|arg| literal_argument(&arg))
-        .collect()
+    Some(OwnerCall {
+        arguments: arguments
+            .iter()
+            .map(literal_argument)
+            .collect::<Option<_>>()?,
+        method_receiver,
+    })
 }
 
-/// The literal arguments of a call to `name` written directly as an
-/// argument of `assert!`, `assert_eq!` or `assert_ne!`.
-fn asserted_call(call: &ast::MacroCall, name: &str) -> Option<Vec<String>> {
+/// Whether `path` is the single segment `name` with no generic arguments.
+fn is_bare_path(path: &ast::Path, name: &str) -> bool {
+    path.qualifier().is_none()
+        && path.segment().is_some_and(|segment| {
+            segment.generic_arg_list().is_none()
+                && segment
+                    .name_ref()
+                    .is_some_and(|found| unraw(found.text()) == unraw(name))
+        })
+}
+
+/// The receiver argument of `Type::method(receiver, ..)`: a local or a
+/// call or struct literal, optionally borrowed, that cannot leave the test.
+fn plain_receiver(expr: &ast::Expr) -> bool {
+    let inner = match expr {
+        ast::Expr::RefExpr(borrow) => borrow.expr(),
+        other => Some(other.clone()),
+    };
+    matches!(
+        inner,
+        Some(ast::Expr::PathExpr(_) | ast::Expr::CallExpr(_) | ast::Expr::RecordExpr(_))
+    ) && !may_leave(expr.syntax())
+}
+
+/// Whether the expression holds a `?` or `return`.
+fn may_leave(node: &SyntaxNode) -> bool {
+    node.descendants_with_tokens()
+        .any(|inner| matches!(inner.kind(), SyntaxKind::QUESTION | SyntaxKind::RETURN_KW))
+}
+
+/// Whether the method receiver of the call at `node` is provably a `base`:
+/// a `base { .. }` literal or `base::constructor(..)` call, or a local the
+/// test binds exactly once, before the call, as a top-level `let` of its own
+/// body that is annotated `base` or initialized with one of those.
+fn receiver_has_type(
+    receiver: &ast::Expr,
+    node: &SyntaxNode,
+    function: &ast::Fn,
+    base: &str,
+    constructors: &[String],
+) -> bool {
+    let constructs = |value: &ast::Expr| {
+        if may_leave(value.syntax()) {
+            return false;
+        }
+        match value {
+            ast::Expr::RecordExpr(record) => {
+                record.path().is_some_and(|path| is_bare_path(&path, base))
+            }
+            ast::Expr::CallExpr(call) => {
+                let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+                    return false;
+                };
+                callee.path().is_some_and(|path| {
+                    path.qualifier()
+                        .is_some_and(|qualifier| is_bare_path(&qualifier, base))
+                        && constructors.iter().any(|name| {
+                            path.segment()
+                                .and_then(|segment| segment.name_ref())
+                                .is_some_and(|called| unraw(called.text()) == unraw(name))
+                        })
+                })
+            }
+            _ => false,
+        }
+    };
+    let ast::Expr::PathExpr(local) = receiver else {
+        return constructs(receiver);
+    };
+    let Some(local) = local.path().filter(|path| path.qualifier().is_none()) else {
+        return false;
+    };
+    let local = local.syntax().text().to_string();
+    let binds = |ident: &ast::IdentPat| {
+        ident
+            .name()
+            .is_some_and(|name| unraw(name.text()) == unraw(&local))
+    };
+    // A second binding of the name anywhere in the test may shadow the first.
+    if function
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(binds)
+        .count()
+        != 1
+    {
+        return false;
+    }
+    let Some(list) = function.body().and_then(|body| body.stmt_list()) else {
+        return false;
+    };
+    list.statements().any(|statement| {
+        let ast::Stmt::LetStmt(binding) = statement else {
+            return false;
+        };
+        let bound = matches!(
+            binding.pat(),
+            Some(ast::Pat::IdentPat(ident))
+                if binds(&ident) && ident.ref_token().is_none() && ident.pat().is_none()
+        );
+        if !bound || binding.syntax().text_range().end() > node.text_range().start() {
+            return false;
+        }
+        match binding.ty() {
+            // An annotation decides the type whatever the initializer is.
+            Some(ty) => {
+                let ty: String = ty.syntax().text().to_string().split_whitespace().collect();
+                ty == base
+            }
+            None => binding
+                .initializer()
+                .is_some_and(|value| constructs(&value)),
+        }
+    })
+}
+
+/// Whether the module holding `owner_impl` declares `base` as a struct,
+/// enum or union, and no such declaration there has a type or const
+/// parameter. A type declared elsewhere counts as unknown.
+fn declared_without_type_parameters(owner_impl: &ast::Impl, base: &str) -> bool {
+    let Some(container) = owner_impl.syntax().parent() else {
+        return false;
+    };
+    let declarations: Vec<ast::Adt> = container
+        .children()
+        .filter_map(ast::Adt::cast)
+        .filter(|item| {
+            item.name()
+                .is_some_and(|name| unraw(name.text()) == unraw(base))
+        })
+        .collect();
+    !declarations.is_empty()
+        && declarations.iter().all(|item| {
+            item.generic_param_list().is_none_or(|list| {
+                list.generic_params()
+                    .all(|param| matches!(param, ast::GenericParam::LifetimeParam(_)))
+            })
+        })
+}
+
+/// Whether the file implements any trait outside `HARMLESS_TRAITS`. Which
+/// type an impl is for is not read: an alias, a `use .. as` rename or a
+/// blanket impl can each make it the owner's type.
+fn implements_other_trait(file: &SourceFile) -> bool {
+    file.syntax()
+        .descendants()
+        .filter_map(ast::Impl::cast)
+        .any(|item| {
+            let Some(trait_type) = item.trait_() else {
+                return false;
+            };
+            // Only the bare or `std`/`core`-qualified name counts: another path
+            // (`levy::Display`) or a name the file declares or imports from
+            // outside `std`/`core` may be another trait.
+            let harmless = match trait_type {
+                ast::Type::PathType(path) => path.path().is_some_and(|path| {
+                    (path.qualifier().is_none() || standard_path(&path))
+                        && path
+                            .segment()
+                            .and_then(|segment| segment.name_ref())
+                            .is_some_and(|name| {
+                                let name = unraw(name.text()).to_string();
+                                HARMLESS_TRAITS.contains(&name.as_str())
+                                    && !names_local_trait(file, &name)
+                            })
+                }),
+                _ => false,
+            };
+            !harmless
+        })
+}
+
+/// Whether a path is spelled from `std` or `core`.
+fn standard_path(path: &ast::Path) -> bool {
+    let spelled: String = path
+        .syntax()
+        .text()
+        .to_string()
+        .split_whitespace()
+        .collect();
+    ["std::", "core::", "::std::", "::core::"]
+        .iter()
+        .any(|prefix| spelled.starts_with(prefix))
+}
+
+/// Whether `node` holds an identifier token spelled `name`.
+fn mentions_ident(node: &SyntaxNode, name: &str) -> bool {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| token.kind() == SyntaxKind::IDENT && unraw(token.text()) == unraw(name))
+}
+
+/// Whether the file declares a trait called `name`, or a `use` outside
+/// `std`/`core` brings that name in, so a bare `name` may not be the
+/// standard trait.
+fn names_local_trait(file: &SourceFile, name: &str) -> bool {
+    file.syntax().descendants().any(|node| {
+        if let Some(item) = ast::Trait::cast(node.clone()) {
+            return item
+                .name()
+                .is_some_and(|declared| unraw(declared.text()) == unraw(name));
+        }
+        ast::Use::cast(node).is_some_and(|item| {
+            let Some(tree) = item.use_tree() else {
+                return false;
+            };
+            let spelled: String = tree
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect();
+            let standard = ["std::", "core::", "::std::", "::core::"]
+                .iter()
+                .any(|prefix| spelled.starts_with(prefix));
+            // `super::*` in an inline module brings in this file's own
+            // names, which the checks here read; at the top of the file it
+            // brings in another file's.
+            let inline = item
+                .syntax()
+                .ancestors()
+                .any(|ancestor| ast::Module::can_cast(ancestor.kind()));
+            let local_glob = inline && (spelled == "super::*" || spelled == "self::*");
+            !standard
+                && (mentions_ident(tree.syntax(), name) || (spelled.ends_with('*') && !local_glob))
+        })
+    })
+}
+
+/// Whether a trait declared or implemented in the file has a function of
+/// this name.
+fn trait_declares_method(file: &SourceFile, name: &str) -> bool {
+    file.syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function
+                .name()
+                .is_some_and(|found| unraw(found.text()) == unraw(name))
+        })
+        .any(|function| {
+            function
+                .syntax()
+                .parent()
+                .and_then(ast::AssocItemList::cast)
+                .and_then(|list| list.syntax().parent())
+                .is_some_and(|parent| {
+                    ast::Trait::can_cast(parent.kind())
+                        || ast::Impl::cast(parent).is_some_and(|item| item.trait_().is_some())
+                })
+        })
+}
+
+/// The call of the owner written directly as an asserted operand of
+/// `assert!`, `assert_eq!` or `assert_ne!`.
+fn asserted_call(call: &ast::MacroCall, target: &Target<'_>) -> Option<OwnerCall> {
     let path = call.path()?;
     let macro_name = path.segment()?.name_ref()?.text().to_string();
     if path.qualifier().is_some() || !ASSERTIONS.contains(&macro_name.as_str()) {
@@ -469,10 +870,7 @@ fn asserted_call(call: &ast::MacroCall, name: &str) -> Option<Vec<String>> {
     arguments
         .iter()
         .take(operands)
-        .find_map(|argument| match argument {
-            ast::Expr::CallExpr(call) => owner_call(call, name),
-            _ => None,
-        })
+        .find_map(|argument| owner_call(argument, target))
 }
 
 /// The innermost function around the seam, when it is the owner.

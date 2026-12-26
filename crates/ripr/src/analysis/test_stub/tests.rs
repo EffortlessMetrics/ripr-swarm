@@ -5250,3 +5250,254 @@ fn boundary_input_needs_the_parameter_itself_at_the_comparison() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), String> {
+    let owner = "pub struct Till;\nimpl Till {\n    pub fn new() -> Self {\n        Till\n    }\n    pub fn tax(&self, amount: i64, rate: u32) -> i64 {\n        if rate >= 10_000 {\n            return 0;\n        }\n        amount\n    }\n    pub fn fee(amount: i64, rate: u32) -> i64 {\n        if rate >= 500 {\n            return 1;\n        }\n        amount\n    }\n}\npub struct Other;\nimpl Other {\n    pub fn new() -> Self {\n        Other\n    }\n    pub fn tax(&self, _amount: i64, _rate: u32) -> i64 {\n        0\n    }\n    pub fn fee(_amount: i64, _rate: u32) -> i64 {\n        0\n    }\n}\n";
+    let test = |body: &str| format!("    #[test]\n    fn computes() {{\n{body}\n    }}\n");
+    let module = |owner: &str, body: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{}}}\n",
+            test(body)
+        )
+    };
+    let by_value = owner.replace("tax(&self, amount", "tax(self, amount");
+    let traited =
+        format!("{owner}pub trait Levy {{\n    fn tax(self, amount: i64, rate: u32) -> i64;\n}}\n");
+    // (owner source, test body, changed comparison, the copied `amount`)
+    let by_mut = owner.replace("tax(&self, amount", "tax(&mut self, amount");
+    let levied = format!("{owner}impl Levy for Till {{}}\n");
+    let blanket = format!("{owner}impl<T> Levy for T {{}}\n");
+    let displayed = format!(
+        "{owner}impl std::fmt::Display for Till {{\n    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        Ok(())\n    }}\n}}\n"
+    );
+    // A defaulted type parameter with a second impl of the same method.
+    let generic = owner.replace("pub struct Till;", "pub struct Till<T = u8> {\n    pub unit: T,\n}\nimpl Till<u16> {\n    pub fn tax(&self, amount: i64, _rate: u32) -> i64 {\n        amount * 2\n    }\n}");
+    let elsewhere = owner.replace("pub struct Till;\n", "pub use other::Till;\n");
+    // A trait that only shares a standard name, by path or by import.
+    let qualified = format!("{owner}impl levy::Display for Till {{}}\n");
+    let imported = format!("{owner}use crate::levy::Display;\nimpl Display for Till {{}}\n");
+    // A glob at the top of the file may bring in another file's `Display`.
+    let globbed = format!("use super::*;\n{owner}impl Display for Till {{}}\n");
+    // A rename hides which type a trait impl is for, as an alias does.
+    let renamed = format!("{owner}use self::Till as Cash;\nimpl Levy for Cash {{}}\n");
+    // An alias hides which type a trait impl is for.
+    let aliased = format!("{owner}pub type Cash = Till;\nimpl Levy for Cash {{}}\n");
+    let cases: Vec<(&str, &str, &str, Option<&str>)> = vec![
+        (
+            &generic,
+            "        assert_eq!(Till { unit: 1u16 }.tax(77, 5), 154);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &generic,
+            "        let till: Till<u16> = make();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A type declared in another file may have parameters.
+        (
+            &elsewhere,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            None,
+        ),
+        // A trait `&self` method wins over an inherent `&mut self` one.
+        (
+            &by_mut,
+            "        let mut till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &by_mut,
+            "        let mut till = Till::new();\n        let _ = Till::tax(&mut till, 3, 5);",
+            "rate >= 10_000",
+            Some("3"),
+        ),
+        // A trait impl in the file may bring a default method of the name.
+        (
+            &levied,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &blanket,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &displayed,
+            "        let till = Till::new();\n        let _ = till.tax(2, 5);",
+            "rate >= 10_000",
+            Some("2"),
+        ),
+        (
+            &qualified,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &imported,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &aliased,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &globbed,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &renamed,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A local bound from a constructor, an annotation or a literal.
+        (
+            owner,
+            "        let till = Till::new();\n        assert_eq!(till.tax(7, 825), 7);",
+            "rate >= 10_000",
+            Some("7"),
+        ),
+        (
+            owner,
+            "        let till: Till = make();\n        let _ = till.tax(8, 825);",
+            "rate >= 10_000",
+            Some("8"),
+        ),
+        (
+            owner,
+            "        assert_eq!(Till {}.tax(9, 825), 9);",
+            "rate >= 10_000",
+            Some("9"),
+        ),
+        (
+            owner,
+            "        assert_eq!(Till::new().tax(6, 825), 6);",
+            "rate >= 10_000",
+            Some("6"),
+        ),
+        // The path form, with the receiver first.
+        (
+            owner,
+            "        let till = Till::new();\n        assert_eq!(Till::tax(&till, 5, 825), 5);",
+            "rate >= 10_000",
+            Some("5"),
+        ),
+        // An associated function.
+        (
+            owner,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            Some("4"),
+        ),
+        // The same method name on another type.
+        (
+            owner,
+            "        let till = Other::new();\n        assert_eq!(till.tax(7, 825), 0);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        assert_eq!(Other::fee(4, 25), 0);",
+            "rate >= 500",
+            None,
+        ),
+        (
+            owner,
+            "        assert_eq!(Other::tax(&Other, 4, 25), 0);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A receiver of unknown or shadowed type.
+        (
+            owner,
+            "        let till = make();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till = Till::new();\n        let till = till.wrap();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till: Box<Other> = make();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let _ = self.till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A macro-generated call, or a non-literal argument.
+        (
+            owner,
+            "        let till = Till::new();\n        check!(till.tax(7, 825));",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        let till = Till::new();\n        let n = 7;\n        let _ = till.tax(n, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A trait method of the name may win over `&self`, not over `self`.
+        (
+            &traited,
+            "        let till = Till::new();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &by_value,
+            "        let till = Till::new();\n        let _ = till.tax(7, 825);",
+            "rate >= 10_000",
+            Some("7"),
+        ),
+    ];
+    for (source, body, needle, copied) in cases {
+        let source = module(source, body);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(needle),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        match copied {
+            Some(value) => assert!(
+                stub.text.contains(&format!("let amount: i64 = {value};")),
+                "{body}\n{}",
+                stub.text
+            ),
+            None => assert!(
+                stub.text.contains("ripr: choose `amount`"),
+                "{body}\n{}",
+                stub.text
+            ),
+        }
+    }
+    Ok(())
+}

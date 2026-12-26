@@ -107,26 +107,7 @@ pub(super) fn receiver_construction(
     if base_name.is_empty() || base_name.contains("::") || base_name.contains('&') {
         return None;
     }
-    let container = owner_impl.syntax().parent()?;
-    let constructors: Vec<Constructor> = container
-        .children()
-        .filter_map(ast::Impl::cast)
-        .filter(|candidate| {
-            candidate.trait_().is_none()
-                && lifetime_generics_only(candidate)
-                && !has_cfg(candidate.attrs())
-                && candidate
-                    .self_ty()
-                    .is_some_and(|ty| normalized(&ty.syntax().text().to_string()) == self_ty)
-        })
-        .filter_map(|candidate| candidate.assoc_item_list())
-        .flat_map(|items| items.assoc_items())
-        .filter_map(|item| match item {
-            ast::AssocItem::Fn(function) => Some(function),
-            _ => None,
-        })
-        .filter_map(|function| constructor(&function, &self_ty, &base_name))
-        .collect();
+    let constructors = constructors_of(&owner_impl, &self_ty, &base_name)?;
 
     // A scope that declares or imports another item named like the type
     // binds that name in the test module, so neither a copied call nor a
@@ -167,6 +148,51 @@ pub(super) fn receiver_construction(
         expression: format!("<{type_path} as ::core::default::Default>::default()"),
         origin: ReceiverOrigin::Default,
     })
+}
+
+/// The constructors of the owner's type: associated functions of the
+/// inherent impls beside `owner_impl` that the module docs admit.
+fn constructors_of(
+    owner_impl: &ast::Impl,
+    self_ty: &str,
+    base_name: &str,
+) -> Option<Vec<Constructor>> {
+    let container = owner_impl.syntax().parent()?;
+    let constructors = container
+        .children()
+        .filter_map(ast::Impl::cast)
+        .filter(|candidate| {
+            candidate.trait_().is_none()
+                && lifetime_generics_only(candidate)
+                && !has_cfg(candidate.attrs())
+                && candidate
+                    .self_ty()
+                    .is_some_and(|ty| normalized(&ty.syntax().text().to_string()) == self_ty)
+        })
+        .filter_map(|candidate| candidate.assoc_item_list())
+        .flat_map(|items| items.assoc_items())
+        .filter_map(|item| match item {
+            ast::AssocItem::Fn(function) => Some(function),
+            _ => None,
+        })
+        .filter_map(|function| constructor(&function, self_ty, base_name))
+        .collect();
+    Some(constructors)
+}
+
+/// The names of the functions that return `owner_impl`'s own type, so a
+/// local bound from `Type::name(..)` is a value of that type.
+pub(super) fn constructor_names(owner_impl: &ast::Impl, base_name: &str) -> Vec<String> {
+    owner_impl
+        .self_ty()
+        .and_then(|ty| {
+            let self_ty = normalized(&ty.syntax().text().to_string());
+            constructors_of(owner_impl, &self_ty, base_name)
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|candidate| candidate.name)
+        .collect()
 }
 
 /// No-argument constructors whose names promise a neutral value, in

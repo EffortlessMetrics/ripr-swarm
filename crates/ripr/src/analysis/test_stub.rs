@@ -1026,9 +1026,10 @@ fn stub_body(
     // below reads exactly what this one call pushed.
     let pushed = pushed_buffer_parameter(seam, signature, source);
 
-    // #8361: a boundary stub on a free function copies the parameters the
-    // comparison does not read from an existing test's literal call, so the
-    // stub runs on one concrete case.
+    // #8361: a boundary stub on a free function or an inherent method or
+    // associated function copies the parameters the comparison does not read
+    // from an existing test's literal call, so the stub runs on one concrete
+    // case.
     let bindings: Vec<String> = signature
         .params
         .iter()
@@ -1042,9 +1043,6 @@ fn stub_body(
         .collect();
     let reused = (seam.kind() == SeamKind::PredicateBoundary
         && !boundary.is_empty()
-        && signature.receiver.is_none()
-        && self_type.is_none()
-        && qualified_self.is_none()
         && matches!(path_scope, PathScope::ChildModule))
     .then(|| {
         let open: Vec<String> = bindings
