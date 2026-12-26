@@ -440,3 +440,84 @@ fn an_unread_field_store_stays_weak_behind_a_rebuilt_receiver() -> Result<(), St
     }
     Ok(())
 }
+
+/// A rebuild after the owner call is not a read of what the call received
+/// (#20533): a changed collaborator call on an argument taken from the first
+/// instance stays unread, as it does without the rebuild or with another
+/// local built instead. Native Python passes every body on both versions.
+#[test]
+fn a_rebuild_after_the_call_is_not_a_read_of_its_argument() -> Result<(), String> {
+    let source = "class Version:
+    def __init__(self):
+        self.log = []
+
+    def show(self, log, x):
+        log.append(x * 2)
+        return 1
+";
+    let diff = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -3,5 +3,5 @@
+         self.log = []
+
+     def show(self, log, x):
+-        log.append(x)
++        log.append(x * 2)
+         return 1
+";
+    let call = "    v = Version()\n    assert v.show(v.log, 5) == 1\n";
+    for (label, tail) in [
+        ("argument-single", ""),
+        ("argument-other-local", "    w = Version()\n"),
+        ("argument-rebuilt-after", "    v = Version()\n"),
+    ] {
+        let classes = classes_of(label, source, diff, &format!("{call}{tail}"))?;
+        if classes != ["weakly_exposed"] {
+            return Err(format!(
+                "{label}: nothing reads the log the call appended to; expected one \
+                 weakly_exposed finding, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The unread-store gate (#17962) counts a call on a rebuilt receiver as an
+/// owner call (#20533): a store into an object the test never reads again
+/// stays weak whether the receiver is built once or twice before the call.
+#[test]
+fn a_store_into_an_unread_argument_stays_weak_behind_a_rebuilt_receiver() -> Result<(), String> {
+    let source = "class Version:
+    def put(self, o, n):
+        o['a'] = n + 1
+        return n
+";
+    let diff = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -1,4 +1,4 @@
+ class Version:
+     def put(self, o, n):
+-        o['a'] = n
++        o['a'] = n + 1
+         return n
+";
+    let assertion = "    assert v.put({}, 3) == 3\n";
+    for (label, setup) in [
+        ("unread-store-single", "    v = Version()\n"),
+        (
+            "unread-store-rebuilt",
+            "    v = Version()\n    v = Version()\n",
+        ),
+    ] {
+        let classes = classes_of(label, source, diff, &format!("{setup}{assertion}"))?;
+        if classes != ["weakly_exposed"] {
+            return Err(format!(
+                "{label}: the result never carries the stored value; expected one \
+                 weakly_exposed finding, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}

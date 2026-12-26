@@ -989,15 +989,20 @@ pub(super) fn test_may_read_effect(
                         .filter(|word| {
                             !word.is_empty() && !word.starts_with(|ch: char| ch.is_ascii_digit())
                         })
-                        .any(|word| super::term_activation::code_mention_count(later, word) > 0)
+                        .any(|word| {
+                            // An object the test binds anew is no longer the
+                            // one this call received (#20533).
+                            let later = until_reassigned(later, word);
+                            super::term_activation::code_mention_count(&later, word) > 0
+                        })
                 })
         }
         // The instance the test called the method on may be read after the
         // call (`c.total`, `c.summary()`); one built inline in the call
         // (`C().add(3)`) is gone once the assertion has its result.
         // A receiver the test rebuilds (#20533) is another instance from its
-        // next construction on, so only the text before that can read this
-        // call's write.
+        // next assignment on, so only the text up to that assignment's value
+        // can read this call's write.
         ChangedEffect::SelfField { .. } => {
             let calls = owner_calls_by_class(test, owner);
             calls.is_empty()
@@ -1022,26 +1027,36 @@ pub(super) fn test_may_read_effect(
                         return !receiver.ends_with(')');
                     }
                     let later = test.body_text.get(end..).unwrap_or_default();
-                    let later = &later[..next_plain_assignment(later, root)];
-                    super::term_activation::code_mention_count(later, root) > 0
+                    let later = until_reassigned(later, root);
+                    super::term_activation::code_mention_count(&later, root) > 0
                 })
         }
         ChangedEffect::ModuleField { .. } => true,
     }
 }
 
-/// The offset in `text` of the next statement that assigns `name` plainly
-/// (`name = ...` at the start of a line or after `;`), or the text's length.
-fn next_plain_assignment(text: &str, name: &str) -> usize {
-    text.match_indices(name)
-        .find(|(at, _)| {
-            let before = text[..*at].trim_end_matches([' ', '\t']);
-            let after = text[at + name.len()..].trim_start_matches([' ', '\t']);
-            (before.is_empty() || before.ends_with(['\n', ';']))
-                && after.starts_with('=')
-                && !after.starts_with("==")
-        })
-        .map_or(text.len(), |(at, _)| at)
+/// `text` up to the next line that assigns `name` plainly (`name = ...` at
+/// the start of a line or after `;`), then that assignment's value to the end
+/// of its line. From that assignment on the name holds another object, so a
+/// later mention reads nothing of the one it held; the value is still
+/// evaluated with the old object (`v = Version(v.total)`). The match is
+/// textual: a look-alike line only shortens what counts as a read.
+fn until_reassigned(text: &str, name: &str) -> String {
+    let assigned = text.match_indices(name).find_map(|(at, _)| {
+        let before = text[..at].trim_end_matches([' ', '\t']);
+        let after = text[at + name.len()..].trim_start_matches([' ', '\t']);
+        ((before.is_empty() || before.ends_with(['\n', ';']))
+            && after.starts_with('=')
+            && !after.starts_with("=="))
+        .then(|| (at, text.len() - after.len() + 1))
+    });
+    let Some((at, value)) = assigned else {
+        return text.to_string();
+    };
+    let value_end = text[value..]
+        .find('\n')
+        .map_or(text.len(), |len| value + len);
+    format!("{}{}", &text[..at], &text[value..value_end])
 }
 
 /// The compared operands that read the captured `stream` (`out` or `err`)
