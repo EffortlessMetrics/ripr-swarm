@@ -236,6 +236,9 @@ pub(crate) struct ReceiptCheckReport {
     pub(crate) receipt_path: String,
     /// The receipt's recorded `canonical_gap_id`.
     pub(crate) receipt_gap_id: String,
+    /// The receipt's recorded `verify_status`, one of
+    /// [`VALID_VERIFY_STATUSES`].
+    pub(crate) verify_status: String,
     /// For `receipt_gap_mismatch`: the matched ledger record's fingerprint.
     pub(crate) ledger_fingerprint: Option<String>,
     /// For `receipt_gap_mismatch`: whether a receipt written under
@@ -392,9 +395,28 @@ pub(crate) fn check_receipt_report(
         cross_ref,
         receipt_path: displayed,
         receipt_gap_id: canonical_gap_id,
+        verify_status: value["verify_status"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_string(),
         ledger_fingerprint,
         rewrite_passes,
     })
+}
+
+/// The verify status recorded by the canonical receipt `ripr receipt write`
+/// keeps for `canonical_gap_id` under `root` (#20523). `None` when there is no
+/// receipt there, or when `receipt check` would refuse it.
+pub(crate) fn recorded_verify_status(root: &Path, canonical_gap_id: &str) -> Option<String> {
+    check_receipt_report(&ReceiptCheckOptions {
+        gap: Some(canonical_gap_id.to_string()),
+        path: None,
+        ledger: None,
+        json: false,
+        root: Some(root.to_path_buf()),
+    })
+    .ok()
+    .map(|report| report.verify_status)
 }
 
 /// The step that turns a `not_run` receipt into a verification record: run
