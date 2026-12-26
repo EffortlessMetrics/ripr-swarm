@@ -1,0 +1,10 @@
+# #20400: the extension sends didChangeConfiguration itself, so a restart setting raises no error popup.
+[[extend]]
+id = "RIPR-SPEC-0136"
+tests = [
+  "editors/vscode/test/suite/extension.test.ts::a restart setting sends the stopping client no configuration notification",
+]
+code = [
+  "editors/vscode/src/client.ts",
+  "editors/vscode/src/extension.ts",
+]
