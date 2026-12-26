@@ -101,6 +101,17 @@ The default contract is:
   (compared with the host path case rule). It lives only in the reviewable file
   `init` writes, so `doctor` does not ask the user to enable a language that
   `init` could have enabled. No-config detection is unchanged.
+- The same list has a fallback for a repository with no Rust (#20301): `init`
+  adds the available preview languages whose source is present below the root,
+  such as `mypkg/price.py` with no `pyproject.toml`, to the detected ones, in
+  the order `python`, then `typescript`. A root that is a recognized Python
+  project gains nothing from it. Hidden, `docs`/`doc`, dependency (including
+  `fixtures`), virtualenv, cache and build-output directories do not count, nor
+  do generated files, `.d.ts` declarations, Python files under `typing_tests`,
+  or (JavaScript/TypeScript only) tool config files and files under the root
+  `scripts/`. Perl is never added, and the walk stops after 50,000
+  directory entries. A repository with Rust is unaffected, and `["rust"]`
+  stays when nothing is detected or found. No-config detection is unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
@@ -902,8 +913,9 @@ developer knows (for example `assert_eq!(total(/* boundary input where a >= b
 */), /* expected */)`) is printed in human handoff output as
 `assertion shape: ...`, followed by a note to replace each `/* ... */` comment
 with a real value from the developer's test before using it, where the
-expected value is what the changed code produces now; an input the change
-left alone keeps its value (#15361). Any other
+expected value is what the change is meant to produce, and code that
+produces something else is reported instead of asserted (#20247); an input
+the change left alone keeps its value (#15361). Any other
 assertion text keeps its existing label and gets no note. The same fill-in note
 follows other human handoff lines that print the placeholder string under a
 different field name (`Focused proof intent`, Markdown `Assertion shape`,

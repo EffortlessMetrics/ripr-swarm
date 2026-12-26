@@ -535,7 +535,7 @@ impl EffectReads {
                 if owner.term_facts.returned_parameter() == Some(receiver.as_str()) {
                     mocks.extend(owner_result_locals(
                         test,
-                        &owner_call_names(test, owner, false),
+                        &owner_call_names(test, owner),
                         owner.decorators.iter().any(|name| name == "async_def"),
                     ));
                 }
@@ -757,7 +757,7 @@ fn statement_call(line: &str) -> Option<(&str, &str)> {
 /// called only on a local bound to its class (rule 9), so a same-named method
 /// of another class does not count.
 pub(super) fn owner_calls<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Vec<(usize, &'a str)> {
-    calls_named(test, owner_call_names(test, owner, false))
+    calls_named(test, owner_call_names(test, owner))
 }
 
 /// [`owner_calls`], plus a method call on a local the test rebuilds from the
@@ -770,7 +770,7 @@ pub(super) fn owner_calls_by_class<'a>(
     test: &'a PythonTest,
     owner: &PythonOwner,
 ) -> Vec<(usize, &'a str)> {
-    calls_named(test, owner_call_names(test, owner, true))
+    calls_named(test, owner_call_names_by_class(test, owner))
 }
 
 fn calls_named(test: &PythonTest, names: Vec<String>) -> Vec<(usize, &str)> {
@@ -786,7 +786,18 @@ fn calls_named(test: &PythonTest, names: Vec<String>) -> Vec<(usize, &str)> {
 /// a module-qualified name for a function; a local bound to its class for a
 /// method, and the imported class itself for a classmethod or staticmethod
 /// (rule 9, #7634).
-fn owner_call_names(test: &PythonTest, owner: &PythonOwner, rebuilt: bool) -> Vec<String> {
+pub(super) fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    call_names(test, owner, false)
+}
+
+/// [`owner_call_names`], plus a method call on a local the test rebuilds from
+/// the owner's class (#20533): for a gate that asks whether the test calls
+/// the owner, as [`owner_calls_by_class`].
+pub(super) fn owner_call_names_by_class(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    call_names(test, owner, true)
+}
+
+fn call_names(test: &PythonTest, owner: &PythonOwner, rebuilt: bool) -> Vec<String> {
     let mut names = Vec::new();
     if is_method_owner(owner) {
         if let Some((class, _)) = owner.qualified_name.rsplit_once('.') {
@@ -925,7 +936,7 @@ fn owner_call_arguments<'a>(
 }
 
 /// Fixtures that never capture what the owner prints.
-const NON_CAPTURING_FIXTURES: [&str; 6] = [
+pub(super) const NON_CAPTURING_FIXTURES: [&str; 6] = [
     "tmp_path",
     "tmp_path_factory",
     "tmpdir",
