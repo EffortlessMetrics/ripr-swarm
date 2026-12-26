@@ -164,6 +164,22 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         )],
     },
     Binding {
+        schema_path: "schemas/ripr/agent-verify.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: agent_verify_json_conforms_to_the_published_schema in crates/ripr/tests/agent_verify_json_schema.rs validates the real CLI bytes of ripr agent verify across one commit (improved, regressed, unchanged, new and resolved seams), once both snapshots are historical, from a dirty after snapshot before and after it is committed, with an owner opt-out, and over TypeScript check-findings snapshots unbound and bound with --gap-id, grip_classes_match_the_repo_exposure_schema holds the grip vocabulary equal to repo-exposure.schema.json, and published_agent_verify_schema_rejects_documents_it_forbids is the negative experiment; the workflow path target/ripr/workflow/agent-verify.json is gitignored, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/agent-verify.json",
+            "tests/fixtures/verification/ripr/agent-verify-bound-gap.valid.json",
+            "tests/fixtures/verification/ripr/agent-verify.valid.json",
+        ],
+        excluded: &[(
+            "fixtures/boundary_gap/expected/editor-agent-loop/agent-verify.json",
+            "normalized golden: both content digests are replaced by `<content_sha256>` placeholders, which the published pattern refuses",
+        )],
+    },
+    Binding {
         schema_path: "schemas/ripr/agent-receipt.schema.json",
         pointer: None,
         corpus: Corpus::Authority(

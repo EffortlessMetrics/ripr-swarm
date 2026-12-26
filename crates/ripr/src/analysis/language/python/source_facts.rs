@@ -799,11 +799,15 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &module_constants,
         &mut snapshot.owners,
     );
-    let module_objects = module_object_bindings(source, &module.body);
+    // One list each for the module, shared by every owner of it (#20855).
+    let module_objects = std::sync::Arc::new(module_object_bindings(source, &module.body));
     let (module_rebound_names, opaque_module_rebound_names) =
         super::module_constants::module_rebound_names(source, &module.body);
+    let module_rebound_names = std::sync::Arc::new(module_rebound_names);
+    let opaque_module_rebound_names = std::sync::Arc::new(opaque_module_rebound_names);
     let import_time_called =
         super::related_tests::import_time_calls::import_time_called_functions(&module.body);
+    let callbacks = super::module_constants::literal_setattr_callbacks(source, &module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
@@ -812,9 +816,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.opaque_module_rebound_names = opaque_module_rebound_names.clone();
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
+        owner.class_facts.literal_setattr_callback =
+            owner.qualified_name == owner.name && callbacks.contains(&owner.name);
     }
     let class_ancestors: std::collections::BTreeMap<String, Option<std::sync::Arc<Vec<String>>>> =
-        super::class_ancestry::file_class_ancestors(&module.body)
+        super::file_class_ancestry::file_class_ancestors(&module.body)
             .into_iter()
             .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
             .collect();

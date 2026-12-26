@@ -160,3 +160,33 @@ fn a_test_of_its_own_projects_same_named_module_is_not_related() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn a_test_of_its_own_projects_differently_named_module_is_not_related() -> Result<(), String> {
+    // #20822: the test imports its own project's `charges.f`, and the changed
+    // `f` lives in the sibling project's `pricing`.
+    let owner = "def f(x):\n    return x + 2\n";
+    let rival = "def f(x):\n    return x + 100\n";
+    let test = "from charges import f\n\n\ndef test_f():\n    assert f(1) == 101\n";
+    for (charges, related) in [
+        ("libs/b/charges.py", false),
+        ("libs/b/src/charges.py", false),
+        // Control: no directory above the test holds this one.
+        ("libs/c/charges.py", true),
+    ] {
+        let files = [
+            ("libs/a/pyproject.toml", PROJECT),
+            ("libs/b/pyproject.toml", PROJECT),
+            ("libs/a/pricing.py", owner),
+            (charges, rival),
+            ("libs/b/tests/test_charges.py", test),
+        ];
+        let root = workspace("own-module", &files)?;
+        let diff = one_line_diff("libs/a/pricing.py", "    return x + 1", "    return x + 2");
+        let found = classes(&root, &diff)?;
+        if (found != ["no_static_path"]) != related {
+            return Err(format!("{charges}: got {found:?}"));
+        }
+    }
+    Ok(())
+}

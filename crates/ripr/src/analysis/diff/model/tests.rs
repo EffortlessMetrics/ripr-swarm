@@ -573,3 +573,221 @@ fn code_tokens_handle_unicode_and_escapes() {
         "throw new Error(`x`);"
     ));
 }
+
+/// One replaced block: the removed lines are old lines 20.. and the added
+/// lines are new lines 10.., all recorded at the block's start.
+fn replaced_block(removed: &[&str], added: &[&str]) -> ChangedFile {
+    ChangedFile {
+        path: PathBuf::from("src/lib.rs"),
+        added_lines: added
+            .iter()
+            .enumerate()
+            .map(|(i, text)| line(10 + i, 10 + i, text))
+            .collect(),
+        removed_lines: removed
+            .iter()
+            .enumerate()
+            .map(|(i, text)| line(20 + i, 10, text))
+            .collect(),
+    }
+}
+
+/// A paired line is reported as not edited, so a pair that is wrong hides a
+/// real change. Each refused row is a rewrite that keeps one line's text and
+/// changes what runs.
+#[test]
+fn identical_replacement_lines_pair_only_lines_that_did_not_move() {
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [(usize, usize)]);
+    let rows: &[Row<'_>] = &[
+        (
+            "unchanged after the edit",
+            &["let a = one();", "shared();"],
+            &["let a = two();", "shared();"],
+            &[(11, 21)],
+        ),
+        (
+            "unchanged before the edit",
+            &["shared();", "update(1);"],
+            &["shared();", "update(2);"],
+            &[(10, 20)],
+        ),
+        (
+            "two unchanged lines before the edit",
+            &["first();", "second();", "update(1);"],
+            &["first();", "second();", "update(2);"],
+            &[(10, 20), (11, 21)],
+        ),
+        (
+            "call moved above the edited statement",
+            &["update(1);", "report();"],
+            &["report();", "update(2);"],
+            &[],
+        ),
+        (
+            "call moved below the edited statement",
+            &["report();", "update(1);"],
+            &["update(2);", "report();"],
+            &[],
+        ),
+        (
+            "two calls swapped",
+            &["validate();", "commit();"],
+            &["commit();", "validate();"],
+            &[],
+        ),
+        (
+            "literal field moved past an edited field",
+            &["a: 1,", "max_size: 2,"],
+            &["max_size: 2,", "a: 3,"],
+            &[(10, 21)],
+        ),
+        (
+            "same line under a different balanced opener",
+            &["} else {", "  run();"],
+            &["} else if ready {", "  run();"],
+            &[],
+        ),
+        (
+            "where bound became a field",
+            &["where", "T: Copy,"],
+            &["U: u8,", "T: Copy,"],
+            &[],
+        ),
+        (
+            "inline where bound became a field",
+            &["where U: Copy,", "T: Copy,"],
+            &["U: u8,", "T: Copy,"],
+            &[],
+        ),
+        (
+            "line repeated on the new side",
+            &["tick();", "update(1);"],
+            &["tick();", "tick();", "update(2);"],
+            &[],
+        ),
+        (
+            "comment opened above",
+            &["// old", "run();"],
+            &["/* old", "run();"],
+            &[],
+        ),
+        (
+            "continuation of another statement",
+            &["let a = one()", ".unwrap();"],
+            &["let a = two()", ".unwrap();"],
+            &[],
+        ),
+        (
+            "re-indented string content",
+            &["a(1);", "  text"],
+            &["a(2);", "text"],
+            &[],
+        ),
+    ];
+    for (name, removed, added, expected) in rows {
+        assert_eq!(
+            replaced_block(removed, added).identical_replacement_lines(),
+            *expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn only_a_named_comma_ended_line_is_a_movable_field() {
+    assert!(is_field_line("max_size: 2,"));
+    for text in ["max_size: 2", ": 2,", "commit(a: 2),", "max_size = 2,"] {
+        assert!(!is_field_line(text), "{text}");
+    }
+}
+
+/// `match find(id) { Some(x) => x, None => return R, }` rewritten as
+/// `let Some(x) = find(id) else { return R; }`.
+fn let_else_rewrite() -> ChangedFile {
+    ChangedFile {
+        path: PathBuf::from("src/lib.rs"),
+        added_lines: vec![
+            line(10, 10, "let Some(x) = find(id) else {"),
+            line(11, 11, "    return Err(e);"),
+            line(12, 12, "};"),
+        ],
+        removed_lines: vec![
+            line(20, 10, "let x = match find(id) {"),
+            line(21, 10, "    Some(x) => x,"),
+            line(22, 10, "    None => return Err(e),"),
+            line(23, 10, "};"),
+        ],
+    }
+}
+
+#[test]
+fn let_else_pairs_the_diverging_statement_of_the_same_rewrite() {
+    assert_eq!(let_else_rewrite().let_else_diverging_pairs(), [(11, 22)]);
+
+    // `return;` has no value and still pairs with `None => return,`.
+    let mut unit = let_else_rewrite();
+    unit.added_lines[1].text = "return;".to_string();
+    unit.removed_lines[2].text = "None => return,".to_string();
+    assert_eq!(unit.let_else_diverging_pairs(), [(11, 22)]);
+
+    // Statements outside the rewrite do not disturb it: an earlier function's
+    // arm, an earlier different `return`, one that is too far above, and a
+    // later function with the same text.
+    let mut busy = let_else_rewrite();
+    busy.added_lines.extend([
+        line(2, 2, "return Err(e);"),
+        line(6, 6, "return Ok(());"),
+        line(40, 40, "return Err(e);"),
+    ]);
+    busy.removed_lines.extend([
+        line(15, 6, "None => return Err(e),"),
+        line(50, 40, "None => return Err(e),"),
+    ]);
+    assert_eq!(busy.let_else_diverging_pairs(), [(11, 22)]);
+}
+
+#[test]
+fn let_else_pairs_nothing_when_the_rewrite_changed_behavior() {
+    type Edit = fn(&mut ChangedFile);
+    let edits: [(&str, Edit); 7] = [
+        ("other scrutinee", |f| {
+            f.added_lines[0].text = "let Some(x) = find(other) else {".to_string();
+        }),
+        ("opposite variant", |f| {
+            f.added_lines[0].text = "let None = find(id) else {".to_string();
+        }),
+        ("wider pattern", |f| {
+            f.added_lines[0].text = "let Some(x) | Late = find(id) else {".to_string();
+        }),
+        ("other returned value", |f| {
+            f.added_lines[1].text = "return Err(other);".to_string();
+        }),
+        ("a statement before the return", |f| {
+            f.added_lines[1].text = "log(e);".to_string();
+            f.added_lines[2].text = "return Err(e);".to_string();
+        }),
+        ("the return repeated just above", |f| {
+            f.added_lines.push(line(3, 3, "return Err(e);"));
+        }),
+        ("two arms with the same return", |f| {
+            f.removed_lines[1].text = "None => return Err(e),".to_string();
+        }),
+    ];
+    for (name, edit) in edits {
+        let mut changed = let_else_rewrite();
+        edit(&mut changed);
+        assert_eq!(changed.let_else_diverging_pairs(), [], "{name}");
+    }
+}
+
+#[test]
+fn let_else_pairing_reaches_eight_lines_and_no_further() {
+    for (gap, expected) in [(8, vec![(18, 22)]), (9, vec![])] {
+        let mut changed = let_else_rewrite();
+        changed.added_lines.truncate(1);
+        changed
+            .added_lines
+            .push(line(10 + gap, 10 + gap, "return Err(e);"));
+        assert_eq!(changed.let_else_diverging_pairs(), expected, "{gap}");
+    }
+}

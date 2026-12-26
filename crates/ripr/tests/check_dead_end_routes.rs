@@ -307,3 +307,88 @@ fn hidden_row_stub_command_runs_and_succeeds() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #20283: `check` names the inputs its printed stub already holds, and the
+/// line is the one the printed command itself prints. A stub that derived no
+/// input adds no line.
+#[test]
+fn stub_block_names_the_inputs_its_own_stub_prints() -> Result<(), String> {
+    const LABEL: &str = "Inputs from the changed code: ";
+    let check_fixture = |name: &str| -> Result<(Repo, String), String> {
+        let repo = Repo::from_fixture(name)?;
+        let (_, check) = repo.ripr(&[
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "diff.patch",
+            "--mode",
+            "fast",
+        ])?;
+        Ok((repo, check))
+    };
+
+    let (repo, check) = check_fixture("boundary_gap")?;
+    let block = check
+        .split_once("Write a test for it:\n")
+        .map(|(_, block)| block)
+        .ok_or_else(|| format!("precondition, the fixture offers a stub:\n{check}"))?;
+    let named = block
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| line.starts_with(LABEL))
+        .ok_or_else(|| format!("the stub block opens with the stub's inputs:\n{check}"))?;
+    assert_eq!(
+        named, "Inputs from the changed code: amount = 100, discount_threshold = 100",
+        "{check}"
+    );
+    let stubs = repo.printed_stub_outputs(block)?;
+    let [stub] = stubs.as_slice() else {
+        return Err(format!("one stub command is printed:\n{check}"));
+    };
+    assert!(
+        stub.lines().any(|line| line.trim() == named),
+        "the printed command prints the same line `{named}`:\n{stub}"
+    );
+
+    let (repo, check) = check_fixture("wildcard_owner_discard")?;
+    assert!(
+        check.contains("Write a test for it:\n  ripr agent stub "),
+        "{check}"
+    );
+    assert!(!check.contains(LABEL), "{check}");
+    let stubs = repo.printed_stub_outputs(&check)?;
+    assert!(
+        stubs.iter().all(|stub| !stub.contains(LABEL)),
+        "control, this stub derives no input:\n{stubs:?}"
+    );
+    Ok(())
+}
+
+/// #20283: a changed constant routes to its consumer's seam through a
+/// shape-only resolution, and the printed command may place that stub where
+/// the constant cannot be named and derive no input. `check` names no input
+/// there, so it never promises one the stub does not hold.
+#[test]
+fn changed_constant_consumer_stub_names_no_inputs() -> Result<(), String> {
+    const BODY: &str =
+        "\npub fn over(x: u32) -> u32 {\n    if x >= LIMIT { return 1; } else { return 0; }\n}\n";
+    let repo = Repo::create(
+        &format!("const LIMIT: u32 = 10;\n{BODY}"),
+        &format!("const LIMIT: u32 = 20;\n{BODY}"),
+        "use dd::over;\n#[test]\nfn t() {\n    let _ = over(100);\n}\n",
+    )?;
+    let check = repo.check()?;
+    assert!(
+        check.contains("Write a test for it:\n")
+            && check.contains("\n  ripr agent stub ")
+            && check.contains("--kind predicate"),
+        "precondition, the changed constant routes to its consumer's predicate stub:\n{check}"
+    );
+    assert!(
+        !check.contains("Inputs from the changed code"),
+        "the consumer route promises no input:\n{check}"
+    );
+    Ok(())
+}

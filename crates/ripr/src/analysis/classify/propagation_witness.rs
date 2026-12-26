@@ -492,6 +492,22 @@ pub(in crate::analysis) fn early_return_literal_witness(
     Some(witness)
 }
 
+/// #20724: [`early_return_literal_witness`] for a `String` payload built from a
+/// literal (`return "a".to_string();`). It is asked before the token adapter
+/// ([`current_path_witness_with_operators`]): the payload's method name is a
+/// semantic token, so that adapter would settle for a partial witness.
+pub(in crate::analysis) fn owned_text_return_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+    sinks: &[FlowSinkFact],
+) -> Option<PropagationWitnessV1> {
+    let expression = normalize_semantic_text(&probe.expression);
+    let payload = expression.strip_prefix("return ")?;
+    (payload.ends_with(')') && super::owner_pin::closed_guard_literal_payload(payload))
+        .then(|| early_return_literal_witness(probe, owner, index, sinks))?
+}
+
 /// Evaluate only an unshadowed bare `concat!` whose whole owner body is a
 /// single parenthesized call with one or more string-literal operands totaling
 /// at most 512 decoded bytes. Other forms and nested macros remain opaque.
@@ -796,7 +812,14 @@ fn early_return_exit(
     let changed_line = probe.location.line.checked_sub(owner.start_line)?;
     // `direct_return_identity` strips the syntactic `return ` wrapper: the
     // flow producer names this sink by the payload (`100` for `return 100;`).
-    let payload = direct_return_identity(&probe.expression)?;
+    // It refuses every payload with a call; the text forms the closed guard
+    // reading evaluates (`"a".to_string()`, #20724) are the exception.
+    let payload = direct_return_identity(&probe.expression).or_else(|| {
+        normalize_semantic_text(&probe.expression)
+            .strip_prefix("return ")
+            .filter(|payload| super::owner_pin::closed_guard_literal_payload(payload))
+            .map(str::to_string)
+    })?;
     let limitation = match super::owner_pin::scalar_early_return_exit(
         &owner.body,
         &probe.expression,
