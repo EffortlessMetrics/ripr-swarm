@@ -2184,6 +2184,78 @@ fn gate_labels_json_acknowledges_candidate() -> Result<(), String> {
     Ok(())
 }
 
+/// #21198: `gh pr view --json labels` and the GitHub REST pull request object
+/// list labels as objects with a `name`. Those used to load as no labels with
+/// no warning, so a waived pull request blocked for a label the file held.
+#[test]
+fn gate_labels_json_reads_github_label_objects() -> Result<(), String> {
+    for document in [
+        r#"[{"name":"ripr-waive"}]"#,
+        r#"{"labels":[{"id":7,"name":"ripr-waive","color":"ededed"}]}"#,
+        r#"["other",{"name":"ripr-waive"}]"#,
+    ] {
+        let dir = temp_dir("gate-labels-json-objects")?;
+        let labels = dir.join("labels.json");
+        fs::write(&labels, document).map_err(|err| format!("write labels failed: {err}"))?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.labels_json = Some(labels);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "acknowledged", "{document}");
+        assert!(
+            report.inputs.labels.contains(&"ripr-waive".to_string()),
+            "{document}: {:?}",
+            report.inputs.labels
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("labels_json")),
+            "{document}: {:?}",
+            report.warnings
+        );
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
+/// #21198: a labels document in a shape the gate does not read still blocks
+/// (no label is invented), and the decision says the file was not read as
+/// labels instead of only naming the "missing" label.
+#[test]
+fn gate_labels_json_warns_about_entries_it_cannot_read() -> Result<(), String> {
+    for (document, needle) in [
+        (
+            r#"{"labels":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
+        (r#"{}"#, "is neither a JSON array of labels"),
+        (r#""ripr-waive""#, "is neither a JSON array of labels"),
+        (r#"[null,5]"#, "that entry was ignored"),
+        (r#"[{"label":"ripr-waive"}]"#, "that entry was ignored"),
+        (r#"{"labels":[{"name":7}]}"#, "that entry was ignored"),
+    ] {
+        let dir = temp_dir("gate-labels-json-unread")?;
+        let labels = dir.join("labels.json");
+        fs::write(&labels, document).map_err(|err| format!("write labels failed: {err}"))?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        input.labels_json = Some(labels);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "blocked", "{document}");
+        assert!(report.inputs.labels.is_empty(), "{document}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("optional labels_json") && warning.contains(needle)),
+            "{document}: {:?}",
+            report.warnings
+        );
+        ignore_remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_baseline_check_keeps_existing_candidate_advisory() -> Result<(), String> {
     let dir = temp_dir("gate-baseline-existing")?;
