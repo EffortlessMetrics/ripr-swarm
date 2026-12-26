@@ -29,6 +29,9 @@ fn class_beside(
         .ok_or("the source must hold the edited line")?;
     let template = source.lines().nth(at).ok_or("the edited line")?;
     let (old_line, new_line) = (template.replace("EDIT", old), template.replace("EDIT", new));
+    // An odd count of quotes above the line leaves a text open on it.
+    let above: String = source.lines().take(at).collect();
+    let in_text = above.matches("\"\"\"").count() % 2 == 1;
     let source = source.replace("EDIT", new);
     let tests: String = calls
         .iter()
@@ -54,6 +57,7 @@ fn class_beside(
         &extract_tests(test_file, &tests),
         PythonNoBehaviorContext {
             sole_line_replacement: true,
+            new_line_in_multiline_string: in_text,
             ..Default::default()
         },
         Some(&source),
@@ -228,6 +232,26 @@ fn only_a_changed_operator_between_equal_operands_is_read() -> Result<(), String
                 .as_deref(),
             expected,
             "{old} -> {new}"
+        );
+    }
+    Ok(())
+}
+
+/// The owner returns a text that spells the comparison, so a test of the text
+/// notices the edit whatever `n` is (#21962).
+#[test]
+fn an_edit_inside_a_text_is_no_comparison() -> Result<(), String> {
+    for line in ["    if EDIT:", "    return EDIT"] {
+        let source =
+            format!("def f(n):\n    return \"\"\"def g(n):\n{line}\n        pass\n\"\"\"\n");
+        let text = format!(
+            "f(1) == \"def g(n):\\n{}\\n        pass\\n\"",
+            line.replace("EDIT", "n == 1")
+        );
+        assert_eq!(
+            class(&source, "n <= 1", "n == 1", &[&text])?,
+            ExposureClass::Exposed,
+            "{line}"
         );
     }
     Ok(())
