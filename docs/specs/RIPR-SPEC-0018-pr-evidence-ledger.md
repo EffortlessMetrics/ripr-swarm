@@ -309,6 +309,11 @@ The JSON report uses schema version `0.1`:
 
 Field contract:
 
+- `inputs.*` records the paths as supplied. A named input that could not be read
+  or parsed is also listed by its `inputs` key in `unavailable_inputs`, which is
+  absent when every named input was read, and its Markdown `Receipts:` row is
+  marked `(unavailable, not used; see Warnings)`. A named coverage or history
+  input that is unavailable is never reported as `not supplied`.
 - `status` is `advisory` unless required PR identity or all evidence sources
   are missing, in which case the report may use `incomplete`.
 - `movement.*` is copied or derived from existing gate, baseline delta, and
