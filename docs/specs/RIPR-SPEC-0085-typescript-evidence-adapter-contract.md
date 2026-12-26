@@ -103,8 +103,8 @@ read-limit disclosure, including refusals after the first aggregate-budget
 failure. Files that still fit the remaining budget remain eligible. Ordinary
 IO failures retain their separate channel.
 
-The existing shared disclosure samples the first eight refused paths in sorted
-order. More than eight refusals add one summary with the true total in
+The existing shared disclosure samples the first eight refused paths, changed
+files first and then in sorted order. More than eight refusals add one summary with the true total in
 `affected_items`; twelve refusals therefore produce eight paths and one
 summary with `affected_items: 12`. The limited outcome remains explicit and
 recovery names the configured read caps. This bounds emitted entries without

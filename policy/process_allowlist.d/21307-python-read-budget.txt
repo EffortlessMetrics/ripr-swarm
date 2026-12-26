@@ -1,0 +1,1 @@
+crates/ripr/tests/python_read_budget.rs|Command::new|1|python-preview|#21307: the integration test runs the worktree-built ripr binary against an isolated temporary Python workspace with a child-local read budget; no shell, network, or user-repository mutation.

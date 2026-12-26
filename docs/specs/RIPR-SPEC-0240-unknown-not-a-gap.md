@@ -1286,8 +1286,8 @@ the partial file set even when the walk stopped before reaching it. Without
 that, a cut-short walk leaves the change with no owner and no finding at all.
 
 This does not make the cut-short run complete: the limitation still marks the
-outcome partial. Reference-tree pruning and walk order by changed paths are
-separate work. Byte-read limits follow the rule below.
+outcome partial. Reference-tree pruning is separate work. Byte-read limits
+follow the rule below.
 
 ### TypeScript workspace sources refused by a byte limit (#11985)
 
@@ -1297,6 +1297,21 @@ when the workspace reader refused discovered sources under
 source may contain the test itself or an import/call path connecting a test
 to the changed owner. The refusal list from the bounded reader, before its
 path samples are capped for display, is the evidence that the index is partial.
+
+The total budget is spent on the files nearest the change (#21307). When it
+cannot cover every discovered source, the TypeScript and Python adapters read
+the changed files first, then the tests named after a changed file, then each
+`conftest.py` above one of those files, then the remaining files by how deep a
+directory they share with a changed one. A test below an unread `conftest.py`
+is unknown, so that file comes before other neighbours. Path order could leave
+the changed file itself unread and report nothing about the change. A workspace
+that fits the budget is read in its discovery order, and its output
+does not change.
+
+A changed file that is still refused, for example because it is larger than the
+per-file cap, is named before any other refused file, and its entry says that
+its changes were not checked. When the changed files outnumber the sample, the
+summary entry counts them.
 
 When at least one workspace source was refused by either byte cap, every
 TypeScript or JavaScript finding classed `no_static_path` with no earlier

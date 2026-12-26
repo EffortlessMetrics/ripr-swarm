@@ -320,8 +320,44 @@ fn an_observed_test_keeps_its_finding_beside_unread_sources() -> Result<(), Stri
 fn a_refused_changed_source_does_not_invent_a_finding() -> Result<(), String> {
     let workspace = Workspace::new()?;
     let report = workspace.check_json(1, LARGE_CAP)?;
-    named_refusal(&report, "src/discount.ts", "file_read_capped:")?;
+    let refusal = named_refusal(&report, "src/discount.ts", "file_read_capped:")?;
+    assert!(
+        refusal["bounded_detail"].as_str().is_some_and(|detail| {
+            detail.ends_with("this changed file was not read, so its changes were not checked")
+        }),
+        "{refusal}"
+    );
+    let human = String::from_utf8(workspace.check_output(1, LARGE_CAP, "human")?)
+        .map_err(|error| format!("decode human: {error}"))?;
+    assert!(
+        human.contains("this changed file was not read, so its changes were not checked"),
+        "{human}"
+    );
     assert_eq!(report["findings"], serde_json::json!([]));
     assert_eq!(report["analysis_outcome"]["analysis_complete"], false);
+    Ok(())
+}
+
+#[test]
+fn a_spent_budget_still_reads_the_changed_file_and_its_test() -> Result<(), String> {
+    // #21307: `aaa/` sorts first, so path order would spend the budget there,
+    // refuse `src/discount.ts` and report nothing about the change.
+    let workspace = Workspace::new()?;
+    workspace.write("tests/discount.test.ts", TEST)?;
+    let padding = format!("// {}\n", "padding".repeat(60));
+    assert!((padding.len() as u64) < SMALL_CAP);
+    assert!((padding.len() + SOURCE.len()) as u64 > SMALL_CAP);
+    workspace.write("aaa/padding.ts", &padding)?;
+    let complete = workspace.check_json(LARGE_CAP, LARGE_CAP)?;
+    let observed = only_finding(&complete)?;
+    assert_eq!(observed["classification"], "exposed", "{observed}");
+    let partial = workspace.check_json(LARGE_CAP, SMALL_CAP)?;
+    named_refusal(
+        &partial,
+        "aaa/padding.ts",
+        "workspace_read_budget_exhausted:",
+    )?;
+    assert_eq!(only_finding(&partial)?, observed);
+    assert_eq!(partial["analysis_outcome"]["analysis_complete"], false);
     Ok(())
 }

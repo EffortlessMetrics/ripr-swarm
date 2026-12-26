@@ -860,7 +860,7 @@ impl TypeScriptAdapter {
             // names, which would leave that change with no owner and no
             // finding at all. The diff is the authority for what changed, so
             // every accepted changed source joins the partial set.
-            for path in changed_sources {
+            for &path in &changed_sources {
                 if !workspace_files.iter().any(|file| file == path) {
                     workspace_files.push(path.to_path_buf());
                 }
@@ -901,9 +901,10 @@ impl TypeScriptAdapter {
         // (bounded_read.rs, mirroring the edit_cage contract). Files over
         // either bound become named limitations; plain IO failures feed the
         // read-failure disclosure lane (#4099) as skipped files.
-        let workspace_read = read_workspace_sources_capped(
+        let workspace_read = read_diff_sources_capped(
             &options.root,
             &workspace_files,
+            &changed_sources,
             file_read_limit,
             workspace_read_budget,
         );
@@ -2583,6 +2584,7 @@ impl TypeScriptAdapter {
                 .iter()
                 .map(|limit| (normalized_path(&limit.file), limit.reason.clone()))
                 .collect(),
+            &changed_paths,
             "Raise RIPR_TS_MAX_FILE_READ_BYTES and/or RIPR_TS_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.",
         )?);
         // An over-limit tsconfig/jsconfig fail-closes the alias map; disclose

@@ -46,6 +46,9 @@ pub(crate) use typescript::{
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call};
 
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod read_order;
+
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,
 };
