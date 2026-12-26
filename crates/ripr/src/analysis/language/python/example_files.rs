@@ -167,6 +167,7 @@ impl<'a> ExampleFiles<'a> {
             TextUse {
                 names_the_folder: imports.iter().any(Import::names_the_folder)
                     || puts_the_folder_on_the_path(text)
+                    || quotes_a_file_of_the_folder(text)
                     || (is_test(path) && names_the_folder(text))
                     || (path.file_name() == Some(OsStr::new("setup.py"))
                         && packaging_names_the_folder(text)),
@@ -243,6 +244,17 @@ fn puts_the_folder_on_the_path(text: &str) -> bool {
         ["sys.path", "PYTHONPATH", "addsitedir"]
             .iter()
             .any(|way| start.contains(way) || end.contains(way))
+    })
+}
+
+/// Whether a string is the name of a file or module in the folder, which a
+/// helper may load. A string that is the folder alone may be a linter's list.
+fn quotes_a_file_of_the_folder(text: &str) -> bool {
+    uses(text).any(|(before, after)| {
+        before.ends_with(['"', '\''])
+            && after
+                .strip_prefix(['/', '.'])
+                .is_some_and(|rest| rest.starts_with(is_name_character))
     })
 }
 

@@ -292,6 +292,8 @@ fn a_file_outside_that_imports_or_adds_the_folder_uses_it() -> Result<(), String
         "sys.path.insert(0, str(HERE / \"examples\"))\n",
         "os.environ[\"PYTHONPATH\"] = \"examples\"\n",
         "sys.path[:0] = \"tests examples\".split()\n",
+        "APPS = [\"examples.app\"]\n",
+        "APP = 'examples/app.py'\n",
     ] {
         let files = [APP, PROJECT, TEST, ("runtests.py", text)];
         assert!(!is_example(&files, APP.0)?, "{text}");
@@ -299,6 +301,7 @@ fn a_file_outside_that_imports_or_adds_the_folder_uses_it() -> Result<(), String
     for text in [
         "import sys\nprint(sys.path)\nEXTRA = \"examples\"\n",
         "print(\"important examples\")\n",
+        "\"\"\"See examples/app.py.\"\"\"\nLINT = [\"src\", \"examples/\"]\n",
         "# import the module; see examples\n",
     ] {
         let files = [APP, PROJECT, TEST, ("runtests.py", text)];

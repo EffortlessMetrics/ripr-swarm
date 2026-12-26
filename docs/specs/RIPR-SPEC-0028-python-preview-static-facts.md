@@ -1830,7 +1830,8 @@ probe and counted and named the same way, when all of these hold:
   `examples/x/src/shop/app.py`). A relative import that finds its module
   outside the folder does not count;
 - no Python file outside names the folder on a line with `sys.path`,
-  `PYTHONPATH` or `addsitedir`, and no test file or `conftest.py` names it as a
+  `PYTHONPATH` or `addsitedir` or in a string that opens with a file or module
+  of it (`"examples/app.py"`, `"examples.app"`), and no test file or `conftest.py` names it as a
   path or pattern, a dotted module name (also one built from parts), a whole
   string or in a shell command;
 - no setting names it in the `pytest.toml`, `.pytest.toml`, `pytest.ini`,
