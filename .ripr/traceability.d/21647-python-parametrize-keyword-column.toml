@@ -1,0 +1,13 @@
+# RIPR-SPEC-0260: `**kwargs` over a parametrize column of dict literals reads as the keywords each case spells (#21647).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/case_keywords_tests.rs::the_written_keyword_control_is_exposed",
+  "crates/ripr/src/analysis/language/python/case_keywords_tests.rs::a_dict_literal_column_reads_as_the_keywords_it_spells",
+  "crates/ripr/src/analysis/language/python/case_keywords_tests.rs::rows_off_the_boundary_stay_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/case_keywords_tests.rs::keywords_the_decorator_does_not_fix_stay_undecidable",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/case_keywords.rs",
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+]

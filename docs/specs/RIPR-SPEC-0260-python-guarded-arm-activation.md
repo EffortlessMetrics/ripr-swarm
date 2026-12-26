@@ -644,6 +644,51 @@ body `index = n` under `if index < 0:` reads `weakly_exposed` when every loop
 value is non-negative, and stays `exposed` when the loop covers `range(-2, 3)`
 or another test passes `-1`.
 
+## Keywords From a Parametrize Column (#21647)
+
+A parametrized test often carries its keyword arguments as a column of dict
+literals and unpacks it at the call
+(`assert natural(items, **kwargs) == expected` under
+`parametrize("items, kwargs, expected", [(["a", "b"], {"max_items": 1}, "a"), ...])`).
+Each case then runs the call its dict spells, so the call is read once per
+case with the keywords written out (`natural(items, max_items=1)`). An
+unpack is read this way only when all of the following hold; any other `*`
+or `**` argument leaves the call undecidable, as before:
+
+- the argument list holds exactly one unpack and it is `**NAME`;
+- `NAME` is an argname of every recorded parametrize case, and the test body
+  binds it nowhere and names it nowhere else;
+- the test is a module-level function, every parameter it takes is a
+  parametrize argname (it requests no fixture), and each of its decorators
+  is a `pytest.mark.parametrize(argnames, argvalues)` call written on the
+  test: no `ids=` or `indirect=`, no mark shared through a name, no
+  `usefixtures` or wrapping decorator. The dict is one mutable object, and
+  any of those can hold it before the call;
+- every case's value for `NAME` is a dict display whose keys are distinct
+  string literals that spell identifiers and whose values are scalar
+  literals (a name in the decorator is read in module scope, not at the
+  call);
+- the test body holds no branch, loop, early exit or short-circuit
+  (`if`, `for`, `while`, `try`, `return`, `and`, `or`, ...) under which a
+  case could skip the call: the rows are read per case, and a case that never
+  runs the call is no input to it;
+- the statement holding the call opens the test body as an `assert`, with no
+  other call closed before the `**` argument: a helper called first can skip
+  a case with no branch word in the body;
+- no key repeats a keyword written at the call (Python refuses that call).
+
+The rows are ordinary parametrize case rows: a key that names no
+keyword-bindable owner parameter binds nothing, an omitted parameter keeps
+its literal default, and a row whose values sit off the changed boundary
+earns no credit. Example: `if max_items is not None and max_items < 1:`
+edited to `<= 1` reads `exposed` when a case passes `{"max_items": 1}` under
+an exact-value assertion, and `weakly_exposed` when the cases pass only `2`
+and `3`.
+
+Not seen: an autouse fixture, a module `pytestmark` or a conftest hook that
+reaches the case value through `request` (the same limit a list or dict
+case value read as call elements already has).
+
 ## Call-Row Excerpt
 
 The strong call rows the gate reads carry display text (#8777, #8788). The
@@ -660,6 +705,12 @@ text is display only and never feeds a decision:
   or trailing whitespace alone.
 
 ## Test Mapping
+
+- `case_keywords_tests.rs::a_dict_literal_column_reads_as_the_keywords_it_spells`,
+  `case_keywords_tests.rs::rows_off_the_boundary_stay_weakly_exposed`,
+  `case_keywords_tests.rs::keywords_the_decorator_does_not_fix_stay_undecidable`
+  and `case_keywords_tests.rs::the_written_keyword_control_is_exposed`
+  (#21647) cover the parametrize keyword column.
 
 - `test_local_literal_tests.rs::a_loop_over_a_literal_display_reads_its_values`,
   `test_local_literal_tests.rs::enumerate_reads_the_index_from_its_start_and_the_item`

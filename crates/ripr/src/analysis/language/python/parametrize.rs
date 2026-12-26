@@ -39,6 +39,13 @@ pub(super) struct PythonParametrizeCases {
     /// pytest configuration sets or may set that option.
     #[serde(default)]
     pub(super) dropped_expected_failures: bool,
+    /// Every decorator of the test is a pytest `parametrize(argnames,
+    /// argvalues)` call written on the test: two positional arguments, no
+    /// keyword (`ids=`, `indirect=`), not a mark shared through a name, and
+    /// no other decorator beside them (#21647). Only then is the case table
+    /// the one thing that hands the test its arguments.
+    #[serde(default)]
+    pub(super) inline_only: bool,
 }
 
 impl PythonParametrizeCases {
@@ -80,15 +87,21 @@ pub(super) fn parametrize_cases(
     let mut product: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
     let mut any = false;
     let mut dropped_expected_failures = false;
+    let mut inline_only = true;
     for decorator in decorators {
         // The same pytest mark the routing read accepts (#10867): a mark
         // that may be another library's `parametrize` records nothing.
         let call = match scope.parametrize_call(decorator) {
-            None => continue,
+            None => {
+                inline_only = false;
+                continue;
+            }
             Some((_, MarkKind::Unsettled)) => return None,
             Some((call, MarkKind::Pytest)) => call,
         };
         any = true;
+        inline_only &=
+            matches!(decorator, Expr::Call(_)) && call.args.len() == 2 && call.keywords.is_empty();
         let decorator = decorator_cases(source, call, scope)?;
         dropped_expected_failures |= decorator.expected_failures > 0;
         let rows = decorator.rows;
@@ -120,6 +133,7 @@ pub(super) fn parametrize_cases(
     (any && !product.is_empty()).then_some(PythonParametrizeCases {
         cases: product,
         dropped_expected_failures,
+        inline_only,
     })
 }
 

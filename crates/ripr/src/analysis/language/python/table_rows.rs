@@ -1424,6 +1424,7 @@ fn table_from_for(target: &Expr, iter: &Expr, source: &str) -> Option<PythonPara
     Some(PythonParametrizeCases {
         cases,
         dropped_expected_failures: false,
+        inline_only: false,
     })
 }
 
