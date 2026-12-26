@@ -1816,22 +1816,32 @@ fn build_changed_workspace_repo(label: &str) -> Result<Fixture, String> {
     Ok(fixture)
 }
 
-/// Asserts one refused `gate check`: exit 2, the cause and the root to use on
-/// stderr, a `config_error` decision under `report_root`, and no guidance.
+/// Asserts one refused `gate check`: exit 2, the cause and `project` as the
+/// root to use on stderr, a `config_error` decision under `report_root`, and no guidance.
 fn assert_gate_check_refuses_the_root(
     label: &str,
     cwd: &Path,
     args: &[&str],
     report_root: &Path,
+    project: &Path,
 ) -> Result<(), String> {
     let output = run_ripr(cwd, args)?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status.code() != Some(2) {
         return Err(diagnose(label, &output));
     }
-    if !stderr.contains("holds no Cargo.toml") || !stderr.contains("re-run with `--root ") {
+    let hinted_root = stderr
+        .split_once("re-run with `--root ")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(path, _)| path.trim_matches('\''))
+        .and_then(|path| std::fs::canonicalize(path).ok());
+    let project = std::fs::canonicalize(project)
+        .map_err(|error| format!("{label}: canonicalize {}: {error}", project.display()))?;
+    if !stderr.contains("holds no Cargo.toml") || hinted_root.as_deref() != Some(project.as_path())
+    {
         return Err(format!(
-            "{label}: the refusal must name the cause and the root to use: {stderr}"
+            "{label}: the refusal must name the cause and {} as the root to use: {stderr}",
+            project.display()
         ));
     }
     let decision = read_json(&report_root.join(GATE_JSON))?;
@@ -1860,6 +1870,17 @@ fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Resul
         return Err(diagnose("control gate check at the package root", &control));
     }
 
+    // A fixture crate under `tests` does not make `tests` the changed
+    // package's root: the changed `src/lib.rs` is still outside it.
+    let mini = root.join("tests/fixtures/mini");
+    std::fs::create_dir_all(mini.join("src")).map_err(|error| format!("create mini: {error}"))?;
+    std::fs::write(
+        mini.join("Cargo.toml"),
+        "[package]\nname = \"mini\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| format!("write mini manifest: {error}"))?;
+    std::fs::write(mini.join("src/lib.rs"), "pub fn mini() {}\n")
+        .map_err(|error| format!("write mini source: {error}"))?;
     let docs = root.join("docs");
     std::fs::create_dir_all(&docs).map_err(|error| format!("create docs: {error}"))?;
     let check = ["gate", "check", "--base", "HEAD~1"];
@@ -1870,6 +1891,7 @@ fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Resul
             &inside,
             &check,
             &inside,
+            root,
         )?;
     }
     assert_gate_check_refuses_the_root(
@@ -1877,13 +1899,29 @@ fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Resul
         root,
         &["gate", "check", "--root", "src", "--base", "HEAD~1"],
         &root.join("src"),
-    )
+        root,
+    )?;
+
+    // The project's diff decides, so a diff that cannot be read refuses the
+    // run instead of letting it through.
+    let unreadable = run_ripr_env(
+        &docs,
+        &check,
+        &[("RIPR_REVIEW_GUIDANCE_MAX_PAYLOAD_BYTES", "50")],
+    )?;
+    if unreadable.status.code() != Some(2) {
+        return Err(diagnose(
+            "run from docs with an unreadable diff",
+            &unreadable,
+        ));
+    }
+    Ok(())
 }
 
 /// #21182 control: a root that holds the changed package below it is the
 /// caller's chosen scope, not a root inside the package. `--root crates` in a
-/// workspace still analyzes the member and blocks; only a root inside the
-/// member is refused.
+/// workspace still analyzes the member and blocks; a root inside the member
+/// is refused; a root with its own project manifest is left alone.
 #[test]
 fn gate_check_root_holding_the_changed_package_still_blocks() -> Result<(), String> {
     let fixture = build_changed_workspace_repo("container-root")?;
@@ -1917,7 +1955,24 @@ fn gate_check_root_holding_the_changed_package_still_blocks() -> Result<(), Stri
         &inside,
         &["gate", "check", "--base", "HEAD~1"],
         &inside,
+        &root.join("crates/pricing"),
+    )?;
+
+    // A directory with its own project manifest is a scope its caller chose:
+    // a Python project inside the Rust repository is not refused because
+    // Rust changed elsewhere.
+    let python = root.join("py");
+    std::fs::create_dir_all(&python).map_err(|error| format!("create py: {error}"))?;
+    std::fs::write(
+        python.join("pyproject.toml"),
+        "[project]\nname = \"calc\"\nversion = \"0.1\"\n",
     )
+    .map_err(|error| format!("write pyproject: {error}"))?;
+    let scoped = run_ripr(root, &["gate", "check", "--root", "py", "--base", "HEAD~1"])?;
+    if scoped.status.code() != Some(0) {
+        return Err(diagnose("--root py with its own pyproject.toml", &scoped));
+    }
+    Ok(())
 }
 
 /// #21182: `review-comments` is the producer the gate reads, so the two-step
