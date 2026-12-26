@@ -218,6 +218,16 @@ impl<'s> Context<'s> {
         within(&list, name)
     }
 
+    /// The function of the owner's module that `path`, from the top of the
+    /// file, names.
+    pub(super) fn function_at(&self, path: &[String]) -> Option<ast::Fn> {
+        let ast::Item::Fn(item) = self.item_at(path)? else {
+            return None;
+        };
+        let function = self.function(path.last()?)?;
+        (function.syntax() == item.syntax()).then_some(function)
+    }
+
     pub(super) fn function(&self, name: &str) -> Option<ast::Fn> {
         let function = self.only::<ast::Fn>(name)?;
         self.settled(function.syntax(), plain(&function))?;
@@ -583,7 +593,7 @@ fn changes_the_item(attribute: &ast::Attr) -> bool {
 }
 
 /// Whether no attribute could replace the function or its result.
-fn plain(function: &ast::Fn) -> bool {
+pub(super) fn plain(function: &ast::Fn) -> bool {
     function.attrs().all(|attribute| {
         let text = attribute.syntax().text().to_string();
         let name: String = text

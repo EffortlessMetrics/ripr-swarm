@@ -1,4 +1,4 @@
-//! What a constant's name in a test means, read from the imports in front of
+//! What a name in a test means, read from the imports in front of
 //! it.
 
 use super::context::Context;
@@ -58,6 +58,24 @@ impl<'a> Imports<'a> {
         let place = self.resolve(node, &segments(path)?, MAX_IMPORTS)?;
         self.context
             .constant_at(place.strip_prefix(self.file.as_slice())?)
+    }
+
+    /// The function of the owner's module that `path` means at `node`.
+    pub(super) fn function(&self, path: &ast::Path, node: &SyntaxNode) -> Option<ast::Fn> {
+        let place = self.resolve(node, &segments(path)?, MAX_IMPORTS)?;
+        self.context
+            .function_at(place.strip_prefix(self.file.as_slice())?)
+    }
+
+    /// Whether `path` at `node` means an item of the owner's own module.
+    pub(super) fn of_the_owners_module(&self, path: &ast::Path, node: &SyntaxNode) -> bool {
+        let place = segments(path).and_then(|path| self.resolve(node, &path, MAX_IMPORTS));
+        place.is_some_and(|place| {
+            place
+                .strip_prefix(self.file.as_slice())
+                .and_then(|place| place.split_last())
+                .is_some_and(|(_, module)| module == self.context.modules())
+        })
     }
 
     /// The path from the library's root that `path`, written at `node`, means.

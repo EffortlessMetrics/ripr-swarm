@@ -59,6 +59,7 @@ mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
+mod free_constructor;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -11611,10 +11612,11 @@ fn inline_method_receiver(receiver: &str) -> bool {
         return inline_method_receiver(inner);
     }
     // A tuple-struct constructor call (`Money(2)`), typed by the same
-    // binding authority as `let m = Money(2);` (#12796).
+    // binding authority as `let m = Money(2);` (#12796), or a call of a plain
+    // function, typed by what it returns (`unit()`, #21722).
     if let Some(open) = receiver.find('(') {
         let head = receiver[..open].trim();
-        if is_plain_identifier(head) && head.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+        if is_plain_identifier(head) {
             let masked = mask_comments_and_strings(receiver);
             return matching_close(&masked, open, b'(', b')')
                 .is_some_and(|closing| receiver[closing + 1..].trim().is_empty());
@@ -21554,6 +21556,15 @@ fn binding_type(
     };
     if !constructor {
         return None;
+    }
+    if rest.starts_with('(') && !type_name.starts_with(|first: char| first.is_ascii_uppercase()) {
+        return free_constructor::free_constructor_type(
+            type_name,
+            test,
+            test_source,
+            index,
+            imports_foreign,
+        );
     }
     named_or_slice(type_name, test, test_source, index, imports_foreign, owner)
 }

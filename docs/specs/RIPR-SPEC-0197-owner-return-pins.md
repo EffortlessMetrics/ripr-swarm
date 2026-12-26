@@ -2872,6 +2872,17 @@ owner keeps its credit (a remaining false `exposed` for such owners).
 Float arguments are not folded (the fold is integer-only), so `owner(0.0)` is
 unchanged.
 
+### Receiver built by a plain function (#21722)
+
+`unit().render(5)` and `let u = unit(); u.render(5)` type the receiver by what
+`unit` declares to return, as `let u: Unit = unit();` does. The workspace
+declares one function of that name, free and neither `async` nor generic, and
+nothing in the test or its file gives the name another meaning. The return type
+is one plain name that the workspace declares once. A test-local function or
+closure of the name, a second function of it, a wrapped, borrowed, generic or
+`impl` return type and a path before the function's name (`crate::unit()`) keep
+the reading they had.
+
 ### Early error-variant pins (#7063)
 
 Rule 3 pins a changed early `return Err(..);` only when it is the body's one
@@ -6141,9 +6152,10 @@ counts only when the
 file declares the name once, no `cfg` stands on it, and the diff touches
 neither its lines nor the ones beside them.
 
-A constant that the test imports from the owner's file is read too (#21596).
-It gives no answer for another imported constant or function,
-any other call, method or macro, a `&mut` that is kept in a local or returned,
+A constant that the test imports from the owner's file is read too (#21596),
+and so is a plain function of the owner's module, or one declared beside the
+test that does not call the owner (#21722). It gives no answer for another
+imported constant or function, any other call, method or macro, a `&mut` that is kept in a local or returned,
 a closure that assigns, an
 attribute in a body, a valued or labelled `break`, a panic, a failing
 assertion, more than 1,024 steps, or a test with parameters or with an
