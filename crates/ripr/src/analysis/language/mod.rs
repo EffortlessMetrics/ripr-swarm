@@ -24,6 +24,8 @@ pub(crate) mod adapter;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod private_rename;
 #[cfg(feature = "lang-python")]
 mod python;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]

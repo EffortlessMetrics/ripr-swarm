@@ -265,3 +265,75 @@ fn unrelated_structs_macros_and_extern_fns_keep_the_rename_established() -> Resu
     assert!(probed(&probes, METHOD_LINE), "{lines:?}");
     Ok(())
 }
+
+/// #20251: `.skip_while(..)` is the iterator's method, never the free
+/// function beside it, so it does not stop the function's rename from being
+/// established. The method call itself respelled is a different method.
+#[test]
+fn a_method_with_the_free_functions_name_does_not_stop_its_rename() -> Result<(), String> {
+    let before = "\
+pub fn unit(text: &str) -> &str {
+    skip_while(text, ' ')
+}
+
+fn skip_while(text: &str, skipped: char) -> &str {
+    let count = text
+        .chars()
+        .skip_while(|c| *c != skipped)
+        .count();
+    &text[count..]
+}
+";
+    let after = before
+        .replace("    skip_while(text", "    trim_leading(text")
+        .replace("fn skip_while", "fn trim_leading");
+    assert_eq!(probe_lines(&git_probes(before, &after)?), Vec::new());
+
+    let other_method = before.replace("skip_while", "map_while");
+    let probes = git_probes(before, &other_method)?;
+    assert!(probed(&probes, 8), "{:?}", probe_lines(&probes));
+    Ok(())
+}
+
+/// A method is reached through `.name`, so the same spelling after a `.`
+/// still keeps a renamed method probed.
+#[test]
+fn a_renamed_method_stays_probed_beside_a_member_of_its_name() -> Result<(), String> {
+    let before = "\
+pub struct Row(u8);
+
+impl Row {
+    fn width(&self) -> u8 {
+        self.0
+    }
+}
+
+pub fn total(row: &Row) -> u8 {
+    row.width() + 1
+}
+";
+    let after = before.replace("width", "columns");
+    let probes = git_probes(before, &after)?;
+    assert!(probed(&probes, 10), "{:?}", probe_lines(&probes));
+    Ok(())
+}
+
+/// The receiver type's own `;` or `{ }` must not hide that the block is an
+/// `impl`: here `area` turns into an override of `size`, and `a.area()`
+/// falls back to a default declared in another file.
+#[test]
+fn a_method_of_an_array_or_const_argument_impl_stays_probed() -> Result<(), String> {
+    for header in ["impl Shape for [u8; 4] {", "impl Shape for Grid<{ 3 }> {"] {
+        let before = format!(
+            "use crate::shape::Shape;\n\n{header}\n    fn area(&self) -> u8 {{\n        9\n    }}\n}}\n\npub fn cover(a: &[u8; 4]) -> u8 {{\n    a.area()\n}}\n"
+        );
+        let after = before.replace("fn area", "fn size");
+        let probes = git_probes(&before, &after)?;
+        assert!(probed(&probes, 4), "{header}: {:?}", probe_lines(&probes));
+    }
+    // A free function in an inline module is still free.
+    let before = "mod inner {\n    pub fn old(v: u8) -> u8 {\n        v.old() + 1\n    }\n}\n";
+    let after = before.replace("fn old", "fn new");
+    assert_eq!(probe_lines(&git_probes(before, &after)?), Vec::new());
+    Ok(())
+}
