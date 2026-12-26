@@ -554,10 +554,12 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     // analysis keeps the cores; on a loaded host the worker loses that
     // race and the join extends every refresh by the probes' full wall
     // time (measured: four git children, ~2.2s of the didOpen →
-    // first-publish window). The disclosure fields stay empty here, which
-    // is honest because this consumer renders neither field; the check
-    // output surfaces (CLI, MCP) keep `Run` and their disclosures.
-    if disclosure_probes == super::DisclosureProbes::Skip {
+    // first-publish window). The revisions field stays empty here, which
+    // is honest because this consumer never renders it; the check output
+    // surfaces (CLI, MCP) keep `Run` and their disclosures. The untracked
+    // naming is filled inline only for an empty scope (#20388), the one
+    // case this consumer renders it.
+    if disclosure_probes != super::DisclosureProbes::Run {
         let mut result = run_pipeline_for_diff_text_with_language_config(
             options,
             oracle_policy,
@@ -567,6 +569,9 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
             intake,
             &loaded.text,
         )?;
+        if disclosure_probes == super::DisclosureProbes::UntrackedOnEmptyScope {
+            name_untracked_paths_of_empty_scope(&mut result, options, language_config);
+        }
         bind_effective_base(&mut result, loaded.effective_base)?;
         return Ok(result);
     }
@@ -660,6 +665,32 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     })
 }
 
+/// #20388: an empty analysis scope on a working-tree read names the untracked
+/// routed files, the input the tracked-only diff cannot contain. Runs inline
+/// after the analysis, only for an empty-scope outcome, so a run that did
+/// real analysis work pays nothing. A status read that fails leaves the list
+/// empty: the consumer then keeps its generic not-all-clear sentence, which
+/// makes no claim about untracked files either way.
+fn name_untracked_paths_of_empty_scope(
+    result: &mut AnalysisResult,
+    options: &AnalysisOptions,
+    language_config: &crate::config::LanguagesConfig,
+) {
+    let empty_scope = result
+        .analysis_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.kind.is_empty_scope());
+    if !empty_scope {
+        return;
+    }
+    if let Ok((untracked, _ignored)) =
+        committed_source::untracked_and_ignored_routed_paths(&options.root, options.git_timeout)
+    {
+        result.untracked_source_paths = untracked;
+        drop_never_analyzed_untracked_paths(result, language_config);
+    }
+}
+
 /// #7292/#7716 test seam, invocation-scoped: the probe-worker observer the
 /// driving test installs on its own thread. The worktree pipeline captures
 /// the observer from the invoking thread before spawning the worker, so a
@@ -667,7 +698,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
 /// ordinary parallel `Run` test registers nothing, and its worker can never
 /// satisfy (or be waited on by) another test's seam. This replaces the
 /// earlier process-global flag pair, whose unconditional worker-body store
-/// let sibling `Run` invocations flip a `Skip` test's "never started"
+/// let sibling `Run` invocations flip a no-worker test's "never started"
 /// assertion (P1 review on #7757, reproduction in #7799).
 #[cfg(test)]
 #[derive(Default)]
@@ -999,16 +1030,20 @@ fn unanalyzed_source_files<'a>(
     (by_language, paths)
 }
 
-/// Canonical diff outcomes for changed languages without an adapter.
+/// Canonical outcomes and their measured file counts for changed languages without an adapter.
 pub(crate) fn unsupported_diff_outcomes<'a>(
     files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
     scope: &str,
-) -> Vec<LanguageAnalysisOutcomeV1> {
+) -> impl Iterator<Item = (LanguageAnalysisOutcomeV1, usize)> {
     unanalyzed_source_files(files)
         .0
         .into_iter()
-        .map(|(language, count)| LanguageAnalysisOutcomeV1::unsupported(language, count, scope))
-        .collect()
+        .map(move |(language, count)| {
+            (
+                LanguageAnalysisOutcomeV1::unsupported(language, count, scope),
+                count,
+            )
+        })
 }
 
 /// The typed limitation for changed source files in languages no ripr adapter
@@ -1939,10 +1974,10 @@ fn run_pipeline_for_diff_text_with_language_config(
     let scope_label = diff_scope_label(partial_scope.as_ref());
     if let Some(limitation) = unanalyzed_source_language_limitation(&analysis_changed_files)? {
         limitations.push(limitation);
-        diff_outcomes.extend(unsupported_diff_outcomes(
-            analysis_changed_files.iter(),
-            &scope_label,
-        ));
+        diff_outcomes.extend(
+            unsupported_diff_outcomes(analysis_changed_files.iter(), &scope_label)
+                .map(|(outcome, _)| outcome),
+        );
     }
     // Otherwise the full diff is dispatched as before.
     let preview_changed_files: &[diff::ChangedFile] =

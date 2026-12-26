@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -23,6 +24,19 @@ const LOG_LIMIT: u64 = 1024 * 1024;
 
 fn pause() {
     std::thread::sleep(Duration::from_millis(10));
+}
+
+fn pidfd_reaped(info: &str, pid: u32) -> Result<bool, String> {
+    let mut fields = info
+        .split_terminator('\n')
+        .filter_map(|line| line.strip_prefix("Pid:"));
+    match (fields.next(), fields.next()) {
+        (Some("\t-1"), None) if info.ends_with('\n') => Ok(true),
+        (Some(value), None) if info.ends_with('\n') && value == format!("\t{pid}") => Ok(false),
+        _ => Err(format!(
+            "missing, malformed or foreign pidfd identity for {pid}"
+        )),
+    }
 }
 
 struct PinnedProcess {
@@ -75,17 +89,45 @@ impl PinnedProcess {
         Ok(())
     }
 
+    fn observed_reap(&self) -> Result<bool, String> {
+        let events = self.events()?;
+        if events.contains(PollFlags::HUP) {
+            return Ok(true);
+        }
+        if !events.contains(PollFlags::IN) {
+            return Ok(false);
+        }
+        // Linux 5.15 reports IN for both zombies and reaped tasks. The same
+        // held pidfd's Pid field becomes -1 only when its task is gone.
+        let fd = self.descriptor.as_raw_fd();
+        let mut info = String::new();
+        File::open(format!("/proc/self/fdinfo/{fd}"))
+            .and_then(|file| file.take(4097).read_to_string(&mut info))
+            .map_err(|error| format!("read {} pidfd info: {error}", self.label))?;
+        if info.len() > 4096 {
+            return Err(format!("{} pidfd info exceeded its bound", self.label));
+        }
+        pidfd_reaped(&info, self.pid)
+    }
+
+    fn observe_cleanup_reap(&mut self, failures: &mut Vec<String>) {
+        if !self.reaped {
+            match self.observed_reap() {
+                Ok(reaped) => self.reaped = reaped,
+                Err(error) => failures.push(error),
+            }
+        }
+    }
+
     fn wait_terminal(&self, reaped: bool) -> Result<(), String> {
         let deadline = Instant::now() + REAP_BUDGET;
         loop {
-            let events = self.events()?;
-            // Linux pidfds report IN on exit and HUP when the process has
-            // also been reaped. This observes the product's primary reap.
-            if events.contains(if reaped {
-                PollFlags::HUP
+            let settled = if reaped {
+                self.observed_reap()?
             } else {
-                PollFlags::IN
-            }) {
+                self.events()?.contains(PollFlags::IN)
+            };
+            if settled {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -159,6 +201,21 @@ impl OwnedChild {
         }
         self.pinned.reaped = true;
         Ok(())
+    }
+
+    fn check_reap_observer(&mut self) -> Result<(), String> {
+        self.pinned.require_live()?;
+        if self.pinned.observed_reap()? {
+            return Err("live sentinel reported reaped".into());
+        }
+        self.pinned.signal(Signal::KILL)?;
+        self.pinned.wait_terminal(false)?;
+        // No wait has consumed this direct child's status yet.
+        if self.pinned.observed_reap()? {
+            return Err("unreaped zombie sentinel reported reaped".into());
+        }
+        self.stop()?;
+        self.pinned.wait_terminal(true)
     }
 }
 
@@ -1166,7 +1223,12 @@ impl Harness {
             ));
         }
         Self::trace_children(&mut self.trace, "after-early-eof");
-        Ok(())
+        // Only after all product assertions, use the unrelated sentinel as a
+        // known live process, zombie and finally a reaped child (#20245).
+        self.sentinel
+            .as_mut()
+            .ok_or("sentinel missing")?
+            .check_reap_observer()
     }
 
     fn cleanup(&mut self) -> Result<(), String> {
@@ -1187,15 +1249,11 @@ impl Harness {
         // Stopping the server releases any unreaped primary to this subreaper.
         for tree in &mut self.trees {
             for process in std::iter::once(&mut tree.primary).chain(tree.descendant.as_mut()) {
-                if !process.reaped {
-                    match process.events() {
-                        Ok(events) if events.contains(PollFlags::HUP) => process.reaped = true,
-                        _ => {
-                            if let Err(error) = process.reap_adopted() {
-                                failures.push(error);
-                            }
-                        }
-                    }
+                process.observe_cleanup_reap(&mut failures);
+                if !process.reaped
+                    && let Err(error) = process.reap_adopted()
+                {
+                    failures.push(error);
                 }
             }
         }
@@ -1209,23 +1267,12 @@ impl Harness {
         }
         // Emergency cleanup may have reaped an explicitly owned direct child
         // whose first stop returned an error. Retire its later Drop wait only
-        // after kernel HUP establishes that reap; do not erase the error above.
-        if let Some(session) = &mut self.session
-            && session
-                .process
-                .pinned
-                .events()
-                .is_ok_and(|events| events.contains(PollFlags::HUP))
-        {
-            session.process.pinned.reaped = true;
+        // after the held pidfd establishes that reap; retain the error above.
+        if let Some(session) = &mut self.session {
+            session.process.pinned.observe_cleanup_reap(&mut failures);
         }
-        if let Some(sentinel) = &mut self.sentinel
-            && sentinel
-                .pinned
-                .events()
-                .is_ok_and(|events| events.contains(PollFlags::HUP))
-        {
-            sentinel.pinned.reaped = true;
+        if let Some(sentinel) = &mut self.sentinel {
+            sentinel.pinned.observe_cleanup_reap(&mut failures);
         }
         if failures.is_empty() {
             Ok(())
