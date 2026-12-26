@@ -162,6 +162,7 @@ pub(crate) fn assign_instance_factories(
                     cross_module: None,
                     closure: false,
                     commonjs_whole: false,
+                    object_property: None,
                     exported_class: None,
                 });
             }
@@ -180,6 +181,7 @@ pub(crate) fn assign_instance_factories(
                 cross_module: None,
                 closure: false,
                 commonjs_whole: true,
+                object_property: None,
                 exported_class: None,
             });
         }
@@ -201,6 +203,7 @@ pub(crate) fn assign_instance_factories(
                 cross_module: None,
                 closure: false,
                 commonjs_whole: false,
+                object_property: None,
                 exported_class: None,
             });
         }

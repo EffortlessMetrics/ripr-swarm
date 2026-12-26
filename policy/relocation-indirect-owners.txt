@@ -23,6 +23,7 @@ crates/ripr/src/analysis/file_guidance_inventory_tests.rs
 crates/ripr/src/analysis/generator_header_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
 crates/ripr/src/analysis/language/perl/recommendation_tests.rs
+crates/ripr/src/analysis/language/python/environment_default_tests.rs
 crates/ripr/src/analysis/language/python/module_parse_tests.rs
 crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
@@ -130,6 +131,7 @@ crates/ripr/src/cli/commands/completions.rs
 crates/ripr/src/cli/commands/completions_tests.rs
 crates/ripr/src/cli/commands/config.rs
 crates/ripr/src/cli/commands/config/declared_paths_tests.rs
+crates/ripr/src/cli/commands/config/show_sections.rs
 crates/ripr/src/cli/commands/config/spelling.rs
 crates/ripr/src/cli/commands/config/spelling_tests.rs
 crates/ripr/src/cli/commands/config/suppressions_manifest_tests.rs
@@ -175,6 +177,7 @@ crates/ripr/src/cli/commands/policy/parse.rs
 crates/ripr/src/cli/commands/policy/reports.rs
 crates/ripr/src/cli/commands/pr/comments_github.rs
 crates/ripr/src/cli/commands/pr/comments_github_tests.rs
+crates/ripr/src/cli/commands/pr/mod.rs
 crates/ripr/src/cli/commands/pr/summary.rs
 crates/ripr/src/cli/commands/pr_evidence.rs
 crates/ripr/src/cli/commands/receipt.rs
