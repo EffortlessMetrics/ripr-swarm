@@ -130,3 +130,20 @@ Provenance: local build of the PR head tree; the CLI-control test re-runs the
 same source/diff pairs and compares these bytes. As above, these are
 provisional local bytes; the routed hosted run on the same head is the
 binding byte-compare.
+
+## 2026-12-24 refresh — top-gap Next step is the action line (#20589)
+
+The same ten `human.txt` reports whose selected finding is a test gap changed
+because #20589 moves one `Start here` line on purpose: the `Next step` line
+now stands directly under `State:`, where the `Safe next action: follow the
+Next step below` line stood, and is no longer printed lower in the block. The
+diff in each of the ten files is exactly that: the pointer line is gone and
+the `Next step` line, with unchanged bytes, sits in its place. The other four
+`human.txt` reports, every `check.json` and every `human-full.txt` are
+byte-identical to the previous bytes, so classifications, counts, probe
+families, oracle kinds/strengths and consumers are unchanged.
+
+Provenance: the ten files were rewritten by moving the line; the CLI-control
+test re-runs the same source/diff pairs and compares these bytes. As above,
+these are provisional local bytes; the routed hosted run on the same head is
+the binding byte-compare.
