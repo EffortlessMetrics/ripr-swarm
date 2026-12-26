@@ -6,6 +6,8 @@
 //! Also pins the Markdown posture note (#7445): a visible-only report that
 //! recorded nothing still reads `advisory`, and says the token reflects the
 //! mode rather than a finding.
+//!
+//! An unreadable optional input is warned about once (#20550).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -310,5 +312,67 @@ fn posture_note_is_withheld_for_enforcing_pass_and_for_recorded_findings() -> Re
             with_finding.markdown
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn unreadable_optional_inputs_are_each_warned_about_once() -> Result<(), String> {
+    let (dir, guidance) = write_clean_guidance("unavailable-once")?;
+    std::fs::write(dir.join("broken.json"), "{not json")
+        .map_err(|err| format!("write broken: {err}"))?;
+    let guidance = guidance.display().to_string();
+    // `--recommendation-calibration` has a single reader and is the control.
+    for (label, calibration) in [("missing", "nope.json"), ("unparsable", "broken.json")] {
+        let output = run_gate(
+            &dir,
+            &[
+                "gate",
+                "evaluate",
+                "--pr-guidance",
+                &guidance,
+                "--mutation-calibration",
+                calibration,
+                "--recommendation-calibration",
+                "nope-rec.json",
+                "--mode",
+                "visible-only",
+                "--out",
+                "gate.json",
+                "--out-md",
+                "gate.md",
+            ],
+        )?;
+        let stderr = stderr_text(&output);
+        if !output.status.success() {
+            return Err(format!("{label}: expected success; stderr={stderr}"));
+        }
+        let json = std::fs::read_to_string(dir.join("gate.json"))
+            .map_err(|err| format!("{label}: read gate.json: {err}"))?;
+        let markdown = std::fs::read_to_string(dir.join("gate.md"))
+            .map_err(|err| format!("{label}: read gate.md: {err}"))?;
+        for needle in [
+            "optional mutation_calibration ",
+            "optional recommendation_calibration ",
+        ] {
+            for (surface, text) in [("JSON", &json), ("Markdown", &markdown)] {
+                let count = text.matches(needle).count();
+                if count != 1 {
+                    return Err(format!(
+                        "{label}: {surface} names `{needle}` {count} times:\n{text}"
+                    ));
+                }
+            }
+        }
+        for flag in ["--mutation-calibration ", "--recommendation-calibration "] {
+            let count = stderr.matches(flag).count();
+            // The flag appears twice in its one line: the subject and the repair.
+            if count != 2 {
+                return Err(format!(
+                    "{label}: stderr names {flag}{count} times: {stderr}"
+                ));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

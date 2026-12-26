@@ -15400,6 +15400,16 @@ Field contract:
 - `schema_version` - currently `"0.1"`.
 - `status` - `advisory` for complete reports and `incomplete` when PR identity
   or all evidence sources are missing.
+- `inputs.*` - the input paths as supplied, whether or not they could be read.
+- `unavailable_inputs` - present only when a named input could not be read or
+  parsed; lists its `inputs` keys. Nothing in the record comes from those files,
+  and each has a `warnings` entry. In Markdown, the gate decision, baseline debt
+  delta, RIPR Zero status, gap decision ledger and agent receipt have a
+  `Receipts:` row, marked `(unavailable, not used; see Warnings)`. Coverage is
+  reported on the Coverage/grip frontier lines, history omits the History
+  section, and PR guidance and recommendation calibration appear only under
+  `Warnings:`. A history file whose non-blank lines all fail to parse is
+  unavailable; an empty one is a history with no records.
 - `movement.*` - copied or derived from existing gate, baseline delta, and RIPR
   Zero status artifacts. The ledger must not recompute analyzer semantics.
 - `movement.count_source` - `baseline_delta`, `ripr_zero_status`, or
@@ -15429,7 +15439,9 @@ Field contract:
   gap decision ledger maps that seam to, when exactly one id is mapped;
   otherwise it stays null.
 - `coverage_grip_frontier.status` - `available`, `not_available`, or
-  `unsupported`.
+  `unsupported`. `not_available` means no coverage input was named;
+  `unsupported` means the named one has no supported fields or could not be
+  read or parsed.
 - `coverage_grip_frontier.*` - keeps coverage movement separate from RIPR
   evidence movement. Coverage movement is execution evidence, not test
   adequacy.
