@@ -205,6 +205,10 @@ build: it is focused proof of the named areas, not the whole lib suite, which
 still runs unset in hosted CI and the merge queue. Changing the variable
 rebuilds only `ripr`, not its dependencies.
 
+A new lib test file that uses another gated test module needs its own area gate
+line, or these builds do not compile. `cargo xtask check-architecture` refuses
+that file and prints the line to add (#20172).
+
 **Whole suite, with swap.** For the full lib suite, or a step that builds it
 (`cargo xtask check-file-policy`, full `precommit`), add an 8 GB swap file
 first. It uses 8 GB of the session's disk allowance, and it does not survive a
@@ -242,7 +246,8 @@ PR-native continuation record's `Validation:` line (see
 
 | Hosted step | Local command | Notes |
 | --- | --- | --- |
-| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. A selector for a package the diff cannot reach (nothing changed in its directory or in a file it compiles through `#[path]`/`include!`) is not built either; its row says `package_unreached_by_local_change` (#14201). Hosted `ci-policy` and `cargo xtask check-file-policy` always build and list. |
+| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. A selector for a package the diff cannot reach (nothing changed in its directory or in a file it compiles through `#[path]`/`include!`) is not built either; its row says `package_unreached_by_local_change` (#14201). Standalone `ci-policy` and `cargo xtask check-file-policy` always build and list. |
+| Staged hosted Linux qualification inventory (#13705) | `ci-policy-native gate` and `ci-policy-native ripr` | The gate leaves packed RIPR selectors pending. The packed job runs `target/debug/xtask` after producer verification. Both summaries, the native job results and the exact plan must agree. Use `cargo xtask ci-policy` for full standalone policy. |
 | Evidence promotion honesty | `cargo xtask check-evidence-promotion-honesty` | Before push, `cargo xtask proof preflight` checks committed evidence against the selected target. Run the full gate when evidence promotion changes. Before requesting `merge-ready` for a corpus or analyzer schema change, run the [composed-PR currentness check](../MERGE_FLOW.md#installed-label-request-procedure). |
 | Strict all-features RIPR Clippy | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` | Lints optional-feature code as well as type-checking it. The default workspace pass below retains disabled-feature branches. The hosted run has no separate `cargo check --workspace --all-targets` step; Strict Clippy builds the same units (#10341). |
 | Strict workspace Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | Hosted always runs the full workspace. |
@@ -250,6 +255,7 @@ PR-native continuation record's `Validation:` line (see
 | Required Rust tests | `cargo nextest run -p <impacted package>` | Hosted runs `cargo nextest run --workspace --profile ci`. A `-p` run is focused proof, not that run; `cargo-nextest` may need installing, and `.config/nextest.toml` lists `--skip` filters for the slow LSP tests. Its default profile ends a hung test as a named `TIMEOUT` after ten minutes. |
 | Doctests | `cargo test --workspace --doc` | Nextest does not run doctests. |
 | Golden, fixture, verdict contracts | `cargo xtask goldens check-with-fixtures`, `cargo xtask verdict-corpus check-all` | The combined command runs both golden and fixture obligations from one evaluation and retains both reports. Run when output, fixtures or analysis change. `cargo xtask precommit` runs `goldens check` when the diff touches an output surface, a fixture expectation or production analysis source (#19956). |
+| Relocation indirect-owner list | `python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check` | Runs inside `precommit` and the hosted `ci-policy` (#19956). A new `#[path]` or `include!` of a published source file needs a row in `policy/relocation-indirect-owners.txt`; `--write` regenerates it. Without `python3`, a local `precommit` says the check was not run. |
 | User-text plain-language gate | `cargo xtask check-user-text` | Runs inside `precommit` and the hosted gate (`--tree`). Run it with `main` fetched: a red `new path, 0 at the merge-base` on a new fixture golden is a dependency, not a fixture bug — see [PR automation](../PR_AUTOMATION.md#user-text-ordering-rule-for-new-fixture-goldens). |
 
 Do not report a row as passed unless it ran to a zero native exit status on the
@@ -429,7 +435,8 @@ refuse a different candidate input.
 
 The Windows job executes the production comparison and bless write functions
 with a controlled Python-verify output fixture, including all five golden
-surfaces and CHANGELOG. Two equivalent blesses must preserve bytes; a changed
+surfaces and the legacy CHANGELOG, and requires that no `bless-log/` entry
+was written. Two equivalent blesses must preserve bytes; a changed
 mixed plan and a missing destination must refuse before writes. The job exports
 those preserved files and a candidate-bound SHA-256 receipt. The dependent Linux
 job downloads that run's artifact, independently checks canonical bytes, then

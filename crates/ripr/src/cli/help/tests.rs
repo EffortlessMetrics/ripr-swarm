@@ -930,6 +930,7 @@ const CLI_COMMANDS_RS: &str = include_str!("../commands.rs");
 const CHECK_PARSER_RS: &str = include_str!("../commands/check.rs");
 const CI_PACKET_PARSER_RS: &str = include_str!("../commands/ci_packet.rs");
 const PR_COMMENTS_GITHUB_PARSER_RS: &str = include_str!("../commands/pr/comments_github.rs");
+const PR_COMMENTS_PARSER_RS: &str = include_str!("../commands/pr/comments.rs");
 const CI_SUMMARY_PARSER_RS: &str = include_str!("../commands/ci_summary.rs");
 const REVIEW_COMMENTS_PARSER_RS: &str = include_str!("../commands/review_comments.rs");
 const CAPABILITIES_PARSER_RS: &str = include_str!("../commands/capabilities.rs");
@@ -954,6 +955,7 @@ const SWARM_QUEUE_PARSER_RS: &str = include_str!("../commands/swarm/queue.rs");
 const SWARM_INGEST_PARSER_RS: &str = include_str!("../commands/swarm/ingest.rs");
 const RERUN_PARSER_RS: &str = include_str!("../rerun.rs");
 const MCP_PARSER_RS: &str = include_str!("../../mcp/mod.rs");
+const PR_LEDGER_PARSER_RS: &str = include_str!("../commands/pr/ledger.rs");
 const PR_SUMMARY_PARSER_RS: &str = include_str!("../commands/pr/summary.rs");
 const ANNOTATIONS_PARSER_RS: &str = include_str!("../commands/annotations.rs");
 const PR_EVIDENCE_PARSER_RS: &str = include_str!("../commands/pr_evidence.rs");
@@ -1166,7 +1168,7 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "pr-comments plan",
-        CLI_COMMANDS_RS,
+        PR_COMMENTS_PARSER_RS,
         &["parse_pr_comments_plan_options"],
     ),
     (
@@ -1182,7 +1184,7 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
     ("pr-evidence", PR_EVIDENCE_PARSER_RS, &["parse_options"]),
     (
         "pr-ledger record",
-        CLI_COMMANDS_RS,
+        PR_LEDGER_PARSER_RS,
         &["parse_pr_evidence_ledger_options"],
     ),
     (

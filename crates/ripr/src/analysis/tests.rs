@@ -477,6 +477,8 @@ index 0000000..1111111 100644
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })?;
     assert!(!out.findings.is_empty());
     assert!(
@@ -501,6 +503,8 @@ index 0000000..1111111 100644
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })?;
     assert!(instant.findings.iter().any(|finding| {
         finding.class == crate::domain::ExposureClass::StaticUnknown
@@ -574,6 +578,8 @@ index 0000000..1111111 100644
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })?;
     let _ = fs::remove_dir_all(&root);
     Ok(out.findings)
@@ -667,6 +673,8 @@ fn premium_customer_gets_discount() {
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })?;
 
     if out.findings.is_empty() {
@@ -1070,6 +1078,8 @@ fn test_with_predicate() {
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })?;
 
     for finding in &out.findings {
@@ -1140,6 +1150,8 @@ index 0000000..1111111 100644
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })?;
 
     if !diff_out.findings.is_empty() {
@@ -1161,6 +1173,8 @@ index 0000000..1111111 100644
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })?;
 
     if repo_out.findings.is_empty() {

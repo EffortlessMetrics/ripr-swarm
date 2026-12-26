@@ -52,7 +52,11 @@ pub(crate) fn produce(root: &Path, rev: &str, ripr: &Path) -> Result<Vec<String>
         ));
     }
     let version = capture(ripr, root, &["--version"])?;
-    check_identity(&version, &commit, ripr, rev)?;
+    check_identity(&version, &commit, ripr, rev, |built| {
+        let mut diff = vec!["diff", "--quiet", built, commit.as_str(), "--"];
+        diff.extend(RIPR_BUILD_INPUTS);
+        git(root, &diff).is_ok()
+    })?;
 
     let work = root.join(WORK_DIR);
     if work.exists() {
@@ -411,14 +415,48 @@ fn seed_portable_cache(base: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The binary's `--version` line is `ripr X (<sha>[-dirty])`. Only an exact,
-/// clean match of the replayed commit binds the bytes to the cut.
-fn check_identity(version: &str, commit: &str, ripr: &Path, rev: &str) -> Result<(), String> {
+/// The paths `crates/ripr/build.rs` treats as deciding the binary
+/// (`source_inputs` and `WORKSPACE_INPUTS` there), relative to the repository
+/// root, plus the toolchain pin, which selects the compiler a build at the
+/// replayed commit would use. A clean dev build keeps the commit it was built
+/// at until a build input changes (#19433).
+const RIPR_BUILD_INPUTS: &[&str] = &[
+    "crates/ripr/src",
+    "crates/ripr/Cargo.toml",
+    "crates/ripr/build.rs",
+    "crates/ripr/vendor",
+    "crates/ripr-contract/src",
+    "crates/ripr-contract/Cargo.toml",
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo",
+    "rust-toolchain.toml",
+];
+
+/// The binary's `--version` line is `ripr X (<sha>[-dirty])`. A clean match
+/// of the replayed commit binds the bytes to the cut. So does a clean build
+/// at another commit when `same_inputs` confirms that commit's build inputs
+/// equal the replayed commit's: a dev build is not rebuilt, and keeps its
+/// build commit, across commits that change none of them.
+fn check_identity(
+    version: &str,
+    commit: &str,
+    ripr: &Path,
+    rev: &str,
+    same_inputs: impl Fn(&str) -> bool,
+) -> Result<(), String> {
     let reported = version
         .split_once('(')
         .and_then(|(_, rest)| rest.split_once(')'))
         .map(|(inside, _)| inside);
     if reported == Some(commit) {
+        return Ok(());
+    }
+    if let Some(built) = reported
+        && built.len() == commit.len()
+        && built.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && same_inputs(built)
+    {
         return Ok(());
     }
     Err(format!(
@@ -570,10 +608,16 @@ mod tests {
     fn only_an_exact_clean_commit_identity_is_accepted() -> Result<(), String> {
         let sha = "a".repeat(40);
         let other = "b".repeat(40);
-        let check = |line: &str| check_identity(line, &sha, Path::new("ripr"), "HEAD");
+        let check = |line: &str| check_identity(line, &sha, Path::new("ripr"), "HEAD", |_| false);
         check(&format!("ripr 0.11.0 ({sha})\n"))?;
         assert!(check(&format!("ripr 0.11.0 ({sha}-dirty)")).is_err());
         assert!(check(&format!("ripr 0.11.0 ({other})")).is_err());
+        // Another commit binds only when its build inputs are the same, and
+        // never when the build was dirty.
+        let same = |line: &str| check_identity(line, &sha, Path::new("ripr"), "HEAD", |_| true);
+        same(&format!("ripr 0.11.0 ({other})"))?;
+        assert!(same(&format!("ripr 0.11.0 ({other}-dirty)")).is_err());
+        assert!(same("ripr 0.11.0").is_err());
         assert!(check("ripr 0.11.0").is_err());
         let error = check("echo").err().unwrap_or_default();
         assert!(error.contains("clean build"), "{error}");

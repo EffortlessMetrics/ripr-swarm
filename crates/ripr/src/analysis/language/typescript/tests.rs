@@ -5920,6 +5920,8 @@ fn analyze_diff_returns_zero_findings_and_counts_accepted_files() -> Result<(), 
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -5974,6 +5976,8 @@ fn invalid_utf8_source_produces_no_finding_or_is_disclosed() -> Result<(), Strin
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6008,6 +6012,8 @@ fn analyze_diff_splits_changed_files_into_typescript_and_javascript() -> Result<
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6081,6 +6087,8 @@ fn analyze_diff_credits_cross_extension_related_test_oracle_for_mts_sources() ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6185,6 +6193,8 @@ fn analyze_diff_credits_cross_extension_related_test_oracle_for_cts_sources() ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6264,6 +6274,8 @@ fn analyze_diff_does_not_credit_related_test_from_a_different_modern_module() ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6330,6 +6342,8 @@ fn analyze_diff_surfaces_over_limit_read_as_named_limitation() -> Result<(), Str
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6621,6 +6635,8 @@ fn analyze_diff_does_not_count_excluded_or_generated_typescript_files() -> Resul
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6732,6 +6748,8 @@ fn analyze_diff_surfaces_over_limit_tsconfig_read_as_named_limitation() -> Resul
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6814,6 +6832,8 @@ fn analyze_diff_surfaces_absolute_base_url_as_named_limitation() -> Result<(), S
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6865,6 +6885,8 @@ fn analyze_repo_discloses_unreadable_root_instead_of_silent_empty() -> Result<()
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6916,6 +6938,8 @@ fn analyze_diff_dedups_colliding_probe_ids_for_identical_added_lines() -> Result
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -7003,6 +7027,8 @@ fn analyze_diff_keeps_single_occurrence_probe_ids_stable() -> Result<(), String>
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15479,6 +15505,8 @@ fn delta5_verify_command_absent_from_missing_list_when_runner_resolved() -> Resu
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15588,6 +15616,8 @@ fn node_direct_file_script_resolves_framework_hint_and_verify_command() -> Resul
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15851,6 +15881,8 @@ fn delta5_verify_command_stays_in_missing_list_when_runner_unresolved() -> Resul
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -15951,6 +15983,8 @@ fn mocha_no_lockfile_omits_runner_unresolved_when_mocha_detected() -> Result<(),
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -16155,6 +16189,8 @@ fn analyze_ts_probe_at_threshold(root: &Path) -> Result<crate::domain::Finding, 
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -20113,6 +20149,8 @@ pub(super) fn ts_analysis_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     }
@@ -20898,6 +20936,45 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
         (3, "    if (amount >= 100) {"),
         "arrow-function class field",
     )
+}
+
+/// #20705: a field value runs at construction. The line was dropped without a
+/// finding or a limitation, so the run read complete with nothing to check.
+#[test]
+fn owner_extraction_gap_discloses_class_field_initializer() -> Result<(), String> {
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-field-initializer",
+        "src/history.ts",
+        "export class History {\n  log: number[] = [];\n  readonly limit = this.log.length > 1 ? 10 : 20;\n}\n",
+        (3, "  readonly limit = this.log.length > 1 ? 10 : 20;"),
+        "class field initializer",
+    )?;
+    // A Svelte rune field, changed on a continuation line.
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-rune-field",
+        "src/history.svelte.ts",
+        "export class History {\n  log = $state([]);\n  readonly canUndo = $derived(\n    this.log.length > 1,\n  );\n}\n",
+        (4, "    this.log.length > 1,"),
+        "class field initializer",
+    )
+}
+
+/// The negative side of #20705: a field with no value has no runtime
+/// behavior, and a method beside a valued field keeps its own owner.
+#[test]
+fn no_owner_extraction_gap_for_a_typed_field_or_a_method_beside_one() -> Result<(), String> {
+    let source = "export class History {\n  limit = 20;\n  size?: number;\n  full(n: number): boolean {\n    return n >= this.limit;\n  }\n}\n";
+    for line in [3, 5] {
+        let gap = detect_owner_extraction_gap(
+            Path::new("src/history.ts"),
+            source,
+            &[line],
+            Path::new("."),
+            None,
+        );
+        assert_eq!(gap.map(|gap| gap.shape), None, "line {line}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -22702,9 +22779,11 @@ mod error_payload_tests;
 mod export_equals_tests;
 mod export_value_alias_tests;
 mod exported_class_entry_tests;
+mod factory_pass_through_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
+mod function_member_entry_tests;
 mod function_reference_callback_tests;
 mod function_replacement_tests;
 mod gap_reach_config_tests;
@@ -22750,11 +22829,13 @@ mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
+mod object_property_entry_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
+mod overwritten_field_tests;
 mod overwritten_method_tests;
 mod passed_closure_tests;
 mod plain_class_entry_tests;
@@ -22773,6 +22854,7 @@ mod rethrow_catch_tests;
 mod returned_closure_count_tests;
 mod returned_dataflow_tests;
 mod returned_expression_tests;
+mod returned_literal_pin_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
@@ -22791,6 +22873,7 @@ mod tool_config_tests;
 mod typed_loose_equality_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
+mod unnamed_default_export_tests;
 mod unused_default_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
@@ -23084,6 +23167,8 @@ fn analyze_diff_keeps_fp8_colliding_ids_under_diff_reorder() -> Result<(), Strin
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -23165,6 +23250,8 @@ fn analyze_diff_keeps_fp8_colliding_enum_member_ids_under_diff_reorder() -> Resu
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

@@ -1,0 +1,6 @@
+# No-edit after-phase refusals do not blame edits (#15266 item 2).
+[[extend]]
+id = "RIPR-SPEC-0282"
+tests = [
+  "crates/ripr/src/cli/commands/agent_refusal_tests.rs::no_movement_lines_without_an_edit_do_not_blame_edits_or_the_discriminator",
+]
