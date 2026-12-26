@@ -339,11 +339,13 @@ mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
 mod imported_mixins;
+mod inserted_guard;
 mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
 mod local_receivers;
+mod loop_element_guard;
 mod loop_entry;
 mod loop_walk;
 mod match_alternatives;
@@ -2962,6 +2964,18 @@ impl PythonAdapter {
                         ([added_line], [removed_line]) if added_line.line == removed_line.line
                     ),
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
+                    inserted_arm_body: workspace_read.sources.get(&changed.path).and_then(
+                        |source| {
+                            inserted_guard::inserted_arm_body(
+                                source,
+                                owner_for_changed_line(&changed.path, added.line, &all_owners)?,
+                                added,
+                                &changed.added_lines,
+                                &changed.removed_lines,
+                                |line| counterparts.contains_key(&line),
+                            )
+                        },
+                    ),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
@@ -3210,7 +3224,11 @@ mod enclosing_exit_tests;
 #[cfg(test)]
 mod handler_entry_tests;
 #[cfg(test)]
+mod inserted_guard_tests;
+#[cfg(test)]
 mod integer_expression_tests;
+#[cfg(test)]
+mod loop_element_guard_tests;
 #[cfg(test)]
 mod loop_entry_tests;
 #[cfg(test)]

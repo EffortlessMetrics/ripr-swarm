@@ -268,6 +268,18 @@ an `and` chain (split outside quotes and brackets) may be:
   The parentheses must enclose the whole operand and hold one expression: a
   tuple, an empty pair, a generator expression and a lambda are not read.
 
+Any of these forms may also test the element of a loop over a parameter
+(`loop_element_guard.rs`, #11739). In `for arg in args: if not arg: ...`, a
+call that passes `args` as a display of scalar literals names every value
+`arg` takes, so the guard is read once per element. The row is excluded only
+when the guard is provably false for every element, so the guarded line never
+runs for `expand(["a", "b"])` and may run for `expand(["a", ""])`. The block
+that directly loops around the guard must be `for NAME in PARAMETER:`, the
+parameter must be unchanged when the loop starts and not mentioned inside it,
+and the element must not be rebound before the guard. A string argument, a
+display with a computed element, an empty display, an unpacking target,
+`enumerate(..)` and a guard that names another variable are not read there.
+
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a
 guard outside this list (`callable(x)`, `x.attr`, a call, a computed operand),
@@ -276,6 +288,41 @@ changed before the guard (any earlier mention other than a pure condition
 test), a non-literal or unbound argument, and an `except` arm. Whether a test
 raises is not a literal input, so `except ValueError: return -1` is not
 demoted. Plain comparisons and the credit-side reader (#9833) are unchanged.
+
+A comment after a header's colon is not part of the condition. A name before
+the colon that ends an `if`, `elif`, `while` or `for` header is tested, not
+bound, so an earlier `if x:` leaves `x` readable. `not isinstance(..)` and
+`not NAME.startswith(..)` call nothing the plain form does not.
+
+## Inserted arms (#11739)
+
+The header of an arm runs for every input, so asking whether an input reaches
+the changed line answers nothing for an edit that inserts the arm. When the
+diff adds a whole `if` or `elif` arm (`inserted_guard.rs`), the header takes
+the gap of its first body line: with every strong related call provably kept
+out of the arm, deleting it changes nothing those calls see, and the header
+reads `weakly_exposed` like its body.
+
+The header keeps its existing verdict when any line of the arm replaces or
+repeats a removed line (an `if` wrapped around old code stops that code), when
+an inserted `if` is followed by `elif` or `else`, when the arm is written on
+the header's own line, or when the function itself is new.
+
+It also keeps it when the arm changes calls that never enter it:
+
+- the condition reaches an operand the reader cannot answer before the one that
+  settles it. `if d["k"] and not s:` raises `KeyError` for an empty `d`, while
+  `if not s and d["k"]:` never reads `d` for a non-empty `s`;
+- the arm holds a `yield`, which makes the function a generator, or an `await`,
+  a walrus, `global`, `nonlocal`, `import`, `del` or `match`;
+- the arm binds a name nothing else in the function binds, and another line
+  reads it. The name is local once the arm exists, so the other line no longer
+  finds the global.
+
+Known limit: only calls the reader ties to a strong assertion count. When one
+test keeps out of the arm and another enters it through a helper, a wrapper
+function, `map`, `partial` or `assert not f("")`, the header reads
+`weakly_exposed` like its body although that test would notice the edit.
 
 ## Unreached `match` arms and `.get` defaults (#9429)
 

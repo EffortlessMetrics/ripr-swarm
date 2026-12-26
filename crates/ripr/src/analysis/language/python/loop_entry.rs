@@ -173,6 +173,7 @@ pub(super) fn python_unentered_loop_fallthrough_gap(
         reason,
         chained_receiver: false,
         no_input_runs: false,
+        inserted_header: false,
     })
 }
 
@@ -499,6 +500,7 @@ pub(super) fn python_unentered_in_loop_if_gap(
         ),
         chained_receiver: false,
         no_input_runs: false,
+        inserted_header: false,
     })
 }
 

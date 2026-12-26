@@ -1,0 +1,15 @@
+# RIPR-SPEC-0260: a guard on the element of a loop over a literal argument (#11739).
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/loop_element_guard.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/loop_element_guard_tests.rs::a_guard_no_loop_element_enters_does_not_credit",
+  "crates/ripr/src/analysis/language/python/loop_element_guard_tests.rs::a_guard_some_loop_element_enters_keeps_exposed",
+  "crates/ripr/src/analysis/language/python/loop_element_guard_tests.rs::a_loop_that_may_bind_another_value_keeps_exposed",
+]
+fixtures = [
+  "fixtures/python_loop_element_guard_unentered_weakly_exposed",
+  "fixtures/python_loop_element_guard_entered_control",
+]

@@ -148,6 +148,7 @@ pub(super) fn python_conditional_expression_gap(
         reason,
         chained_receiver: false,
         no_input_runs: false,
+        inserted_header: false,
     })
 }
 

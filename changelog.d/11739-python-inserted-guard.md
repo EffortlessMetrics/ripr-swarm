@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+- Python: an edit that adds a whole `if ...:` arm no observed test input enters no longer reads `exposed` on the `if` line while its body reads `weakly_exposed`. Both lines now read `weakly_exposed`. An `if` wrapped around existing code, an `if` with an `else`, and a guard in a new function keep their previous reading (#11739).
+- Python: a guard is now read when its line ends in a comment (`if n > 5:  # big`), when an earlier `if x:` tests the same parameter, and when it negates a type or prefix check (`if not isinstance(x, str):`). An edit under such a guard that no observed input enters reads `weakly_exposed` instead of `exposed` (#11739).
