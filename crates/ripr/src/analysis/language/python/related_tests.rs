@@ -3849,8 +3849,9 @@ pub(super) fn binding_target_for_construction(
 /// Refuses every other shape it reads: another value (a mock, another class,
 /// a factory, a conditional expression), a binding under `if`, `for`, `while`,
 /// `with`, `try` or `match`, any other binding form of `var`, `var` as a
-/// parameter, a body that binds the class spelling itself, and any `nonlocal`
-/// or `global` statement in the body.
+/// parameter, a body that binds the class spelling itself, a body that spells
+/// `nonlocal` or `global` anywhere, a body with a `;` anywhere, and a
+/// construction that does not start its own line as `var = ...`.
 fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     let root = class_local.split('.').next().unwrap_or(class_local);
     // A nested scope reaches this one only through `nonlocal` or `global`,
@@ -3899,6 +3900,13 @@ fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
         target.id.as_str() == var && spelled_as(call.func.as_ref(), class_local)
     };
     let (built, mut rest): (Vec<Stmt>, Vec<Stmt>) = statements.into_iter().partition(constructs);
+    // Each construction starts a line of its own as `var = ...`, and the body
+    // joins no statements with `;`. Readers that scan the test's lines for a
+    // binding of `var` then see every one of them, as they see a single
+    // binding: `x(); v = Cls()` and `(v) = Cls()` hide the binding from them.
+    if text_contains(body, ";") || built.len() != plain_assignment_lines(body, var) {
+        return false;
+    }
     // Keeping one construction, any further binding of `var` left in the
     // body makes the shared scope walk see it bound twice.
     let Some(first) = built.into_iter().next() else {

@@ -1606,13 +1606,14 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    when every binding is a `v = Cls(...)` statement of the test function
    itself, with that call as the whole value: a binding under `if`, a loop,
    `with`, `try` or `match`, any other value or binding form of `v`, a
-   parameter `v`, a body that binds `Cls`, or any `nonlocal` or `global`
-   statement in the body leaves it unbound; such a rebuilt `v` fixes the
+   parameter `v`, a body that binds `Cls`, a body that spells `nonlocal`
+   or `global`, a body with a `;`, or a construction that does not start
+   its own line as `v = ...` leaves it unbound; such a rebuilt `v` fixes the
    class a `v.m(` call runs on, not one instance, so a read of state or an
    effect the call left on `v` still needs the single assignment, while the
-   gate that withholds result credit for a changed print, file write,
-   collaborator call or unread field store counts the rebuilt receiver's
-   call as an owner call,
+   gates that withhold result credit for a changed print, file write,
+   collaborator call or unread store count the rebuilt receiver's call as
+   an owner call and never count a later mention of `v` as a read of it,
    #20533; an
    exact-value operand may also name a
    local the test binds once to the whole `<bound receiver>.m(...)` result,

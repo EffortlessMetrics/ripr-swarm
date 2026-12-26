@@ -214,6 +214,8 @@ fn a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak() -> Result<(),
             "class-rebound",
             "    Version = make_legacy\n    v = Version()\n",
         ),
+        ("joined-line", "    w = 1; v = Version(6)\n"),
+        ("parenthesized", "    (v) = Version(6)\n"),
         (
             "nonlocal-second-name",
             "    other = 0\n    def swap():\n        nonlocal other, v\n        v = Legacy(None)\n    swap()\n",
@@ -424,10 +426,6 @@ fn an_unread_field_store_stays_weak_behind_a_rebuilt_receiver() -> Result<(), St
             "store-rebuilt-first-called",
             "    v = Version()\n    v.add(1)\n    v = Version()\n",
         ),
-        (
-            "store-rebuilt-one-line",
-            "    v = Version(); v.add(1); v = Version()\n",
-        ),
     ];
     for (label, setup) in cases {
         let classes = classes_of(label, source, diff, &format!("{setup}{assertion}"))?;
@@ -565,6 +563,77 @@ fn a_read_of_the_argument_after_the_call_keeps_credit() -> Result<(), String> {
             "the test reads the appended value after the call; expected one exposed \
              finding, got {classes:?}"
         ));
+    }
+    Ok(())
+}
+
+/// A change to what the owner appends to its own container, with a result
+/// assertion that cannot see it, reads alike however the receiver is rebuilt
+/// (#20533): the readers that scan the test's lines for a binding of the
+/// receiver must see each one. Native Python passes every body on both
+/// versions.
+#[test]
+fn an_unread_container_append_stays_weak_however_the_receiver_is_rebuilt() -> Result<(), String> {
+    let source = "class Version:
+    def __init__(self):
+        self.log = []
+
+    def add(self, x):
+        self.log.append(x + 1)
+        return x
+";
+    let diff = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -3,5 +3,5 @@
+         self.log = []
+
+     def add(self, x):
+-        self.log.append(x)
++        self.log.append(x + 1)
+         return x
+";
+    for (label, body) in [
+        (
+            "append-single",
+            "    v = Version()\n    assert v.add(5) == 5\n",
+        ),
+        (
+            "append-other-local",
+            "    v = Version()\n    assert v.add(5) == 5; w = Version()\n",
+        ),
+        (
+            "append-rebuilt-plain",
+            "    v = Version()\n    v = Version()\n    assert v.add(5) == 5\n",
+        ),
+        (
+            "append-rebuilt-after",
+            "    v = Version()\n    assert v.add(5) == 5\n    v = Version()\n",
+        ),
+        (
+            "append-rebuilt-joined",
+            "    v = Version()\n    assert v.add(5) == 5; v = Version()\n",
+        ),
+        (
+            "append-rebuilt-one-line",
+            "    v = Version(); v = Version()\n    assert v.add(5) == 5\n",
+        ),
+        (
+            "append-rebuilt-parenthesized",
+            "    v = Version()\n    (v) = Version()\n    assert v.add(5) == 5\n",
+        ),
+        (
+            "append-rebuilt-between-calls",
+            "    v = Version()\n    v.add(5); v = Version()\n    assert v.add(5) == 5\n",
+        ),
+    ] {
+        let classes = classes_of(label, source, diff, body)?;
+        if classes != ["weakly_exposed"] {
+            return Err(format!(
+                "{label}: the result never carries the appended value; expected one \
+                 weakly_exposed finding, got {classes:?}"
+            ));
+        }
     }
     Ok(())
 }

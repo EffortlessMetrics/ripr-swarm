@@ -80,7 +80,6 @@ fn a_local_rebuilt_from_the_same_class_stays_bound() -> Result<(), String> {
     for rebinding in [
         "    v = Version(6)\n",
         "    assert v.bump_pre(\"\") == Version(5, \"1\")\n    v = Version(\n        6,\n        pre=None,\n    )\n",
-        "    v = Version(6); v = Version(7)\n",
         "    assert isinstance(v, Version)\n    v = Version(6)\n",
     ] {
         assert!(rebound_reads_bound(rebinding)?, "rebuilt by {rebinding:?}");
@@ -103,6 +102,10 @@ fn a_rebuilt_local_is_not_one_instance_for_state_readers() -> Result<(), String>
 fn a_local_rebound_to_anything_else_is_not_a_receiver() -> Result<(), String> {
     for rebinding in [
         "    v = Legacy()\n",
+        "    v = Version(6); v = Version(7)\n",
+        "    w = 1; v = Version(6)\n",
+        "    (v) = Version(6)\n",
+        "    v = Version(6)\n    w = 1; x = 2\n",
         "    v = MagicMock()\n",
         "    v = Mock(spec=Version)\n",
         "    v = make_version()\n",
