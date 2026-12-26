@@ -290,6 +290,14 @@ pub(crate) fn build_pr_evidence_ledger_report(
     {
         warnings.push(mismatch);
     }
+    // #19107: the recorded head names a commit, but the guidance behind this
+    // record may have been read from other files. The receipt says so; the
+    // ledger repeats it instead of recording the head as the evidence subject.
+    for warning in head_unbound_warnings(parsed.gate.as_ref(), parsed.pr_guidance.as_ref()) {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
     if input.coverage_path.is_none() {
         warnings.push(
             "coverage input not supplied; coverage/grip frontier is not_available".to_string(),
@@ -637,6 +645,33 @@ fn pr_subject_mismatch_warning(
     Some(format!(
         "pr identity mismatch: the ledger records base `{base}` / head `{head}`, but the gate decision's producer subject resolved base `{recorded_base}` / head `{recorded_head}`; the ledger's pr identity and the gate's evaluated subject disagree"
     ))
+}
+
+/// What the review-comments run receipt says about its working tree, from
+/// both places this ledger can see it (#19107): the producer subject the gate
+/// decision copied, and the guidance document when it is supplied directly.
+/// Each names the head the receipt itself recorded.
+fn head_unbound_warnings(gate: Option<&Value>, pr_guidance: Option<&Value>) -> Vec<String> {
+    use crate::output::review_comments_receipt::HeadUnbound;
+    let from_gate = gate
+        .and_then(|gate| gate.pointer("/subject/inputs/pr_guidance/producer_subject"))
+        .and_then(|producer| {
+            let limitation = producer
+                .get("worktree_limitation")
+                .and_then(Value::as_str)
+                .and_then(HeadUnbound::of_category)
+                .or_else(|| HeadUnbound::of_receipt(producer))?;
+            Some(limitation.warning(producer.get("head_sha").and_then(Value::as_str)?))
+        });
+    let from_guidance = pr_guidance.and_then(|guidance| {
+        let limitation = HeadUnbound::of_guidance(guidance)?;
+        let head = guidance
+            .pointer("/run_receipt/head_sha")
+            .and_then(Value::as_str)
+            .unwrap_or("not_available");
+        Some(limitation.warning(head))
+    });
+    from_gate.into_iter().chain(from_guidance).collect()
 }
 
 /// A full 40-character hex SHA (`resolve_revision` emits full SHAs; a

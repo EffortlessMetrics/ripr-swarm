@@ -28,7 +28,7 @@ use super::super::syntax::parse_clean_source_file;
 use super::length_inputs::{self, MAX_LENGTH, Side};
 use super::match_inputs::parse_integer;
 use super::{boundary_names_hold, is_integer_type, one_line};
-use ra_ap_syntax::ast::{self, HasName};
+use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, TextSize};
 
 /// One way to tell the changed condition from the old one.
