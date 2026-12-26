@@ -79,6 +79,7 @@ impl Fixture {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    #[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
     /// Diff-scoped badge over a supplied patch that changes each of `files`
     /// (already written to the root) on its first line.
     fn diff_badge(&self, files: &[&str], format: &str) -> Result<Value, String> {
@@ -240,6 +241,7 @@ fn plus_badge_for_mixed_root_is_unchanged_by_the_preview_disclosure() -> Result<
 
 /// #21569: a diff whose only unread files belong to a preview language that is
 /// not enabled names that language, as `docs/BADGE_POLICY.md` says.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn diff_badge_names_the_skipped_preview_language() -> Result<(), String> {
     for (label, source, language) in [
@@ -276,6 +278,7 @@ fn diff_badge_names_the_skipped_preview_language() -> Result<(), String> {
 
 /// Control for #21569: another reason for incompleteness keeps the
 /// `analysis-incomplete` headline, even beside a skipped preview language.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn diff_badge_with_another_gap_stays_analysis_incomplete() -> Result<(), String> {
     let incomplete = "analysis-incomplete: partial_with_limitations";

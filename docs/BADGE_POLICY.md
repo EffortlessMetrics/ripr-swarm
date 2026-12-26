@@ -421,7 +421,8 @@ preview-skipped: typescript
 The diff badge keeps that message only when the skipped adapter is the sole
 reason the analysis is incomplete. With any other gap, including a changed
 file in a language this binary was built without, it reads
-`analysis-incomplete: <kind>`.
+`analysis-incomplete: <kind>`. Perl is the exception: a binary built without
+it still reads `preview-skipped: perl` when that skip is the only gap.
 
 A missing preview adapter, absent packet, or limited downstream route must not
 be interpreted as evidence that the change is safe.
