@@ -201,6 +201,50 @@ fn terse_drops_gap_id_and_stage_rows_only_when_they_restate_their_owner() -> Res
     Ok(())
 }
 
+/// #13453: `tests` on a stage row is not restorable from `ripr`, so terse
+/// keeps the whole `evidence_stages` array inline.
+#[test]
+fn terse_keeps_evidence_stages_when_a_row_carries_stage_test_attribution() -> Result<(), String> {
+    let ripr = serde_json::json!({
+        "reach": {"state": "yes", "confidence": "medium", "summary": "r"},
+        "infect": {"state": "weak", "confidence": "medium", "summary": "i"},
+        "propagate": {"state": "yes", "confidence": "medium", "summary": "p"},
+        "observe": {"state": "yes", "confidence": "medium", "summary": "o"},
+        "discriminate": {"state": "yes", "confidence": "medium", "summary": "d"}
+    });
+    let rows = serde_json::json!([
+        {"stage": "reach", "state": "yes", "confidence": "medium"},
+        {"stage": "infect", "state": "weak", "confidence": "medium"},
+        {"stage": "propagate", "state": "yes", "confidence": "medium"},
+        {"stage": "observe", "state": "yes", "confidence": "medium"},
+        {
+            "stage": "discriminate",
+            "state": "yes",
+            "confidence": "medium",
+            "tests": [{"role": "establishing", "related_test_index": 0}]
+        }
+    ]);
+    let full = serde_json::json!({"findings": [{"ripr": ripr, "evidence_stages": rows}]});
+    let input = serde_json::to_string(&full).map_err(|error| error.to_string())?;
+    let terse: Value =
+        serde_json::from_str(&super::render_terse(&input)?).map_err(|error| error.to_string())?;
+    assert!(
+        terse["findings"][0].get("evidence_stages").is_some(),
+        "{terse}"
+    );
+    assert_eq!(
+        terse["findings"][0]["evidence_stages"],
+        full["findings"][0]["evidence_stages"]
+    );
+    assert!(
+        terse.get("dropped_aliases").is_none_or(|aliases| !aliases
+            .as_array()
+            .is_some_and(|items| { items.iter().any(|alias| alias == "evidence_stages") })),
+        "{terse}"
+    );
+    Ok(())
+}
+
 /// #14083 T4: an alias is dropped only when it is present. Two absent
 /// values compare equal, so without the presence guards a finding with no
 /// gap id, or a stage row lacking `state` or `confidence` beside an owner
