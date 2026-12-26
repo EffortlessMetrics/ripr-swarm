@@ -846,10 +846,10 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
         // #20825: `ripr.toml` stays where it was asked for, but the analysis
         // commands name the root that analyzes this Cargo package.
         let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root)
-            .and_then(|found| init_command_root(&found.analysis_root).ok());
+            .and_then(|found| Some((init_command_root(&found.analysis_root).ok()?, found.noun())));
         let analysis_flag = enclosing.as_ref().map_or_else(
             || root_flag.clone(),
-            |analysis_root| {
+            |(analysis_root, _)| {
                 format!(
                     " --root {}",
                     crate::agent::loop_commands::shell_arg(analysis_root)
@@ -957,9 +957,9 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
         } else {
             InitNextStep::NoGit
         };
-        if let Some(analysis_root) = &enclosing {
+        if let Some((analysis_root, noun)) = &enclosing {
             println!(
-                "Note: this is a subdirectory of a Cargo package; the analysis root is `{analysis_root}`, and `ripr check` there does not load a ripr.toml from this subdirectory."
+                "Note: this is a subdirectory of a {noun}; the analysis root is `{analysis_root}`, and `ripr check` there does not load a ripr.toml from this subdirectory."
             );
         }
         println!("{}", init_next_step_line(next, &doctor, &check));

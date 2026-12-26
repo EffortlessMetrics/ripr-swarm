@@ -34,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
-use super::enclosing_package::{EnclosingCargoPackage, enclosing_cargo_package};
+use super::enclosing_package::EnclosingCargoPackage;
 
 use crate::analysis::seam_cache::path_dependencies::{
     PathDependencySection, WorkspaceGraphProvenance, workspace_graph_provenance,
@@ -548,11 +548,11 @@ impl PathDependencyScopeExpansion {
 /// The exact rerun for an enclosed root; `None` when the directory cannot be
 /// spelled as a command argument.
 fn enclosed_root_command(enclosing: &EnclosingCargoPackage) -> Option<String> {
-    let root = crate::output::path::absolute_command_root_display(&enclosing.analysis_root).ok()?;
-    let root = root.strip_suffix("/.").unwrap_or(&root);
+    // Canonical, so already absolute; only a lossless spelling can be pasted.
+    let root = crate::path_text::human_path(Path::new(enclosing.analysis_root.to_str()?));
     Some(format!(
         "ripr check --root {}",
-        crate::agent::loop_commands::shell_arg(root)
+        crate::agent::loop_commands::shell_arg(&root)
     ))
 }
 
@@ -560,23 +560,25 @@ fn enclosed_root_disclosure(enclosing: &EnclosingCargoPackage) -> Option<String>
     let command = enclosed_root_command(enclosing)?;
     Some(format!(
         "ripr: path-dependency graph status is unavailable: the analysis root is inside the \
-         Cargo package at {} and has no Cargo.toml of its own; run `{command}`",
-        crate::output::path::human_path(&enclosing.package_root)
+         {} at {} and has no Cargo.toml of its own; run `{command}`",
+        enclosing.noun(),
+        crate::path_text::human_path(&enclosing.package_root)
     ))
 }
 
 /// Detail and recovery for an enclosed root. Both fields are bounded, and an
 /// over-long one fails the whole run, so a deep path falls back to words.
-fn enclosed_root_limitation(enclosing: &EnclosingCargoPackage) -> (String, String) {
+pub(super) fn enclosed_root_limitation(enclosing: &EnclosingCargoPackage) -> (String, String) {
     use crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS as MAX;
+    let noun = enclosing.noun();
     let detail_for = |place: &str| {
         format!(
-            "The selected root is inside the Cargo package{place} and has no Cargo.toml of its \
-             own, so the path-dependency graph is unavailable: the package and its tests \
-             outside this directory were not analyzed."
+            "The selected root is inside the {noun}{place} and has no Cargo.toml of its \
+             own, so the path-dependency graph is unavailable: code and tests outside this \
+             directory were not analyzed."
         )
     };
-    let shown = crate::output::path::human_path(&enclosing.package_root);
+    let shown = crate::path_text::human_path(&enclosing.package_root);
     let mut detail = detail_for(&format!(" at `{shown}`"));
     if detail.chars().count() > MAX || detail.chars().any(char::is_control) {
         detail = detail_for("");
@@ -585,7 +587,7 @@ fn enclosed_root_limitation(enclosing: &EnclosingCargoPackage) -> (String, Strin
         .map(|command| format!("Run `{command}` (keep your other options)."))
         .filter(|recovery| recovery.chars().count() <= MAX)
         .unwrap_or_else(|| {
-            "Rerun with `--root` at the directory that holds the enclosing Cargo.toml.".to_string()
+            "Rerun `ripr check` from the selected directory without `--root`.".to_string()
         });
     (detail, recovery)
 }
@@ -614,7 +616,7 @@ pub(crate) fn reverse_dependent_scope_expansion(
         unattributed_changed_files,
     );
     if expansion.status == PathDependencyGraphStatus::Unavailable {
-        expansion.enclosing = enclosing_cargo_package(root);
+        expansion.enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
     }
     expansion
 }

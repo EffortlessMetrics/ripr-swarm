@@ -108,8 +108,9 @@ metadata, and no network access is added.
 When the graph is `unavailable` because the analyzed root sits inside a Cargo
 package (an ancestor at or below the Git top-level holds the manifest, and
 none is at or below the root), the disclosure and the typed limitation name
-that package and give `ripr check --root <dir>` for the root that analyzes it,
-instead of asking for a missing manifest to be restored (#20825).
+that package and give `ripr check --root <dir>` for the root that plain
+`ripr check` resolves from there, instead of asking for a missing manifest to
+be restored (#20825).
 
 ## Non-Goals
 
@@ -182,6 +183,7 @@ schema shape (the typed limitation below reuses the existing
 ## Test Mapping
 
 - `crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root`
+- `crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_javascript_workspace_below_the_package_is_the_root_named`
 - `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_shared_tail_visits_each_edge_at_most_twice`
 - `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_matches_per_seed_walks_on_all_three_node_graphs`
 - `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::expansion_preserves_overlapping_seeds_and_cycle_roots`
@@ -229,6 +231,8 @@ schema shape (the typed limitation below reuses the existing
 
 - `crates/ripr/src/analysis/workspace/enclosing_package.rs` —
   `enclosing_cargo_package`, the one owner of the enclosed-root verdict
+- `crates/ripr/src/analysis/workspace/project_root.rs` —
+  `resolve_project_root`, the implicit-root rule that verdict names
 - `crates/ripr/src/analysis/seam_cache.rs` —
   `workspace_manifest_dir_prefixes` (path-only manifest inventory sharing
   the provenance scan's skip list)

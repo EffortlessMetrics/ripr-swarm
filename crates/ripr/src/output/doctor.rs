@@ -489,6 +489,7 @@ impl DoctorFirstCommand {
             }
             Self::UnbornHead => {
                 use crate::agent::loop_commands::shell_arg;
+                let analysis_root_line = enclosed_root_line(root);
                 let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
                 let root = enclosing
                     .as_ref()
@@ -535,6 +536,7 @@ impl DoctorFirstCommand {
                                  Git history, explore the repository: `{powershell}`"
                             ));
                         }
+                        lines.extend(analysis_root_line);
                         lines
                     }
                     Err(error) => Self::recommendation_lines(Err(error)),
@@ -542,14 +544,8 @@ impl DoctorFirstCommand {
             }
             Self::SavedDiff | Self::Worktree | Self::DefaultCheck | Self::NoDefaultBase => {
                 let mut lines = Self::recommendation_lines(self.command_line_for_root(root));
-                if root != Path::new(".")
-                    && let Some(found) = crate::analysis::rust_subdirectory_of_cargo_package(root)
-                {
-                    lines.push(format!(
-                        "- Analysis root: the selected root is inside the Cargo package at {}, \
-                         so the command names the root that analyzes it",
-                        human_path(&found.package_root)
-                    ));
+                if root != Path::new(".") {
+                    lines.extend(enclosed_root_line(root));
                 }
                 lines
             }
@@ -2078,6 +2074,27 @@ const NESTED_CARGO_TOML_MAX_DEPTH: usize = 8;
 /// Cap on directories visited during the nested walk so doctor cannot stall
 /// from `$HOME` or a large tree that has no Cargo.toml.
 const NESTED_CARGO_TOML_MAX_DIRS: usize = 512;
+
+/// Why the recommended command names another root than the selected one
+/// (#20825), and which `ripr.toml` that command leaves behind.
+fn enclosed_root_line(root: &Path) -> Option<String> {
+    let found = crate::analysis::rust_subdirectory_of_cargo_package(root)?;
+    let mut line = format!(
+        "- Analysis root: the selected root is inside the {} at {}, so the command names \
+         the root that analyzes it",
+        found.noun(),
+        human_path(&found.package_root)
+    );
+    let selected = std::fs::canonicalize(root).ok()?.join(CONFIG_FILE_NAME);
+    if selected.is_file() {
+        line.push_str(&format!(
+            "; that command does not load {}, so move its settings to {}",
+            human_path(&selected),
+            human_path(&found.analysis_root.join(CONFIG_FILE_NAME))
+        ));
+    }
+    Some(line)
+}
 
 /// Where doctor found a Cargo.toml for the `cargo_toml` check (#7466).
 enum CargoTomlFound {

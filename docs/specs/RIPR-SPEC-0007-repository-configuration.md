@@ -638,12 +638,14 @@ and `--root .` from that directory loads the closer file instead.
 ```
 
 A directory that holds Rust sources inside a Cargo package and declares no
-manifest of its own analyzes nothing as a root (#20825). No surface offers it:
-the closer-config warnings of `check` and `init` drop the `--root` route, and
-`doctor` and `init` recommend the root plain `ripr check` resolves from there
-(the enclosing workspace, else the nearest package). `init` still writes
+manifest of its own analyzes nothing as a root (#20825). `check`, `init` and
+`doctor` do not offer it: the closer-config warnings of `check` and `init` drop
+the `--root` route, and `doctor` and `init` recommend the root plain
+`ripr check` resolves from there (by the same resolver). `init` still writes
 `ripr.toml` where it was asked to and says that directory is not the analysis
-root.
+root; `doctor` says when the recommended command does not load that file.
+Without a verified Git top-level nothing is adopted. Other commands, such as
+`status`, are not covered yet.
 
 ### Doctor enable tip produces a loadable configuration
 

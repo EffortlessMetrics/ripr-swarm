@@ -6,6 +6,13 @@ tests = [
   "crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root",
   "crates/ripr/tests/subdirectory_root_guidance.rs::workspace_member_subdirectory_is_sent_to_the_workspace_root",
   "crates/ripr/tests/subdirectory_root_guidance.rs::roots_with_their_own_manifest_are_unchanged",
+  "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_git_file_bounds_the_walk_like_a_git_directory",
+  "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::nothing_is_adopted_without_a_git_marker",
+  "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_root_with_a_manifest_at_or_below_it_is_not_enclosed",
+  "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::standalone_and_excluded_packages_name_what_plain_check_resolves",
+  "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_javascript_workspace_below_the_package_is_the_root_named",
+  "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_virtual_workspace_is_named_a_cargo_project",
+  "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::limitation_text_names_a_short_path_and_falls_back_for_a_long_one",
 ]
 
 [[extend]]
