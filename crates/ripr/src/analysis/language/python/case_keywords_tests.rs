@@ -56,6 +56,26 @@ fn rows_off_the_boundary_stay_weakly_exposed() -> Result<(), String> {
 }
 
 #[test]
+fn a_table_whose_read_dicts_are_all_empty_stays_undecidable() -> Result<(), String> {
+    // The one case that sets the keyword never runs, or is not there.
+    let one = "([\"a\", \"b\"], {\"max_items\": 1}, \"a\"),";
+    let two = "([\"a\", \"b\"], {\"max_items\": 2}, \"a, b\"),";
+    let empty = "([\"a\", \"b\"], {}, \"a, b\"),";
+    let skipped =
+        "pytest.param([\"a\", \"b\"], {\"max_items\": 1}, \"a\", marks=pytest.mark.skip),";
+    for (case, first) in [("skipped", skipped), ("empty", empty)] {
+        let test = TEST.replace(one, first).replace(two, empty);
+        assert!(!test.contains("\"max_items\": 2"), "{case}: table edited");
+        assert_eq!(
+            classify(&test)?.class,
+            ExposureClass::WeaklyExposed,
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn keywords_the_decorator_does_not_fix_stay_undecidable() -> Result<(), String> {
     let row = "{\"max_items\": 1}, \"a\"";
     let call = "    assert natural(items, **kwargs) == expected\n";

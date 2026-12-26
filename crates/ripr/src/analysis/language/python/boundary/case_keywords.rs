@@ -40,7 +40,9 @@ use super::{
 /// - every case's value is a dict display whose keys are distinct string
 ///   literals spelling identifiers, none repeating a keyword written at the
 ///   call (Python refuses that call), and whose values are scalar literals
-///   (a name in the decorator is read in module scope, not at the call).
+///   (a name in the decorator is read in module scope, not at the call);
+/// - at least one case's dict holds a key. A table of empty dicts sets no
+///   keyword, so it is no reason to read the call.
 pub(super) fn case_keyword_arglists(test: &PythonTest, arglist: &str) -> Option<Vec<String>> {
     let parametrize = test.parametrize.as_ref()?;
     if !only_the_decorator_supplies_arguments(test, parametrize) || body_may_skip_the_call(test) {
@@ -74,11 +76,13 @@ pub(super) fn case_keyword_arglists(test: &PythonTest, arglist: &str) -> Option<
         .iter()
         .filter_map(|segment| call_segment_keyword_name(segment))
         .collect();
-    parametrize
+    let mut any_keyword = false;
+    let arglists: Option<Vec<String>> = parametrize
         .cases
         .iter()
         .map(|case| {
             let keywords = literal_keywords(case.get(name)?)?;
+            any_keyword |= !keywords.is_empty();
             if keywords
                 .iter()
                 .any(|(keyword, _)| written.contains(&keyword.as_str()))
@@ -100,7 +104,8 @@ pub(super) fn case_keyword_arglists(test: &PythonTest, arglist: &str) -> Option<
                 .collect();
             Some(spelled.join(", "))
         })
-        .collect()
+        .collect();
+    arglists.filter(|_| any_keyword)
 }
 
 /// Whether nothing but the inline parametrize decorators stands between the

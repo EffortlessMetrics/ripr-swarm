@@ -401,6 +401,10 @@ pub(crate) struct ClassifiedSeamsReport {
     /// Rust files a parse limit declined (#9308). Their seams are
     /// under-credited, so a consumer must not read the run as complete.
     pub(crate) declined_rust_files: Vec<rust_index::DeclinedRustFile>,
+    /// Every Rust file read by the lexical fallback: the declined files and
+    /// the files with a syntax error. They emit no seams, so a zero count over
+    /// them is not a clean result (#20380).
+    pub(crate) lexical_fallback_files: Vec<PathBuf>,
     /// The evidence pass's own limitations (#13340): the one pass-wide
     /// `producer_failure` when its shared-table warm panicked and every seam
     /// carries the opaque stand-in. Empty for a healthy walk and for a cached
@@ -434,6 +438,13 @@ fn refuse_failed_evidence(
             // render; only the unnamed walk failure is pass-wide.
             match limitation.path.as_deref() {
                 Some(path) => format!("unreadable path `{path}`"),
+                // A changed input (#20747) is retried, and its detail names
+                // the file; a failed warm has no known cause file.
+                None if limitation.recovery.kind
+                    == crate::analysis_outcome::AnalysisRecoveryKind::Retry =>
+                {
+                    "pass-wide".to_owned()
+                }
                 None => "pass-wide, no single file is the cause".to_owned(),
             },
             limitation
@@ -716,6 +727,7 @@ fn inventory_classified_seams_report_collect(
                         root,
                         &lexical_fallback_files,
                     ),
+                    lexical_fallback_files,
                     evidence_limitations: unreadable_limitations,
                 });
             }
@@ -844,6 +856,7 @@ fn inventory_classified_seams_report_collect(
                         root,
                         &lexical_fallback_files,
                     ),
+                    lexical_fallback_files,
                     evidence_limitations: unreadable_limitations,
                 });
             }
@@ -987,6 +1000,7 @@ fn inventory_classified_seams_report_collect(
         skipped_generated,
         naming_only_skips,
         declined_rust_files: rust_index::declined_rust_files_at(root, &lexical_fallback_files),
+        lexical_fallback_files,
         evidence_limitations: evidence_limitations
             .into_iter()
             .chain(unreadable_limitations)
@@ -3343,7 +3357,9 @@ thread_local! {
 /// and build mode equal the stored one, so it evaluates against the same
 /// immutable index it would have built; the shared index's own memos are
 /// pure in their keys, as in the multi-scope rerun (#3862). The preparation
-/// is dropped when `body` returns. A nested call joins the open scope.
+/// is dropped when `body` returns. A nested call joins the open scope. The
+/// indexes the lookups build overlap, so their per-source syntax products are
+/// kept for the pass too (#20592).
 pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
     struct Close;
     impl Drop for Close {
@@ -3362,6 +3378,7 @@ pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T
     // `then`, not `then_some`: an eagerly built guard for a nested call would
     // be dropped at once and clear the outer scope's preparation.
     let _close = opened.then(|| Close);
+    let _syntax_memo = crate::analysis::syntax::run_memo::enter();
     body()
 }
 

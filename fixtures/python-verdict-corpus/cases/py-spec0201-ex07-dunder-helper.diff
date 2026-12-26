@@ -1,0 +1,12 @@
+diff --git a/mapping.py b/mapping.py
+--- a/mapping.py
++++ b/mapping.py
+@@ -6,7 +6,7 @@
+         self.data[key] = self._stored(value)
+ 
+     def _stored(self, value):
+-        return value + 1
++        return value + 2
+ 
+ 
+ def plain_helper(value):

@@ -915,6 +915,7 @@ pub(crate) struct TypeScriptOwnerExtractionGap {
     pub(crate) file: PathBuf,
     pub(crate) sample_line: usize,
     /// Detected shape, one of `arrow-function class field`,
+    /// `class field initializer`,
     /// `class method with unsupported key`, `class static block`,
     /// `accessor auto-accessor`, `enum declaration`,
     /// `module/namespace declaration`, or `module-scope loop or branch`.
