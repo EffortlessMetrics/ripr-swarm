@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::baseline_whole_check::{CheckAbsence, WholeCheckFacts, check_absence};
 use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
 use crate::output::gate::{GATE_DECISION_KNOWN_STATUSES, GATE_STATUS_CONFIG_ERROR};
 
@@ -260,6 +261,8 @@ struct BaselineRecord {
     /// decision's `repair_route.changed_owner`. `None` on entries written
     /// before it was recorded.
     changed_owner: Option<String>,
+    /// Which evidence the entry was recorded from (#21852).
+    source: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -336,6 +339,8 @@ struct CurrentParse {
     /// baseline's recorded build so identity loss across an analyzer
     /// upgrade is disclosed, never read as resolved (issue #7421).
     subject_analyzer_version: Option<String>,
+    /// Set when the current side is a whole-repository check (#21852).
+    whole_check: Option<WholeCheckFacts>,
 }
 
 #[derive(Clone, Debug)]
@@ -576,6 +581,34 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     });
                 }
                 MatchResult::None => {
+                    // #21852: an entry recorded from a whole-repository check
+                    // is judged by one, and by nothing else.
+                    match check_absence(
+                        current.whole_check.as_ref(),
+                        baseline_record.source.as_deref(),
+                        baseline_record.identity.canonical_gap_id.as_deref(),
+                        baseline_record.path.as_deref(),
+                        (
+                            baseline.subject_analyzer_version.as_deref(),
+                            current.subject_analyzer_version.as_deref(),
+                        ),
+                    ) {
+                        Some(CheckAbsence::Resolved(reason)) => {
+                            let mut item = resolved_item(baseline_record);
+                            item.reason = reason;
+                            items.push(item);
+                            continue;
+                        }
+                        Some(CheckAbsence::NotEvaluated(reason)) => {
+                            warnings.push(format!(
+                                "baseline entry {} is absent from current evidence but not evaluated: {reason}",
+                                baseline_record.identity.sort_key()
+                            ));
+                            items.push(not_evaluated_item(baseline_record, reason));
+                            continue;
+                        }
+                        None => {}
+                    }
                     // #14898: an entry whose owner the current side withheld
                     // by an owner opt-out is absent because it was opted
                     // out, not because a test now catches it.
@@ -1155,6 +1188,7 @@ fn parse_current_decisions(path: &str, json_text: Result<String, String>) -> Cur
             }
         },
         subject_analyzer_version: string_field(value.pointer("/subject/analyzer_version")),
+        whole_check: WholeCheckFacts::of_current(&value),
     }
 }
 
@@ -1227,6 +1261,7 @@ fn baseline_record_from_value(value: &Value) -> Option<BaselineRecord> {
         review: review_metadata_from_value(value.get("review")),
         root: string_field(value.get("root")),
         changed_owner: string_field(value.get("changed_owner")),
+        source: string_field(value.get("source")),
     })
 }
 
@@ -1240,7 +1275,8 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
         source_id: string_field(value.get("source_id")),
         id: string_field(value.get("id")),
         dedupe_key: string_field(value.get("dedupe_key")),
-        fallback: crate::output::baseline::fallback_identity(
+        fallback: super::baseline_whole_check::current_fallback_identity(
+            value,
             path.as_deref(),
             line,
             static_class.as_deref(),

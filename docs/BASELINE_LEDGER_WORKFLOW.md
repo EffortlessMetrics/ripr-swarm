@@ -143,9 +143,10 @@ Entries use the finding's `canonical_gap_id`. For a Rust gap that is the readabl
 `gap:rust:...` id, which gate decisions repeat as `check_gap_id`, so
 `baseline-check`, `baseline diff` and `baseline update` join on it. A finding
 without one is refused rather than baselined by path and line. A whole-repository `ripr check` can be slow on a large
-repository (see `--timeout`), and it does not carry the producing analyzer
-version, so the command warns that later diffs cannot disclose analyzer-version
-discontinuity. The result is a normal unreviewed `gate_baseline`; review it with
+repository (see `--timeout`). The baseline records the ripr build that made the
+check. Shrink it with the same check, not with a gate decision: see
+[Shrink a whole-repository baseline](#shrink-a-whole-repository-baseline).
+The result is a normal unreviewed `gate_baseline`; review it with
 the checklist below before committing it.
 
 Review the candidate before checking it in:
@@ -314,12 +315,48 @@ ripr baseline update \
   --out .ripr/gate-baseline.json
 ```
 
+### Shrink a whole-repository baseline
+
+A baseline made with `--from-check` shrinks with the command that made it, run
+on the commit that has the fix:
+
+```bash
+ripr check --candidate-tree HEAD --format json > check.json
+ripr baseline update \
+  --baseline .ripr/gate-baseline.json \
+  --current check.json \
+  --remove-resolved
+```
+
+This also covers a change that only adds tests, and every language the check
+reads. `ripr baseline diff --current check.json` shows the same movement first.
+An entry is removed when the new check:
+
+- reports its gap as `exposed`;
+- no longer prints its gap id, and the baseline and the check record the same
+  ripr build;
+- reports nothing in its file, and that file is gone.
+
+The last two need one more condition, because a rename, a move or a reformat
+gives an open gap a new id. The entry stays while the check reports an open gap
+the baseline does not list, or a finding in the same file that ripr could not
+classify. Remove it by hand if its code is gone.
+
+Every other entry stays, and the command says why. A baseline from an older
+ripr, or one that records no build, still loses its fixed gaps. Once every entry
+left is one the current build printed, the update records that build.
+
+A gate decision never removes these entries: it does not list every gap the
+check reports, so a missing gap may still be open. In the same way, this check
+does not judge an entry that came from a gate decision.
+
 ### After a test-only change
 
-The usual fix adds a test and changes no production file. The gate decision of
-that pull request then covers no production file, so every baselined gap stays
-`not_evaluated` and nothing is removed. Evaluate the whole Rust workspace
-instead, on the commit that has the new test:
+For a baseline made from gate decisions, the usual fix adds a test and changes
+no production file. The gate decision of that pull request then covers no
+production file, so every baselined gap stays `not_evaluated` and nothing is
+removed. Evaluate the whole Rust workspace instead, on the commit that has the
+new test:
 
 ```bash
 ripr check --format repo-exposure-json > target/ripr/reports/repo-exposure.json

@@ -39,6 +39,9 @@ mod artifact_mode_precedence;
 #[path = "cli_smoke/baseline_path_values.rs"]
 mod baseline_path_values;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/baseline_whole_check.rs"]
+mod baseline_whole_check;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/binary_alias_authority.rs"]
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]

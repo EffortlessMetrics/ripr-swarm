@@ -1107,7 +1107,9 @@ Create options:
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example
                      .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
+  --current PATH     Current evidence: gate-decision JSON from `ripr gate
+                     evaluate`, or, for a baseline made with --from-check, the
+                     same whole-repository check run again.
   --root PATH        Repository root. Defaults to the current directory, then
                      walks up to the enclosing workspace or package, or the git
                      top level; `--root .` pins this directory. The default and
@@ -1125,9 +1127,11 @@ Update options:
   --baseline PATH               Reviewed baseline ledger to refresh. Read as
                                 typed from the current directory; without --out
                                 it is rewritten in place.
-  --current PATH                Current gate-decision JSON from `ripr gate
-                                evaluate`. A decision with status config_error
-                                is refused.
+  --current PATH                Current evidence: gate-decision JSON from `ripr
+                                gate evaluate`, or, for a baseline made with
+                                --from-check, the same whole-repository check
+                                run again. A decision with status config_error
+                                or a scoped or incomplete check is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from
                                 current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with
@@ -1187,6 +1191,10 @@ Examples:
   ripr zero status --delta target/ripr/reports/baseline-debt-delta.json --baseline .ripr/gate-baseline.json --gate target/ripr/reports/gate-decision.json
   # 4. drop resolved entries after a burn-down PR
   ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+  # or baseline the whole repository, and shrink it with the same check
+  ripr check --candidate-tree HEAD --format json > check.json
+  ripr baseline create --from-check check.json
+  ripr baseline update --baseline .ripr/gate-baseline.json --current check.json --remove-resolved
 
 `create` writes `reviewed: false`, `owner: null` and `review_after: null` on each
 entry, and `ripr zero status` then warns about missing review metadata. No
@@ -1257,7 +1265,9 @@ Usage:
 Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example
                      .ripr/gate-baseline.json.
-  --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
+  --current PATH     Current evidence: gate-decision JSON from `ripr gate
+                     evaluate`, or, for a baseline made with --from-check, the
+                     same whole-repository check run again.
   --root PATH        Repository root. Defaults to the current directory, then
                      walks up to the enclosing workspace or package, or the git
                      top level; `--root .` pins this directory. The default and
@@ -1307,9 +1317,11 @@ Update options:
   --baseline PATH               Reviewed baseline ledger to refresh. Read as
                                 typed from the current directory; without --out
                                 it is rewritten in place.
-  --current PATH                Current gate-decision JSON from `ripr gate
-                                evaluate`. A decision with status config_error
-                                is refused.
+  --current PATH                Current evidence: gate-decision JSON from `ripr
+                                gate evaluate`, or, for a baseline made with
+                                --from-check, the same whole-repository check
+                                run again. A decision with status config_error
+                                or a scoped or incomplete check is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from
                                 current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with

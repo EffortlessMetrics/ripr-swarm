@@ -1,3 +1,4 @@
+use super::baseline_whole_check::{CheckAbsence, WholeCheckFacts, check_absence};
 use crate::output::gate::GATE_STATUS_CONFIG_ERROR;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,6 +182,7 @@ pub(crate) fn build_baseline_update_remove_resolved(
     // bucket as stale identity discontinuity rather than resolved debt (#7941).
     let baseline_analyzer_version = string_field(baseline.pointer("/subject/analyzer_version"));
     let current_analyzer_version = string_field(current.pointer("/subject/analyzer_version"));
+    let whole_check = WholeCheckFacts::of_current(&current);
     let indexes = build_current_indexes(&current_records);
     let entry_gap_ids = baseline_entries
         .iter()
@@ -330,7 +332,33 @@ pub(crate) fn build_baseline_update_remove_resolved(
                 // delta would classify the absence as analyzer-build
                 // discontinuity, keep the reviewed row instead of treating
                 // the missing identity as resolved debt.
-                if input.remove_resolved
+                //
+                // #21852: an entry recorded from a whole-repository check is
+                // judged by one, and by nothing else.
+                let check_absence = check_absence(
+                    whole_check.as_ref(),
+                    string_field(entry.get("source")).as_deref(),
+                    identity.canonical_gap_id.as_deref(),
+                    string_field(entry.get("path")).as_deref(),
+                    (
+                        baseline_analyzer_version.as_deref(),
+                        current_analyzer_version.as_deref(),
+                    ),
+                )
+                .filter(|_| input.remove_resolved);
+                if let Some(absence) = check_absence {
+                    match absence {
+                        CheckAbsence::Resolved(_) => removed_resolved += 1,
+                        CheckAbsence::NotEvaluated(reason) => {
+                            preserved_stale += 1;
+                            warnings.push(format!(
+                                "preserved baseline entry {} because it is absent from current evidence but not evaluated: {reason}",
+                                identity.sort_key()
+                            ));
+                            kept_entries.push(entry.clone());
+                        }
+                    }
+                } else if input.remove_resolved
                     && unmatched_absence_is_build_discontinuity(
                         baseline_analyzer_version.as_deref(),
                         current_analyzer_version.as_deref(),
@@ -404,6 +432,21 @@ pub(crate) fn build_baseline_update_remove_resolved(
         .enumerate()
         .filter(|(index, _record)| !matched_current.contains(index))
         .count();
+    // Once this build has printed the id of every kept entry, the ids are its
+    // own, so the baseline can name it (#21852). That is how a baseline with
+    // no recorded build, or an older one, starts to resolve removed code.
+    let adopted_build = whole_check
+        .as_ref()
+        .filter(|facts| {
+            kept_entries.iter().all(|entry| {
+                baseline_identity_from_value(entry)
+                    .canonical_gap_id
+                    .is_some_and(|id| {
+                        facts.names(&id) || indexes.canonical_gap_id.contains_key(&id)
+                    })
+            })
+        })
+        .and(current_analyzer_version.as_deref());
     let before_entries = baseline_entries.len();
     let after_entries = kept_entries.len();
     let valid_entries = kept_entries
@@ -425,6 +468,9 @@ pub(crate) fn build_baseline_update_remove_resolved(
             warnings: &warnings,
         },
     )?;
+    if let Some(build) = adopted_build {
+        baseline["subject"] = json!({ "analyzer_version": build });
+    }
 
     Ok(BaselineUpdateReport {
         updated_baseline: baseline,
@@ -464,8 +510,8 @@ pub(crate) fn baseline_update_migrated_count(report: &BaselineUpdateReport) -> u
     report.migrated_legacy_identities
 }
 
-pub(crate) fn baseline_update_warning_count(report: &BaselineUpdateReport) -> usize {
-    report.warnings.len()
+pub(crate) fn baseline_update_warnings(report: &BaselineUpdateReport) -> &[String] {
+    &report.warnings
 }
 
 #[cfg(test)]
@@ -613,7 +659,8 @@ fn current_record_from_value(value: &Value) -> Option<CurrentRecord> {
         source_id: string_field(value.get("source_id")),
         id: string_field(value.get("id")),
         dedupe_key: string_field(value.get("dedupe_key")),
-        fallback: crate::output::baseline::fallback_identity(
+        fallback: super::baseline_whole_check::current_fallback_identity(
+            value,
             path.as_deref(),
             line,
             static_class.as_deref(),
