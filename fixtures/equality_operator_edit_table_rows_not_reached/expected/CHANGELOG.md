@@ -26,3 +26,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/github.txt`
+
+## Pending — equality_operator_edit_table_rows_not_reached (3)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless equality_operator_edit_table_rows_not_reached --reason "..."`
+
+Updated:
+- `expected/github.txt`

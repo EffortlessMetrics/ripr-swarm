@@ -25,3 +25,14 @@ Command:
 
 Updated:
 - `expected/github.txt`
+
+## Pending — exposed_severity_off_omits_annotations (3)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless exposed_severity_off_omits_annotations --reason "..."`
+
+Updated:
+- `expected/github.txt`

@@ -33,8 +33,9 @@ Start here:
   Why unrevealed: No related test call enters `vip`: observed `tier` calls: `(5, false)`, `(6, false)`
   Changed behavior: return "VIP";
   Missing check: The change to `tier` sits inside `vip`, and no related test call enters it:
-    observed `tier` calls: `(5, false)`, `(6, false)`. The changed line never runs under the tests,
-    so no assertion can observe it. Add a test input that enters the guard
+    observed `tier` calls: `(5, false)`, `(6, false)`. No related test input is statically seen to
+    enter the guard, so no assertion is seen to observe the changed line. Add a test input that
+    enters the guard
   Related test: test/m.test.ts:4 %i
   Next step — TypeScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted

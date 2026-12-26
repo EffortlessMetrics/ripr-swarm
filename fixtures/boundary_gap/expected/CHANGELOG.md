@@ -2225,3 +2225,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — boundary_gap (44)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation canonical gap ids are quoted in backticks so the closing period is not copied with the id (#17342)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/github.txt`
+
+## Pending — boundary_gap (45)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/github.txt`

@@ -398,3 +398,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_infection_shapes (34)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_infection_shapes --reason "..."`
+
+Updated:
+- `expected/github.txt`

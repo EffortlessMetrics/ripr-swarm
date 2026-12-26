@@ -34,8 +34,9 @@ Start here:
   Changed behavior: throw new TypeError('invalid media-type')
   Missing check: The change to `parse` runs only when `!(header.length === 0) &&
     !header.includes('/')` holds, and every related test call takes an early `return` or `throw`
-    before it: observed `parse` calls: `('')`. The changed line never runs under the tests, so no
-    assertion can observe it. Add a test input that gets past the early exit
+    before it: observed `parse` calls: `('')`. No related test input is statically seen to get past
+    the early exit, so no assertion is seen to observe the changed line. Add a test input that gets
+    past the early exit
   Related test: test/index.test.js:6 parse rejects an empty header
   Next step — JavaScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted

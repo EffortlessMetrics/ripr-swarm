@@ -79,3 +79,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_full_list_selector_integer_pin_no_exposed_credit (8)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless python_full_list_selector_integer_pin_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/github.txt`

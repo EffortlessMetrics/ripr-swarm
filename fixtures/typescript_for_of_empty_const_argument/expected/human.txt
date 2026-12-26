@@ -33,8 +33,9 @@ Start here:
   Why unrevealed: No related test call enters `for (const x of xs)`: observed `sum` calls: `(empty)`
   Changed behavior: t += x * 3;
   Missing check: The change to `sum` sits inside `for (const x of xs)`, and no related test call
-    enters it: observed `sum` calls: `(empty)`. The changed line never runs under the tests, so no
-    assertion can observe it. Add a test input that enters the guard
+    enters it: observed `sum` calls: `(empty)`. No related test input is statically seen to enter
+    the guard, so no assertion is seen to observe the changed line. Add a test input that enters the
+    guard
   Related test: test/m.test.ts:4 t
   Next step — TypeScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted
