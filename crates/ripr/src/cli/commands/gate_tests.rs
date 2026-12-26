@@ -937,17 +937,19 @@ fn gate_check_producer_failure_removes_stale_guidance_and_fails_closed() -> Resu
         &out_arg,
     ]))?;
 
-    let result = gate(&args(&[
-        "check",
-        "--root",
-        &dir_arg,
-        "--base",
-        "ripr-gate-check-no-such-base",
-        "--guidance-out",
-        &guidance_arg,
-        "--out",
-        &out_arg,
-    ]));
+    let result = gate_check_with_producer(
+        &args(&[
+            "--root",
+            &dir_arg,
+            "--base",
+            "ripr-gate-check-no-such-base",
+            "--guidance-out",
+            &guidance_arg,
+            "--out",
+            &out_arg,
+        ]),
+        super::super::review_comments,
+    );
     let Err(error) = result else {
         return Err(CommandError::Failure(
             "gate check must fail closed when review-comments cannot run".to_string(),

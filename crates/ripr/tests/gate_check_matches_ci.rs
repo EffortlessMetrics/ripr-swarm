@@ -15,7 +15,7 @@ struct Repo(PathBuf);
 impl Drop for Repo {
     fn drop(&mut self) {
         // Best effort: a leftover temporary directory fails no assertion.
-        std::fs::remove_dir_all(&self.0).ok();
+        drop(std::fs::remove_dir_all(&self.0));
     }
 }
 
@@ -104,7 +104,7 @@ struct Decision {
 }
 
 fn decision(root: &Path, args: &[&str]) -> Result<Decision, String> {
-    std::fs::remove_dir_all(root.join("target")).ok();
+    drop(std::fs::remove_dir_all(root.join("target")));
     let output = ripr(root, args)?;
     let text = std::fs::read_to_string(root.join(DECISION))
         .map_err(|err| format!("read decision after {args:?}: {err}; {output:?}"))?;
