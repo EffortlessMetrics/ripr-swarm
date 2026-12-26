@@ -17071,7 +17071,7 @@ Field contract:
   the root (`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`), no
   detectable TypeScript source below `src` or `tests`, no qualifying package
   one level down, and no `package.json` with JavaScript or TypeScript source
-  at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/`. Such a root
+  at the root or under `src/`, `lib/`, `test/`, `tests/`, `__tests__/` or `resources/`. Such a root
   reports `blocked_artifact` with
   `selected.reason_code = "typescript_project_marker_missing"` and no next
   command, not `wrong_root`. Its message names those markers and says to add
