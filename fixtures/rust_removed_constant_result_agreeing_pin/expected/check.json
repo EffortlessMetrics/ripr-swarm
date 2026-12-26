@@ -1,0 +1,102 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_removed_constant_result_agreeing_pin/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:0a227cb0406994a091927be5e38a546fc4a562b4aa874171fa9c7c0d7cb8aaca","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:e62f701a",
+      "canonical_gap_id": "gap:rust:src/lib.rs:total:return_value:return_value:out",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:total:return_value:return_value:out",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "total",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "out"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:e62f701a",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 7,
+        "expression": "out"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach total: no_values_give_zero"},
+        "infect": {"state":"weak","confidence":"medium","summary":"The replaced line returned `0`, and every related test expects that same value (for example `assert_eq!(total(&[]), 0);`), so the tests pass on both versions; no test input reaches a difference"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: out"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach total: no_values_give_zero", "infection weak: The replaced line returned `0`, and every related test expects that same value (for example `assert_eq!(total(&[]), 0);`), so the tests pass on both versions; no test input reaches a difference", "propagation yes: Complete propagation witness reaches returned value: out", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: out (line 7)", "related test src/lib.rs:15 no_values_give_zero uses strong exact value oracle: assert_eq!(total(&[]), 0);", "source assertion argument value 0 at line 16"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"out","line":7}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: out", "Related tests appear to reach total: no_values_give_zero", "Strong oracle found: exact value or pattern assertion", "The replaced line returned `0`, and every related test expects that same value (for example `assert_eq!(total(&[]), 0);`), so the tests pass on both versions; no test input reaches a difference"],
+      "missing": ["No test expects a result other than `0`, which the replaced line returned"],
+      "assertion_texts": {
+        "16": "assert_eq!(total(&[]), 0);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 16,
+            "value": "0",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 16,
+          "value": "0",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "no_values_give_zero",
+          "file": "src/lib.rs",
+          "line": 15,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(total(&[]), 0);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add a test whose input gives a result other than `0` and assert that result; the replaced line returned `0`, so the present tests pass on both versions.",
+      "suggested_next_action": "Add a test whose input gives a result other than `0` and assert that result; the replaced line returned `0`, so the present tests pass on both versions.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}
