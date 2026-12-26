@@ -179,7 +179,7 @@ fn other_export_shapes_are_not_default_function_exports() {
         "const obj = { a: 1 };\nmodule.exports = obj;\n",
         "function f(x) { return x; }\nmodule.exports = { f };\n",
         "exports.x = function (x) {\n  return x;\n};\n",
-        "const triple = (x) => x * 3;\nmodule.exports = triple;\n",
+        "let triple = (x) => x * 3;\nmodule.exports = triple;\n",
         "class Triple {}\nmodule.exports = Triple;\n",
         "function f(x) { return x; }\nexport = f;\n",
     ] {
@@ -259,7 +259,7 @@ fn a_reassigned_require_binding_is_not_credited() -> Result<(), String> {
 
 /// Tails that make `module.exports` unknowable; each is valid JavaScript on its
 /// own, so a refusal cannot come from a parse failure.
-const SHAPES: &[(&str, &str)] = &[
+pub(super) const SHAPES: &[(&str, &str)] = &[
     (
         "second",
         "function other(x) { return x; }\nmodule.exports = other;\n",
