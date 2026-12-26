@@ -214,15 +214,20 @@ fn observe(args: &BTreeMap<&str, &str>) -> Result<Plan, String> {
         return Err("incomplete qualification history".into());
     }
     let scope = capture_history(root, protected, args["--event-base"], head)?;
-    let tree = text(
-        root,
-        &["rev-parse", "--verify", &format!("{head}^{{tree}}")],
-    )?
-    .trim()
-    .to_owned();
-    if !sha(&tree) {
+    // The independent editor detector may fetch main after a prefix lands.
+    // A revert to any such tree gives it an empty diff, which selects proof.
+    let mut revisions = vec![format!("{head}^{{tree}}")];
+    if event_name == "merge_group" && scope.entries.len() > 1 {
+        revisions.extend(scope.entries.iter().map(|e| format!("{}^{{tree}}", e.base)));
+    }
+    let mut args_tree = vec!["rev-parse"];
+    args_tree.extend(revisions.iter().map(String::as_str));
+    let raw = text(root, &args_tree)?;
+    let trees: Vec<_> = raw.lines().collect();
+    if trees.len() != revisions.len() || trees.iter().any(|t| !sha(t)) {
         return Err("missing qualification tree".into());
     }
+    let tree = trees[0].to_owned();
     let constituents: Vec<Constituent> = serde_json::from_str(args["--constituents"])
         .map_err(|e| format!("invalid constituents: {e}"))?;
     let reason = args["--reason"];
@@ -265,6 +270,7 @@ fn observe(args: &BTreeMap<&str, &str>) -> Result<Plan, String> {
         labels: &labels,
         scope: &scope,
         pr_delta: pr_delta.as_ref(),
+        repeats_tree: trees[1..].contains(&trees[0]),
         docs_eligible: constituents.len() <= 1
             && constituents.iter().all(|m| m.docs_only == "true"),
         transaction: &format!("{repository}/{head}/{run_id}/{run_attempt}"),

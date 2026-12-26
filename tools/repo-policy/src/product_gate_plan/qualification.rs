@@ -113,6 +113,7 @@ struct Request<'a> {
     labels: &'a BTreeSet<String>,
     scope: &'a Scope,
     pr_delta: Option<&'a crate::qualification_scope::Entry>,
+    repeats_tree: bool,
     docs_eligible: bool,
     transaction: &'a str,
 }
@@ -126,6 +127,7 @@ impl ProductGatePlan {
             labels,
             scope,
             pr_delta,
+            repeats_tree,
             docs_eligible,
             transaction,
         } = request;
@@ -136,7 +138,8 @@ impl ProductGatePlan {
         let manual = event == "workflow_dispatch";
         let pr = event == "pull_request";
         let ordinary = reason == "candidate_current_unique_bounded";
-        let complete = !scope.entries.is_empty()
+        let complete = !repeats_tree
+            && !scope.entries.is_empty()
             && pr_delta.is_none_or(|delta| !delta.changes.is_empty())
             && scope.entries.iter().all(|entry| !entry.changes.is_empty());
         // DocsGate requires the actual event base to be G's first parent.

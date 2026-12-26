@@ -178,7 +178,7 @@ jobs:
       concurrent_claims: ${{ steps.candidate.outputs.concurrent_claims }}
       changed_files: ${{ steps.candidate.outputs.changed_files }}
       changed_lines: ${{ steps.candidate.outputs.changed_lines }}
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+      docs_only: ${{ steps.phase.outputs.proof_phase == 'admission' && steps.scope.outputs.docs_only || steps.plan.outputs.docs_only }}
       history_sync_digest: ${{ steps.sync-live.outputs.digest }}
       history_sync_status: ${{ steps.candidate.outputs.history_sync_status }}
       history_sync_detail: ${{ steps.candidate.outputs.history_sync_detail }}
@@ -530,6 +530,25 @@ jobs:
             [ "$rc_cut" -eq 0 ] || { echo "::error::constituent PR #${c_pr} hard-cut admission refused: $(jq -r '.reason + ": " + .detail' "$cut_result")"; exit 1; }
             [ "$(jq -r '.status' "$cut_result")" = "admitted" ] || { echo "::error::constituent PR #${c_pr} hard-cut admission refused: $(jq -r '.reason + ": " + .detail' "$cut_result")"; exit 1; }
           done < <(jq -r '.[] | "\(.pr)\t\(.head)\t\(.docs_only)"' <<<"$CONSTITUENTS")
+      - name: Select admitted qualification scope
+        id: scope
+        shell: bash
+        env:
+          DOCS_ONLY: ${{ needs.detect-docs-only.outputs.docs_only }}
+          ADMISSION_STATUS: ${{ steps.candidate.outputs.status }}
+          ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
+          HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "$DOCS_ONLY" in true|false) ;; *) echo "::error::docs-only scope is unavailable"; exit 1 ;; esac
+          # Importing history is a composition transaction even if its net diff
+          # is Markdown-only. Only trusted admission can select this profile.
+          if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$HISTORY_SYNC_STATUS" = validated ]; then
+            [ "$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = pull_request:admitted:history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
+            DOCS_ONLY=false
+          fi
+          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
       # EXPECTED_BASE is the admitted base B0: the PR base this request carried,
       # which the helper also requires to be the first parent of tested G. It is
       # not the declared destination base B of the PR body. Live main must
@@ -727,6 +746,8 @@ jobs:
           cargo run --locked -q -p repo-policy -- "${args[@]}" --out "$plan" > "$root/issued"
           "$CARGO_TARGET_DIR/debug/repo-policy" "${args[@]}" --verify "$plan" > "$root/verified"
           cmp "$root/issued" "$root/verified"
+          grep -Exq 'docs_only=(true|false)' "$root/verified"
+          if [[ "$ADMISSION_REASON" = history_sync_admitted ]]; then grep -Fxq docs_only=false "$root/verified"; fi
           git show "$GITHUB_SHA:policy/non-rust-allowlist.toml" > "$RUNNER_TEMP/ledger.toml"
           ledger="$(sha256sum "$RUNNER_TEMP/ledger.toml" | cut -d ' ' -f 1)"
           lock="$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)"
@@ -746,28 +767,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Select admitted qualification scope
-        id: scope
-        shell: bash
-        env:
-          DOCS_ONLY: ${{ steps.phase.outputs.proof_phase == 'admission' && needs.detect-docs-only.outputs.docs_only || steps.plan.outputs.docs_only }}
-          ADMISSION_STATUS: ${{ steps.candidate.outputs.status }}
-          ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
-          HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          case "$DOCS_ONLY" in true|false) ;; *) echo "::error::docs-only scope is unavailable"; exit 1 ;; esac
-          # Importing history is a composition transaction even if its net diff
-          # is Markdown-only. Only trusted admission can select this profile.
-          if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$HISTORY_SYNC_STATUS" = validated ]; then
-            [ "$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = pull_request:admitted:history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
-            DOCS_ONLY=false
-          fi
-          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
-
       - name: Format admitted integration before allocation
-        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.plan.outputs.docs_only == 'false' }}
         id: formatting
         env:
           EXPECTED_FORMATTING_SHA: ${{ github.sha }}
