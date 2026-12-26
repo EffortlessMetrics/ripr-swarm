@@ -271,6 +271,10 @@ fn node_check(
             )?;
         }
     }
+    node_predicate(root, before)
+}
+
+fn node_predicate(root: &std::path::Path, before: &str) -> Result<Value, Box<dyn Error>> {
     let after = before.replacen(" <= ", " < ", 1);
     assert_ne!(before, after);
     fs::write(root.join("lib/s.js"), &after)?;
@@ -466,30 +470,49 @@ fn an_unreadable_nearer_package_cannot_prove_commonjs() -> Result<(), Box<dyn Er
     Ok(())
 }
 
-#[test]
-fn a_removed_shadow_still_wins_in_the_committed_snapshot() -> Result<(), Box<dyn Error>> {
+fn removed_shadow(committed: bool, nested: bool) -> Result<(), Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
-    let root = workspace.path();
+    let repo = workspace.path();
+    let subdir = repo.join("api/pkg");
+    let root = if nested { subdir.as_path() } else { repo };
+    fs::create_dir_all(root)?;
     node_files(root, CAPTURE, "{}")?;
     fs::write(root.join("lib/s.js"), PICK)?;
     // require('../lib/s') loads this file before trying the .js suffix.
-    fs::write(root.join("lib/s"), "exports.pick = (r, c) => r.code(c)\n")?;
+    let shadow = root.join("lib/s");
+    let contents = "exports.pick = (r, c) => r.code(c)\n";
+    if committed {
+        fs::write(&shadow, contents)?;
+    }
     let git = |args: &[&str]| fixture_git_ok(root, args);
-    git(&["-c", "init.templateDir=", "init", "-q"])?;
+    fixture_git_ok(repo, &["-c", "init.templateDir=", "init", "-q"])?;
     git(&["config", "user.email", "test@example.invalid"])?;
     git(&["config", "user.name", "test"])?;
     git(&["add", "-A"])?;
     git(&["commit", "-q", "--no-gpg-sign", "-m", "before"])?;
     fs::write(root.join("lib/s.js"), PICK.replace("<=", "<"))?;
     git(&["commit", "-q", "--no-gpg-sign", "-am", "after"])?;
-    fs::remove_file(root.join("lib/s"))?;
+    if !committed {
+        // AD in Git status. Neither HEAD nor the working tree has lib/s.
+        fs::write(&shadow, contents)?;
+        git(&["add", "lib/s"])?;
+    }
+    fs::remove_file(shadow)?;
     for stage in [false, true] {
         if stage {
             git(&["add", "-u"])?;
         }
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(root)
-            .args(["check", "--base", "HEAD^", "--committed", "--json"])
+            .args([
+                "check",
+                "--root",
+                ".",
+                "--base",
+                "HEAD^",
+                "--committed",
+                "--json",
+            ])
             .output()?;
         assert!(output.status.success(), "{:?}", output.stderr);
         let report: Value = serde_json::from_slice(&output.stdout)?;
@@ -499,10 +522,20 @@ fn a_removed_shadow_still_wins_in_the_committed_snapshot() -> Result<(), Box<dyn
             .find(|r| r["probe"]["family"] == "predicate")
             .ok_or("missing predicate")?;
         assert_eq!(row["probe"]["owner"], "javascript:lib/s.js::pick");
-        assert_ne!(
-            row["classification"], "exposed",
-            "staged deletion = {stage}"
+        assert_eq!(
+            row["classification"] == "exposed",
+            !committed,
+            "shadow at HEAD = {committed}, staged deletion = {stage}, nested = {nested}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_removed_shadow_still_wins_in_the_committed_snapshot() -> Result<(), Box<dyn Error>> {
+    for nested in [false, true] {
+        removed_shadow(true, nested)?;
+        removed_shadow(false, nested)?;
     }
     Ok(())
 }
@@ -552,5 +585,90 @@ fn a_package_error_is_not_a_boundary_failure() -> Result<(), Box<dyn Error>> {
             "{dir} {manifest}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn callback_uses_the_matching_registration_in_a_shared_file() -> Result<(), Box<dyn Error>> {
+    let (imports, rest) = CAPTURE
+        .split_once("test('keeps")
+        .ok_or("missing registration")?;
+    let observed = format!("test('keeps{rest}");
+    let near = observed.replace("599", "598");
+    let empty = "test('other', () => {})\n";
+    let literal = "test('other', () => { assert.strictEqual(1, 1) })\n";
+    for (neighbors, line) in [
+        (format!("{near}{observed}{near}"), 13),
+        (format!("{observed}{near}"), 8),
+        (format!("{empty}{observed}{literal}"), 9),
+        (format!("{observed}{observed}"), 8),
+    ] {
+        let row = node_boundary(PICK, &format!("{imports}{neighbors}"))?;
+        assert_eq!(row["classification"], "exposed", "{neighbors}");
+        assert_eq!(row["preview_actionability"]["repair_packet_ready"], false);
+        assert_eq!(row["typescript_preview_card"]["repair_packet_ready"], false);
+        let evidence = row["evidence"].as_array().ok_or("missing evidence")?;
+        let reference = format!("typescript_oracle_evidence_ref: test/s.test.js:{line}");
+        assert!(evidence.iter().any(|e| e == &reference), "{evidence:?}");
+    }
+    for neighbors in [
+        format!("{near}{near}"),
+        format!("{near}{}", observed.replace("got = c", "got = 599")),
+        format!("test('other', () => {{ assert.strictEqual = () => {{}} }})\n{observed}"),
+        format!("test('other', () => {{ process.exit(0) }})\n{observed}"),
+    ] {
+        let row = node_boundary(PICK, &format!("{imports}{neighbors}"))?;
+        assert_ne!(row["classification"], "exposed", "{neighbors}");
+    }
+    Ok(())
+}
+
+#[test]
+fn preloaded_code_can_replace_the_assertion_before_registration() -> Result<(), Box<dyn Error>> {
+    for script in [
+        "node --require ./setup.cjs --test",
+        "node --test --require=./setup.cjs",
+        "node -r ./setup.cjs --test",
+        "node --import ./setup.cjs --test",
+    ] {
+        let package = serde_json::json!({"scripts":{"test":script}});
+        let row = node_check(PICK, CAPTURE, &package.to_string(), false)?;
+        assert_ne!(row["classification"], "exposed", "{script}");
+    }
+    // Nested manifests control the file type, but the root test script
+    // can still preload replacement code into both packages.
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    node_files(
+        root,
+        CAPTURE,
+        r#"{"scripts":{"test":"node -r ./setup.cjs --test"}}"#,
+    )?;
+    fs::write(
+        root.join("setup.cjs"),
+        "require('node:assert').strictEqual = () => {}",
+    )?;
+    fs::write(root.join("lib/package.json"), "{}")?;
+    fs::write(root.join("test/package.json"), "{}")?;
+    assert_ne!(node_predicate(root, PICK)?["classification"], "exposed");
+    let pkg = r#"{"scripts":{"test":"node --test test/s.test.js"}}"#;
+    assert_eq!(
+        node_check(PICK, CAPTURE, pkg, false)?["classification"],
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn node_rejects_a_hashbang_after_a_byte_order_mark() -> Result<(), Box<dyn Error>> {
+    let prefix = "\u{feff}#!/usr/bin/env node\n";
+    for row in [
+        node_boundary(&format!("{prefix}{PICK}"), CAPTURE)?,
+        node_boundary(PICK, &format!("{prefix}{CAPTURE}"))?,
+    ] {
+        assert_ne!(row["classification"], "exposed");
+    }
+    let marked = node_boundary(&format!("\u{feff}{PICK}"), &format!("\u{feff}{CAPTURE}"))?;
+    assert_eq!(marked["classification"], "exposed");
     Ok(())
 }

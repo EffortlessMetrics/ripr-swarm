@@ -47,10 +47,6 @@ pub(crate) struct CommittedSourceOverlay {
     /// path is not a regular file at `HEAD` (absent, symlink, or gitlink).
     entries: BTreeMap<String, Option<Vec<u8>>>,
     unsupported_head: BTreeSet<String>,
-    /// Names only. A removed bare module can shadow a .js file at HEAD
-    /// even when its contents are outside the adapter's source inventory.
-    #[cfg(feature = "lang-typescript")]
-    removed_names: BTreeSet<String>,
     /// Git-ignored paths an adapter routes, and git-ignored directories.
     /// Neither exists at `HEAD`, but discovery walks the disk without
     /// `.gitignore`, so both read as absent unless tracked.
@@ -215,8 +211,6 @@ impl CommittedSourceOverlay {
             parent_snapshot_config_changed: false,
             head_regular_files: OnceLock::new(),
             unsupported_head: BTreeSet::new(),
-            #[cfg(feature = "lang-typescript")]
-            removed_names: BTreeSet::new(),
             entries: entries
                 .into_iter()
                 .map(|(path, bytes)| (path.to_string(), bytes.map(<[u8]>::to_vec)))
@@ -371,16 +365,6 @@ pub(crate) fn lookup(root: &Path, relative: &Path) -> CommittedSourceRead {
             .map_or(CommittedSourceRead::Worktree, |overlay| {
                 overlay.lookup(root, relative)
             })
-    })
-}
-
-/// Node tests a relative require's exact spelling before appending .js.
-/// Keep removed names separate from the set of blobs read or disclosed.
-#[cfg(feature = "lang-typescript")]
-pub(crate) fn removed_module_name(root: &Path, relative: &Path) -> bool {
-    current_overlay().is_some_and(|overlay| {
-        overlay.serves(root)
-            && normalized_key(relative).is_some_and(|key| overlay.removed_names.contains(&key))
     })
 }
 
@@ -736,17 +720,6 @@ pub(crate) fn probe(
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
-        // An unrelated non-source removal should not start an overlay.
-        // If one is already needed, keep all names: a dirty .js file may
-        // exist only in the committed view. No additional blob is loaded.
-        && !records.removed_names.iter().any(|name| {
-            name.strip_prefix(nested_prefix.as_deref().unwrap_or(""))
-                .and_then(|relative| normalized_key(Path::new(relative)))
-                .is_some_and(|relative| {
-                    !root.join(format!("{relative}.js")).symlink_metadata()
-                        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
-                })
-        })
     {
         return Ok(None);
     }
@@ -782,7 +755,6 @@ pub(crate) fn probe(
     // `--worktree` covers.
     let untracked = below_root(records.untracked);
     let snapshot_inputs = below_root(records.snapshot_inputs);
-    let removed_names = below_root(records.removed_names);
     // Snapshot inputs (package.json, tsconfig.json, runner configs) are not
     // adapter-routed, so they are not in `dirty` even when they differ from
     // `HEAD`. Load their committed bytes into the overlay so config readers
@@ -799,7 +771,6 @@ pub(crate) fn probe(
         && ignored.directories.is_empty()
         && snapshot_inputs.is_empty()
         && !parent_snapshot_config_changed
-        && removed_names.is_empty()
     {
         return Ok(None);
     }
@@ -849,8 +820,6 @@ pub(crate) fn probe(
         canonical_root: root.canonicalize().ok(),
         entries,
         unsupported_head,
-        #[cfg(feature = "lang-typescript")]
-        removed_names,
         ignored,
         untracked,
         snapshot_inputs,
@@ -1257,8 +1226,6 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
 /// source and Cargo authority inputs read through the overlay.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct StatusRecords {
-    /// Tracked deletions and original names of renames, without blob reads.
-    removed_names: Vec<String>,
     /// Tracked paths that differ from `HEAD`, and untracked routed files.
     /// Rename and copy records carry a second (original) path; both sides
     /// are dirty.
@@ -1349,18 +1316,6 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
         let has_original =
             matches!(index_status, b'R' | b'C') || matches!(worktree_status, b'R' | b'C');
         let original = if has_original { records.next() } else { None };
-        if cfg!(feature = "lang-typescript") {
-            let removed = if *index_status == b'R' || worktree_status == b'R' {
-                original
-            } else if *index_status == b'D' || worktree_status == b'D' {
-                Some(path)
-            } else {
-                None
-            };
-            if let Some(name) = removed.and_then(|name| std::str::from_utf8(name).ok()) {
-                out.removed_names.push(name.to_string());
-            }
-        }
         if *index_status == b'!' {
             // ripr's own disposable output is never a source a diff could
             // miss; once it ignores itself (#14315) it must not cost a walk

@@ -685,11 +685,18 @@ assertion loses its unresolved dynamic argument limitation.
 A JavaScript test can also observe the boundary through a callback argument
 (#21728). The supported CommonJS module declares and exports one synchronous
 function. The relative `require` must load that file. A directory request,
-a bare module shadow at the analyzed revision or an ambiguous package
-manifest earns no credit. The nearest manifest must be a readable JSON
-object with unique string `name` and `type` fields when present. The check
-also excludes reserved bindings and possible numeric escapes, which can
-stop a strict-mode script from loading.
+a bare module shadow on disk or at HEAD, or an ambiguous package
+manifest earns no credit. An import without an extension in a Git checkout
+requires a successful lookup of the exact name at HEAD.
+
+The nearest package manifest sets the file format. Each manifest up to the
+analysis root must be a readable JSON object with unique string `name`
+and `type` fields when present. The check
+also excludes reserved bindings, possible numeric escapes and hashbangs.
+Any of these can prevent startup, for example when a byte order mark
+precedes the hashbang. The test script, if present, must be a plain
+`node --test` command with optional literal paths. A preload can replace
+the assertion before any tests run.
 
 The function's only statement changes the upper bound in
 `if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must
@@ -699,9 +706,14 @@ different integer. Only a single line replacement and safe integer literals
 qualify. The preview checks this shape for up to 16 related tests, with
 each source file at most 64 KiB.
 
-In a single top-level `node:test` registration after plain imports, a fresh
-`let` local receives the method's sole parameter by direct assignment.
-The call takes the method on an inline object and the exact upper bound.
+After the three plain imports, the test file may contain up to 16 top-level
+`node:test` registrations. Each must be a synchronous arrow function with
+an empty body, a strict equality check on equal integers or the same
+capture pattern with an expectation matching the original result.
+
+In the matching registration a fresh `let` local receives the method's sole
+parameter by direct assignment. The call takes the method on an inline
+object and the exact upper bound.
 The next statement must be `assert.strictEqual(local, high)` from
 `node:assert`. An extra write, a deferred method, a different receiver,
 a mismatch in the checked value or a check before the call earns no

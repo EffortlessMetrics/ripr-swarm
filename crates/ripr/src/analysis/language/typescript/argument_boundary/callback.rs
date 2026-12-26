@@ -11,6 +11,9 @@ fn javascript<'a>(sources: &'a Sources, file: &Path) -> Option<&'a str> {
     let text = sources.get(file)?;
     if !matches!(file.extension()?.to_str()?, "js" | "cjs")
         || text.len() as u64 > bounded_read::MAX_WITNESS_SOURCE_BYTES
+        // Source reads strip a UTF-8 BOM, so a hashbang here might not
+        // have been at byte zero. Node rejects that file before registration.
+        || text.trim_start_matches('\u{feff}').starts_with("#!")
         // Parsing can succeed for a numeric string escape that prevents
         // the whole strict-mode script from loading (even in a test title).
         || text.as_bytes().windows(2).any(|pair| matches!(pair, [b'\\', b'0'..=b'9']))
@@ -28,11 +31,38 @@ struct NodePackage {
     kind: String,
     #[serde(default, rename = "name")]
     _name: String,
+    #[serde(default)]
+    scripts: Scripts,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct Scripts {
+    test: Option<String>,
+}
+
+impl Scripts {
+    // A preload can replace strictEqual or the module itself. Accept only
+    // plain node --test invocations with optional literal file names.
+    fn plain(&self) -> bool {
+        self.test.as_deref().is_none_or(|script| {
+            let mut words = script.split_ascii_whitespace();
+            !script.contains(['\r', '\n'])
+                && words.next() == Some("node")
+                && words.next() == Some("--test")
+                && words.all(|path| {
+                    !path.starts_with('-')
+                        && path
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+                })
+        })
+    }
 }
 
 /// A `.js` file in a module package has no CommonJS require/exports.
 /// Respect the nearest manifest in the same snapshot as the analyzed code.
 fn commonjs(root: &Path, file: &Path) -> Option<bool> {
+    let mut commonjs_format = None;
     for dir in file.parent()?.ancestors() {
         let manifest = dir.join("package.json");
         // Ascend only past proven absence. A closer symlink, unsupported
@@ -44,12 +74,17 @@ fn commonjs(root: &Path, file: &Path) -> Option<bool> {
                 return None;
             }
             let package: NodePackage = serde_json::from_str(&text).ok()?;
-            return Some(
+            // A root script may select files inside nested packages. Only
+            // the nearest manifest sets the format of a particular file.
+            if !package.scripts.plain() {
+                return None;
+            }
+            commonjs_format.get_or_insert(
                 file.extension()? == "cjs" || matches!(package.kind.as_str(), "" | "commonjs"),
             );
         }
     }
-    Some(true)
+    Some(commonjs_format.unwrap_or(true))
 }
 
 // The syntax parser alone accepts strict-mode reserved bindings.
@@ -61,7 +96,10 @@ fn valid_binding(name: &str) -> bool {
 /// and the method that now receives a different literal on that same input.
 pub(super) struct Capture {
     method: String,
+    low: i64,
     input: i64,
+    fallback: i64,
+    no_shadow: std::cell::OnceCell<bool>,
 }
 
 pub(super) fn changed_capture(
@@ -121,6 +159,7 @@ pub(super) fn changed_capture(
         else {
             return None;
         };
+        let low = integer(&lower.right)?;
         let input = integer(&upper.right)?;
         if receiver == scalar
             || !valid_binding(receiver)
@@ -130,7 +169,7 @@ pub(super) fn changed_capture(
             || upper.operator != BinaryOperator::LessThan
             || identifier(&lower.left)? != scalar
             || identifier(&upper.left)? != scalar
-            || integer(&lower.right)? > input
+            || low > input
         {
             return None;
         }
@@ -150,12 +189,16 @@ pub(super) fn changed_capture(
         }
         let (method, forwarded) = sent_value(&branch.consequent, receiver)?;
         let (other, fallback) = sent_value(branch.alternate.as_ref()?, receiver)?;
-        (method == other && identifier(forwarded)? == scalar && integer(fallback)? != input).then(
-            || Capture {
+        let fallback = integer(fallback)?;
+        (method == other && identifier(forwarded)? == scalar && fallback != input).then(|| {
+            Capture {
                 method: method.to_owned(),
+                low,
                 input,
-            },
-        )
+                fallback,
+                no_shadow: std::cell::OnceCell::new(),
+            }
+        })
     })
     .ok()?
 }
@@ -186,6 +229,44 @@ fn sent_value<'a>(arm: &'a Statement<'a>, receiver: &str) -> Option<(&'a str, &'
     Some((member(&call.callee, receiver)?, value.as_expression()?))
 }
 
+// The shared source overlay need not load or track an extensionless
+// file. When it is missing on disk a committed copy could still take
+// precedence. Ask about that one name, once per qualifying owner, without
+// adding work to unrelated analyses or relying on a staged deletion.
+fn absent_at_head(root: &Path, base: &Path) -> Option<bool> {
+    if crate::git::inherited_repository_selector().is_some() {
+        return None;
+    }
+    let mut checkout = false;
+    // An explicit --root . can be inside a larger checkout.
+    let absolute = root.canonicalize().ok()?;
+    for dir in absolute.ancestors() {
+        if dir.join(".git").try_exists().ok()? {
+            checkout = true;
+            break;
+        }
+    }
+    if !checkout {
+        // Explicit diffs outside a checkout see just the files on disk.
+        return Some(true);
+    }
+    let output = crate::git::run_git_output_with_deadline_and_limit(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "HEAD",
+            "--",
+            base.to_str()?,
+        ],
+        std::time::Duration::from_secs(2),
+        4096,
+    )
+    .ok()?;
+    Some(output.status.success() && output.stdout.is_empty())
+}
+
 impl Capture {
     pub(super) fn observed_by(
         &self,
@@ -208,12 +289,8 @@ impl Capture {
             return None;
         }
         let base = relative_import_base(&test.file, &import.source)?;
-        // Node tries the exact name before adding .js (never .cjs). A
-        // deleted or renamed bare file can still win at the analyzed HEAD.
         if base != owner.file
-            && (owner.file.extension()? != "js"
-                || crate::analysis::committed_source::removed_module_name(root, &base)
-                || related_tests::import_file_present(root, &base)?)
+            && (owner.file.extension()? != "js" || related_tests::import_file_present(root, &base)?)
         {
             return None;
         }
@@ -222,70 +299,124 @@ impl Capture {
         let specifier = import.source.clone();
         let body = test.body_text.clone();
         let method = self.method.clone();
-        let input = self.input;
+        let (low, high, fallback) = (self.low, self.input, self.fallback);
         let matches = parse_on_worker(&test.file, source, move |file, source, allocator| {
             let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
-            let [a, b, c, Statement::ExpressionStatement(register)] =
-                parsed.program.body.as_slice()
-            else {
+            let [a, b, c, registrations @ ..] = parsed.program.body.as_slice() else {
                 return None;
             };
             let imports = [required(a)?, required(b)?, required(c)?];
-            let Expression::CallExpression(run) = &register.expression else {
-                return None;
-            };
             if !parsed.errors.is_empty()
-                || identifier(&run.callee)? != "test"
+                || registrations.len() > MAX_CALLBACK_CANDIDATES
                 || !imports.contains(&("node:test", "test", true))
                 || !imports.contains(&("node:assert", "assert", false))
                 || !imports.contains(&(specifier.as_str(), name.as_str(), true))
-                || source.get(run.span.start as usize..run.span.end as usize)? != body
             {
                 return None;
             }
-            let [
-                Statement::VariableDeclaration(decl),
-                Statement::ExpressionStatement(invoke),
-                check,
-            ] = registration_body(&register.expression)?
-            else {
-                return None;
-            };
-            let [local] = decl.declarations.as_slice() else {
-                return None;
-            };
-            let BindingPattern::BindingIdentifier(binding) = &local.id else {
-                return None;
-            };
-            let captured = binding.name.as_str();
-            let [Argument::ObjectExpression(object), value] = call(&invoke.expression, &name)?
-            else {
-                return None;
-            };
-            let [Property::ObjectProperty(property)] = object.properties.as_slice() else {
-                return None;
-            };
-            let check = invocation(check)?;
-            let [actual, expected] = check.arguments.as_slice() else {
-                return None;
-            };
-            Some(
-                decl.kind == VariableDeclarationKind::Let
-                    && local.init.is_none()
-                    && valid_binding(captured)
-                    && captured != "assert"
-                    && captured != name
-                    && integer(value.as_expression()?)? == input
-                    && copies_argument(property, &method, captured)?
-                    && member(&check.callee, "assert")? == "strictEqual"
-                    && actual.span().start == offset
-                    && identifier(actual.as_expression()?)? == captured
-                    && integer(expected.as_expression()?)? == input,
-            )
+            // Every other registration must also be understood. In
+            // particular a sibling cannot replace assert or stop the process.
+            let mut matched = false;
+            for registration in registrations {
+                let Statement::ExpressionStatement(stmt) = registration else {
+                    return None;
+                };
+                let run = invocation(registration)?;
+                if identifier(&run.callee)? != "test" {
+                    return None;
+                }
+                let statements = registration_body(&stmt.expression)?;
+                match statements {
+                    [] => continue,
+                    [one] => {
+                        let (left, right) = strict_equal(one)?;
+                        if integer(left)? != integer(right)? {
+                            return None;
+                        }
+                    }
+                    [decl, invoke, check] => {
+                        let (argument, expected, at) =
+                            checked_call(decl, invoke, check, &name, &method)?;
+                        let old = if (low..=high).contains(&argument) {
+                            argument
+                        } else {
+                            fallback
+                        };
+                        if old != expected {
+                            return None;
+                        }
+                        if at == offset {
+                            matched = argument == high
+                                && source.get(run.span.start as usize..run.span.end as usize)?
+                                    == body;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            Some(matched)
         })
         .ok()??;
-        Some(matches && commonjs(root, &owner.file)? && commonjs(root, &test.file)?)
+        Some(
+            matches
+                && commonjs(root, &owner.file)?
+                && commonjs(root, &test.file)?
+                && (base == owner.file
+                    || *self
+                        .no_shadow
+                        .get_or_init(|| absent_at_head(root, &base) == Some(true))),
+        )
     }
+}
+
+fn strict_equal<'a>(stmt: &'a Statement<'a>) -> Option<(&'a Expression<'a>, &'a Expression<'a>)> {
+    let call = invocation(stmt)?;
+    let [left, right] = call.arguments.as_slice() else {
+        return None;
+    };
+    (member(&call.callee, "assert")? == "strictEqual")
+        .then_some((left.as_expression()?, right.as_expression()?))
+}
+
+fn checked_call<'a>(
+    decl: &'a Statement<'a>,
+    invoke: &'a Statement<'a>,
+    check: &'a Statement<'a>,
+    name: &str,
+    method: &str,
+) -> Option<(i64, i64, u32)> {
+    let Statement::VariableDeclaration(decl) = decl else {
+        return None;
+    };
+    let [local] = decl.declarations.as_slice() else {
+        return None;
+    };
+    let BindingPattern::BindingIdentifier(binding) = &local.id else {
+        return None;
+    };
+    let captured = binding.name.as_str();
+    let Statement::ExpressionStatement(invoke) = invoke else {
+        return None;
+    };
+    let [Argument::ObjectExpression(object), value] = call(&invoke.expression, name)? else {
+        return None;
+    };
+    let [Property::ObjectProperty(property)] = object.properties.as_slice() else {
+        return None;
+    };
+    let (actual, expected) = strict_equal(check)?;
+    (decl.kind == VariableDeclarationKind::Let
+        && local.init.is_none()
+        && valid_binding(captured)
+        && captured != "assert"
+        && captured != name
+        && copies_argument(property, method, captured)?
+        && identifier(actual)? == captured)
+        .then_some((
+            integer(value.as_expression()?)?,
+            integer(expected)?,
+            actual.span().start,
+        ))
 }
 
 /// Only a simple top-level require can precede the registration. In
