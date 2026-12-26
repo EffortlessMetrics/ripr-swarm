@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_unread_check.rs|Command::new|1|typescript-preview|#17571: integration test runs the worktree-built ripr binary against isolated temporary TypeScript projects; no shell, network, or user-repository mutation.

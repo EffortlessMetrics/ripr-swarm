@@ -16,6 +16,7 @@ use changed_constant::{
 };
 
 mod nullish_param_guard;
+mod unread_check;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
@@ -13309,6 +13310,38 @@ fn classify_resolved_owner_once(
         verdict.discriminate_state = StageState::Yes;
         verdict.missing = vec![witness];
     }
+    // #17571: a weak reading whose related test holds an assertion the adapter
+    // does not read (an unknown matcher, a page query, a callback the page
+    // calls). The test may notice the change, so no gap is claimed. A changed
+    // comparison whose boundary input no related call passes is a gap whatever
+    // the matcher reads.
+    let every_call_misses_the_boundary = matches!(&boundary_fact, Some(Some(_)))
+        && related_candidates.iter().all(|candidate| {
+            // The missed-boundary reading wants a recognized matcher. Which
+            // input the calls pass does not depend on the matcher.
+            let mut test = candidate.test.clone();
+            test.assertion_admission = TypeScriptAssertionAdmission::Recognized;
+            let mut candidate = *candidate;
+            candidate.test = &test;
+            let fact = boundary_fact.as_ref().and_then(Option::as_ref);
+            row_activation(&candidate, fact) == TypeScriptPredicateActivation::MissedBoundary
+        });
+    let unread_check = (matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && matches!(
+            strongest_kind,
+            OracleKind::Unknown | OracleKind::SmokeOnly | OracleKind::RelationalCheck
+        )
+        && !push_raw_eligible
+        && closure_count.is_none()
+        && !every_call_misses_the_boundary)
+        .then(|| unread_check::first_unread_check(owner, &strongest_kind, related_candidates))
+        .flatten();
+    if let Some(check) = &unread_check {
+        verdict.class = ExposureClass::StaticUnknown;
+        verdict.observe_state = StageState::Unknown;
+        verdict.discriminate_state = StageState::Unknown;
+        verdict.missing = vec![check.missing(&owner.name)];
+    }
     // #19164: the input can reach the changed fallback, but direct equality
     // on the call alone does not establish discrimination of that value.
     if static_limit.is_none()
@@ -13340,7 +13373,8 @@ fn classify_resolved_owner_once(
         && !ladder_unresolved_unknown
         && !ladder_entry_unknown
         && !hook_owner_unknown
-        && !loop_count_unknown;
+        && !loop_count_unknown
+        && unread_check.is_none();
     // #10440: a `#private` owner's unknown is unmodeled reach through a public
     // caller, not an assertion in an unresolved callback.
     let named_member_reach_unknown =
@@ -13732,6 +13766,8 @@ fn classify_resolved_owner_once(
         )
     } else if static_unknown_by_mock {
         "TypeScript preview adapter: every exposing test file mocks a module the changed line calls; discriminate unknown (RIPR-SPEC-0243 rule 8).".to_string()
+    } else if unread_check.is_some() {
+        "TypeScript preview adapter: a related test checks the result with a matcher, page query or callback the adapter does not read; discriminate unknown (RIPR-SPEC-0085).".to_string()
     } else if loop_count_unknown {
         "TypeScript preview adapter: the changed counted-loop header is observed only through a mock call count; the iteration count is not modeled, so discriminate unknown (RIPR-SPEC-0246 rule 8).".to_string()
     } else if ladder_entry_unknown && reach_through_closure_entry {
@@ -13918,6 +13954,7 @@ fn classify_resolved_owner_once(
         ExposureClass::StaticUnknown if loop_count_unknown => {
             "TypeScript preview advisory: the changed counted-loop header is observed only through a mock call count the adapter cannot tie to the iteration count; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
+        ExposureClass::StaticUnknown if let Some(check) = &unread_check => check.next_step(),
         ExposureClass::StaticUnknown if hook_owner_unknown => {
             "TypeScript preview advisory: a mocha setup hook calls the changed owner outside every test body, so a test may observe the state it set; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
@@ -14316,7 +14353,7 @@ fn classify_resolved_owner_once(
             vec![StopReason::StaticProbeUnknown]
         } else if private_reach_unknown || unresolved_default_object {
             vec![StopReason::TransitiveReachUnresolved]
-        } else if unresolved_callback_unknown || loop_count_unknown {
+        } else if unresolved_callback_unknown || loop_count_unknown || unread_check.is_some() {
             vec![StopReason::GapEvidenceUnresolved]
         } else if entry_reach_unknown {
             vec![StopReason::PropagationEvidenceUnknown]

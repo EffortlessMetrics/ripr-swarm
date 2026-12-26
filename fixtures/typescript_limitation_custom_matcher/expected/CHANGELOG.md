@@ -742,3 +742,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_limitation_custom_matcher (43)
+
+Reason:
+RIPR-SPEC-0085: ripr does not read a custom matcher, so it cannot tell whether the test notices the change
+
+Command:
+`cargo xtask goldens bless typescript_limitation_custom_matcher --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
