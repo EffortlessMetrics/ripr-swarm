@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_handler_fed_only_rejected_promises_is_not_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_line_inside_a_multiline_handler_is_not_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::an_input_that_may_fulfil_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::other_handlers_and_receivers_keep_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::an_edit_outside_the_handler_is_not_read_as_unrun",
+  "crates/ripr/src/analysis/language/typescript/tests/then_handler_rejected_tests.rs::a_one_line_chain_with_an_edited_handler_is_not_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/then_handler_rejected.rs",
+]
+fixtures = [
+  "fixtures/typescript_then_handler_rejected_input",
+]

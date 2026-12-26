@@ -1,0 +1,10 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,5 +1,5 @@
+ export function run(p: Promise<number>, onErr: (e: unknown) => string) {
+   return p
+-    .then((v) => v + 1)
++    .then(() => undefined)
+     .catch((e) => onErr(e));
+ }

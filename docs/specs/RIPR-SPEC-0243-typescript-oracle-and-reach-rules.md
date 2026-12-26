@@ -4574,6 +4574,21 @@ statements); an explicit admitted no-op replacement can bypass the original
 body check, but cannot supply a missing method. This does not change generic
 call-count oracle projection (#10174).
 
+### A fulfilment handler no tested input runs (#21650)
+
+A changed line in the handler of `p.then(handler, ..)` is not observed when
+every related test call passes `p` a rejected promise: it reads
+`reachable_unrevealed` with infection `no`, never `exposed` or
+`weakly_exposed`. The rule needs all of the following, and otherwise keeps the
+earlier reading. `p` is a plain owner parameter the owner mentions only as that
+receiver, so no `catch`, `finally`, earlier `then`, `await` or reassignment
+sits before the call. `handler` is an inline function in the first argument,
+and the changed line lies inside it, or the one-line replacement changed
+nothing outside it. Every enumerated call passes `Promise.reject(..)`, written
+in place or bound once to a `const` in the test body. The test file binds no
+`Promise` of its own and does not patch it. A `.catch` handler that only
+fulfilling inputs reach is not read.
+
 ## Required Evidence
 
 - Each Problem table row reads as the acceptance examples state, in JSON

@@ -142,6 +142,7 @@ mod push_argument_guard;
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
+mod then_handler_rejected;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);

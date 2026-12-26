@@ -319,6 +319,27 @@ pub(crate) fn observed_call_arguments(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<Vec<Vec<String>>> {
+    let source = owner.source_text.as_deref()?;
+    if owner
+        .params
+        .iter()
+        .any(|name| !ts_parameter_is_stable(source, name))
+    {
+        return None;
+    }
+    enumerated_call_arguments(owner, candidates, all_tests, alias_map, workspace_root)
+}
+
+/// [`observed_call_arguments`] without the parameter-stability refusal, for a
+/// reader that checks itself how the owner uses each parameter (an owner with
+/// a callback is never stable by that rule).
+pub(crate) fn enumerated_call_arguments(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    all_tests: &[TypeScriptTest],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<Vec<Vec<String>>> {
     let root = workspace_root?;
     let source = owner.source_text.as_deref()?;
     if candidates.is_empty()
@@ -330,10 +351,6 @@ pub(crate) fn observed_call_arguments(
                 | OwnerKind::ClassMethod
         )
         || owner.params.is_empty()
-        || owner
-            .params
-            .iter()
-            .any(|name| !ts_parameter_is_stable(source, name))
     {
         return None;
     }
