@@ -672,9 +672,10 @@ fn prototype_passed_to_call(
 ///
 /// The search reads only the characters that start within the limit. The
 /// rest of the source cannot move a close found there, and a call whose
-/// close lies further on is a dynamic write to the caller whatever follows,
-/// so a call that wraps a large body, or an unclosed quote, no longer reads
-/// to the end of the file at every call inside it (#20620).
+/// close lies further on is a dynamic write to the caller whatever follows.
+/// So a call that wraps a large body is no longer read to its close, and a
+/// call that never closes is no longer read to the end of the file; each
+/// level of nested wrappers used to read its whole span (#20620).
 fn call_close_offset(args: &str) -> Option<usize> {
     // The first character boundary after byte `MAX_ARGUMENT_BYTES`: a
     // character that starts at or before the limit ends within four bytes.

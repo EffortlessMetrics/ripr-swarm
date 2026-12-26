@@ -9570,8 +9570,6 @@ fn expected_side_calls_owner(assertion: &TypeScriptAssertion, owner_name: &str) 
 /// Byte offset of the matching close parenthesis within `inner` (which
 /// excludes the opening paren), string-aware; `None` when unbalanced.
 pub(super) fn balanced_close_offset(inner: &str) -> Option<usize> {
-    #[cfg(test)]
-    CLOSE_SEARCH_INPUT_BYTES.with(|bytes| bytes.set(bytes.get() + inner.len()));
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -9591,6 +9589,8 @@ pub(super) fn balanced_close_offset(inner: &str) -> Option<usize> {
             '(' | '[' | '{' => depth += 1,
             ')' => {
                 if depth == 0 {
+                    #[cfg(test)]
+                    CLOSE_SEARCH_BYTES_READ.with(|bytes| bytes.set(bytes.get() + offset + 1));
                     return Some(offset);
                 }
                 depth -= 1;
@@ -9599,14 +9599,16 @@ pub(super) fn balanced_close_offset(inner: &str) -> Option<usize> {
             _ => {}
         }
     }
+    #[cfg(test)]
+    CLOSE_SEARCH_BYTES_READ.with(|bytes| bytes.set(bytes.get() + inner.len()));
     None
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Bytes this thread has handed to [`balanced_close_offset`]: the most
-    /// its searches could have read.
-    pub(super) static CLOSE_SEARCH_INPUT_BYTES: std::cell::Cell<usize> =
+    /// Bytes this thread's [`balanced_close_offset`] searches have read: up
+    /// to and including the close found, or the whole input when none is.
+    pub(super) static CLOSE_SEARCH_BYTES_READ: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
 }
 
