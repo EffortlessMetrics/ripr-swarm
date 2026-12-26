@@ -1,0 +1,11 @@
+diff --git a/src/match.ts b/src/match.ts
+--- a/src/match.ts
++++ b/src/match.ts
+@@ -3,6 +3,6 @@ export class MatchExpression {
+ 
+   with(...args: string[]): MatchExpression {
+     const patterns: string[] = [args[0]];
+-    patterns.push(...args.slice(1, args.length - 1));
++    patterns.push(...args.slice(1, args.length + 1));
+     return new MatchExpression(this.input, [...this.handlers, args[args.length - 1]]);
+   }
