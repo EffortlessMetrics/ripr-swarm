@@ -6678,6 +6678,12 @@ fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() {
                     .rsplit_once("agent-seam-packets.json")
                     .map_or(text.as_str(), |(_, close)| close);
                 assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                if ordinary.starts_with("No follow-up") {
+                    assert!(
+                        close.contains("with their own tests."),
+                        "{files:?}:\n{text}"
+                    );
+                }
                 if !ordinary.is_empty() {
                     assert_eq!(
                         close.contains(ordinary),
@@ -6703,6 +6709,27 @@ fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() {
                 assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
                 assert!(
                     text.contains("raise or remove RIPR_PILOT_SEAM_BUDGET"),
+                    "{files:?}:\n{text}"
+                );
+            }
+            // So does a declined file, when nothing is withheld.
+            let declined = routes(&[], Vec::new()).with_declined_rust_files(vec![
+                crate::analysis::DeclinedRustFile {
+                    path: PathBuf::from("src/deep.rs"),
+                    reason: "static limit rust_nesting_budget".to_string(),
+                },
+            ]);
+            let declined = PilotSummaryContext {
+                language_routes: Some(&declined),
+                ..context
+            };
+            for text in [
+                render_pilot_terminal(none, declined),
+                render_pilot_summary_md(none, declined),
+            ] {
+                assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                assert!(
+                    text.contains("split them as described"),
                     "{files:?}:\n{text}"
                 );
             }

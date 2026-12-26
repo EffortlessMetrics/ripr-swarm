@@ -2773,7 +2773,12 @@ const NO_LANGUAGE_ROUTE_COMMAND: &str =
 /// A closing line that says no command applies, unless `ripr check` covers a
 /// changed Rust file pilot does not rank (#20892).
 fn no_language_command_close(context: PilotSummaryContext<'_>, close: &'static str) -> String {
-    unranked_change_close(context).unwrap_or_else(|| close.to_string())
+    match unranked_change_close(context) {
+        Some(check) => {
+            format!("{check} Review changes in the other languages with their own tests.")
+        }
+        None => close.to_string(),
+    }
 }
 
 /// Why an empty ranking is a non-claim when pilot found only source in
