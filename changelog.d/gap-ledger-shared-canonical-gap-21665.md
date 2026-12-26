@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Gap ledger: `ripr reports gap-ledger --repo-exposure` no longer writes a ledger that `ripr gate evaluate --gap-ledger` rejects with `conflicting seam identities` (exit 2) when several seams share one canonical gap, such as two identical changed predicates in one function. The ledger now holds one record per canonical gap, with the other seams named in its `evidence_ids` and still counted in its coverage statement; the ledger's record and target counts for such a change are therefore per canonical gap, not per seam (#21665).

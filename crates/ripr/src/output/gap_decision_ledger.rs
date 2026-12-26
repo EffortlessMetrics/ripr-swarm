@@ -625,7 +625,10 @@ fn repo_exposure_analysis_coverage(
     }
     // A seam the converter could not turn into a record would leave the
     // record set smaller than the run's population.
-    if source.get("seams").and_then(Value::as_array).map(Vec::len) != Some(records.len()) {
+    // Seams folded into another seam's record because they share its
+    // canonical gap (#21665) are part of the population the records cover.
+    let seams = source.get("seams").and_then(Value::as_array)?;
+    if seams.len() != records.len() + seams_folded_into_a_shared_canonical_gap(seams) {
         return None;
     }
     if source.get("scope").and_then(Value::as_str) != Some("repo")
@@ -1568,7 +1571,90 @@ fn gap_records_from_repo_exposure_json(contents: &str) -> Result<Vec<GapRecord>,
         }
         records.push(record);
     }
-    Ok(records)
+    Ok(fold_seams_sharing_a_canonical_gap(records))
+}
+
+/// How many repo-exposure seams `fold_seams_sharing_a_canonical_gap` folds
+/// into another seam's record: the converted seams beyond the first of each
+/// canonical gap. A seam the converter cannot turn into a record is not
+/// counted, so it still leaves the record set short of the run's population.
+fn seams_folded_into_a_shared_canonical_gap(seams: &[Value]) -> usize {
+    let mut distinct = BTreeSet::new();
+    let mut converted = 0usize;
+    for record in seams.iter().filter_map(gap_record_from_repo_exposure_seam) {
+        converted += 1;
+        distinct.insert(record.canonical_gap_id);
+    }
+    converted - distinct.len()
+}
+
+/// One record per canonical gap (#21665). The analyzer groups several seams
+/// under one canonical gap when a single focused test would discriminate them
+/// all (same owner, seam kind, flow sink, missing discriminator and assertion
+/// shape: two identical changed predicates in one function, for example), and
+/// each of those seams arrives here as its own row with the shared
+/// `canonical_gap_id` and therefore the shared `gap_id`. The gate refuses a
+/// ledger that names two seam identities for one canonical gap
+/// (`validate_gap_record_seam_identities`, RIPR-SPEC-0067), so writing the
+/// rows through made a ledger this command's own consumer rejected.
+///
+/// The group's record is its first repairable row in source order, else its
+/// first row. The seams folded into it stay named: their ids are appended to
+/// the record's `evidence_ids`, which are ordered evidence references and not
+/// seam identities.
+fn fold_seams_sharing_a_canonical_gap(records: Vec<GapRecord>) -> Vec<GapRecord> {
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, record) in records.iter().enumerate() {
+        groups
+            .entry(record.canonical_gap_id.clone())
+            .or_default()
+            .push(index);
+    }
+    let mut folded_into: BTreeMap<usize, usize> = BTreeMap::new();
+    for members in groups.values() {
+        let Some(&first) = members.first() else {
+            continue;
+        };
+        let keeper = members
+            .iter()
+            .copied()
+            .find(|&index| {
+                records
+                    .get(index)
+                    .is_some_and(|record| record.repairability == "repairable")
+            })
+            .unwrap_or(first);
+        for &member in members {
+            if member != keeper {
+                folded_into.insert(member, keeper);
+            }
+        }
+    }
+    if folded_into.is_empty() {
+        return records;
+    }
+    let mut extra_evidence: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (index, record) in records.iter().enumerate() {
+        if let Some(&keeper) = folded_into.get(&index) {
+            extra_evidence
+                .entry(keeper)
+                .or_default()
+                .extend(record.evidence_ids.iter().cloned());
+        }
+    }
+    records
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !folded_into.contains_key(index))
+        .map(|(index, mut record)| {
+            for id in extra_evidence.remove(&index).unwrap_or_default() {
+                if !record.evidence_ids.contains(&id) {
+                    record.evidence_ids.push(id);
+                }
+            }
+            record
+        })
+        .collect()
 }
 
 fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {

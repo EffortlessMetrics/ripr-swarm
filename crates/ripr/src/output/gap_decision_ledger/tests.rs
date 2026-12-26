@@ -6048,3 +6048,68 @@ fn stamped_gap_ledger_schema_version_is_validated() -> Result<(), String> {
     assert_eq!(records.len(), 1);
     Ok(())
 }
+
+/// #21665: seams sharing a canonical gap fold into one record. The record is
+/// the group's first repairable row, else its first row; the folded rows'
+/// evidence ids are kept on it; a different canonical gap is untouched.
+#[test]
+fn seams_sharing_a_canonical_gap_fold_into_the_first_repairable_record() {
+    let row = |canonical: &str, seam: &str, repairability: &str| GapRecord {
+        gap_id: format!("gap:repo:{canonical}"),
+        canonical_gap_id: canonical.to_string(),
+        seam_id: Some(seam.to_string()),
+        repairability: repairability.to_string(),
+        evidence_ids: vec![seam.to_string()],
+        ..GapRecord::default()
+    };
+    let folded = fold_seams_sharing_a_canonical_gap(vec![
+        row("gap:shared", "seam-1", "static_limitation"),
+        row("gap:other-owner", "seam-2", "repairable"),
+        row("gap:shared", "seam-3", "repairable"),
+        row("gap:shared", "seam-4", "repairable"),
+        row("gap:limited", "seam-5", "static_limitation"),
+        row("gap:limited", "seam-6", "static_limitation"),
+    ]);
+    let kept: Vec<(&str, Option<&str>, &[String])> = folded
+        .iter()
+        .map(|record| {
+            (
+                record.canonical_gap_id.as_str(),
+                record.seam_id.as_deref(),
+                record.evidence_ids.as_slice(),
+            )
+        })
+        .collect();
+    let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        vec![
+            (
+                "gap:other-owner",
+                Some("seam-2"),
+                ids(&["seam-2"]).as_slice()
+            ),
+            (
+                "gap:shared",
+                Some("seam-3"),
+                ids(&["seam-3", "seam-1", "seam-4"]).as_slice()
+            ),
+            (
+                "gap:limited",
+                Some("seam-5"),
+                ids(&["seam-5", "seam-6"]).as_slice()
+            ),
+        ]
+    );
+    assert_eq!(validate_gap_record_seam_identities(&folded), Ok(()));
+
+    // No shared canonical gap: the rows pass through unchanged.
+    let distinct = vec![
+        row("gap:a", "seam-1", "repairable"),
+        row("gap:b", "seam-2", "repairable"),
+    ];
+    assert_eq!(
+        fold_seams_sharing_a_canonical_gap(distinct.clone()),
+        distinct
+    );
+}
