@@ -2687,10 +2687,64 @@ fn a_python_module_selector_names_its_test_file() {
     let quoted = "python -m pytest 'it'\\''s/test_risk.py::test_high'";
     assert!(text_names_surface(quoted, "it's/test_risk.py"));
     assert!(!text_names_surface(quoted, "its/test_risk.py"));
+    assert!(text_names_surface(
+        "python -m unittest 'it'\\''s.test_risk.RiskTests.test_high'",
+        "it's/test_risk.py"
+    ));
     assert!(!text_names_surface(
         "cargo test tests.pricing",
         "tests/pricing.rs"
     ));
+}
+
+/// A gap id carries its source path, so the receipt display quotes an
+/// apostrophe in it. Another gap's quoted id still does not bind.
+#[test]
+fn repair_packet_binds_a_receipt_that_quotes_an_apostrophe() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        let mut record = repair_ready_pricing_record()?;
+        record.canonical_gap_id = "gap:python:o'neil/core.py:fee".to_string();
+        record.receipt_command =
+            Some("ripr receipt write --gap 'gap:python:o'\\''neil/core.py:fee'".to_string());
+        validate_agent_gap_record_repair_packet(&record, &root)
+            .map_err(|error| format!("a quoted gap id must bind: {error}"))?;
+        record.receipt_command =
+            Some("ripr receipt write --gap 'gap:python:o'\\''hara/core.py:fee'".to_string());
+        assert!(
+            validate_agent_gap_record_repair_packet(&record, &root).is_err(),
+            "another gap's receipt must not bind"
+        );
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+/// Producers spell a literal `%` in the anchor as `%25`. A decoded name is
+/// still held inside the workspace.
+#[test]
+fn repair_packet_opens_the_decoded_anchor_file() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        std::fs::write(root.join("src/a%b.rs"), "// line\n".repeat(50))
+            .map_err(|error| format!("write: {error}"))?;
+        let mut record = repair_ready_pricing_record()?;
+        for (file, starts) in [
+            ("src/a%25b.rs", true),
+            ("src/missing%25.rs", false),
+            ("%2E%2E/pricing.rs", false),
+        ] {
+            if let Some(anchor) = record.anchor.as_mut() {
+                anchor.file = Some(file.to_string());
+            }
+            let result = validate_agent_gap_record_repair_packet(&record, &root);
+            assert_eq!(result.is_ok(), starts, "{file}: {result:?}");
+        }
+        Ok(())
+    })();
+    cleanup();
+    proof
 }
 
 /// A nested project's verify command names the test relative to `verify_cwd`.

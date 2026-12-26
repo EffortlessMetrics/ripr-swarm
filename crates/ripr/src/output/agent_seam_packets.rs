@@ -2087,14 +2087,18 @@ fn is_blocking_static_limit(kind: &str) -> bool {
         )
 }
 
+/// `text` with each apostrophe a shell display spells `'\''` restored, so a path
+/// or gap id that holds one still matches the command that quotes it.
+fn unquoted_apostrophes(text: &str) -> String {
+    text.replace("'\\''", "'")
+}
+
 /// Whether `text` names the test file `surface`, by path or, for a Python file,
 /// by the dotted module `python -m unittest` and `manage.py test` take
-/// (`tests.test_risk.RiskTests.test_high` for `tests/test_risk.py`). A shell
-/// display spells an apostrophe in the path as `'\''`.
+/// (`tests.test_risk.RiskTests.test_high` for `tests/test_risk.py`).
 fn text_names_surface(text: &str, surface: &str) -> bool {
-    if text.contains(surface)
-        || (surface.contains('\'') && text.replace("'\\''", "'").contains(surface))
-    {
+    let text = unquoted_apostrophes(text);
+    if text.contains(surface) {
         return true;
     }
     let Some(module) = surface
@@ -2146,7 +2150,7 @@ fn validate_repair_receipt_binding(record: &GapRecord) -> Result<(), String> {
     let display_binding = record
         .receipt_command
         .as_deref()
-        .is_some_and(|command| command.contains(gap_id));
+        .is_some_and(|command| unquoted_apostrophes(command).contains(gap_id));
     if let Some(specs) = record.command_specs.as_ref() {
         if specs.receipt.is_empty() {
             return Err(format!(
@@ -2271,6 +2275,11 @@ fn resolve_repair_anchor(
                 "repair start refused: missing anchor file; next step: {START_STEP_RERUN_CHECK}"
             )
         })?;
+    // Producers write the anchor as stable path text (`src/a%25b.py` for
+    // `src/a%b.py`), so the file to open is the decoded name.
+    let file = crate::analysis::decode_stable_path_text(&file)
+        .to_str()
+        .map_or(file, str::to_string);
     let rule = crate::edit_cage::CagePathRule::exact(&file).map_err(|error| {
         format!(
 "repair start refused: anchor is not a contained path: {error}; next step: {START_STEP_KEEP_INSIDE}"
