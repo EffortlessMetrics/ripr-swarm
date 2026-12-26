@@ -337,8 +337,11 @@ needed when the text does not matter.
 The reading only withholds credit, and it is off when:
 
 - a related test reads the text: a string literal in the test or its attributes
-  (`#[should_panic(expected = "..")]` included) is in one of the two texts and
-  not in the other, or the test calls `catch_unwind`;
+  is in one of the two texts and not in the other, or the test calls
+  `catch_unwind`. `#[should_panic(expected = "..")]` holds when the panic
+  contains its text, so an expected text that is in both reads neither. One
+  that can run past the end of either text into the `: ` and the error that
+  `Result` prints there (`expected = "stack: ParseIntError"`) counts as read;
 - the line changes anything else, or its old text is not paired in the diff;
 - the workspace defines a function named like the call (`expect`, `unwrap`),
   which may use its argument for more than a panic;

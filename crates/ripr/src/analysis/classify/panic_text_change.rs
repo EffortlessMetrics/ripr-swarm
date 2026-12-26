@@ -11,7 +11,10 @@
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use super::gap_admission::unescape;
 use crate::analysis::diff::ChangedFile;
-use crate::analysis::extract::{mask_comments_and_strings, string_literal_spans};
+use crate::analysis::extract::{
+    mask_comments_and_strings, mask_with_char_literals, mask_with_string_delimiter_quotes,
+    string_literal_spans,
+};
 use crate::analysis::syntax::unraw_identifier;
 use crate::domain::Probe;
 use ra_ap_syntax::{AstNode, SyntaxKind, TextSize};
@@ -47,17 +50,37 @@ impl PanicTextChange {
     pub(in crate::analysis) fn is_read_by(&self, test: &TestSummary) -> bool {
         // A caught panic may be compared with a value read from elsewhere.
         mask_comments_and_strings(&test.body).contains("catch_unwind")
-            || test
-                .attrs
+            || test.attrs.iter().any(|attr| self.is_expected_by(attr))
+            || literal_texts(&test.body)
                 .iter()
-                .map(String::as_str)
-                .chain([&*test.body])
-                .flat_map(literal_texts)
-                .any(|literal| {
-                    self.pairs
-                        .iter()
-                        .any(|(old, new)| literal_separates(&literal, old, new))
-                })
+                .any(|literal| self.separated_by(literal_separates, literal))
+    }
+
+    /// Whether `attr` may hold for one text alone. A `should_panic` holds when
+    /// the panic contains its text, and any other attribute may hand its
+    /// literals to the test. An escape that is not decoded may spell anything.
+    fn is_expected_by(&self, attr: &str) -> bool {
+        let separates = if attr.contains("should_panic") {
+            expected_separates
+        } else {
+            literal_separates
+        };
+        literal_texts(attr)
+            .iter()
+            .any(|literal| literal.contains('\\') || self.separated_by(separates, literal))
+    }
+
+    fn separated_by(&self, separates: fn(&str, &str, &str) -> bool, literal: &str) -> bool {
+        self.pairs.iter().any(|(old, new)| {
+            let printed = |text: &Option<String>| match text {
+                Some(text) => vec![text.clone()],
+                None => STANDARD_TEXTS.map(str::to_string).to_vec(),
+            };
+            let news = printed(new);
+            printed(old)
+                .iter()
+                .any(|old| news.iter().any(|new| separates(literal, old, new)))
+        })
     }
 }
 
@@ -100,32 +123,43 @@ fn changed_texts(old: &str, new: &str) -> Option<Vec<(Option<String>, Option<Str
 
 /// `line` with each `.expect("..")` spelled `.unwrap()` (and `.expect_err`
 /// as `.unwrap_err`), without comments or spacing, and the text of each such
-/// call in order. A text that is not one plain literal stays in the code.
+/// call in order. A text that is not one plain literal stays in the code, and
+/// so does a character or byte literal, as written. `None` when a string
+/// literal starts on the line and does not end there.
 fn code_and_panic_texts(line: &str) -> Option<(String, Vec<Option<String>>)> {
-    let masked = mask_comments_and_strings(line);
+    let (masked, characters) = mask_with_char_literals(line);
+    let strings = string_literal_spans(line);
+    if mask_with_string_delimiter_quotes(line).1 != 2 * strings.len() {
+        return None;
+    }
+    let mut literals: Vec<_> = strings
+        .into_iter()
+        .map(|(open, close, raw)| (open, close, Some(raw)))
+        .chain(
+            characters
+                .into_iter()
+                .map(|(open, close)| (open, close, None)),
+        )
+        .collect();
+    literals.sort_unstable();
     let mut reader = PanicTextReader::default();
     let mut at = 0;
-    for (open, close, raw) in string_literal_spans(line) {
-        reader.code(code_between(line, &masked, at, open)?);
-        let contents = line.get(open + 1..close)?;
+    for (open, close, raw) in literals {
+        reader.code(masked.get(at..open)?);
         at = close + 1;
+        let Some(raw) = raw else {
+            reader.code.push_str(line.get(open..at)?);
+            continue;
+        };
+        let contents = line.get(open + 1..close)?;
         if raw || !reader.open_panic_text(contents, masked.get(at..)?) {
             reader.code.push('"');
             reader.code.push_str(contents);
             reader.code.push('"');
         }
     }
-    reader.code(code_between(line, &masked, at, line.len())?);
+    reader.code(masked.get(at..)?);
     Some((reader.code, reader.texts))
-}
-
-/// The code of `line[from..to]`, which holds no whole string literal. `None`
-/// when a literal starts there and does not end on this line.
-fn code_between<'a>(line: &str, masked: &'a str, from: usize, to: usize) -> Option<&'a str> {
-    if line.get(from..to)?.contains('"') {
-        return None;
-    }
-    masked.get(from..to)
 }
 
 #[derive(Default)]
@@ -220,16 +254,31 @@ fn literal_texts(code: &str) -> Vec<String> {
 
 /// Whether finding `literal` in a panic, or the panic's text in `literal`,
 /// goes differently for the old and the new text.
-fn literal_separates(literal: &str, old: &Option<String>, new: &Option<String>) -> bool {
-    let within = |text: &Option<String>| match text {
-        Some(text) => text.contains(literal),
-        None => STANDARD_TEXTS.iter().any(|text| text.contains(literal)),
-    };
-    let around = |text: &Option<String>| match text {
-        Some(text) => literal.contains(text.as_str()),
-        None => STANDARD_TEXTS.iter().any(|text| literal.contains(text)),
-    };
-    within(old) != within(new) || around(old) != around(new)
+fn literal_separates(literal: &str, old: &str, new: &str) -> bool {
+    literal.contains(old) != literal.contains(new) || expected_separates(literal, old, new)
+}
+
+/// Whether a panic that begins with `old` contains `expected` and one that
+/// begins with `new` may not, or the other way round.
+fn expected_separates(expected: &str, old: &str, new: &str) -> bool {
+    match (old.contains(expected), new.contains(expected)) {
+        (true, true) => false,
+        (false, false) => runs_past(expected, old) != runs_past(expected, new),
+        _ => true,
+    }
+}
+
+/// The places where `expected` can run past the end of `text`: `Result`'s
+/// methods print `: ` and the error after it.
+fn runs_past(expected: &str, text: &str) -> Vec<usize> {
+    expected
+        .char_indices()
+        .map(|(at, _)| at)
+        .filter(|at| {
+            let (inside, past) = expected.split_at(*at);
+            *at > 0 && text.ends_with(inside) && (past.starts_with(": ") || past == ":")
+        })
+        .collect()
 }
 
 #[cfg(test)]

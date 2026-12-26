@@ -210,3 +210,30 @@ fn a_test_that_may_run_the_owner_unseen_keeps_the_credit() {
     let panics = "#[test]\n#[should_panic]\nfn t() { assert_eq!(total(&[]), 0); }\n";
     assert!(example(panics, &zero, false).is_none());
 }
+
+#[test]
+fn a_constructor_beside_the_pin_may_be_the_other_caller() {
+    let zero = Constant::Integer(0);
+    let pin = "assert_eq!(total(&[]), 0);";
+    for (body, agrees) in [
+        (format!("let c = Counter::new(&[7]); {pin}"), false),
+        (format!("let c = Counter::default(); {pin}"), false),
+        (format!("let c: Counter = v.into(); {pin}"), false),
+        (
+            "assert_eq!(total(&Counter::new(&[7]).0), 0);".to_string(),
+            false,
+        ),
+        ("assert_eq!(total(&caller(7)), 0);".to_string(), false),
+        // These run no function of the workspace.
+        (pin.to_string(), true),
+        (format!("let v: Vec<u8> = Vec::new(); {pin}"), true),
+        (format!("let n = \"a\".to_string(); {pin}"), true),
+        (format!("let n = String::from(\"a\"); {pin}"), true),
+        (format!("let c = Counter(1); {pin}"), true),
+        ("assert_eq!(total(&vec![1]), 0);".to_string(), true),
+    ] {
+        let source = format!("#[test]\nfn t() {{ {body} }}\n");
+        assert_eq!(example(&source, &zero, true).is_some(), agrees, "{body}");
+        assert!(example(&source, &zero, false).is_some(), "{body}");
+    }
+}

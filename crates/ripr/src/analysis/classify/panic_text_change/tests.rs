@@ -51,6 +51,25 @@ fn only_a_changed_expect_text_is_a_panic_text_change() {
         ),
         (r#"v.unwrap_or("a")"#, r#"v.unwrap_or("b")"#, None),
         (r#"v.expect(a("x"))"#, r#"v.expect(a("y"))"#, None),
+        // So are a character and a byte literal, whatever they hold.
+        (
+            r#"v.strip_prefix(',').expect("a")"#,
+            r#"v.strip_prefix(':').expect("b")"#,
+            None,
+        ),
+        (r#"v.f(b',').expect("a")"#, r#"v.f(b':').expect("b")"#, None),
+        (r#"v.f('"').expect("a")"#, r#"v.f(' ').expect("b")"#, None),
+        (
+            r#"v.f('"').expect("a")"#,
+            r#"v.f('"').expect("b")"#,
+            Some(vec![(text("a"), text("b"))]),
+        ),
+        // A quote in a comment opens no literal.
+        (
+            r#"v.expect("a") // the "max""#,
+            r#"v.expect("b") // the "max""#,
+            Some(vec![(text("a"), text("b"))]),
+        ),
         // A literal that does not end on its line is not read.
         (r#"v.expect("a"), "open"#, r#"v.expect("b"), "other"#, None),
         // Nothing changes.
@@ -81,12 +100,51 @@ fn a_literal_reads_the_text_only_when_it_tells_old_from_new() {
         ("vector", text("bad vector"), text("empty vector"), false),
         ("other", text("no value left"), text("empty vector"), false),
     ] {
+        let change = PanicTextChange {
+            pairs: vec![(old.clone(), new.clone())],
+        };
         assert_eq!(
-            literal_separates(literal, &old, &new),
+            change.separated_by(literal_separates, literal),
             separates,
             "{literal}: {old:?} -> {new:?}"
         );
     }
+}
+
+#[test]
+fn an_expected_panic_reads_the_text_only_when_one_side_lacks_it() {
+    for (expected, old, new, reads) in [
+        ("empty stack", text("empty"), text("empty stack"), true),
+        ("empty", text("empty"), text("none left"), true),
+        // Both panics contain it.
+        ("empty", text("empty"), text("empty stack"), false),
+        // It runs on into the error that `Result` prints after the text.
+        ("stack: Parse", text("no value"), text("empty stack"), true),
+        ("stack:", text("no value"), text("empty stack"), true),
+        (
+            "stack: Parse",
+            text("full stack"),
+            text("empty stack"),
+            false,
+        ),
+        ("value: Parse", None, text("empty"), true),
+        // It is in the error alone.
+        ("ParseIntError", text("no value"), text("empty"), false),
+        (": Parse", text("no value"), text("empty"), false),
+    ] {
+        let change = PanicTextChange {
+            pairs: vec![(old, new)],
+        };
+        let attr = format!("#[should_panic(expected = \"{expected}\")]");
+        assert_eq!(change.is_expected_by(&attr), reads, "{expected}");
+    }
+    let change = PanicTextChange {
+        pairs: vec![(text("empty"), text("empty stack"))],
+    };
+    // Another attribute may compare the whole text.
+    assert!(change.is_expected_by("#[case(\"empty\", \"empty stack\")]"));
+    // An escape that is not decoded may spell either text.
+    assert!(change.is_expected_by(r##"#[should_panic(expected = "\u{73}tack")]"##));
 }
 
 #[test]

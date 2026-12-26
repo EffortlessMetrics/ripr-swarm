@@ -143,7 +143,9 @@ pub(super) fn every_use_pins(
             .iter()
             .filter(|assertion| pins(&assertion.text, owner, expected))
             .collect();
-        if pins.len() != uses || !runs_only_pins(&test.body, owner, expected) {
+        if pins.len() != uses
+            || !runs_only_pins(&test.body, owner, expected, owner_has_other_callers)
+        {
             return None;
         }
         example = example.or_else(|| pins.first().map(|pin| pin.text.trim().to_string()));
@@ -153,8 +155,15 @@ pub(super) fn every_use_pins(
 
 /// Whether `body`, a whole test function, asserts nothing but pins of `owner`
 /// and calls nothing else that could run it: only constructors and plain
-/// conversions may stand beside the pins.
-fn runs_only_pins(body: &str, owner: &str, expected: &Constant) -> bool {
+/// conversions may stand beside the pins. Where another function calls the
+/// owner, a constructor or a conversion may be that function, so only calls
+/// that run no workspace code may.
+fn runs_only_pins(
+    body: &str,
+    owner: &str,
+    expected: &Constant,
+    owner_has_other_callers: bool,
+) -> bool {
     let Some(parse) = parse_clean_source_file(body) else {
         return false;
     };
@@ -169,7 +178,10 @@ fn runs_only_pins(body: &str, owner: &str, expected: &Constant) -> bool {
                 .path()
                 .is_some_and(|path| path.syntax().text() == "vec")
                 && !text.contains('(');
-            if !list && !pins(&text, owner, expected) {
+            if !list
+                && (!pins(&text, owner, expected)
+                    || owner_has_other_callers && !arguments_run_only_owner(&call, owner))
+            {
                 return false;
             }
             walk.skip_subtree();
@@ -180,7 +192,7 @@ fn runs_only_pins(body: &str, owner: &str, expected: &Constant) -> bool {
                 name.starts_with(char::is_uppercase)
                     || callee != name && matches!(name, "new" | "default" | "from")
             });
-            if !constructs {
+            if !constructs || owner_has_other_callers && !runs_no_workspace_call(&call) {
                 return false;
             }
         } else if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
@@ -190,12 +202,71 @@ fn runs_only_pins(body: &str, owner: &str, expected: &Constant) -> bool {
                     "to_string" | "to_owned" | "to_vec" | "into" | "iter" | "into_iter"
                 )
             });
-            if !converts {
+            if !converts || owner_has_other_callers && !converts_a_literal(&call) {
                 return false;
             }
         }
     }
     true
+}
+
+/// Whether the pin `call` runs, beside `owner`, only calls that cannot run
+/// `owner` in turn.
+fn arguments_run_only_owner(call: &ast::MacroCall, owner: &str) -> bool {
+    let Some(arguments) = macro_arguments(call) else {
+        return false;
+    };
+    arguments.iter().all(|argument| {
+        parse_expression(argument).is_some_and(|argument| {
+            argument
+                .syntax()
+                .descendants()
+                .filter_map(ast::Expr::cast)
+                .all(|part| match &part {
+                    ast::Expr::CallExpr(call) => {
+                        calls(&part, owner) || runs_no_workspace_call(call)
+                    }
+                    // `.unwrap()`, `.is_empty()` and the like on the result.
+                    ast::Expr::MethodCallExpr(call) => {
+                        calls(&part, owner)
+                            || call.receiver().is_some_and(|result| calls(&result, owner))
+                            || converts_a_literal(call)
+                    }
+                    ast::Expr::MacroExpr(_) => {
+                        let text = part.syntax().text().to_string();
+                        text.starts_with("vec!") && !text.contains('(')
+                    }
+                    _ => true,
+                })
+        })
+    })
+}
+
+/// Whether `call` builds a tuple struct or a variant, or is a standard
+/// constructor that takes no value of a workspace type.
+fn runs_no_workspace_call(call: &ast::CallExpr) -> bool {
+    let Some(callee) = call.expr().map(|callee| callee.syntax().text().to_string()) else {
+        return false;
+    };
+    let mut arguments = call.arg_list().into_iter().flat_map(|list| list.args());
+    match callee.as_str() {
+        "String::from" => matches!(arguments.next(), Some(ast::Expr::Literal(_))),
+        "String::new" | "Vec::new" => true,
+        _ => {
+            callee.starts_with("Vec::<") && callee.ends_with(">::new")
+                || callee
+                    .rsplit("::")
+                    .next()
+                    .is_some_and(|name| name.starts_with(char::is_uppercase))
+        }
+    }
+}
+
+fn converts_a_literal(call: &ast::MethodCallExpr) -> bool {
+    matches!(call.receiver(), Some(ast::Expr::Literal(_)))
+        && call
+            .name_ref()
+            .is_some_and(|name| matches!(name.text(), "to_string" | "to_owned" | "into"))
 }
 
 fn word_count(code: &str, word: &str) -> usize {
