@@ -66,7 +66,8 @@ struct Binding {
 struct Glob {
     path: Vec<String>,
     item: ast::Item,
-    target: OnceCell<Target>,
+    /// Its place in [`Names::glob_targets`].
+    id: usize,
 }
 
 impl Module {
@@ -197,6 +198,8 @@ impl<'a> Builds<'a> {
                 is_test_target,
                 lookups: Cell::new(0),
                 modules: RefCell::default(),
+                globs: Cell::new(0),
+                glob_targets: RefCell::default(),
             })
         });
         Rc::clone(names)
@@ -216,6 +219,11 @@ pub(super) struct Names<'a> {
     lookups: Cell<usize>,
     /// The modules read so far, by crate root and path.
     modules: RefCell<BTreeMap<ModuleKey, Option<Rc<Module>>>>,
+    /// The globs numbered so far.
+    globs: Cell<usize>,
+    /// What each glob read so far names. A module holds its parent, so a module
+    /// that held these would keep itself alive.
+    glob_targets: RefCell<BTreeMap<usize, Target>>,
 }
 
 impl Names<'_> {
@@ -584,16 +592,19 @@ impl Names<'_> {
                 steps,
             },
             viewers,
+            true,
             &mut visited,
         )
     }
 
+    /// `open` while every glob on the way re-exports to all of `viewers`.
     fn search(
         &self,
         module: &Rc<Module>,
         wanted: &Wanted,
         viewers: &[&Module],
-        visited: &mut Vec<Rc<Module>>,
+        open: bool,
+        visited: &mut Vec<(Rc<Module>, bool)>,
     ) -> Lookup {
         let Wanted {
             name, namespace, ..
@@ -646,8 +657,8 @@ impl Names<'_> {
                 if gated || !wanted.through_globs || bindings.unread_items {
                     return Lookup::Unknown;
                 }
-                visited.push(Rc::clone(module));
-                return self.search_globs(module, &bindings.globs, wanted, viewers, visited);
+                visited.push((Rc::clone(module), open));
+                return self.search_globs(module, &bindings.globs, wanted, viewers, open, visited);
             }
             _ => None,
         };
@@ -687,11 +698,14 @@ impl Names<'_> {
                             namespace: leaf.module_only.then_some(Namespace::Type),
                             built,
                         }),
-                        None if built => read.globs.push(Glob {
-                            path: leaf.path,
-                            item: item.clone(),
-                            target: OnceCell::new(),
-                        }),
+                        None if built => {
+                            self.globs.set(self.globs.get() + 1);
+                            read.globs.push(Glob {
+                                path: leaf.path,
+                                item: item.clone(),
+                                id: self.globs.get(),
+                            });
+                        }
                         // An unbuilt glob may bind anything.
                         None => read.unread_glob = true,
                     }
@@ -714,13 +728,15 @@ impl Names<'_> {
         globs: &[Glob],
         wanted: &Wanted,
         viewers: &[&Module],
-        visited: &mut Vec<Rc<Module>>,
+        open: bool,
+        visited: &mut Vec<(Rc<Module>, bool)>,
     ) -> Lookup {
         let mut unknown = false;
         for glob in globs {
             // Reading the path may come back to this glob, so nothing holds the
-            // cell while it runs; an answer cut short by `steps` is not kept.
-            let target = glob.target.get().cloned().or_else(|| {
+            // map while it runs; an answer cut short by `steps` is not kept.
+            let known = self.glob_targets.borrow().get(&glob.id).cloned();
+            let target = known.or_else(|| {
                 let target = self.path_in(
                     module,
                     &glob.path,
@@ -728,7 +744,8 @@ impl Names<'_> {
                     Spelled::Glob,
                     wanted.steps,
                 )?;
-                Some(glob.target.get_or_init(|| target).clone())
+                let mut targets = self.glob_targets.borrow_mut();
+                Some(targets.entry(glob.id).or_insert(target).clone())
             });
             let inner = match target {
                 Some(Target::Module(inner)) => inner,
@@ -740,17 +757,22 @@ impl Names<'_> {
                     continue;
                 }
             };
-            if visited.iter().any(|earlier| Rc::ptr_eq(earlier, &inner)) {
-                continue;
-            }
             let reexported =
                 ast::AnyHasVisibility::cast(glob.item.syntax().clone()).is_some_and(|item| {
                     viewers
                         .iter()
                         .all(|viewer| visible_from(&item, module, viewer))
                 });
+            // A visit behind a private glob found nothing for a public one.
+            let open = open && reexported;
+            if visited
+                .iter()
+                .any(|(earlier, was_open)| Rc::ptr_eq(earlier, &inner) && (*was_open || !open))
+            {
+                continue;
+            }
             let through: Vec<&Module> = viewers.iter().copied().chain([module.as_ref()]).collect();
-            match self.search(&inner, wanted, &through, visited) {
+            match self.search(&inner, wanted, &through, open, visited) {
                 Lookup::Found(target) if reexported => return Lookup::Found(target),
                 Lookup::Absent => {}
                 Lookup::Found(_) | Lookup::Unknown => unknown = true,
@@ -830,7 +852,7 @@ fn attributes(node: &SyntaxNode) -> impl Iterator<Item = ast::Attr> {
 }
 
 /// The attribute without its brackets, blanks and comments.
-fn spelled(attr: &ast::Attr) -> String {
+pub(super) fn spelled(attr: &ast::Attr) -> String {
     let text: String = attr
         .syntax()
         .descendants_with_tokens()

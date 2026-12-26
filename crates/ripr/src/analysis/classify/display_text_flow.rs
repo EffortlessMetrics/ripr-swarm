@@ -755,9 +755,10 @@ fn without_associated_types(source: &str, name: &str) -> String {
         })
         .map(|item| std::ops::Range::<usize>::from(item.syntax().text_range()))
         .collect();
-    // One may hold another, in a block of its type.
+    // One may hold another, in a block of its type; the outer list comes first.
+    associated.sort_by_key(|range| range.start);
     let mut end = 0;
-    associated.retain(|range: &std::ops::Range<usize>| {
+    associated.retain(|range| {
         let outermost = range.start >= end;
         if outermost {
             end = range.end;
@@ -979,6 +980,18 @@ impl TestBody {
         let Some(list) = self.function.body().and_then(|body| body.stmt_list()) else {
             return false;
         };
+        // `#![cfg(..)]` at the top of the body gates the whole test.
+        let gated = list
+            .syntax()
+            .children()
+            .filter_map(ast::Attr::cast)
+            .any(|attr| {
+                let text = names::spelled(&attr);
+                (text.starts_with("cfg(") && text != "cfg(test)") || !names::is_inert(&attr)
+            });
+        if gated {
+            return false;
+        }
         let matching = |expr: Option<ast::Expr>| {
             matches!(&expr, Some(ast::Expr::MacroExpr(call))
                 if compact(&call.syntax().text().to_string()) == wanted)

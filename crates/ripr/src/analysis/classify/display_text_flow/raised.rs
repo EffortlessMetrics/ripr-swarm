@@ -372,6 +372,8 @@ fn result_error(
     {
         match argument {
             ast::GenericArg::TypeArg(argument) => arguments.push(argument.ty()?),
+            // Lifetimes come first and name no type.
+            ast::GenericArg::LifetimeArg(_) => {}
             _ => return None,
         }
     }
@@ -420,6 +422,7 @@ fn result_error(
             for param in alias.generic_param_list()?.generic_params() {
                 match param {
                     ast::GenericParam::TypeParam(param) => params.push(param),
+                    ast::GenericParam::LifetimeParam(_) => {}
                     _ => return None,
                 }
             }

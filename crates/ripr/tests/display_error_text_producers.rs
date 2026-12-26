@@ -197,6 +197,19 @@ fn an_error_text_is_pinned_through_any_function_that_returns_the_error() -> Resu
                 ..ROW
             },
             Row {
+                name: "an alias that borrows its value",
+                p: "use crate::error::DemoError;\npub type Parsed<'a, T> = Result<(&'a str, T), DemoError>;\npub fn parse(_: &str) -> Parsed<'_, u32> { Err(DemoError::Empty) }\n",
+                imports: "use demo::p::parse;",
+                value: r#"parse("").unwrap_err()"#,
+                ..ROW
+            },
+            Row {
+                name: "a private glob before the public one",
+                lib: "mod error;\npub mod other;\nmod p;\nmod inner { pub use crate::common::*; }\nmod open { pub use crate::common::*; }\nmod common { pub use crate::p::*; }\npub mod api {\n    pub(crate) use crate::inner::*;\n    pub use crate::open::*;\n}\npub use error::DemoError;\n",
+                imports: "use demo::api::Version;",
+                ..ROW
+            },
+            Row {
                 name: "another private use of the name elsewhere",
                 other: "use std::fmt::Error as DemoError;\nfn unused(_: DemoError) {}\n",
                 ..ROW
@@ -693,8 +706,18 @@ fn an_optional_serde_derive_keeps_the_credit() -> Result<(), String> {
 fn an_associated_type_is_no_other_name_of_the_error() -> Result<(), String> {
     let row = Row {
         name: "associated type",
-        other: "pub struct Id(pub u8);\nimpl Id { pub fn to_string(&self) -> String { \"id\".into() } }\nimpl TryFrom<i8> for Id {\n    type Error = std::num::TryFromIntError;\n    fn try_from(n: i8) -> Result<Id, Self::Error> { u8::try_from(n).map(Id) }\n}\npub trait Source { type DemoError; }\nimpl Source for Id { type DemoError = [u8; { pub struct A; impl Source for A { type DemoError = u8; } 0 }]; }\n",
+        other: "pub struct Id(pub u8);\nimpl Id { pub fn to_string(&self) -> String { \"id\".into() } }\nimpl TryFrom<i8> for Id {\n    type Error = std::num::TryFromIntError;\n    fn try_from(n: i8) -> Result<Id, Self::Error> { u8::try_from(n).map(Id) }\n}\npub trait Source { type DemoError; fn f(); }\nimpl Source for Id { fn f() { pub struct B; impl Source for B { type DemoError = u8; fn f() {} } }\n    type DemoError = [u8; { pub struct A; impl Source for A { type DemoError = u8; fn f() {} } 0 }]; }\n",
         ..ROW
     };
     require(&[row], true)
+}
+
+#[test]
+fn a_test_that_its_body_gates_away_pins_nothing() -> Result<(), String> {
+    let gated = "use demo::Version;\n#[test]\nfn pins() {\n    #![cfg(any())]\n    assert_eq!(Version::parse(\"\").unwrap_err().to_string(), \"duration was empty\");\n}\n";
+    let classes = classes(&ROW, &[("tests/t.rs", gated)])?;
+    if classes.contains(&ExposureClass::Exposed) {
+        return Err(format!("{classes:?}"));
+    }
+    Ok(())
 }
