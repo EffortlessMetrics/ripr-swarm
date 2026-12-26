@@ -917,9 +917,13 @@ object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `run_cli_repair`,
 names, guidance that does not make the item repair-ready, omitted when the
 resolver names no route or the path would need shell quoting) — no attempt
 is created and no field is guessed, and `next` adds no verdict the shared gate
-did not produce. For an eligible committed Python gap, `run_cli_repair`
-advises the separate gap-bound CLI before phase in `next.cli_repair_route`
-(`command`, `run_from`, `gap_id`, `base`, and `phase`). Prepare only
+did not produce. For an eligible committed TypeScript-family preview finding
+or Python gap, `run_cli_repair` advises the separate gap-bound CLI before
+phase in `next.cli_repair_route` (`command`, `run_from`, `gap_id`, `base`,
+and `phase`). The `gap_id` is the id the CLI accepts; for a TypeScript-family
+item that is the projected `gap:typescript:...` id rather than the item's
+probe-shaped MCP canonical id. The nested `mcp` follow-up keeps the item id
+MCP can resolve; it does not substitute the CLI-only projected id. Prepare only
 offers this hint when the CLI would still select committed history, not
 when saved tracked edits make it select the worktree. MCP does not run the
 command: `seam_not_found`, `repair_packet_ready: false` and `attempt: null`
@@ -1170,7 +1174,8 @@ tests already check, it says the gap is closed and nothing remains to do (#18039
 states that re-listing or calling the card again changes nothing
 (`remedy.retry_stated: false`).
 `ripr_prepare_repair` gives this manual route as `write_test_by_hand` unless
-it can advise the separate Python CLI start with `run_cli_repair`.
+it can advise the separate TypeScript-family or Python CLI start with
+`run_cli_repair`.
 The MCP policy gate uses the configuration captured at `ripr_refresh`, while
 the CLI reads configuration at call time. `witness_unavailable` stays named for
 wire stability even though this adapter cannot reach it; the rest stay reserved for the slices that own those

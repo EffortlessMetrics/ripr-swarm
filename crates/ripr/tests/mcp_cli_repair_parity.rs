@@ -15,9 +15,10 @@
 //! - a proposal-only seam (#13538): ready on list and prepare exactly when the
 //!   CLI start gate admits it, naming the CLI edit cage's file; a seam with no
 //!   proposal stays not ready on both;
-//! - an item no seam resolves (Python): `seam_not_found` carrying the CLI's
-//!   "covers Rust files only" cause on prepare and card alike; prepare still
-//!   offers a gap-bound CLI start when the separate packet gate admits it.
+//! - an item no seam resolves (TypeScript or Python): `seam_not_found`
+//!   carrying the CLI's "covers Rust files only" cause on prepare and card
+//!   alike; prepare still offers a gap-bound CLI start when the separate
+//!   packet gate admits it.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -126,6 +127,34 @@ impl Fixture {
         ];
         Self::create(name, &base, &[("pricing.py", python_source(">"))])
     }
+
+    #[cfg(feature = "lang-typescript")]
+    fn typescript(name: &str) -> Result<Self, String> {
+        let source = |op: &str| {
+            format!(
+                "/** Orders at or above the threshold get the discount. */\nexport const DISCOUNT_THRESHOLD = 10000;\n\nexport function discountedTotal(subtotal: number): number {{\n  if (subtotal {op} DISCOUNT_THRESHOLD) {{\n    return subtotal - 500;\n  }}\n  return subtotal;\n}}\n"
+            )
+        };
+        let base = [
+            (
+                "package.json",
+                "{\n  \"name\": \"discount-threshold-example\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"vitest run\"\n  },\n  \"devDependencies\": {\n    \"vitest\": \"^5.1.1\"\n  }\n}\n".to_string(),
+            ),
+            (
+                "tsconfig.json",
+                "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"Bundler\",\n    \"strict\": true,\n    \"noEmit\": true\n  },\n  \"include\": [\"src\", \"test\"]\n}\n".to_string(),
+            ),
+            ("src/pricing.ts", source(">")),
+            ("test/pricing.test.ts", typescript_threshold_test().to_string()),
+            (".gitignore", ".ripr/\ntarget/\nnode_modules/\n".to_string()),
+        ];
+        Self::create(name, &base, &[("src/pricing.ts", source(">="))])
+    }
+}
+
+#[cfg(feature = "lang-typescript")]
+fn typescript_threshold_test() -> &'static str {
+    "import { describe, expect, it } from \"vitest\";\n\nimport { discountedTotal } from \"../src/pricing\";\n\ndescribe(\"discountedTotal\", () => {\n  it(\"leaves a below-threshold subtotal unchanged\", () => {\n    expect(discountedTotal(9999)).toBe(9999);\n  });\n\n  it(\"discounts an above-threshold subtotal\", () => {\n    expect(discountedTotal(10001)).toBe(9501);\n  });\n});\n"
 }
 
 impl Drop for Fixture {
@@ -1127,6 +1156,122 @@ fn prepare_names_the_runnable_python_gap_route() -> Result<(), String> {
     assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
 
     fixture.write_all(&[("test_p.py", committed_tests)])?;
+    let restored = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(restored["next"]["kind"], "run_cli_repair", "{restored}");
+    assert_eq!(&restored["next"]["cli_repair_route"], route, "{restored}");
+    let output = run_route()?;
+    assert!(
+        output.status.success(),
+        "MCP route did not start:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fixture
+            .0
+            .join("target/ripr/workflow/gap-repair-packet.json")
+            .is_file()
+    );
+    Ok(())
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn prepare_names_the_runnable_typescript_gap_route() -> Result<(), String> {
+    let fixture = Fixture::typescript("ts-gap-route")?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool(
+        "ripr_refresh",
+        json!({"base": "HEAD~1", "source": "committed"}),
+    )?;
+    assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let id = gaps["items"][0]["canonical_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
+    assert_eq!(gaps["items"][0]["class"], "weakly_exposed", "{gaps}");
+    assert!(
+        id.starts_with("probe:src_pricing.ts:typescript_preview:"),
+        "{id}"
+    );
+    let prepare = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(prepare["repair_packet_ready"], false, "{prepare}");
+    assert_eq!(
+        prepare["ineligibility"]["reason"], "seam_not_found",
+        "{prepare}"
+    );
+    assert_eq!(prepare["attempt"], Value::Null, "{prepare}");
+    assert_eq!(prepare["next"]["kind"], "run_cli_repair", "{prepare}");
+    let route = &prepare["next"]["cli_repair_route"];
+    let route_gap = route["gap_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing route gap id: {route}"))?;
+    assert!(
+        route_gap.starts_with("gap:typescript:typescript_preview:"),
+        "{route}"
+    );
+    assert_ne!(route_gap, id, "the CLI gap id is not the MCP probe id");
+    assert_eq!(route["base"], "HEAD~1", "{route}");
+    assert_eq!(route["phase"], "before", "{route}");
+    assert_eq!(route["run_from"], "the repository root", "{route}");
+    assert_eq!(
+        prepare["next"]["mcp"]["arguments"]["canonical_id"], id,
+        "the MCP follow-up keeps the item id MCP can resolve: {prepare}"
+    );
+    let reread = mcp.tool("ripr_get_gap", prepare["next"]["mcp"]["arguments"].clone())?;
+    assert_eq!(reread["item"]["canonical_id"], id, "{reread}");
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    assert_eq!(
+        route["command"],
+        format!(
+            "ripr agent repair --gap-id {route_gap} --base {quote}HEAD~1{quote} --phase before"
+        ),
+        "{route}"
+    );
+
+    let pricing_path = fixture.0.join("src/pricing.ts");
+    let committed_pricing = std::fs::read_to_string(&pricing_path).map_err(|e| e.to_string())?;
+    fixture.write_all(&[(
+        "src/pricing.ts",
+        committed_pricing.replace(">= DISCOUNT_THRESHOLD", "> DISCOUNT_THRESHOLD"),
+    )])?;
+    let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
+    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+    fixture.write_all(&[("src/pricing.ts", committed_pricing)])?;
+
+    let gap_id = route["gap_id"].as_str().ok_or("missing route gap id")?;
+    let base = route["base"].as_str().ok_or("missing route base")?;
+    let phase = route["phase"].as_str().ok_or("missing route phase")?;
+    let run_route = || {
+        ripr()
+            .current_dir(&fixture.0)
+            .args([
+                "agent", "repair", "--gap-id", gap_id, "--base", base, "--phase", phase,
+            ])
+            .output()
+            .map_err(|e| e.to_string())
+    };
+
+    let committed_tests = typescript_threshold_test().to_string();
+    fixture.write_all(&[(
+        "test/pricing.test.ts",
+        format!(
+            "{committed_tests}\ndescribe(\"discountedTotal at the threshold\", () => {{\n  it(\"discounts the threshold itself\", () => {{\n    expect(discountedTotal(10000)).toBe(9500);\n  }});\n}});\n"
+        ),
+    )])?;
+    let refused = run_route()?;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("the repair packet is not ready"),
+        "{stderr}"
+    );
+    let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
+    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+
+    fixture.write_all(&[("test/pricing.test.ts", committed_tests)])?;
     let restored = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
     assert_eq!(restored["next"]["kind"], "run_cli_repair", "{restored}");
     assert_eq!(&restored["next"]["cli_repair_route"], route, "{restored}");

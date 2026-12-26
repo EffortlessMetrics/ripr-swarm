@@ -1206,7 +1206,7 @@ fn refusal_next(
     next
 }
 
-fn cli_gap_repair_next(route: &GapRepairRoute) -> Value {
+fn cli_gap_repair_next(route: &GapRepairRoute, canonical_id: &str) -> Value {
     json!({
         "kind": "run_cli_repair",
         "reason": super::repair_admission::SEAM_NOT_FOUND,
@@ -1218,7 +1218,7 @@ fn cli_gap_repair_next(route: &GapRepairRoute) -> Value {
             "base": route.base,
             "phase": "before",
         },
-        "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": route.gap_id } },
+        "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": canonical_id } },
         "after_editing_tests": Value::Null,
     })
 }
@@ -1232,9 +1232,10 @@ fn cli_gap_repair_route(
         return None;
     }
     let output = snapshot.gap_repair_output.as_ref()?;
-    let finding = output.findings.iter().find(|finding| {
-        finding.id == item.finding_id && finding.language == Some(crate::domain::LanguageId::Python)
-    })?;
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| finding.id == item.finding_id)?;
     let config = &snapshot.card_producers.as_ref()?.config;
     let revisions = output.analyzed_revisions.as_ref()?;
     let head_commit = revisions.head_commit.as_ref()?;
@@ -1251,7 +1252,17 @@ fn cli_gap_repair_route(
     let route = crate::app::task_first::gap_bound_route(output, config, finding)
         .ok()
         .flatten()?;
-    if route.gap_id != item.canonical_id
+    // Python items already use the CLI gap as their canonical id. A
+    // TypeScript-family item currently keeps its probe id as the MCP canonical
+    // id while the CLI start names the projected gap id. Project from the
+    // finding id: the route was computed for that finding, while a canonical id
+    // can later be shared or migrated.
+    let gap_id_matches_item = route.gap_id == item.canonical_id
+        || route.gap_id
+            == crate::output::typescript_packet_projection::typescript_canonical_gap_id(
+                &item.finding_id,
+            );
+    if !gap_id_matches_item
         || !route.uncommitted_files.is_empty()
         || crate::edit_cage::exact_git_top_level_above(root).is_some()
         || crate::agent::artifact::current_git_head(root).ok().as_ref() != Some(head_commit)
@@ -1677,7 +1688,7 @@ impl WorkspaceSession {
                 .filter(|(captured, _)| Arc::ptr_eq(captured, snapshot))
                 .map(|(_, route)| route);
             let mut next = if let Some(route) = cli_gap_route {
-                cli_gap_repair_next(route)
+                cli_gap_repair_next(route, &item.canonical_id)
             } else {
                 refusal_next(
                     reason,
