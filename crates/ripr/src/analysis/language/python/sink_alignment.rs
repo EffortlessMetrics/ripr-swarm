@@ -2683,8 +2683,9 @@ fn module_stand_in_takes_the_calls(test: &PythonTest, owner: &PythonOwner) -> bo
         return false;
     }
     let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
-    // Comments spell no call. A `#` inside a string cuts a line short, which
-    // can only hide a call and keep the reading.
+    // Comments spell no call. A `#` inside a string cuts a line short and
+    // can hide a call; a hidden name that is not replaced is found below,
+    // on the whole text.
     let code: String = test
         .body_text
         .lines()
@@ -2716,7 +2717,23 @@ fn module_stand_in_takes_the_calls(test: &PythonTest, owner: &PythonOwner) -> bo
     if attribute_call || imports_again {
         return false;
     }
-    let mut called_aliases = test
+    let is_stand_in = |alias: &str| stand_ins.iter().any(|name| name == alias);
+    // Each spelling of a name in the whole text (comments and strings too,
+    // which only keeps the reading), with whether a call follows it.
+    let spellings = |name: &str| {
+        let text = test.body_text.as_str();
+        text.match_indices(name)
+            .filter(|(idx, _)| {
+                !text[..*idx].chars().next_back().is_some_and(is_ident)
+                    && !text[idx + name.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(is_ident)
+            })
+            .map(|(idx, _)| text[idx + name.len()..].trim_start().starts_with('('))
+            .collect::<Vec<bool>>()
+    };
+    let owner_aliases: Vec<&str> = test
         .imports
         .iter()
         .filter(|import| {
@@ -2724,10 +2741,26 @@ fn module_stand_in_takes_the_calls(test: &PythonTest, owner: &PythonOwner) -> bo
                 && import_source_module_matches_owner(import, owner, &test.file)
         })
         .map(|import| import.alias.as_str())
+        .collect();
+    // A name of the owner that is not replaced reaches it however the test
+    // spells it (passed to the stand-in, kept in a local). A replaced name
+    // the test spells without calling may be bound again inside the test
+    // (`fee, n = core.fee, 10`, `for _, fee in ...`, a parameter).
+    if owner_aliases.iter().any(|alias| {
+        let found = spellings(alias);
+        if is_stand_in(alias) {
+            found.iter().any(|call| !call)
+        } else {
+            !found.is_empty()
+        }
+    }) {
+        return false;
+    }
+    let mut called_aliases = owner_aliases
+        .into_iter()
         .filter(|alias| called(alias))
         .peekable();
-    called_aliases.peek().is_some()
-        && called_aliases.all(|alias| stand_ins.iter().any(|name| name == alias))
+    called_aliases.peek().is_some() && called_aliases.all(is_stand_in)
 }
 
 /// Whether `name` is bound in the test function's own scope by a substitute

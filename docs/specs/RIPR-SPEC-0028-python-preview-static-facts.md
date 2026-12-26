@@ -3876,23 +3876,37 @@ substitute. An assertion that spells the call already reads `orthogonal`
 (#8247). The same holds when the assertion reads the call another way: a
 local bound from it (`result = fee(10)`), a `pytest.raises` block around it,
 or captured output after it. No assertion of such a test observes the
-imported owner, so the finding is `weakly_exposed`.
+imported owner when the substitute is inert, so the finding is
+`weakly_exposed`.
 
 A name is replaced for good only when all of this is shown: every binding
 of the name in the module is a top-level import, `def`, `class` or one-name
 assignment; the last of them is a `def`, `class` or assignment written
 after a `from ... import` of the name; that statement names the name only
-as what it binds; and no other top-level statement besides an import, `def`
-or `class` names it. So a redefinition before the import, a repeated
-import, a binding under `if` or `try`, a `global` declaration, and a
-replacement that uses the import (`fee = logged(fee)`, a saved copy called
-from the new `def`) all keep the existing reading.
+as what it binds; no other top-level statement besides an import, `def`
+or `class` names it; the replacement is inert; and the module assigns no
+attribute of that name and spells it in no string. A replacement is inert
+when its whole text (decorators, defaults, bases and body) spells no other
+name the module binds and no run-time lookup (`globals`, `getattr`,
+`__import__`, `eval` and their kin); a `Mock` or `MagicMock` imported from
+`unittest.mock` is the one module name it may spell. So a redefinition
+before the import, a repeated import, a binding under `if` or `try`, a
+`global` declaration, a `setup_module` that assigns the attribute back, and
+a replacement that can run the owner (`fee = logged(fee)`, a saved copy, a
+second import name such as `from shop import fee as real`, a helper, a
+decorator, the owner's module or another production function) all keep the
+existing reading.
 
-The test itself must call the owner only under replaced names. A test that
-imports the owner again in its body, calls it through an attribute
-(`core.fee(10)`), or calls it under another imported name that is not
-replaced keeps its reading. The same tests without the module-level
-replacement keep `exposed`.
+The test itself must spell a replaced name only as a call and spell no
+other imported name of the owner at all. A test that imports the owner
+again in its body, calls it through an attribute (`core.fee(10)`), binds
+the name again (`fee, n = core.fee, 10`), or names the owner under an
+import that is not replaced keeps its reading. The same tests without the
+module-level replacement keep `exposed`.
+
+Known limits, kept as the existing reading: a stand-in whose docstring or
+body names itself, a module that lists the name in `__all__`, and a
+replacement under `if True:` still read `exposed`.
 
 ## Missing branch input guidance (#10705)
 

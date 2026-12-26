@@ -1025,13 +1025,61 @@ fn identifier_mentions(text: &str, name: &str) -> usize {
 /// - that statement names the name once, as what it binds. A body or value
 ///   that uses the name may wrap the import (`fee = logged(fee)`);
 /// - no other top-level statement but an import, `def` or `class` names it,
-///   so no saved copy (`_fee = fee`) can carry the import into the stand-in.
+///   so no saved copy (`_fee = fee`) can carry the import into the stand-in;
+/// - the replacement is inert: its whole text (decorators, defaults, bases
+///   and body) spells no other name the module binds, so it cannot run the
+///   owner through a second import name (`from shop.core import fee as
+///   real`), the owner's module, a helper or a decorator, and no name that
+///   looks one up at run time (`globals`, `getattr`, `__import__`). A `Mock`
+///   or `MagicMock` imported from `unittest.mock` is the one module name it
+///   may spell;
+/// - the module assigns no attribute of that name (`m.fee = core.fee` in a
+///   `setup_module`) and spells it in no string (`setattr(m, "fee", ...)`).
 fn module_stand_in_names(
     source: &str,
     statements: &[Stmt],
     counts: &std::collections::HashMap<&str, usize>,
     globals: &[String],
+    assigned_attributes: &[String],
 ) -> Vec<String> {
+    /// Names that reach another object by a run-time lookup.
+    const LOOKUPS: [&str; 12] = [
+        "__builtins__",
+        "__dict__",
+        "__globals__",
+        "__import__",
+        "__wrapped__",
+        "compile",
+        "eval",
+        "exec",
+        "getattr",
+        "globals",
+        "locals",
+        "vars",
+    ];
+    // `Mock` / `MagicMock` bound once, by `from unittest.mock import`.
+    let mut mocks: Vec<&str> = Vec::new();
+    for stmt in statements {
+        if let Stmt::ImportFrom(import) = stmt
+            && import.module.as_ref().map(|module| module.as_str()) == Some("unittest.mock")
+        {
+            for alias in &import.names {
+                let bound = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                if matches!(alias.name.as_str(), "Mock" | "MagicMock")
+                    && counts.get(bound) == Some(&1)
+                {
+                    mocks.push(bound);
+                }
+            }
+        }
+    }
+    let is_inert = |text: &str, name: &str| {
+        text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .filter(|word| !word.is_empty() && *word != name)
+            .all(|word| {
+                !LOOKUPS.contains(&word) && (!counts.contains_key(word) || mocks.contains(&word))
+            })
+    };
     #[derive(Clone, Copy, PartialEq)]
     enum Binding {
         FromImport,
@@ -1103,9 +1151,24 @@ fn module_stand_in_names(
                 && counts.get(name) == Some(&found.len())
                 && !globals.iter().any(|global| global == name)
                 && !walrus.contains(name)
+                && !assigned_attributes
+                    .iter()
+                    .any(|attribute| attribute == name)
+                && !source.contains(&format!("\"{name}\""))
+                && !source.contains(&format!("'{name}'"))
                 && statements.iter().enumerate().all(|(index, stmt)| {
                     if index == last {
-                        return identifier_mentions(text_of(stmt), name) == 1;
+                        let text = text_of(stmt);
+                        // A statement's range starts at `def` / `class`, so
+                        // its decorators are refused apart.
+                        let decorated = match stmt {
+                            Stmt::FunctionDef(function) => !function.decorator_list.is_empty(),
+                            Stmt::ClassDef(class) => !class.decorator_list.is_empty(),
+                            _ => false,
+                        };
+                        return !decorated
+                            && identifier_mentions(text, name) == 1
+                            && is_inert(text, name);
                     }
                     matches!(
                         stmt,
@@ -1163,7 +1226,7 @@ pub(super) fn with_module_rebinding(
     let module_stand_ins = Arc::new(if module.opaque || dynamic {
         Vec::new()
     } else {
-        module_stand_in_names(source, statements, &counts, &globals)
+        module_stand_in_names(source, statements, &counts, &globals, &attributes)
     });
     // `collect_scope_bindings` does not record `:=` targets, and a module
     // statement such as `if TypeError := Exception: pass` binds a module

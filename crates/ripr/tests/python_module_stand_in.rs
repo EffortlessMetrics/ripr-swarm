@@ -214,6 +214,28 @@ fn tests_that_reach_the_imported_owner_keep_credit() -> Result<(), String> {
             "from size import f\nfrom size import f as real{two}def f(*args):\n    return 30{two}def test_f():\n    # f(10) is replaced\n    result = real(10)\n    assert result == 30\n"
         ),
         format!("from size import f as real{two}{bound_real}"),
+        // The replacement runs the owner: through a second import name, a
+        // helper, a default captured by another function, or a decorator.
+        format!(
+            "from size import f as _real\nfrom size import f{two}def f(amount):\n    return _real(amount){two}{BOUND}"
+        ),
+        format!("from size import f\nfrom size import f as real\n\nf = real{two}{BOUND}"),
+        format!(
+            "from size import f\nfrom size import f as real{two}def helper(amount):\n    return real(amount){two}def f(amount):\n    return helper(amount){two}{BOUND}"
+        ),
+        format!(
+            "from size import f{two}def helper(amount, g=f):\n    return g(amount){two}def f(amount):\n    return helper(amount){two}{BOUND}"
+        ),
+        format!(
+            "import size\nfrom size import f{two}def use_real(g):\n    return size.f{two}@use_real\ndef f(*args):\n    return 0{two}{BOUND}"
+        ),
+        // The test binds the name to the owner again, or a setup hook does.
+        format!(
+            "import size\nfrom size import f{two}def f(*args):\n    return 0{two}def test_f():\n    f, n = size.f, 10\n    result = f(n)\n    assert result == 30\n"
+        ),
+        format!(
+            "import size\nfrom size import f{two}def f(*args):\n    return 0{two}def setup_module(m):\n    m.f = size.f{two}{BOUND}"
+        ),
     ] {
         let class = class_of(FEE, "amount * 3", &module)?;
         if class != "exposed" {
@@ -221,6 +243,22 @@ fn tests_that_reach_the_imported_owner_keep_credit() -> Result<(), String> {
                 "the test reaches the owner: {class} for {module:?}"
             ));
         }
+    }
+    // A `#` inside a string hides the call of the name that is not replaced.
+    let module = "from size import f\nfrom size import f as real\n\n\ndef f(name):\n    return name\n\n\ndef test_f():\n    f(1)\n    with pytest.raises(KeyError, match='blank'):\n        print(\"#\", real(''))\n";
+    let class = class_of(CHECK, "'blank'", module)?;
+    if class != "exposed" {
+        return Err(format!(
+            "`real` behind a `#` in a string is the owner: {class}"
+        ));
+    }
+    // A mock from `unittest.mock` that wraps nothing is a stand-in.
+    let module = format!(
+        "from unittest.mock import Mock\nfrom size import f\n\nf = Mock(return_value=30){two}{BOUND}"
+    );
+    let class = class_of(FEE, "amount * 3", &module)?;
+    if class != "weakly_exposed" {
+        return Err(format!("a plain mock takes the calls: {class}"));
     }
     // A call through the module still reaches the owner.
     let module = "import size\nfrom size import f\n\n\ndef f(*args):\n    return 30\n\n\ndef test_f():\n    result = size.f(10)\n    assert result == 30\n";
