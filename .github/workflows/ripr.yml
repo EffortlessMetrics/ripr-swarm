@@ -31,17 +31,19 @@ jobs:
         run: |
           echo "outcome without the input: $OUTCOME"
           [ "$OUTCOME" = failure ]
-  outcome:
+  outcome-script:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        format: [json, sarif-compact]
-        base: ['', HEAD]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-      - uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@3e364dd0bf0ae675d8f358b9abd7188520da23e6
-        with:
-          format: ${{ matrix.format }}
-          base: ${{ matrix.base }}
+      - shell: bash
+        run: |
+          for pair in inc.json:json inc.sarif-compact:sarif-compact noscope.sarif:sarif findings.json:json; do
+            sum="$RUNNER_TEMP/sum-${pair%%:*}"; : > "$sum"
+            RIPR_REPORT="reports/${pair%%:*}" RIPR_INPUT_FORMAT="${pair#*:}" GITHUB_STEP_SUMMARY="$sum" bash --noprofile --norc -eo pipefail outcome.sh
+            echo "SUMMARY ${pair%%:*}: $(cat "$sum")"
+          done
+          awk --version 2>/dev/null | head -1 || awk -version 2>/dev/null | head -1 || true

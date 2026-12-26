@@ -1,0 +1,414 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "draft",
+  "root": ".",
+  "base": "trunk",
+  "base_commit": "80b951356a8641d32a923dd708d01b3724d54619",
+  "head": {
+    "source": "commit",
+    "commit": "d9af22f8c72d438b17e76076b41e21cc4333b724"
+  },
+  "summary": {"changed_rust_files":1,"probes":4,"findings":4,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":1,"static_unknown":3,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":"trunk","input_identity":"sha256:eba29df1a2df99236c0aa99bbe4950e5de5f2f8cbf8eb8190060d271069af9ee","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":8,"candidate_line_count":1,"probe_count":4,"finding_count":4},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:a6aebe7f",
+      "classification": "propagation_unknown",
+      "severity": "note",
+      "confidence": 0.66,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:a6aebe7f",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 10,
+        "expression": "if total >= 5_000 {"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach changed owner: shipping_is_free_at_the_threshold"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Detected test input literal matching changed boundary: 5000"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach changed owner: shipping_is_free_at_the_threshold", "infection yes: Detected test input literal matching changed boundary: 5000", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "related test tests/pricing.rs:9 shipping_is_free_at_the_threshold uses strong exact value oracle: assert_eq!(shipping(5_000), 0);", "related test tests/pricing.rs:9 shipping_is_free_at_the_threshold uses strong exact value oracle: assert_eq!(shipping(4_999), 499);", "source assertion argument value 0 at line 10", "source assertion argument value 5_000 at line 10", "source function argument value 5_000 at line 10", "source assertion argument value 499 at line 11", "source assertion argument value 4_999 at line 11", "source function argument value 4_999 at line 11"],
+      "flow_sinks": [
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "Detected test input literal matching changed boundary: 5000", "Propagation is not statically obvious from syntax-first analysis", "Related tests appear to reach changed owner: shipping_is_free_at_the_threshold"],
+      "missing": ["Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "No clear propagation path from changed behavior to an observable sink"],
+      "assertion_texts": {
+        "10": "assert_eq!(shipping(5_000), 0);",
+        "11": "assert_eq!(shipping(4_999), 499);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 10,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 10,
+            "value": "5_000",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 10,
+            "value": "5_000",
+            "context": "function_argument"
+          },
+          {
+            "line": 11,
+            "value": "499",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 11,
+            "value": "4_999",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 11,
+            "value": "4_999",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 10,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 10,
+          "value": "5_000",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 10,
+          "value": "5_000",
+          "context": "function_argument"
+        },
+        {
+          "line": 11,
+          "value": "499",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 11,
+          "value": "4_999",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 11,
+          "value": "4_999",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "shipping_is_free_at_the_threshold",
+          "file": "tests/pricing.rs",
+          "line": 9,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(shipping(5_000), 0);",
+          "relation_reason": "assertion_target_affinity",
+          "relation_confidence": "medium"
+        },
+        {
+          "name": "shipping_is_free_at_the_threshold",
+          "file": "tests/pricing.rs",
+          "line": 9,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(shipping(4_999), 499);",
+          "relation_reason": "assertion_target_affinity",
+          "relation_confidence": "medium"
+        }
+      ],
+      "stop_reasons": ["no_changed_rust_line"],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "language": "rust",
+      "base_line": 12,
+      "source_currentness": "base_deleted"
+    },
+    {
+      "id": "probe:src_lib.rs:static_unknown:03240a15",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.50,
+      "probe": {
+        "id": "probe:src_lib.rs:static_unknown:03240a15",
+        "family": "static_unknown",
+        "delta": "unknown",
+        "file": "./src/lib.rs",
+        "line": 10,
+        "expression": "pub fn shipping(total: u64) -> u64 {"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach changed owner: shipping_is_free_at_the_threshold"},
+        "infect": {"state":"unknown","confidence":"unknown","summary":"Changed syntax is not mapped to a high-confidence probe family"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"No propagation model is available for this changed syntax"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Assertions exist, but oracle strength is unknown"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"unknown"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"unknown","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach changed owner: shipping_is_free_at_the_threshold", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator unknown: Assertions exist, but oracle strength is unknown", "local flow reaches unknown sink (line 10)", "related test tests/pricing.rs:9 shipping_is_free_at_the_threshold uses exact value oracle, not graded against this probe: assert_eq!(shipping(5_000), 0);", "related test tests/pricing.rs:9 shipping_is_free_at_the_threshold uses exact value oracle, not graded against this probe: assert_eq!(shipping(4_999), 499);", "source assertion argument value 0 at line 10", "source assertion argument value 5_000 at line 10", "source function argument value 5_000 at line 10", "source assertion argument value 499 at line 11", "source assertion argument value 4_999 at line 11", "source function argument value 4_999 at line 11"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"unknown sink","line":10}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Assertions exist, but oracle strength is unknown", "Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach changed owner: shipping_is_free_at_the_threshold"],
+      "missing": ["No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
+      "assertion_texts": {
+        "10": "assert_eq!(shipping(5_000), 0);",
+        "11": "assert_eq!(shipping(4_999), 499);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 10,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 10,
+            "value": "5_000",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 10,
+            "value": "5_000",
+            "context": "function_argument"
+          },
+          {
+            "line": 11,
+            "value": "499",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 11,
+            "value": "4_999",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 11,
+            "value": "4_999",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 10,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 10,
+          "value": "5_000",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 10,
+          "value": "5_000",
+          "context": "function_argument"
+        },
+        {
+          "line": 11,
+          "value": "499",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 11,
+          "value": "4_999",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 11,
+          "value": "4_999",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "shipping_is_free_at_the_threshold",
+          "file": "tests/pricing.rs",
+          "line": 9,
+          "oracle_strength": "unknown",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(shipping(5_000), 0);",
+          "relation_reason": "assertion_target_affinity",
+          "relation_confidence": "medium"
+        },
+        {
+          "name": "shipping_is_free_at_the_threshold",
+          "file": "tests/pricing.rs",
+          "line": 9,
+          "oracle_strength": "unknown",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(shipping(4_999), 499);",
+          "relation_reason": "assertion_target_affinity",
+          "relation_confidence": "medium"
+        }
+      ],
+      "stop_reasons": ["no_changed_rust_line"],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "language": "rust",
+      "base_line": 11,
+      "source_currentness": "base_deleted"
+    },
+    {
+      "id": "probe:src_lib.rs:static_unknown:3b3279ce",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
+      "probe": {
+        "id": "probe:src_lib.rs:static_unknown:3b3279ce",
+        "family": "static_unknown",
+        "delta": "unknown",
+        "file": "./src/lib.rs",
+        "line": 10,
+        "expression": "0"
+       },
+      "ripr": {
+        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner"},
+        "infect": {"state":"unknown","confidence":"unknown","summary":"Changed syntax is not mapped to a high-confidence probe family"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"No propagation model is available for this changed syntax"},
+        "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion can discriminate the changed behavior without a reachable test"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"unknown"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches unknown sink (line 10)"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"unknown sink","line":10}
+      ],
+      "evidence": ["Changed syntax is not mapped to a high-confidence probe family", "No assertion can discriminate the changed behavior without a reachable test", "No propagation model is available for this changed syntax", "No reachable test oracle found", "No static test path found for the changed owner"],
+      "missing": ["No relevant oracle was detected", "No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 0,
+      "related_tests": [
+      ],
+      "stop_reasons": ["no_changed_rust_line"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "language": "rust",
+      "base_line": 13,
+      "source_currentness": "base_deleted"
+    },
+    {
+      "id": "probe:src_lib.rs:static_unknown:eb265753",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
+      "probe": {
+        "id": "probe:src_lib.rs:static_unknown:eb265753",
+        "family": "static_unknown",
+        "delta": "unknown",
+        "file": "./src/lib.rs",
+        "line": 10,
+        "expression": "499"
+       },
+      "ripr": {
+        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner"},
+        "infect": {"state":"unknown","confidence":"unknown","summary":"Changed syntax is not mapped to a high-confidence probe family"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"No propagation model is available for this changed syntax"},
+        "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion can discriminate the changed behavior without a reachable test"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"unknown"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
+      ],
+      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: Changed syntax is not mapped to a high-confidence probe family", "propagation unknown: No propagation model is available for this changed syntax", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches unknown sink (line 10)"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"unknown sink","line":10}
+      ],
+      "evidence": ["Changed syntax is not mapped to a high-confidence probe family", "No assertion can discriminate the changed behavior without a reachable test", "No propagation model is available for this changed syntax", "No reachable test oracle found", "No static test path found for the changed owner"],
+      "missing": ["No relevant oracle was detected", "No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 0,
+      "related_tests": [
+      ],
+      "stop_reasons": ["no_changed_rust_line"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
+      "language": "rust",
+      "base_line": 15,
+      "source_currentness": "base_deleted"
+    }
+  ]
+,
+  "language_completeness": {"completeness":"complete","languages":[{"disclosure":"silent","findings":4,"language":"rust","limitations":[],"status":"complete"}],"mode":"diff","schema_version":"language_completeness.v1","total_findings":4},
+  "finding_routes": [{"explain_command":"ripr explain --root /tmp/rv20396/inc --base trunk --committed --mode draft probe:src_lib.rs:predicate:a6aebe7f","finding_id":"probe:src_lib.rs:predicate:a6aebe7f"},{"explain_command":"ripr explain --root /tmp/rv20396/inc --base trunk --committed --mode draft probe:src_lib.rs:static_unknown:03240a15","finding_id":"probe:src_lib.rs:static_unknown:03240a15"},{"explain_command":"ripr explain --root /tmp/rv20396/inc --base trunk --committed --mode draft probe:src_lib.rs:static_unknown:3b3279ce","finding_id":"probe:src_lib.rs:static_unknown:3b3279ce"},{"explain_command":"ripr explain --root /tmp/rv20396/inc --base trunk --committed --mode draft probe:src_lib.rs:static_unknown:eb265753","finding_id":"probe:src_lib.rs:static_unknown:eb265753"}],
+  "canonical_next_action": {"schema_version":"canonical_next_action.v1","producer":"check_top_result","subject":{"root":".","diff_source":{"committed":{"base":"trunk","head":null}},"item":"base:trunk"},"currentness":{"head_expected":null,"head_observed":null,"config_expected":null,"config_observed":null},"action_class":"unsupported_or_limited","stop":{"kind":"check_triage","case":"candidate_filter_hid_all","detail_route":""},"alternatives":[{"label":"considered finding probe:src_lib.rs:predicate:a6aebe7f","route":"ripr explain --root /tmp/rv20396/inc --base trunk --committed --mode draft probe:src_lib.rs:predicate:a6aebe7f"},{"label":"considered finding probe:src_lib.rs:static_unknown:03240a15","route":"ripr explain --root /tmp/rv20396/inc --base trunk --committed --mode draft probe:src_lib.rs:static_unknown:03240a15"}],"non_claim":"Advisory selection from producer-bound state; it does not execute, complete, or prove the repair, and the display string is never execution authority."}
+}
