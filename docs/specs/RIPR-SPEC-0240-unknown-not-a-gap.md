@@ -1226,8 +1226,13 @@ closed. All of these hold, or the test is not related:
   and a user trait may give it a `parse` method, so it is refused. A `String`
   or any other receiver is refused.
 
-A test related this way never spells `from_str`, so the name-based readings
-cannot tell which assertion holds the result. Such a test's assertion confirms
+A whole-literal receiver in the body of a test in the owner's file was related
+before the other receivers and places above, and its assertions are read as
+before: the rules below never withhold from it, nor from an assertion that
+reads no parse and itself calls a function reaching the owner.
+
+Any other test related this way never spells `from_str`, so the name-based
+readings cannot tell which assertion holds the result. Such a test's assertion confirms
 the change, and counts above weak, only when one compared operand is the parse
 result itself (possibly unwrapped, expected to fail, converted with
 `to_string`, or projected to a field; a local bound once to it; or under
@@ -1252,7 +1257,16 @@ with a parse-free value, the helper named there only to be called directly. A
 helper may rebind its parameter once by `let` from a parse-free value. A `&mut`
 borrow or `&mut` type is never parse-free. Any other operand (a free-function
 call, another macro, a closure or match binding, a `mut`, rebound, shadowed or
-deferred local) keeps the admission off. Any other assertion reads
+deferred local) keeps the admission off.
+
+The other operand is also refused when it calls a method or associated function
+on the parsed input (the same string literal, local or parameter), since that
+can be the same parse (`Size::from("7")`, `"7".into()`); constructors,
+`String::from` and the `std` text methods of `str` are not such calls. When the
+changed line names the impl's workspace-declared error type, the other operand
+is refused if it names that type only in a type argument or in the base of a
+field or index projection (`Ok::<_, Error>(..)`, `(3, Error::Empty).0`), never
+in a compared value. A variant imported bare is not seen. Any other assertion reads
 `observation_unconfirmed`. One limit is shared with the direct call: a `static`
 or `const` declared outside the test file whose value comes from a parse is not
 seen.
