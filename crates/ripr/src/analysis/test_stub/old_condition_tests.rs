@@ -537,14 +537,22 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
     let imported = "pub fn owner(v: i64) -> bool {\n    v >= MAX\n}\n";
     let mut index = diff("src/lib.rs", &imported.replace(">=", ">"), imported);
     assert_eq!(side_in(&index, None, imported, "v >= MAX")?, was("v > MAX"));
-    index.record_removed_lines(
-        "src/limits.rs".to_string(),
-        [(3, "pub const MAX: i64 = 10;".to_string())],
-    );
-    assert_eq!(
-        side_in(&index, None, imported, "v >= MAX")?,
-        OldSide::Unknown
-    );
+    // The changed line of that declaration does not name the constant.
+    let root = std::env::temp_dir().join(format!("ripr-old-limit-{}", std::process::id()));
+    let limits = root.join("src/limits.rs");
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(&limits, "pub const MAX: i64 =\n    11;\n")
+        .map_err(|error| error.to_string())?;
+    index.record("src/limits.rs".to_string(), [2]);
+    index.record_removed_lines("src/limits.rs".to_string(), [(2, "    10;".to_string())]);
+    let change = ConditionChange {
+        root: &root,
+        constant: None,
+        diff: Some(&index),
+    };
+    let side = old_side(change, &seam(imported, "v >= MAX")?, imported);
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    assert_eq!(side, OldSide::Unknown);
     Ok(())
 }
 
@@ -558,6 +566,11 @@ fn a_constant_changed_out_of_sight_leaves_the_old_side_unknown() -> Result<(), S
         (
             "const BASE: i64 = 10;\nconst MAX: i64 = BASE;\n",
             "const BASE: i64 = 11;\nconst MAX: i64 = BASE;\n",
+            OldSide::Unknown,
+        ),
+        (
+            "const fn limit() -> i64 { 10 }\nconst MAX: i64 = limit();\n",
+            "const fn limit() -> i64 { 11 }\nconst MAX: i64 = limit();\n",
             OldSide::Unknown,
         ),
         (
@@ -642,6 +655,9 @@ fn an_input_where_both_versions_return_the_same_is_not_suggested() -> Result<(),
         stub(underflow, "v == 0", "false")?.derived_inputs,
         ["v = 0"]
     );
+    // The earlier branch calls the function again, so it proves nothing.
+    let recursive = "    if v > 10 {\n        return owner(v - 20);\n    }\n    if v > 12 {\n        return 7;\n    }\n    9";
+    assert!(stub(&returns_int(recursive), "v > 12", "false").is_ok());
     // A limit and a result named by a constant.
     let clamp = "const MAX: i64 = 10;\npub fn owner(v: i64) -> i64 {\n    if v >= MAX {\n        return MAX;\n    }\n    v\n}\n";
     assert_eq!(

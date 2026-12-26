@@ -546,7 +546,17 @@ fn check_and_its_stub_suggest_an_input_that_tells_old_from_new() -> Result<(), S
     for (label, old, new, input, was) in cases {
         let scratch = Scratch::create(label, &old)?;
         let root = &scratch.0;
-        for args in [&["add", "-A"][..], &["commit", "-q", "-m", "old"]] {
+        let commit = [
+            "-c",
+            "user.name=ripr",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "old",
+        ];
+        for args in [&["add", "-A"][..], &commit] {
             common::fixture_git::fixture_git_ok(root, args)?;
         }
         std::fs::write(root.join("src/lib.rs"), &new).map_err(|error| error.to_string())?;

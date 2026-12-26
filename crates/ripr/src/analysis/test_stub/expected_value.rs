@@ -679,6 +679,11 @@ impl Context<'_> {
         if let Some(constant) = self.constant(expr) {
             return Some(constant);
         }
+        // A call back into the owner reads the comparison again.
+        let (owner, _) = self.owner?;
+        if mentions(expr.syntax(), &owner.name()?.text()) {
+            return None;
+        }
         let range = expr.syntax().text_range();
         (!range.contains_range(comparison)).then(|| format!("the expression at {range:?}"))
     }

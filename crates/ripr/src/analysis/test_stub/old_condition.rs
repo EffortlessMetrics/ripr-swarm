@@ -21,7 +21,7 @@ use super::separating::parse_condition;
 use super::{one_line, spaced_tokens};
 use crate::analysis_outcome::ChangedLineIndex;
 use ra_ap_syntax::ast::{self, HasName};
-use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
+use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -100,8 +100,9 @@ fn read(change: ConditionChange<'_>, seam: &RepoSeam, source: &str) -> Option<Ol
         change,
         diff,
         path: &path,
-        new: &new,
-        old: &old,
+        new: Names::of(&new),
+        old: Names::of(&old),
+        owner: place.first()?,
     };
     let names = edit
         .new
@@ -170,15 +171,20 @@ fn place_of(function: &ast::Fn) -> Option<Vec<String>> {
     for node in function.syntax().ancestors().skip(1) {
         let named = |name: Option<ast::Name>| name.map(|name| name.text().to_string());
         if let Some(item) = ast::Impl::cast(node.clone()) {
-            let body = item.assoc_item_list()?.syntax().text_range();
-            place.push(
-                tokens(item.syntax())
-                    .into_iter()
-                    .filter(|token| !body.contains_range(token.range))
-                    .map(|token| token.text)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            );
+            // The head only: a large `impl` is not read once per function.
+            let head = item
+                .syntax()
+                .children_with_tokens()
+                .take_while(|element| element.kind() != SyntaxKind::ASSOC_ITEM_LIST)
+                .filter(|element| {
+                    !matches!(element.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT)
+                })
+                .map(|element| match element {
+                    NodeOrToken::Node(node) => spaced_tokens(&node),
+                    NodeOrToken::Token(token) => token.text().to_string(),
+                })
+                .collect::<Vec<_>>();
+            place.push(head.join(" "));
         } else if let Some(item) = ast::Module::cast(node.clone()) {
             place.push(named(item.name())?);
         } else if let Some(item) = ast::Trait::cast(node.clone()) {
@@ -194,6 +200,9 @@ fn functions_at(file: &SourceFile, place: &[String]) -> Vec<ast::Fn> {
     file.syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function.name().map(|name| name.text().to_string()).as_ref() == place.first()
+        })
         .filter(|function| place_of(function).as_deref() == Some(place))
         .collect()
 }
@@ -229,8 +238,10 @@ struct Constants<'a> {
     diff: &'a ChangedLineIndex,
     /// The function's file, as the diff spells it.
     path: &'a str,
-    new: &'a SourceFile,
-    old: &'a SourceFile,
+    new: Names,
+    old: Names,
+    /// The function itself, whose change is the one being read.
+    owner: &'a str,
 }
 
 impl Constants<'_> {
@@ -238,15 +249,15 @@ impl Constants<'_> {
     /// is the same before and after, other than the one the finding is about.
     fn unchanged(&self, names: BTreeSet<String>) -> bool {
         let reported = self.change.constant.map(|(name, _)| name);
-        let mut seen = BTreeSet::new();
+        let mut seen = BTreeSet::from([self.owner.to_string()]);
         let mut queue = names.into_iter().collect::<Vec<_>>();
         while let Some(name) = queue.pop() {
             if Some(name.as_str()) == reported || !seen.insert(name.clone()) {
                 continue;
             }
-            let here = declarations(self.new, &name);
-            if here != declarations(self.old, &name)
-                || imports(self.new, &name) != imports(self.old, &name)
+            let here = self.new.declarations(&name);
+            if here != self.old.declarations(&name)
+                || !self.new.imports(&name).eq(self.old.imports(&name))
             {
                 return false;
             }
@@ -282,8 +293,9 @@ impl Constants<'_> {
             if !new.text.contains(name) && !old.contains(name) {
                 continue;
             }
-            let new = declarations(&parse_clean_source_file(new.text.as_ref())?.tree(), name);
-            if new != declarations(&parse_clean_source_file(&old)?.tree(), name) {
+            let new = Names::of(&parse_clean_source_file(new.text.as_ref())?.tree());
+            let new = new.declarations(name);
+            if new != Names::of(&parse_clean_source_file(&old)?.tree()).declarations(name) {
                 return None;
             }
             read.extend(
@@ -296,28 +308,46 @@ impl Constants<'_> {
     }
 }
 
-/// The constants and statics named `name` in `file`, as text.
-fn declarations(file: &SourceFile, name: &str) -> Vec<String> {
-    file.syntax()
-        .descendants()
-        .filter(|node| ast::Const::can_cast(node.kind()) || ast::Static::can_cast(node.kind()))
-        .filter(|node| {
-            node.children()
-                .find_map(ast::Name::cast)
-                .is_some_and(|declared| declared.text() == name)
-        })
-        .map(|node| spaced_tokens(&node))
-        .collect()
+/// What a file declares and imports, read once.
+struct Names {
+    /// The text of each constant, static and `const fn`, by name.
+    declared: BTreeMap<String, Vec<String>>,
+    imports: Vec<String>,
 }
 
-/// The imports of `file` that name `name` or may bring in any name.
-fn imports(file: &SourceFile, name: &str) -> Vec<String> {
-    file.syntax()
-        .descendants()
-        .filter(|node| ast::Use::can_cast(node.kind()))
-        .map(|node| spaced_tokens(&node))
-        .filter(|text| text.contains('*') || identifiers(text).any(|word| word == name))
-        .collect()
+impl Names {
+    fn of(file: &SourceFile) -> Self {
+        let mut declared = BTreeMap::<String, Vec<String>>::new();
+        let mut imports = Vec::new();
+        for node in file.syntax().descendants() {
+            if ast::Use::can_cast(node.kind()) {
+                imports.push(spaced_tokens(&node));
+                continue;
+            }
+            let constant = ast::Const::can_cast(node.kind())
+                || ast::Static::can_cast(node.kind())
+                || ast::Fn::cast(node.clone())
+                    .is_some_and(|function| function.const_token().is_some());
+            if constant && let Some(name) = node.children().find_map(ast::Name::cast) {
+                declared
+                    .entry(name.text().to_string())
+                    .or_default()
+                    .push(spaced_tokens(&node));
+            }
+        }
+        Self { declared, imports }
+    }
+
+    fn declarations(&self, name: &str) -> &[String] {
+        self.declared.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The imports that name `name` or may bring in any name.
+    fn imports<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a String> {
+        self.imports
+            .iter()
+            .filter(move |text| text.contains('*') || identifiers(text).any(|word| word == name))
+    }
 }
 
 fn identifiers(text: &str) -> impl Iterator<Item = &str> {

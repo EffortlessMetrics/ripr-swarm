@@ -632,7 +632,7 @@ the function, token for token:
   when the consuming function did not change.
 
 Every other constant the function reads must be unchanged as well, through the
-constants it is made of, its imports and the diff's other files.
+constants and `const fn`s it is made of, its imports and the diff's other files.
 Otherwise the old condition is unknown: a rewrite such as swapped branches or
 a clamp turned into a guard can give the same result at the value the
 conditions alone would suggest.
