@@ -1,0 +1,8 @@
+[package]
+name = "returned_comparison_panic_guard_control_fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"

@@ -1,0 +1,12 @@
+# A test that panics on the wrong boundary result pairs a returned comparison (#20216).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_test_that_panics_on_the_wrong_boundary_result_checks_the_returned_comparison",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_panic_the_moved_boundary_does_not_reach_is_no_check",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_panic_guard_is_no_check_where_the_comparison_does_not_decide_the_return",
+]
+fixtures = [
+  "fixtures/returned_comparison_panic_guard",
+  "fixtures/returned_comparison_panic_guard_control",
+]

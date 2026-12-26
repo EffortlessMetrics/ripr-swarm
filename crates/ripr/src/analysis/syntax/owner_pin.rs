@@ -10,6 +10,7 @@ mod always_failing;
 mod fallible_check;
 mod literal_json;
 mod literal_range;
+mod panic_guard;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
@@ -20,6 +21,7 @@ use literal_json::{
 };
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
+pub(crate) use panic_guard::PanicGuard;
 pub(crate) use slice_table::{
     constant_table_call_column, direct_literal_call_column, owner_reference_count,
 };
@@ -79,6 +81,9 @@ struct FunctionAssertions {
     comparison_clean: bool,
     assertions: BTreeMap<AssertionKey, Result<(), AssertionContextRefusal>>,
     macros: BTreeSet<String>,
+    /// #20216: the test's `if <call> { panic!(..) }` guards. Each one's
+    /// verdict is in `assertions` under its key.
+    panic_guards: Vec<PanicGuard>,
     /// Assertions of test-local check helpers this test calls on an eager
     /// path (#6482).
     helper_assertions: BTreeMap<AssertionKey, BorrowedAssertion>,
@@ -423,6 +428,24 @@ impl OwnerPinAssertions {
             .filter(|facts| facts.body == BodyFingerprint::of(body))
             .and_then(|facts| facts.tolerance.as_ref())
             .map_or(&[], |tolerance| tolerance.calls.as_slice())
+    }
+
+    /// #20216: the `if <call> { panic!(..) }` guards of `function` as its
+    /// source spells them, when the scan read the same function text or its
+    /// alias-written form. Whether a guard runs is [`Self::refusal`]'s answer
+    /// for its key.
+    pub(crate) fn panic_guards(&self, function: (usize, usize, &str), body: &str) -> &[PanicGuard] {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .filter(|facts| {
+                let fingerprint = BodyFingerprint::of(body);
+                facts.body == fingerprint
+                    || facts
+                        .aliased
+                        .as_ref()
+                        .is_some_and(|form| form.body == fingerprint)
+            })
+            .map_or(&[], |facts| facts.panic_guards.as_slice())
     }
 
     /// Whether some `use` or `extern crate` of the file binds `test`,
@@ -5403,6 +5426,27 @@ fn owner_pin_assertions_with_matches(
                     .push(guard.syntax().clone());
             }
         }
+        // #20216: the same check written as `if !gate(100) { panic!(..) }`,
+        // under a key no assertion text can spell. Only a test's own body
+        // lends one.
+        let mut panic_guards = Vec::new();
+        if is_test_function(&function) {
+            for guard in function
+                .syntax()
+                .descendants()
+                .filter_map(ast::IfExpr::cast)
+            {
+                let line = lines.line(guard.syntax().text_range().start());
+                let Some(fact) = panic_guard::panic_guard(&guard, line) else {
+                    continue;
+                };
+                candidates
+                    .entry((fact.line, fact.key.clone()))
+                    .or_default()
+                    .push(guard.syntax().clone());
+                panic_guards.push(fact);
+            }
+        }
         let macros = invoked_macro_names(function.syntax());
         let first_return = first_execution_exit(&body, &function, &process_names);
         let mut assertions = admitted_assertions(candidates, &function, first_return);
@@ -5473,6 +5517,7 @@ fn owner_pin_assertions_with_matches(
                 comparison_clean,
                 assertions,
                 macros,
+                panic_guards,
                 helper_assertions,
                 aliased,
                 unconditional_exit_line: unconditional_exit_start(&function, &process_names)
