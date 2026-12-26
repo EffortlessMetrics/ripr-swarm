@@ -139,6 +139,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod react_hook_edit;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;

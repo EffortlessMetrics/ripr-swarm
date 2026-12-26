@@ -1338,10 +1338,11 @@ fn display_mock_path(path: &str) -> String {
     }
 }
 
-pub(crate) fn static_limit_for_change(
+pub(super) fn static_limit_for_change(
     line_text: &str,
     owner: &TypeScriptOwner,
     mock_paths: &[String],
+    hook_edit: Option<&super::react_hook_edit::HookEdit>,
 ) -> Option<TypeScriptStaticLimit> {
     let trimmed = line_text.trim();
     if is_computed_member_call(trimmed) {
@@ -1383,7 +1384,11 @@ pub(crate) fn static_limit_for_change(
     if let Some(limit) = mocked_module_limit(mock_paths) {
         return Some(limit);
     }
-    if let Some(import) = imported_symbol_call(trimmed, &owner.imports) {
+    let imported = match hook_edit {
+        Some(edit) => edit.other_import.as_ref(),
+        None => imported_symbol_call(trimmed, &owner.imports),
+    };
+    if let Some(import) = imported {
         let symbol = if import.namespace {
             format!("{}.*", import.local)
         } else {

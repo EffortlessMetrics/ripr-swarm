@@ -455,3 +455,371 @@ fn the_missing_line_names_the_member_to_assert() -> Result<(), String> {
     assert!(missing.contains("audit"), "{missing}");
     Ok(())
 }
+
+// #21733: identifying a React wrapper gives no credit for observing an update.
+const HOOK_TEST: &str = "import { renderHook, act } from '@testing-library/react';
+import { expect, test } from 'vitest';
+import { useX } from '../src/m';
+
+test('x', () => {
+  const { result } = renderHook(() => useX());
+  act(() => { result.current.open(); });
+  expect(result.current.isOpen).toBe(true);
+});";
+
+fn hook_edit(imports: &str, statement: &str) -> Result<Value, String> {
+    let source = format!(
+        "{imports}\nimport {{ useState }} from 'react';\nexport const useX = () => {{
+  const [isOpen, setIsOpen] = useState(false);
+  {statement}
+  return {{ isOpen, open }};
+}};"
+    );
+    finding(&source, "true", "false", HOOK_TEST)
+}
+
+#[test]
+fn callback_argument_is_an_effect_without_credit_for_the_state_assertion() -> Result<(), String> {
+    for (imports, callee) in [
+        ("import { useCallback } from 'react';", "useCallback"),
+        ("import { useCallback as keep } from 'react';", "keep"),
+        ("import React from 'react';", "React.useCallback"),
+        ("import * as R from 'react';", "R.useCallback"),
+    ] {
+        let row = hook_edit(
+            imports,
+            &format!("const open = {callee}(() => setIsOpen(true), []);"),
+        )?;
+        assert_eq!(row["classification"], "weakly_exposed", "{row}");
+        assert_eq!(row["probe"]["family"], "side_effect", "{row}");
+        assert!(row["static_limit_kind"].is_null(), "{row}");
+        assert!(!row.to_string().contains("missing_import_graph"), "{row}");
+        let step = row["recommended_next_step"]
+            .as_str()
+            .ok_or("missing step")?;
+        assert!(
+            step.contains("call the returned function") && step.contains("assert"),
+            "{step}"
+        );
+        assert_eq!(
+            row["preview_actionability"]["repair_packet_ready"], false,
+            "{row}"
+        );
+    }
+    let local = hook_edit(
+        "const useCallback = (f, deps) => f;",
+        "const open = useCallback(() => setIsOpen(true), []);",
+    )?;
+    assert!(local["static_limit_kind"].is_null(), "{local}");
+    assert!(
+        !local["recommended_next_step"]
+            .to_string()
+            .contains("call the returned function"),
+        "{local}"
+    );
+    Ok(())
+}
+
+#[test]
+fn react_initializers_name_the_render_or_dispatch_to_exercise() -> Result<(), String> {
+    for (imports, call, action) in [
+        (
+            "import { useMemo as memo } from 'react';",
+            "memo(() => true, [])",
+            "render",
+        ),
+        (
+            "import * as R from 'react';",
+            "R.useState(() => true)",
+            "initial render",
+        ),
+        (
+            "import React from 'react';",
+            "React.useRef(true)",
+            "initial render",
+        ),
+        (
+            "import { useState } from 'react';",
+            "useState(true)",
+            "initial render",
+        ),
+        (
+            "import { useReducer } from 'react';",
+            "useReducer(state => state, true)",
+            "initial render",
+        ),
+        (
+            "import { useReducer } from 'react';",
+            "useReducer(state => state, 0, () => true)",
+            "initial render",
+        ),
+        (
+            "import { useReducer } from 'react';",
+            "useReducer(() => true, 0)",
+            "dispatch",
+        ),
+    ] {
+        let source = format!(
+            "{imports}\nexport function useX() {{
+  const value = {call};
+  return value;
+}}"
+        );
+        let row = finding(
+            &source,
+            "true",
+            "false",
+            "import { renderHook } from '@testing-library/react';
+import { expect, test } from 'vitest';
+import { useX } from '../src/m';
+test('initial value', () => {
+  const { result } = renderHook(() => useX());
+  expect(result.current).toBeDefined();
+});",
+        )?;
+        assert!(row["static_limit_kind"].is_null(), "{row}");
+        assert_ne!(row["classification"], "exposed", "{row}");
+        let step = row["recommended_next_step"]
+            .as_str()
+            .ok_or("missing step")?;
+        assert!(step.contains(action) && step.contains("assert"), "{row}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_respelled_memo_literal_keeps_the_no_assertion_step() -> Result<(), String> {
+    let row = finding(
+        "import { useMemo } from 'react';
+export const useX = () => {
+  const open = useMemo(() => 'ok', []);
+  return { open };
+};",
+        "'ok'",
+        r#""ok""#,
+        HOOK_TEST,
+    )?;
+    assert_eq!(row["classification"], "infection_unknown", "{row}");
+    assert!(row["static_limit_kind"].is_null(), "{row}");
+    assert!(
+        row["recommended_next_step"]
+            .as_str()
+            .is_some_and(|step| step.contains("no assertion is requested")),
+        "{row}"
+    );
+    Ok(())
+}
+
+#[test]
+fn other_imports_and_unsupported_hook_arguments_keep_the_limit() -> Result<(), String> {
+    let named = "import { useCallback } from 'react';";
+    let removed_deps = finding(
+        &format!(
+            "{named}\nexport function useX() {{
+  const open = useCallback(() => setIsOpen(true), []);
+  return {{ open }};
+}}"
+        ),
+        ", []",
+        "",
+        HOOK_TEST,
+    )?;
+    assert_eq!(
+        removed_deps["static_limit_kind"], "missing_import_graph",
+        "{removed_deps}"
+    );
+    for (imports, statement, symbol) in [
+        (
+            "import { useRef } from 'react'; import { Box } from './api';",
+            "const open = useRef(new Box<boolean>(true));",
+            "Box",
+        ),
+        (
+            "import { useRef } from 'react'; import { Box as Crate } from './api';",
+            "const open = useRef(new Crate (true));",
+            "Crate",
+        ),
+        (
+            "import { useCallback } from 'react'; import { save as write } from './api';",
+            "const open = useCallback(() => write(true), []);",
+            "write",
+        ),
+        (
+            "import { useCallback } from 'react'; import { save } from './api';",
+            "const open = useCallback(() => save<boolean>(true), []);",
+            "save",
+        ),
+        (
+            "import { useReducer } from 'react';",
+            "const open = useReducer(...args, true);",
+            "useReducer",
+        ),
+        (
+            "import * as R from 'react';",
+            "const open = R.useCallback(() => R.other(true), []);",
+            "R.*",
+        ),
+        (
+            "import { useCallback } from './local';",
+            "const open = useCallback(() => setIsOpen(true), []);",
+            "useCallback",
+        ),
+        (
+            "import { useCallback } from './local'; export { useCallback } from 'react';",
+            "const open = useCallback(() => setIsOpen(true), []);",
+            "useCallback",
+        ),
+        (
+            "import { other as useCallback } from 'react';",
+            "const open = useCallback(() => setIsOpen(true), []);",
+            "useCallback",
+        ),
+        (
+            named,
+            "const open = useCallback(() => setIsOpen(false), [true]);",
+            "useCallback",
+        ),
+        (
+            named,
+            "const open = useCallback(() => () => setIsOpen(true), []);",
+            "useCallback",
+        ),
+        (
+            named,
+            "const open = useCallback(async () => setIsOpen(true), []);",
+            "useCallback",
+        ),
+        (
+            named,
+            "const open = useCallback(make(true), []);",
+            "useCallback",
+        ),
+        (
+            named,
+            "const useCallback = wrap;\n  const open = useCallback(() => setIsOpen(true), []);",
+            "useCallback",
+        ),
+        (
+            named,
+            "const open = useCallback((value = true) => setIsOpen(value), []);",
+            "useCallback",
+        ),
+        (
+            "import { useRef } from 'react';",
+            "const open = useRef(() => true);",
+            "useRef",
+        ),
+    ] {
+        let row = hook_edit(imports, statement)?;
+        assert_eq!(row["static_limit_kind"], "missing_import_graph", "{row}");
+        assert!(
+            row["evidence"]
+                .to_string()
+                .contains(&format!("imported symbol `{symbol}`")),
+            "{row}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_render_alone_does_not_observe_an_uncalled_block_callback() -> Result<(), String> {
+    let test = "import { renderHook } from '@testing-library/react';
+import { expect, test } from 'vitest';
+import { useX } from '../src/m';
+test('initial state', () => {
+  const { result } = renderHook(() => useX());
+  expect(result.current.v).toBe(0);
+});";
+    for body in [
+        "() => { setV(8); }",
+        "function () { setV(8); }",
+        "() => { setV(8); setV(9); }",
+    ] {
+        let row = finding(
+            &format!(
+                "import {{ useCallback, useState }} from 'react';
+export function useX() {{
+  const [v, setV] = useState(0);
+  const go = useCallback({body}, []);
+  return {{ v, go }};
+}}"
+            ),
+            "setV(8)",
+            "setV(7)",
+            test,
+        )?;
+        assert_eq!(row["classification"], "weakly_exposed", "{row}");
+        assert_eq!(
+            row["preview_actionability"]["gap_state"], "unknown",
+            "{row}"
+        );
+        assert_eq!(
+            row["preview_actionability"]["repair_packet_ready"], false,
+            "{row}"
+        );
+        assert!(row["static_limit_kind"].is_null(), "{row}");
+        assert!(
+            row["recommended_next_step"]
+                .as_str()
+                .is_some_and(|step| step.contains("call the returned function")),
+            "{row}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_state_check_does_not_observe_other_hook_blocks() -> Result<(), String> {
+    let test = "import { renderHook } from '@testing-library/react';
+import { expect, test } from 'vitest';
+import { useX } from '../src/m';
+test('initial state', () => {
+  const { result } = renderHook(() => useX());
+  expect(result.current.v).toBe(0);
+});";
+    for (hook, action) in [
+        (
+            "const [v, go] = useReducer((s: number) => { const xs = [s]; xs.push(8);\n    return Math.max(...xs); }, 0);",
+            "dispatch",
+        ),
+        (
+            "const [v] = useState(0);\n  const go = useMemo(() => { const xs = [v]; xs.push(8);\n    return Math.max(...xs); }, [v]);",
+            "render",
+        ),
+        (
+            "const [v] = useState(0);\n  const [go] = useState(() => { const xs = [v]; xs.push(8);\n    return Math.max(...xs); });",
+            "initial render",
+        ),
+    ] {
+        let row = finding(
+            &format!(
+                "import {{ useReducer, useMemo, useState }} from 'react';
+export function useX() {{
+  {hook}
+  return {{ v, go }};
+}}"
+            ),
+            "push(8)",
+            "push(7)",
+            test,
+        )?;
+        assert_eq!(row["classification"], "weakly_exposed", "{row}");
+        assert_eq!(
+            row["preview_actionability"]["gap_state"], "unknown",
+            "{row}"
+        );
+        assert_eq!(
+            row["preview_actionability"]["repair_packet_ready"], false,
+            "{row}"
+        );
+        assert!(row["static_limit_kind"].is_null(), "{row}");
+        assert!(
+            row["recommended_next_step"]
+                .as_str()
+                .is_some_and(|step| step.contains(action)),
+            "{row}"
+        );
+    }
+    Ok(())
+}
