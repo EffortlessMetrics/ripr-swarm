@@ -1,0 +1,17 @@
+# A changed store into one member of the returned object earns no credit from an assertion on another (#17865), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_result_other_member_credit.rs::an_assertion_on_another_member_is_not_credited",
+  "crates/ripr/tests/python_result_other_member_credit.rs::an_assertion_that_reads_the_changed_member_keeps_exposed",
+  "crates/ripr/tests/python_result_other_member_credit.rs::a_store_that_can_reach_another_member_keeps_exposed",
+  "crates/ripr/tests/python_result_other_member_credit.rs::a_new_value_that_can_raise_or_run_code_keeps_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/result_other_member.rs",
+  "crates/ripr/src/analysis/language/python/sink_alignment.rs",
+]
+fixtures = [
+  "fixtures/python_result_other_member_weak",
+  "fixtures/python_result_changed_member_exposed",
+]

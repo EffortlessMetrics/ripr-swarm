@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"headers[\"Cache-Control\"] = \"no-cache\"","line":5}
       ],
       "evidence": ["owner: View.headers_for", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_view.py", "suggested_test_name: test_headers_for", "suggested_test_node_id: tests/test_view.py::test_headers_for", "suggested_verify_command: python -m pytest tests/test_view.py::test_headers_for", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_headers_for)", "test_verify_command: python -m pytest tests/test_view.py::test_headers_for (test_headers_for)", "related_test_relation: syntactic_call (test_headers_for)", "test_oracle: exact_value strong (test_headers_for)", "test_oracle_shape: field_assertion (test_headers_for)"],
-      "missing": ["A strong Python oracle reaches `headers_for`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `headers_for`, but its assertion does not read `[\"Cache-Control\"]`, the part of the result the changed line stores. Add an assertion on `[\"Cache-Control\"]` of the result."],
       "assertion_texts": {
       },
       "activation": {

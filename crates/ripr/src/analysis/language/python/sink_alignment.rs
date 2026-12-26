@@ -1110,6 +1110,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The one member of the returned object the changed line stores, when it
+    /// decides nothing else the result carries (#17865 part B).
+    pub(super) other_member: Option<&'a super::result_other_member::MemberStore>,
     /// Names the owner declares `global`: an assignment to one writes module
     /// state a test reads as `<module>.<name>`, not a local (#17644).
     pub(super) module_globals: &'a [String],
@@ -1537,6 +1540,8 @@ pub(super) fn classify_sink_alignment_prepared(
     sink_alignment_and_rows(owner, related, prep, line_facts, site, change).0
 }
 
+/// The last value says whether an assertion was refused because it reads only
+/// members of the result the changed line does not store (#17865).
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     related: &[RelatedTest],
@@ -1544,7 +1549,7 @@ pub(super) fn sink_alignment_and_rows(
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
     change: SinkAlignmentChange<'_>,
-) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
+) -> (SinkAlignment, Vec<PythonRowSinkAlignment>, bool) {
     let SinkAlignmentChange {
         line_text,
         old_line_text,
@@ -1567,6 +1572,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        other_member,
         module_globals,
         feeds_return,
         unreturned_field_store,
@@ -1612,6 +1618,7 @@ pub(super) fn sink_alignment_and_rows(
         return (
             SinkAlignment::unknown(changed_sink),
             not_applicable_row_sink_alignments(related),
+            false,
         );
     }
     let observed_sink = strong_tests
@@ -1662,11 +1669,12 @@ pub(super) fn sink_alignment_and_rows(
             &|_| true,
         );
         if strong_tests.is_empty() {
-            return (SinkAlignment::unknown(changed_sink), row_alignments);
+            return (SinkAlignment::unknown(changed_sink), row_alignments, false);
         }
         return (
             finding_sink_alignment_from_units(&units, &[], changed_sink, observed_sink),
             row_alignments,
+            false,
         );
     }
 
@@ -2148,11 +2156,26 @@ pub(super) fn sink_alignment_and_rows(
         }
         names
     };
+    // An assertion whose every read of the owner's result goes to a member
+    // the changed line does not store passes on both versions, whichever
+    // branch below its text would satisfy (#17865 part B).
+    let reads_only_other_members = |unit: &AlignmentUnit<'_>| {
+        let (Some(store), Some(test)) = (other_member, unit.test) else {
+            return false;
+        };
+        let callees = coarse_owner_names(unit);
+        let locals = match (owner_class_token.as_ref(), method_name_token.as_ref()) {
+            (Some(class), Some(method)) => owner_method_result_locals(test, owner, class, method),
+            _ => owner_result_locals(test, &callees, owner_is_coroutine),
+        };
+        store.unread_by(&unit.text, test, &callees, &locals)
+    };
     // Every gate but the changed-element one (#1290), which a whole response
     // body read replaces with its own stricter pin of each changed key
     // (#14149).
     let gates_except_changed_element_ok = |unit: &AlignmentUnit<'_>| {
         !unit.effect_only
+            && !reads_only_other_members(unit)
             && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)
@@ -2446,6 +2469,7 @@ pub(super) fn sink_alignment_and_rows(
     (
         finding_sink_alignment_from_units(&units, &branches, changed_sink, observed_sink),
         row_alignments,
+        units.iter().any(reads_only_other_members),
     )
 }
 /// Receivers of `.attr` reads in an assertion text: the trailing

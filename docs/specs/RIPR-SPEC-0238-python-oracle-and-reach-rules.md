@@ -1690,6 +1690,22 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
    removed only).
+   An assertion that reads the owner's result only through other members than
+   the one the changed line stores earns no credit through any branch, for a
+   function or a method, called inline or through a result local (#17865):
+   `headers_for(500)["Content-Type"]` does not observe a changed
+   `headers["Cache-Control"] = ..`. The proof fails open to the existing
+   credit. Both versions of the line store to the same literal key or
+   attribute of one local, and the new value cannot raise or call anything
+   the old one did not. The local is a dict display, `dict(..)`,
+   `SimpleNamespace(..)` or an instance of a same-file class with no base,
+   property or attribute hook, and the undecorated owner mentions it only to
+   build it, store literal members and return it bare, and does not name
+   itself (a recursive call can read the stored member back). The test uses a
+   result local nowhere but in its bind and its assertions, reads no dunder of
+   the result (`__dict__`), and compares with no name taken from the result.
+   Known limit: a property the test itself assigns to the class
+   (`m.Out.c = property(..)`) is not read, so its credit is withheld. The missing-check text names the stored member.
    The bound-receiver credit reads the method's return value, so two shapes
    withhold it (#19409). A changed `self.<field>` store (`self.f = v`,
    `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a tuple
