@@ -126,7 +126,16 @@ pub(crate) fn untracked_reading(
     findings: &[crate::domain::Finding],
     untracked: &[String],
 ) -> UntrackedReading {
-    let stable = |path: &str| path.replace('\\', "/").trim_start_matches("./").to_string();
+    // A backslash separates directories only on Windows; elsewhere it is a
+    // file-name character, and folding it would match another file.
+    let stable = |path: &str| {
+        let path = if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_string()
+        };
+        path.trim_start_matches("./").to_string()
+    };
     let related = findings
         .iter()
         .flat_map(|finding| finding.related_tests.iter())

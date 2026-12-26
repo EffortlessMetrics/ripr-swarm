@@ -4175,6 +4175,14 @@ fn header_names_untracked_test_files_the_worktree_read_related() {
         "{rendered}"
     );
 
+    // A backslash is a file-name character off Windows: `tests\new.rs` is
+    // another file, and a test in `tests/new.rs` does not make it read.
+    if !cfg!(windows) {
+        output.untracked_working_tree_source_paths = vec!["tests\\new.rs".to_string()];
+        let rendered = render(&output);
+        assert!(!rendered.contains("untracked tests read"), "{rendered}");
+    }
+
     // Every untracked file supplied a test: nothing is called not analyzed.
     output.untracked_working_tree_source_paths = vec!["tests/new.rs".to_string()];
     let rendered = render(&output);

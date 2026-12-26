@@ -700,7 +700,9 @@ impl Snapshot {
                 crate::output::analyzed_revisions::name_paths(&reading.read, str::to_string);
             let verb = crate::output::analyzed_revisions::UNTRACKED_READ_VERB;
             let others = if reading.rest_may_hold_tests {
-                format!(" Other untracked files are present, and {may_hold}.")
+                let rest =
+                    crate::output::analyzed_revisions::name_paths(&reading.rest, str::to_string);
+                format!(" Other untracked files are present ({rest}), and {may_hold}.")
             } else {
                 String::new()
             };
