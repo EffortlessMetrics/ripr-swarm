@@ -145,6 +145,102 @@ fn a_production_caller_with_an_untyped_receiver_declines() -> Result<(), String>
 }
 
 #[test]
+fn a_trait_method_of_the_name_may_take_the_call() -> Result<(), String> {
+    let source = |go_receiver: &str, extra: &str| {
+        format!(
+            "{}{}pub fn top(n: u64) -> u64 {{\n    P {{ s: n }}.go()\n}}\n{extra}",
+            type_source("P", SELF_UNIT).replace("fn go(&self)", &format!("fn go({go_receiver})")),
+            type_source("Q", SELF_UNIT),
+        )
+    };
+    for (receiver, declines, extra) in [
+        // A default body, a blanket impl and an impl a macro writes.
+        (
+            "&self",
+            true,
+            "trait Go: Sized { fn go(self) -> u64 { 77 } }\nimpl Go for P {}\n",
+        ),
+        (
+            "&self",
+            true,
+            "trait Go { fn go(self) -> u64; }\nimpl<T> Go for T { fn go(self) -> u64 { 77 } }\n",
+        ),
+        (
+            "&self",
+            true,
+            "trait Go { fn go(self) -> u64; }\nmacro_rules! im { ($t:ty) => { impl Go for $t { fn go(self) -> u64 { 77 } } } }\nim!(P);\n",
+        ),
+        // The lower hop.
+        (
+            "self",
+            true,
+            "trait Unit: Sized { fn unit(self) -> u64 { 77 } }\nimpl Unit for P {}\n",
+        ),
+        // Another method, a comment and a call beside a trait take nothing.
+        (
+            "&self",
+            false,
+            "trait Other: Sized { fn gone(self) -> u64 { 77 } /* fn go(self) */ }\nimpl Other for P {}\n",
+        ),
+        (
+            "&self",
+            false,
+            "trait Other { fn run(&self) -> u64; }\nimpl Other for P { fn run(&self) -> u64 { 1 } }\n",
+        ),
+    ] {
+        let (hops, chain) = chain_above_unit_of("P", &source(receiver, extra))?;
+        if declines {
+            assert!(
+                !hops.iter().any(|(name, _)| name == "top"),
+                "{extra}: {chain:?}"
+            );
+        } else {
+            assert_eq!(
+                hops,
+                vec![owned("go", Some("P")), owned("top", None)],
+                "{extra}: {chain:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `P { .. }.count()` runs `Iterator::count(self)`, and `.into()` runs
+/// `Into::into(self)`, before an inherent `&self` method of the name.
+#[test]
+fn a_std_by_value_method_may_take_the_call() -> Result<(), String> {
+    let source = |method: &str, extra: &str| {
+        let ty = |ty: &str| {
+            type_source(ty, SELF_UNIT).replace("fn go(&self)", &format!("fn {method}(&self)"))
+        };
+        format!(
+            "{}{}pub fn top(n: u64) -> u64 {{\n    P {{ s: n }}.{method}()\n}}\n{extra}",
+            ty("P"),
+            ty("Q"),
+        )
+    };
+    let iterator = |ty: &str| {
+        format!(
+            "impl Iterator for {ty} {{ type Item = u64; fn next(&mut self) -> Option<u64> {{ None }} }}\n"
+        )
+    };
+    for (method, extra, climbs) in [
+        ("into", String::new(), false),
+        ("count", iterator("P"), false),
+        ("count", iterator("Q"), true),
+        ("count", String::new(), true),
+    ] {
+        let (hops, chain) = chain_above_unit_of("P", &source(method, &extra))?;
+        assert_eq!(
+            hops.iter().any(|(name, _)| name == "top"),
+            climbs,
+            "{method} {extra}: {chain:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn two_types_of_the_same_name_decline() -> Result<(), String> {
     // `a::P` and `b::P` share the bare type name, so `self.unit()` in either
     // impl is not identified by it.

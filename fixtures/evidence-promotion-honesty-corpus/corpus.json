@@ -10536,6 +10536,21 @@
       ]
     },
     {
+      "id": "rust_same_name_inherent_method_not_bound_when_a_trait_method_takes_the_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rival_method_trait_method_by_value",
+      "vector": "trait_method_that_takes_self_by_value_runs_before_the_inherent_method",
+      "control": "must_stay_no_static_path",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
+      ]
+    },
+    {
       "id": "rust_same_name_generic_param_named_like_type_not_bound_to_that_type",
       "language": "rust",
       "tier": "pure",

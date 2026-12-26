@@ -3,8 +3,9 @@
 //! The same-name rival climb binds a call by the receiver's written type
 //! (`P { .. }.go()`, `P::make(n).go()`). That is evidence only when `P` at
 //! the call is the workspace struct `P`: an alias, a renaming import, a value
-//! binding or a second definition may give the name another meaning. Nothing
-//! here resolves names; any such meaning in reach declines (fail closed).
+//! binding or a second definition may give the name another meaning, and a
+//! trait's method may take the call. Nothing here resolves names; any such
+//! meaning in reach declines (fail closed).
 
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionSummary;
@@ -50,6 +51,70 @@ fn type_name_may_be_ambiguous_uncached(name: &str, index: &RustIndex) -> bool {
                 .any(|masked| use_items(masked).any(|item| imports_variant(item, name, &enums))))
 }
 
+/// The first `{ .. }` block of `text`, or the rest of `text` when it does not
+/// close.
+fn braced_block(text: &str) -> Option<&str> {
+    let body = &text[text.find('{')?..];
+    let mut depth = 0usize;
+    let end = body.char_indices().find_map(|(at, c)| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    });
+    Some(&body[..end.unwrap_or(body.len())])
+}
+
+/// By-value methods of the std traits that any type may have: `Into` and
+/// `TryInto` for every type, `Ord` by derive.
+const STD_BY_VALUE_METHODS: &[&str] = &["into", "try_into", "max", "min", "clamp"];
+
+/// Whether a call `value.method(..)` on a value of `ty` may run a trait's
+/// method and not the inherent one. Rust tries the receiver as it is before it
+/// borrows it, so a trait method that takes `self` wins over an inherent
+/// method that takes `&self`. Any trait of the workspace that declares the
+/// name counts, whatever its receiver and whether or not it is in scope: its
+/// default body, a blanket impl or an impl a macro writes adds no function of
+/// `ty` to the index. An `Iterator` brings its own by-value methods. The
+/// answer is kept per pair for the life of the index.
+pub(super) fn trait_method_may_take_the_call(ty: &str, method: &str, index: &RustIndex) -> bool {
+    if STD_BY_VALUE_METHODS.contains(&method) {
+        return true;
+    }
+    index
+        .call_identity_memos
+        .memo_flag(format!("trait_declares_method:{method}"), || {
+            crate::analysis::test_grip_evidence::masked_index_sources(index)
+                .iter()
+                .any(|masked| a_trait_declares(masked, method))
+        })
+        || index
+            .call_identity_memos
+            .memo_flag(format!("type_is_iterator:{ty}"), || {
+                crate::analysis::test_grip_evidence::masked_index_sources(index)
+                    .iter()
+                    .any(|masked| {
+                        word_starts(masked, ty).any(|at| {
+                            let (name, keyword) = previous_words(&masked[..at]);
+                            keyword == "for" && name.ends_with("Iterator")
+                        })
+                    })
+            })
+}
+
+/// Whether a `trait` block of `text` declares `fn method`.
+fn a_trait_declares(text: &str, method: &str) -> bool {
+    word_starts(text, method).next().is_some()
+        && word_starts(text, "trait").any(|at| {
+            braced_block(&text[at..]).is_some_and(|body| {
+                word_starts(body, method)
+                    .any(|at| previous_words(before_name(&body[..at])).1 == "fn")
+            })
+        })
+}
+
 /// The names of the enums in `text` that have a variant `name` (over-read: a
 /// variant's field types count too).
 fn enums_with_variant(text: &str, name: &str) -> Vec<String> {
@@ -58,17 +123,7 @@ fn enums_with_variant(text: &str, name: &str) -> Vec<String> {
             let rest = text[at + "enum".len()..].trim_start();
             let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let enum_name: String = rest.chars().take_while(|c| is_word(*c)).collect();
-            let body = &rest[rest.find('{')?..];
-            let mut depth = 0usize;
-            let end = body.char_indices().find_map(|(at, c)| {
-                match c {
-                    '{' => depth += 1,
-                    '}' => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-                (depth == 0).then_some(at)
-            });
-            let body = &body[..end.unwrap_or(body.len())];
+            let body = braced_block(rest)?;
             word_starts(body, name)
                 .any(|at| before_name(&body[..at]).ends_with(['{', ',', ']']))
                 .then_some(enum_name)
