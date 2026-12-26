@@ -176,9 +176,8 @@ fn a_build_script_is_followed_to_tsc() -> Result<(), String> {
     Ok(())
 }
 
-/// A stated layout holds while the build runs `tsc`, whatever else it runs.
 #[test]
-fn an_explicit_layout_holds_beside_a_bundler() -> Result<(), String> {
+fn a_layout_holds_while_the_build_runs_tsc() -> Result<(), String> {
     let plain = r#"{"compilerOptions":{"outDir":"dist","rootDir":"src"}}"#;
     let no_emit = r#"{"compilerOptions":{"outDir":"dist","rootDir":"src","noEmit":true}}"#;
     for (config, scripts) in [
@@ -241,6 +240,8 @@ fn unset_root_dir_with_two_candidates_or_unknown_inputs_is_not_tied() -> Result<
     let unknown_tool = scripts(r#""build":"node ./scripts/make.js""#);
     let elsewhere = scripts(r#""build":"cd packages/a && tsc""#);
     let by_name = scripts(r#""build":"npm run tsc","tsc":"tsc -p tsconfig.esm.json""#);
+    let start = scripts(r#""start":"babel lib -d dist && node dist","test":"node --test""#);
+    let one_dash = scripts(r#""build":"babel lib -d dist && tsc -noEmit""#);
     let references = scripts(r#""build":"tsc -b --verbose packages/a""#);
     let lint = scripts(r#""build":"node build.mjs","tsc":"tsc","test":"tsc && node --test""#);
     let no_emit = r#"{"include":["src"],"compilerOptions":{"outDir":"dist","noEmit":true}}"#;
@@ -325,6 +326,20 @@ fn unset_root_dir_with_two_candidates_or_unknown_inputs_is_not_tied() -> Result<
             "tsc-outside-the-build",
             vec![("tsconfig.json", INFERRED), ("package.json", &lint), index],
             other("build", "node build.mjs"),
+        ),
+        (
+            "start-script",
+            vec![("tsconfig.json", INFERRED), ("package.json", &start), index],
+            other("start", "babel"),
+        ),
+        (
+            "one-dash",
+            vec![
+                ("tsconfig.json", explicit),
+                ("package.json", &one_dash),
+                index,
+            ],
+            other("build", "babel"),
         ),
         (
             "explicit-bundler",

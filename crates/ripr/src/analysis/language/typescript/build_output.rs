@@ -301,9 +301,8 @@ fn writes_no_javascript(
             .any(|step| {
                 step.windows(2).any(|pair| {
                     pair[1] == "false"
-                        && pair[0]
-                            .strip_prefix("--")
-                            .is_some_and(|option| option.eq_ignore_ascii_case(name))
+                        && pair[0].starts_with('-')
+                        && pair[0].trim_start_matches('-').eq_ignore_ascii_case(name)
                 })
             })
     };
@@ -397,12 +396,7 @@ fn other_build(scripts: &Scripts) -> (Option<UnmappedCause>, bool) {
     let mut runs_tsc = false;
     let reached = match build {
         Some(_) => scripts_run_by("build", scripts),
-        // A development server writes nothing the tests load.
-        None => scripts
-            .keys()
-            .map(String::as_str)
-            .filter(|name| !matches!(*name, "dev" | "start" | "serve" | "preview" | "watch"))
-            .collect(),
+        None => scripts.keys().map(String::as_str).collect(),
     };
     for script in reached {
         let Some(command) = scripts.get(script).and_then(serde_json::Value::as_str) else {
@@ -541,14 +535,22 @@ fn build_step(words: &[&str], scripts: &Scripts) -> BuildStep {
     if scripts.contains_key(tool) && runs_scripts(words) {
         return BuildStep::Nothing;
     }
+    // Without `build`, Vite is a development server and writes no output.
+    if tool == "vite" && !words.contains(&"build") {
+        return BuildStep::Nothing;
+    }
     if !matches!(tool, "tsc" | "tsgo") {
         return BuildStep::Bundler(tool.to_string());
     }
     let mut builds_references = false;
     let mut words = words[at + 1..].iter().peekable();
     while let Some(word) = words.next() {
-        // Compiler options are read in any case.
-        match word.to_ascii_lowercase().as_str() {
+        // Compiler options are read in any case, with one dash or two.
+        let mut option = word.to_ascii_lowercase();
+        if option.starts_with('-') && !option.starts_with("--") && option.len() > 2 {
+            option.insert(0, '-');
+        }
+        match option.as_str() {
             "--noemit" | "--emitdeclarationonly" => {
                 if words.next_if(|value| **value == "false").is_none() {
                     return BuildStep::Nothing;

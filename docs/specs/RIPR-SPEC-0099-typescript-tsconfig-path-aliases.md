@@ -444,8 +444,11 @@ import that no source file answers names the directory's `index`.
   package directory. No mapping is made when an `include` or `exclude` could
   come from a base config, when a local base sets `rootDir` or another option
   that decides where output goes, or when no input is certain. None is made
-  either when the package's `build` script (followed through the scripts it
-  runs by name), or without one any script, does not run `tsc` on this config.
+  either when the package's `build` script, followed through the scripts it
+  runs by name, does not run `tsc` on this config. Without a `build` script
+  every script is read, and one that builds with another tool or project file
+  refuses the mapping unless another build script (`compile`, `prepack` and
+  the like) runs `tsc` on this config.
 - tshy (`package.json` has a `tshy` object). `dist/esm/<p>` and
   `dist/commonjs/<p>`, each optionally below a configured dialect directory,
   come from `src/<p>`. An import whose source has an override for that build

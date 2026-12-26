@@ -61,7 +61,7 @@ pub(super) fn join_is_free_or_ignored_emit(root: &Path, joined: &str, module: &s
     if directory && files.is_empty() {
         let manifest = root.join(joined).join("package.json");
         if std::fs::symlink_metadata(&manifest).is_ok()
-            && std::fs::read_to_string(&manifest)
+            && super::bounded_read::read_config_capped(root, &manifest)
                 .ok()
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
                 .is_none_or(|manifest| manifest.get("main").is_some())
