@@ -445,7 +445,7 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                             .last()
                             .and_then(|module| module.name())
                             .map(|name| {
-                                crate::analysis::syntax::unraw_identifier(&name.text()).to_string()
+                                crate::analysis::syntax::unraw_identifier(name.text()).to_string()
                             });
                         match root {
                             Some(root) if !scan.macro_module_roots.contains(&root) => {
