@@ -6336,7 +6336,7 @@ fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(
     use std::sync::Arc;
 
     // This observer would flip if, and only if, THIS invocation's
-    // pipeline started a probe worker (a regression of the Skip branch
+    // pipeline started a probe worker (a regression of the no-worker branch
     // to the Run path), regardless of what sibling tests run.
     let observer = ProbeWorkerObserver::observe_only();
     let _seam_guard = ProbeWorkerObserverGuard::install(Arc::clone(&observer));
@@ -6369,6 +6369,12 @@ fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(
             &root.join("src/lib.rs"),
             "pub fn price(a: i32) -> i32 {\n    a - 3\n}\n",
         )?;
+        // #20388: an untracked routed file exists, and a scope that is not
+        // empty still must not pay for naming it.
+        write(
+            &root.join("src/fresh.rs"),
+            "pub fn fresh(a: i32) -> i32 {\n    a + 1\n}\n",
+        )?;
 
         let mut options = draft_diff_options(root.clone());
         options.base = Some("HEAD~1".to_string());
@@ -6382,28 +6388,28 @@ fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(
                 perl_cache_dir: None,
                 scope: &DiffScopeFilter::default(),
             },
-            crate::analysis::DisclosureProbes::Skip,
+            crate::analysis::DisclosureProbes::UntrackedOnEmptyScope,
         )
         .map_err(|err| format!("worktree pipeline failed: {err}"))?;
 
         if observer.worker_started() {
             return Err(
-                "the disclosure-probe worker started under Skip: a consumer that renders \
-                     neither disclosure field must run no probe worker"
+                "the disclosure-probe worker started under UntrackedOnEmptyScope: the \
+                     editor refresh must run no probe worker"
                     .to_string(),
             );
         }
         if analysis.analyzed_revisions.is_some() {
             return Err(
-                "Skip must leave the analyzed-revisions naming absent; the consumer renders \
-                     it never"
+                "UntrackedOnEmptyScope must leave the analyzed-revisions naming absent; \
+                     the consumer renders it never"
                     .to_string(),
             );
         }
         if !analysis.untracked_source_paths.is_empty() {
             return Err(
-                "Skip must leave the untracked-routed-files naming empty; the consumer \
-                     renders it never"
+                "a scope with changed lines must leave the untracked-routed-files naming \
+                     empty; the consumer renders it only for an empty scope"
                     .to_string(),
             );
         }
@@ -6422,6 +6428,85 @@ fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(
                 "the skipped-probe run must stay a complete analysis, got {:?}",
                 outcome.kind
             ));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+/// #20388: an empty analysis scope names the untracked routed files, still
+/// without a probe worker and without the revisions naming. The tracked tree
+/// is clean, so the tracked-only working-tree diff is empty and the new
+/// untracked file is the only input the run did not read.
+#[test]
+fn worktree_pipeline_names_untracked_files_only_for_an_empty_scope() -> Result<(), String> {
+    use crate::config::RustLanguageConfig;
+    use std::sync::Arc;
+
+    let observer = ProbeWorkerObserver::observe_only();
+    let _seam_guard = ProbeWorkerObserverGuard::install(Arc::clone(&observer));
+
+    let root = temp_root("probe-empty-scope-untracked")?;
+    let result = (|| -> Result<(), String> {
+        fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
+        write(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"probe-empty-scope-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"src/lib.rs\"\n",
+        )?;
+        write(
+            &root.join("src/lib.rs"),
+            "pub fn price(a: i32) -> i32 {\n    a - 1\n}\n",
+        )?;
+        fixture_git(&root, &["init", "--initial-branch", "main"])
+            .or_else(|_| fixture_git(&root, &["init"]))?;
+        fixture_git(&root, &["config", "user.email", "test@example.com"])?;
+        fixture_git(&root, &["config", "user.name", "Test"])?;
+        fixture_git(&root, &["config", "commit.gpgsign", "false"])?;
+        fixture_git(&root, &["add", "."])?;
+        fixture_git(&root, &["commit", "-m", "base"])?;
+        write(
+            &root.join("src/fresh.rs"),
+            "pub fn fresh(a: i32) -> i32 {\n    a + 1\n}\n",
+        )?;
+
+        let mut options = draft_diff_options(root.clone());
+        options.base = Some("HEAD".to_string());
+        let analysis = run_worktree_pipeline_with_oracle_policy_and_rust_config(
+            &options,
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+            &RustLanguageConfig::default(),
+            &crate::config::LanguagesConfig::default(),
+            DiffIntake {
+                perl_cache_dir: None,
+                scope: &DiffScopeFilter::default(),
+            },
+            crate::analysis::DisclosureProbes::UntrackedOnEmptyScope,
+        )
+        .map_err(|err| format!("worktree pipeline failed: {err}"))?;
+
+        let kind = analysis
+            .analysis_outcome
+            .as_ref()
+            .map(|outcome| outcome.kind)
+            .ok_or("the run must carry its typed outcome")?;
+        if kind != crate::analysis_outcome::AnalysisOutcomeKind::NoScope {
+            return Err(format!(
+                "a clean tracked tree must be an empty scope, got {kind:?}"
+            ));
+        }
+        if analysis.untracked_source_paths != ["src/fresh.rs".to_string()] {
+            return Err(format!(
+                "the empty scope must name the untracked routed file, got {:?}",
+                analysis.untracked_source_paths
+            ));
+        }
+        if observer.worker_started() {
+            return Err("naming untracked files must not start the probe worker".to_string());
+        }
+        if analysis.analyzed_revisions.is_some() {
+            return Err("the analyzed-revisions naming must stay absent".to_string());
         }
         Ok(())
     })();

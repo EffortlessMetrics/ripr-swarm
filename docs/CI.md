@@ -521,7 +521,7 @@ workflow file.
 | --- | --- | --- | --- |
 | Required | Cheap merge-safety and policy invariants. | `fmt`, `cargo check`, clippy, focused tests, static-language, file/workflow/process/dependency policy, output-contract checks for schema/output changes. | Blocking on ordinary PRs that touch the relevant surface. |
 | Advisory | Evidence that helps review but should not block routine work until calibrated. | coverage, Test Analytics, `ripr` self-dogfood, SARIF upload, agent-loop artifacts, Droid review, future Clippy lints, broad security posture scans. | Upload artifacts or comments; do not fail the PR by default. |
-| On-demand / release | Expensive, slow, or release-bearing proof. | `cargo package`, `cargo publish --dry-run`, VSIX packaging, server archive checks, release readiness, full workspace proof. | Run only from each lane's wired `main`, manual dispatch, `release-check`, or `full-ci` trigger; avoid default PR blocking. |
+| On-demand / release | Expensive, slow, or release-bearing proof. | `cargo package`, `cargo xtask publish-dry-run`, VSIX packaging, server archive checks, release readiness, full workspace proof. | Run by each lane's named manual, scheduled or callable route; the `release-check` and `full-ci` labels start no release lane; avoid default PR blocking. |
 
 The current `ci.yml` still carries some release-like proof in the primary Rust
 job. Treat that as legacy posture while the CI split is rolled out. New CI work
@@ -858,16 +858,17 @@ and single-platform CI was the root cause enabling both.
 - **Retained file-policy evidence.** Immediately after unit runs 1 and 2, a
   `cargo test -p xtask --no-run` warm-up step builds the `xtask` package
   selection; then an isolated `policy_checker_facade_runs_current_repo_checks`
-  run writes the report and subject sidecar, and
+  run, started from a copy of that build's `xtask` test executable, writes the
+  report and subject sidecar, and
   `cargo xtask windows-advisory-file-policy-evidence` admits
   `target/ripr/reports/file-policy.md` only when the facade log, cargo status,
   checkout head, sidecar report-byte SHA-256, and packet oracle agree (#5044).
-  The warm-up has the facade command's Cargo selection: the test-name filter and
-  harness flags after `--` choose tests to run, not what Cargo compiles, and
+  The warm-up has the Cargo selection the facade step copies its executable
+  from: a test-name filter chooses tests to run, not what Cargo compiles, and
   `xtask` has no lib target so there are no doctests. Every `--workspace` step
   here selects a different test-mode feature graph (for example `tokio`
   `process` and `test-util` from `ripr` dev-dependencies; #12245), so a cold
-  package selection builds outside the facade's 20-minute wrapper instead of
+  package selection builds outside the facade's wrapper instead of
   inside the checks' budget. The pair sits after run 2, whose own facade
   observation ends on that package selection, so the warm-up is usually
   seconds. The warm-up runs under `!cancelled()` and fails closed: a failure or
@@ -879,8 +880,15 @@ and single-platform CI was the root cause enabling both.
   #12245 stays open until a hosted advisory run shows the facade step green with
   this order. The warm-up covers the facade invocation's outer build only; the
   policy checks it runs still spawn their own `covered_by` Cargo builds inside
-  the wrapper. The facade command, its checks, admission, and 20-minute wrapper
-  are unchanged. A sidecar from another report cannot qualify changed bytes even
+  the wrapper. Since #12668 the facade is that copied executable rather than a
+  `cargo test` child: one `covered_by` build relinks the `xtask` test
+  executable, and Windows refuses to overwrite a running image (facade status
+  101 on runs 49982640112, 50448077864 and 51254965748). The wrapper is 45
+  minutes, the facade child's own build deadline is 40
+  (`RIPR_TOOL_BUILD_TIMEOUT_SECS=2400`) and the step limit is 50, because the
+  check's own builds measured 13 to 19 minutes on hosted Windows; the checks
+  and the admission are unchanged. Proof run 51688282532 admitted the report
+  in 25.6 minutes. A sidecar from another report cannot qualify changed bytes even
   when both reports have valid coverage rows. Uploading
   the path with `if-no-files-found: ignore` is not admission.
 - **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished. The build step's 45 minute limit and the shard job's 90 minute limit are hang guards set from measurement (#19632): on 2026-12-17, 116 green merge-group builds took 16.6 to 27.8 minutes and green shard jobs up to 59.2, so the former 30 and 60 minute limits ejected an entry whenever a hosted runner was slow. Change the two together.
@@ -2505,7 +2513,8 @@ published) or a commit SHA of `EffortlessMetrics/ripr`, not a branch. The defaul
 `pull_request` event the Action fetches the base branch and deepens a shallow
 checkout in doubling steps (50, 100, ... 1,600 commits, then the rest) until
 HEAD meets the base, so the diff has a merge base (#14800). A full checkout is
-not touched. An explicit branch `base` (`origin/main` or `main`) or full
+not touched. An explicit branch `base` (`origin/main`, `main` or
+`refs/heads/main`) or full
 commit SHA is fetched and deepened the same way; a `base` starting with `-` is
 refused with exit 2 (#15399). On a `push` event to the default branch the base
 is the commit before the push, so the pushed commits are what ripr checks. A
@@ -2515,8 +2524,11 @@ report commits that branch already had. A
 run on any other ref with no pull request base (a push to another branch, a
 manual `workflow_dispatch` or scheduled run there)
 compares with the default branch, which the Action fetches and deepens the
-same way (#17884). A manual or scheduled run on the default branch itself has
-nothing to compare and reports an empty diff. With a base such as a tag or
+same way (#17884). A manual, scheduled or first-push run on the default branch
+itself compares with `origin/<default branch>`, whatever that branch is called,
+so it has nothing to compare and reports an empty diff (#20395). If `ripr.toml`
+sets `analysis.base_ref`, those runs use it instead (with `fetch-base`, the
+default branch is still the one fetched and named). With a base such as a tag or
 `origin/main~1`, use `fetch-depth: 0`. If history is still missing,
 `ripr check` names the repair.
 
@@ -3784,7 +3796,7 @@ clearing action here and in their detail text.
 | `claim_identity_missing` | Governing claim or acceptance delta is missing or a placeholder. | Copy the named PR-template lines into the body with a real claim and acceptance delta. |
 | `competing_candidate` | Trusted candidates share a claim and delta. | Record the accepted winner/losing disposition or a proposed replacement in the winning PR body before qualification. |
 | `generated_scope_oversized` | Declared generated lines exceed 40,000. | Split oversized regeneration from the hand-written change while preserving both caps. |
-| `qualification_scope_oversized` | Counted hand-written files/lines exceed 160/3000. | Shrink or recompose handwritten scope, or add the exact data family declaration to both `.gitattributes` and `GENERATED_DECLARATION_ALLOWED`, validate with `--check-attributes`, and land that policy separately. After green qualification, re-apply `merge-ready` and enqueue through the native queue. |
+| `qualification_scope_oversized` | Counted hand-written files/lines exceed 160/3,700 (the values `routed-rust.yml` passes). | Shrink or recompose handwritten scope, or add the exact data family declaration to both `.gitattributes` and `GENERATED_DECLARATION_ALLOWED`, validate with `--check-attributes`, and land that policy separately. After green qualification, re-apply `merge-ready` and enqueue through the native queue. |
 | `generated_declaration_invalid` | `.gitattributes` declares an unsupported shape. | Remove the declaration, or add the exact data-only family and producer to `GENERATED_DECLARATION_ALLOWED`; run `--check-attributes` on the corrected file. |
 | `token_missing` | Read-only GitHub token is absent. | Supply the read-only token and retry. |
 | `repository_missing` | Repository identity is absent. | Supply `<owner>/<repository>` and retry. |
@@ -4058,16 +4070,17 @@ Planned CI work:
 A branch is ready to merge when:
 
 - required gates for touched areas pass on a committed tree
-- the branch is current enough for repository freshness policy, or a maintainer
-  has approved an explicit freshness exception using
-  [Merge freshness and watcher policy](MERGE_WATCH_POLICY.md)
+- the exact head has a `REVIEW_READY` review and a green
+  `Ripr Rust Small Result`, and it lands through the merge queue
+  ([merge flow](MERGE_FLOW.md)); a behind-only branch needs no update
+  ([Merge freshness and watcher policy](MERGE_WATCH_POLICY.md))
 - docs and changelog are updated for user-visible changes
 - static output language rules are preserved
 - spec-test-code traceability is present for behavior changes
 
 Local `--allow-dirty` packaging checks are useful during review but are not a
-substitute for plain package and publish dry-run checks on the final committed
-branch.
+substitute for `cargo package -p ripr --list` and `cargo xtask publish-dry-run`
+on the final committed branch.
 
 ## Invocation-local policy preparation
 

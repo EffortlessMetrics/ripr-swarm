@@ -428,3 +428,15 @@ first_seen = "2026-10-07"
 evidence = ["#6947 full-suite attribution run on c4c2a1a8 (8879 passed, 9 failed; no run id)"]
 symptom = "terminate_tree terminated an unrelated same-name process, once under the full parallel suite; passed in isolation."
 root_cause = "Not established; needs a quiet-machine rerun. The other three tests in #6947 were platform path spellings, not flakes."
+
+[[flake]]
+id = "python-repair-attempt-rebuilt-binary"
+test = "ripr::python_repair_attempt distinct_prepared_attempts_bind_their_exact_packet_inputs"
+lane = "cloud container (cargo test beside cargo xtask goldens check)"
+class = "shared-state"
+status = "fixed"
+first_seen = "2026-12-24"
+evidence = ["#20613 (1 failure, then 7 of 7 passes; no hosted run)"]
+symptom = "equal selections produced different before snapshot content, with no field named."
+root_cause = "The test ran the shared target/debug/ripr for both prepares, and goldens check rebuilds that file. Replacing it between the two prepares with a build of another commit reproduces the message: only analysis_inputs.analyzer_version differs. The original failure named no field, so this is the reproduced cause, not an observed one. Each fixture now runs its own link of the built binary (the #11197 rule), and the failure lists every differing field."
+guard = "a_fixture_keeps_its_ripr_when_the_built_one_is_replaced"

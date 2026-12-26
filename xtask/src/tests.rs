@@ -6794,6 +6794,52 @@ fn non_rust_programming_policy_requires_retention_rule() {
 }
 
 #[test]
+fn effect_runtime_instrument_retention_is_exact_and_declared() -> Result<(), String> {
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../policy/non-rust-allowlist.toml");
+    let allowlist = super::read_file_policy_allowlist(&normalize_path(&policy))?;
+    for path in [
+        "fixtures/effect-corpus/runtime/replay.mjs",
+        "fixtures/effect-corpus/runtime/harness.test.mjs",
+        "fixtures/effect-corpus/runtime/static-contract.test.mjs",
+        "fixtures/effect-corpus/runtime/test-support.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        assert!(super::matches_any_glob(&allowlist, path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("Effect runtime instrument needs retention: {path}"))?;
+        assert!(
+            reason.contains("Effect") && reason.contains("Node"),
+            "{path}: {reason}"
+        );
+    }
+    // Any `.mjs` under `fixtures/` is retained as an analyzed fixture input
+    // by the general fixture rule. A neighbor of the four instrument modules
+    // may only get that reason, never the instrument's.
+    for path in [
+        "fixtures/effect-corpus/runtime/replay-extra.mjs",
+        "fixtures/effect-corpus/runtime/replay.mjs.extra.mjs",
+        "fixtures/effect-corpus/runtime/nested/replay.mjs",
+        "fixtures/effect-corpus/other/replay.mjs",
+        "fixtures/other-corpus/runtime/replay.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("fixture input needs the general retention: {path}"))?;
+        assert!(
+            reason.contains("analyzed inputs") && !reason.contains("Effect"),
+            "{path}: {reason}"
+        );
+    }
+    let outside = "tools/effect-corpus/replay.mjs";
+    assert!(is_non_rust_programming_candidate(outside), "{outside}");
+    assert!(
+        non_rust_programming_retention_reason(outside).is_none(),
+        "{outside}"
+    );
+    Ok(())
+}
+
+#[test]
 fn installed_wheel_identity_retention_is_exact() -> Result<(), String> {
     for (file, retained) in [
         ("verify_installed_wheel.py", true),
@@ -30453,9 +30499,10 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     const COMPLETED: &str = "policy facade child checks completed";
     const TEST: &str = "tests::policy_checker_facade_runs_current_repo_checks";
     // The child's own progress lines, replayed live by the parent below. The
-    // child deadline is longer than the advisory step's outer one (30 minutes
-    // against 20), so an outer deadline discards the captured diagnostic those
-    // phases would otherwise arrive in: the run that hit it (#5044 lane, run
+    // child deadline was longer than the advisory step's outer one (30 minutes
+    // against 20; since #12668 it is 40 against 45), and an outer deadline
+    // discards the captured diagnostic those phases would otherwise arrive in:
+    // the run that hit it (#5044 lane, run
     // 49071240050) retained only "has been running for over 60 seconds". The
     // libtest rows stay captured — a second `test <TEST> ... ok` row in the
     // retained log reads as two observations of this facade.

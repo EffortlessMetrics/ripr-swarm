@@ -361,6 +361,7 @@ mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
 mod uncredited_bool_boundary;
+mod unevaluated_expression;
 mod verify_interpreter;
 mod version_run;
 mod wrapped_call;
@@ -400,6 +401,7 @@ mod module_constants;
 mod module_parse;
 mod nested_result;
 mod no_behavior;
+mod operand_activation;
 mod oracles;
 mod owner_exact;
 mod owner_method_result;
@@ -497,6 +499,7 @@ pub(crate) use source_facts::{detect_python_test_framework, detect_python_test_f
 use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
+pub(crate) use verify_interpreter::src_layout_import_unestablished;
 mod source_utils;
 mod suppress_binding;
 /// The adapter's test-file authority, for partial-diff ordering (#17396).
@@ -3188,6 +3191,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod negated_guard_tests;
 #[cfg(test)]
 mod str_affix_guard_tests;
 
