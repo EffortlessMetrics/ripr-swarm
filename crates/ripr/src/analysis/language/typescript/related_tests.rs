@@ -677,6 +677,7 @@ impl ReExportIndex {
                             chain_names: names.iter().cloned().collect(),
                         }),
                         closure: frame.closure,
+                        callback_factory: None,
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: exported.exported_class.clone(),
@@ -862,6 +863,7 @@ impl ReExportIndex {
                             chain_names: Vec::new(),
                         }),
                         closure: false,
+                        callback_factory: None,
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: None,
@@ -4347,6 +4349,19 @@ fn reaching_module_entry_positions(
             {
                 return None;
             }
+            if entry.callback_factory.as_ref().is_some_and(|factory| {
+                callback_product_passed(
+                    test,
+                    owner,
+                    stand_in,
+                    factory,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+            }) {
+                return Some(position);
+            }
             let receiver = entry
                 .cross_module
                 .as_ref()
@@ -4393,6 +4408,130 @@ fn reaching_module_entry_positions(
                 .then_some(position)
         })
         .collect()
+}
+
+/// A test passes the product of `factory(owner)` to another call (#18334).
+/// The consumer may invoke the callback. This is only a closure path.
+fn callback_product_passed(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    entry: &TypeScriptOwner,
+    factory: &super::module_entries::CallbackFactory,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) || test_mocks_owner_module(test, owner, alias_map, workspace_root)
+        || test.member_replacements_in_file.iter().any(|name| {
+            name == super::tests_extract::MEMBER_REPLACEMENT_ANY
+                || name == &owner.name
+                || name == &entry.name
+                || name == &factory.name
+        })
+    {
+        return false;
+    }
+    let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
+    let masked = super::classifier::ts_mask_literals_and_comments(body);
+    test.imports_in_file.iter().any(|import| {
+        if !import_source_matches_owner(import, &test.file, entry, alias_map, workspace_root)
+            || !callback_import_is_stable(test, &masked, &import.local)
+        {
+            return false;
+        }
+        let binding = if import.namespace && !entry.commonjs_whole_function {
+            format!("{}.{}", import.local, entry.name)
+        } else if !import.namespace && import.imported.as_deref() == Some(&entry.name) {
+            import.local.clone()
+        } else {
+            return false;
+        };
+        masked.match_indices(&binding).any(|(start, _)| {
+            let head = masked[..start].trim_end();
+            let tail = masked[start + binding.len()..].trim_start();
+            head.ends_with('(')
+                && (tail.starts_with([')', ','])
+                    && factory.result == super::module_entries::CallbackProductKind::Callback
+                    && class_entries::callback_runs_synchronously(head)
+                    || tail.starts_with(',')
+                        && match_pattern_slot(
+                            head,
+                            &masked,
+                            test,
+                            reexport_index,
+                            alias_map,
+                            workspace_root,
+                        ))
+        })
+    })
+}
+
+fn callback_import_is_stable(test: &TypeScriptTest, masked: &str, local: &str) -> bool {
+    !enclosing_scope_shadows(test, local)
+        && !local_identifier_declared_in_test_body(masked, local)
+        && !super::tests_extract::identifier_written_strictly(masked, local)
+        && !test
+            .written_locals_in_file
+            .iter()
+            .any(|written| written == local)
+}
+
+/// The first pattern in `match(input).with(pattern, handler)`. A plain
+/// `.with` on an array or a test-local object is a different consumer.
+fn match_pattern_slot(
+    head: &str,
+    masked: &str,
+    test: &TypeScriptTest,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(receiver) = head
+        .strip_suffix('(')
+        .and_then(|head| head.trim_end().strip_suffix("with"))
+        .and_then(|head| head.trim_end().strip_suffix('.'))
+        .map(str::trim_end)
+        .filter(|head| head.ends_with(')'))
+    else {
+        return false;
+    };
+    let Some(open) = class_entries::matching_open_paren(receiver, receiver.len() - 1) else {
+        return false;
+    };
+    let callee = class_entries::before_type_arguments(receiver[..open].trim_end());
+    test.imports_in_file.iter().any(|import| {
+        if import.namespace
+            || import.imported.as_deref() != Some("match")
+            || !callee.ends_with(&import.local)
+            || !has_member_call_boundary(callee, callee.len() - import.local.len())
+            || callee[..callee.len() - import.local.len()]
+                .trim_end()
+                .ends_with('.')
+            || !callback_import_is_stable(test, masked, &import.local)
+            || test
+                .member_replacements_in_file
+                .iter()
+                .any(|name| name == "with" || name == "match" || name == &import.local)
+        {
+            return false;
+        }
+        let Some(module) = normalized_relative_import_module(
+            &test.file,
+            &import.source,
+            alias_map,
+            workspace_root,
+        ) else {
+            return false;
+        };
+        let mocked = |module: &str| test_mocks_module(test, module, alias_map, workspace_root);
+        matches!(
+            reexport_index.resolve_export(&module, "match", 0, &mut Vec::new(), &mocked),
+            ExportResolution::Found(_, _)
+        )
+    })
 }
 
 /// Whether `test` calls `property` of the exported object `stand_in` names
