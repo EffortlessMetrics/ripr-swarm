@@ -174,18 +174,54 @@ fn a_rerun_of_an_undeclared_test_file_keeps_refusing() -> Result<(), String> {
     assert_rerun_refuses(&Crate::new("")?, TEST_FILE)
 }
 
-#[test]
-fn a_rerun_of_a_switched_off_test_target_refuses() -> Result<(), String> {
+/// A crate whose only compiled test sits in `tests/gate.rs`, under the same
+/// name the repo helpers look for. `table` is appended to the manifest.
+fn gate_crate(table: &str) -> Result<Crate, String> {
     let fixture = Crate::new("")?;
-    fixture.write(
-        "Cargo.toml",
-        &format!("{MANIFEST}\n[[test]]\nname = \"gate\"\ntest = false\n"),
-    )?;
+    fixture.write("Cargo.toml", &format!("{MANIFEST}{table}"))?;
     fixture.write(
         "tests/gate.rs",
-        "#[test]\nfn gate() {\n    assert_eq!(p::discount(100), 90);\n}\n",
+        "#[test]\nfn discount_at_boundary() {\n    assert_eq!(p::discount(100), 90);\n}\n",
     )?;
-    assert_rerun_refuses(&fixture, "tests/gate.rs")
+    Ok(fixture)
+}
+
+const GATE_OFF: &str = "\n[[test]]\nname = \"gate\"\ntest = false\n";
+
+#[test]
+fn a_switched_off_test_target_gets_no_repo_credit() -> Result<(), String> {
+    let running = gate_crate("")?;
+    assert!(running.seam_report()?.1, "seam inventory lost a run test");
+    assert!(running.findings()?.1 > 0, "repo findings lost a run test");
+
+    let switched_off = gate_crate(GATE_OFF)?;
+    let (seams, credited) = switched_off.seam_report()?;
+    assert!(seams > 0, "the owner still seeds seams");
+    assert!(!credited, "seam inventory credited a switched-off test");
+    let (findings, related) = switched_off.findings()?;
+    assert!(findings > 0, "the owner still has findings");
+    assert_eq!(related, 0, "repo findings related a switched-off test");
+    Ok(())
+}
+
+#[test]
+fn a_rerun_of_a_switched_off_test_target_refuses() -> Result<(), String> {
+    assert_rerun_refuses(&gate_crate(GATE_OFF)?, "tests/gate.rs")
+}
+
+/// Index composition already leaves these tests out, so the selector matches
+/// no parsed test and keeps the older limitation.
+#[test]
+fn a_rerun_of_a_plain_undeclared_src_file_stays_unresolved() -> Result<(), String> {
+    let fixture = Crate::new("")?;
+    fixture.write("src/orphan_tests.rs", "#[test]\nfn orphan() {}\n")?;
+    let report = fixture.rerun("src/orphan_tests.rs")?;
+    assert_eq!(report["state"], "limited", "{report}");
+    assert_eq!(
+        report["limitation"]["kind"], "changed_test_unresolved",
+        "{report}"
+    );
+    Ok(())
 }
 
 #[test]

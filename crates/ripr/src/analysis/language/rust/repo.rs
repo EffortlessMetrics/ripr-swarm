@@ -119,13 +119,7 @@ impl RustAdapter {
         }
         rust_index::eprint_index_limit_disclosures(&index);
         // #6979: the same unbuilt-test drop the diff path applies.
-        super::withhold_unreached_tests(
-            &options.root,
-            &repo_source_role_context,
-            &options.test_harnesses,
-            &mut index,
-            None,
-        );
+        super::withhold_unreached_tests(&options.root, &options.test_harnesses, &mut index, None);
         rust_index::apply_oracle_policy(&mut index, oracle_policy);
         // #13703: keep raw bytes only for files whose indexed text differs;
         // origin capture borrows the rest from the index.

@@ -234,8 +234,10 @@ findings. No file counts as changed there, and the walk runs on the built
 index: an unreached file loses its tests only, so its functions still seed
 repo seams as before. The `test = false`, `harness = false` and unmet
 `required-features` readings apply too: such a file is built, but a default
-`cargo test` does not run its tests. A targeted rerun that names such a file
-refuses with `changed_test_owner_unresolved` (RIPR-SPEC-0123).
+`cargo test` does not run its tests. A targeted rerun that names a file this
+walk empties refuses with `changed_test_owner_unresolved`. A file whose tests
+index composition had already left out has none to select and stays
+`changed_test_unresolved` (RIPR-SPEC-0123).
 
 Known limits. ripr does not run build scripts, so it does not read module
 declarations that `build.rs` generates and a dynamic `include!`
@@ -243,8 +245,9 @@ declarations that `build.rs` generates and a dynamic `include!`
 incomplete and the credit is kept. The target-key readings need `cargo
 metadata --offline` to accept the package; when it does not (for example a
 package inside a workspace that does not list it), the credit is kept. The repo
-seam cache does not key on a non-`.rs` `include!` fragment the walk reads: after
-an edit to such a fragment that declares or drops a test module, a cached repo
+seam cache does not key on a file the walk reads from outside its corpus hash: a
+non-`.rs` `include!` fragment, or a generated `.rs` file the corpus leaves out.
+After an edit to such a file that declares or drops a test module, a cached repo
 result keeps its earlier reading until the cache is cleared or another keyed
 input changes.
 

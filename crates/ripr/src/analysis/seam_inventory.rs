@@ -4664,24 +4664,33 @@ impl OwnedWorkspaceState {
     /// facts from a different workspace (#4996). Nothing is stored or
     /// returned as complete from a refused build.
     fn build_index(&self, config: &RiprConfig) -> Result<super::facts::CachedRustIndex, String> {
+        let mut cached = self.build_index_keeping_all_tests(config)?;
+        self.withhold_unreached_tests(config, &mut cached.index, None);
+        Ok(cached)
+    }
+
+    /// [`Self::build_index`] without the #6979 drop, for a caller that reads
+    /// only function facts and must not pay for the walk.
+    fn build_index_keeping_all_tests(
+        &self,
+        config: &RiprConfig,
+    ) -> Result<super::facts::CachedRustIndex, String> {
         // The fold is in input order, and `files_content_hash` folds sorted
         // paths, so the two compare only for sorted input.
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
-        let mut cached =
-            rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
-                &self.workspace_root,
-                &self.files,
-                harness_registrations(config),
-                None,
-                Arc::clone(&self.inputs.providers),
-            )?;
+        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
+            &self.workspace_root,
+            &self.files,
+            harness_registrations(config),
+            None,
+            Arc::clone(&self.inputs.providers),
+        )?;
         if cached.files_content_hash != self.files_content_hash {
             return Err(format!(
                 "workspace Rust sources under {} changed during analysis; retry the run",
                 self.workspace_root.display()
             ));
         }
-        self.withhold_unreached_tests(config, &mut cached.index, None);
         Ok(cached)
     }
 
@@ -4726,14 +4735,8 @@ impl OwnedWorkspaceState {
         index: &mut RustIndex,
         keep: Option<&Path>,
     ) -> bool {
-        let context = layout_role_context(
-            &self.workspace_root,
-            config,
-            self.files.iter().map(PathBuf::as_path),
-        );
         super::language::withhold_unreached_tests(
             &self.workspace_root,
-            &context,
             harness_registrations(config),
             index,
             keep,
@@ -5013,7 +5016,7 @@ pub(crate) fn locate_seam_file_at_with_config(
     let limit = repo_exposure_seam_limit()?.map(|(limit, _)| limit);
     let state = collect_workspace_state(root, config)?;
     let production_files = production_files_from_state_with_role(&state, config);
-    let mut cached = state.build_index(config)?;
+    let mut cached = state.build_index_keeping_all_tests(config)?;
     rust_index::apply_oracle_policy(&mut cached.index, config.oracles());
     cancellation::checkpoint()?;
     #[cfg(test)]

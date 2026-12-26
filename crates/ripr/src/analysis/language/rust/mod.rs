@@ -294,7 +294,6 @@ fn drop_unreached_test_files(
 /// can refuse it by name; the result says whether that file is unreached.
 pub(in crate::analysis) fn withhold_unreached_tests(
     root: &Path,
-    source_role_context: &workspace::SourceRoleContext,
     test_harnesses: &[crate::config::TestHarnessRegistration],
     index: &mut RustIndex,
     keep: Option<&Path>,
@@ -305,8 +304,10 @@ pub(in crate::analysis) fn withhold_unreached_tests(
             .iter()
             .map(|(path, facts)| (path.clone(), facts.data().source.as_bytes()))
             .collect::<Vec<_>>();
-        let orphans =
-            unreached_test_files(root, source_role_context, &[], test_harnesses, &sources);
+        // With no changed path the walk reads nothing from a source-role
+        // context, so the default one is enough.
+        let context = workspace::SourceRoleContext::default();
+        let orphans = unreached_test_files(root, &context, &[], test_harnesses, &sources);
         sources
             .into_iter()
             .map(|(path, _)| path)

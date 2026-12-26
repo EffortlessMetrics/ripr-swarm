@@ -96,11 +96,16 @@ repository-relative test file or an unambiguous `path::test_node` selector
 within that file. An unknown or ambiguous node is a named limitation
 (`changed_test_unresolved`, `changed_test_owner_unresolved`, or
 `changed_test_owner_ambiguous`).
-`changed_test_owner_unresolved` also refuses a file whose tests ripr can show a
-default `cargo test` does not run (#6979): no Cargo target's module tree
-reaches it, or only a `test = false`, `harness = false` or unmet
-`required-features` target builds it. The limits of that determination are in
-RIPR-SPEC-0153.
+`changed_test_owner_unresolved` also refuses a file that still has parsed tests
+in the index but that ripr can show a default `cargo test` does not run
+(#6979), such as an undeclared file in a subdirectory of `src/` or `tests/`, or
+a `[[test]]` target with `test = false`, `harness = false` or unmet
+`required-features`. When index composition has already left a file's tests out,
+the file stays `changed_test_unresolved`: for example a plain undeclared
+`src/<name>.rs` or a stray file outside Cargo's directories that composition
+proves uncompiled, or a file only a switched-off `[lib]` or `[[bin]]`, an
+example, a bench or an undiscovered root builds. The limits of both
+determinations are in RIPR-SPEC-0153.
 Exact occurrence admission shares the existing file-composition authority: included, unresolved or unadmitted module provenance remains refused; supported `#[cfg(test)]` module declarations remain admitted. Container attributes must also preserve source items: known built-in metadata/lints and structurally inert or inactive `cfg_attr` are supported, while opaque or qualified lookalike attributes are refused. The closed preserving forms include crate `no_std`/`no_main` flags, `feature` identifier lists and `recursion_limit`/`type_length_limit` literal values, including recursively preserving `cfg_attr` wrappers. Unknown conditions cannot admit a possible `cfg` exclusion or opaque introduction. Root attributes remain checked; source preservation does not prove compiler feature availability, prelude identity or libtest invocation. Existing owner-binding eligibility remains independently required, including its conservative nested `cfg_attr` owner-file refusal. This does not extend arbitrary function-harness provenance.
 
 The finite stable crate metadata category additionally admits `no_builtins` and source-preserving `no_implicit_prelude`, string `crate_name`/`crate_type`/`windows_subsystem`, and a single string `debugger_visualizer(natvis_file = ...)` or `gdb_script_file` entry. String shape and value decoding are separate from the opaque CFG token authority. Crate names retain the Reference character restriction; crate types use the seven documented values and subsystem values are `console`/`windows`. Crate-only metadata uses inner attribute form; debugger metadata also applies to module declarations. Qualified, raw-head, numeric, byte, computed or malformed introductions remain unsupported. Rust forbids `crate_name`/`crate_type` inside `cfg_attr`, including inactive and nested introductions, so these wrappers refuse rather than borrowing inactivity as crate identity. The indexed Cargo target and binding authority remain unchanged; metadata does not prove target linkage, proc-macro execution, Windows behavior, debugger invocation or external-file trust. The independent no-implicit-prelude macro-binding refusal remains in force: a direct qualified body call may retain static owner selection while an unproven assertion operand refuses.

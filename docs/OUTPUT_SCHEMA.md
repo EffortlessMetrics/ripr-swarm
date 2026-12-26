@@ -23262,12 +23262,16 @@ names the repository-relative parsed test file and may append
 ambiguous node is a named limitation: `state: "limited"`, an empty `seams`
 array, exit 0, and `limitation.kind` `changed_test_unresolved` (no parsed test
 matches the file or node), `changed_test_owner_unresolved` (the selected tests
-call no production owner ripr resolves, or ripr can show that a default
-`cargo test` does not run the selected file's tests: no Cargo target's module
-tree reaches the file, or only a `test = false`, `harness = false` or unmet
-`required-features` target builds it; `limitation.message` says which of the
-two applies), or `changed_test_owner_ambiguous`
-(two production functions share a called name). The index is built before the
+call no production owner ripr resolves, or the file still has parsed tests in
+the index but ripr can show that a default `cargo test` does not run them, such
+as an undeclared file in a subdirectory of `src/` or `tests/`, or a `[[test]]`
+target with `test = false`, `harness = false` or unmet `required-features`;
+`limitation.message` says which of the two applies), or
+`changed_test_owner_ambiguous`
+(two production functions share a called name). A file whose tests index
+composition has already left out stays `changed_test_unresolved`, for example a
+plain undeclared `src/<name>.rs` or a file only a switched-off `[lib]` or
+`[[bin]]`, an example or a bench builds (RIPR-SPEC-0123). The index is built before the
 selector resolves, so `cache` still reports the file-fact work that ran and
 the `input_fingerprint`. Without a node, all parsed
 tests in the file participate. The report returns only seams owned by uniquely resolved
