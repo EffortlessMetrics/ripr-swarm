@@ -129,19 +129,53 @@ pub(super) fn relay_analysis_trace(stderr: &str) {
     }
 }
 
+const RESOURCE_COST_TRACE_PREFIX: &str = "ripr_resource_cost_receipt ";
+
+/// The trace families the relay forwards to hosted logs.
+fn is_relayed_trace_line(line: &str) -> bool {
+    line.starts_with("ripr_repo_exposure_latency ") || line.starts_with(RESOURCE_COST_TRACE_PREFIX)
+}
+
+/// Every line the analyzer's trace switch adds to stderr. The relay forwards
+/// only some of them; none belongs in a child failure reason.
+fn is_analyzer_trace_line(line: &str) -> bool {
+    is_relayed_trace_line(line)
+        || line.starts_with("ripr_work_counts ")
+        || line
+            .split_once(' ')
+            .is_some_and(|(kind, _)| kind.starts_with("ripr_") && kind.ends_with("_receipt"))
+}
+
+/// Child stderr without analyzer trace lines, so a bounded failure reason
+/// keeps the error instead of the telemetry written ahead of it.
+pub(super) fn without_analyzer_trace(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| !is_analyzer_trace_line(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn retained_analysis_trace(stderr: &str) -> Vec<String> {
     const MAX_TRACE_LINES: usize = 256;
     let mut retained = Vec::new();
     let mut omitted = 0;
-    for line in stderr.lines().filter(|line| {
-        line.starts_with("ripr_repo_exposure_latency ")
-            || line.starts_with("ripr_resource_cost_receipt ")
-    }) {
+    // The analyzer writes its resource receipt last, so the latest one past
+    // the cap is still kept.
+    let mut late_resource_cost = None;
+    for line in stderr.lines().filter(|line| is_relayed_trace_line(line)) {
         if retained.len() < MAX_TRACE_LINES {
             retained.push(bounded_text(line, 4096, 1));
-        } else {
-            omitted += 1;
+            continue;
         }
+        omitted += 1;
+        if line.starts_with(RESOURCE_COST_TRACE_PREFIX) {
+            late_resource_cost = Some(line);
+        }
+    }
+    if let Some(line) = late_resource_cost {
+        retained.push(bounded_text(line, 4096, 1));
+        omitted -= 1;
     }
     if omitted > 0 {
         retained.push(json!({"pr_evidence_analysis_trace_omitted_lines": omitted}).to_string());
@@ -597,6 +631,7 @@ fn describe_native_status(status: Option<ExitStatus>) -> String {
 }
 
 fn actionable_child_reason(stdout: &str, stderr: &str) -> String {
+    let stderr = without_analyzer_trace(stderr);
     let stderr = stderr.trim();
     if !stderr.is_empty() {
         return bounded_text(
@@ -3066,6 +3101,45 @@ mod tests {
         assert_eq!(
             retained[256],
             "{\"pr_evidence_analysis_trace_omitted_lines\":2}"
+        );
+    }
+
+    #[test]
+    fn analysis_trace_relay_keeps_the_final_resource_receipt_past_the_cap() {
+        let receipt = "ripr_resource_cost_receipt token=last {}";
+        let mut input = "ripr_repo_exposure_latency phase=index\n".repeat(300);
+        input.push_str("ripr_resource_cost_receipt token=earlier {}\n");
+        input.push_str(receipt);
+        input.push('\n');
+        input.push_str(&"ripr_repo_exposure_latency phase=tail\n".repeat(2));
+        let retained = retained_analysis_trace(&input);
+        assert_eq!(retained.len(), 258);
+        assert_eq!(retained[256], receipt);
+        assert_eq!(
+            retained[257],
+            "{\"pr_evidence_analysis_trace_omitted_lines\":47}"
+        );
+    }
+
+    #[test]
+    fn child_failure_reason_drops_trace_lines_and_keeps_the_error() {
+        let mut stderr =
+            "ripr_repo_exposure_latency phase=index status=ok duration_ms=1\n".repeat(14);
+        for trace in [
+            "ripr_file_fact_cache_receipt token=t {}",
+            "ripr_cache_family_store_receipt token=t {}",
+            "ripr_work_counts token=t {}",
+            "ripr_resource_cost_receipt token=t {}",
+        ] {
+            stderr.push_str(trace);
+            stderr.push('\n');
+        }
+        stderr.push_str("ripr: the diff could not be read\n");
+        let message = format_ripr_check_child_failure(None, "", &stderr);
+        assert_eq!(
+            message,
+            "ripr check for PR evidence failed (native status: unknown)\n\
+             ripr: the diff could not be read"
         );
     }
 

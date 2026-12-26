@@ -6,7 +6,9 @@
 //! gate policy must consume the resulting artifact rather than infer
 //! causality from paths or line proximity.
 
-use super::pr_evidence::{phase_observation, relay_analysis_trace, timed_phase};
+use super::pr_evidence::{
+    phase_observation, relay_analysis_trace, timed_phase, without_analyzer_trace,
+};
 use super::write_parented_file;
 use crate::run::{capture_output_with_timeout, run_output_owned};
 // Use the product comparison without exporting an implementation-only Rust API.
@@ -192,10 +194,10 @@ fn materialize_snapshot(
                 return Err(format!("{label} snapshot timed out"));
             }
             if output.status.is_none_or(|status| !status.success()) {
-                return Err(format!(
-                    "{label} snapshot failed\nstdout:\n{}\nstderr:\n{}",
-                    output.stdout.trim(),
-                    output.stderr.trim()
+                return Err(snapshot_failure_reason(
+                    label,
+                    &output.stdout,
+                    &output.stderr,
                 ));
             }
             Ok(())
@@ -230,6 +232,14 @@ fn materialize_snapshot(
     }
 }
 
+fn snapshot_failure_reason(label: &str, stdout: &str, stderr: &str) -> String {
+    format!(
+        "{label} snapshot failed\nstdout:\n{}\nstderr:\n{}",
+        stdout.trim(),
+        without_analyzer_trace(stderr).trim()
+    )
+}
+
 /// The analysis root inside the detached worktree of one revision. An
 /// absolute root is mapped to its place under `repo` so the snapshot still
 /// reads the pinned commit; analyzing the live checkout instead would record
@@ -256,6 +266,17 @@ fn snapshot_root(repo: &Path, worktree: &Path, root: &str) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_failure_reason_carries_no_analyzer_trace() {
+        let mut stderr =
+            "ripr_repo_exposure_latency phase=index status=ok duration_ms=1\n".repeat(14);
+        stderr.push_str("ripr_resource_cost_receipt token=t {}\nripr: boom\n");
+        assert_eq!(
+            snapshot_failure_reason("base", "", &stderr),
+            "base snapshot failed\nstdout:\n\nstderr:\nripr: boom"
+        );
+    }
 
     #[test]
     fn snapshot_root_pins_relative_and_absolute_scope_to_the_worktree() -> Result<(), String> {

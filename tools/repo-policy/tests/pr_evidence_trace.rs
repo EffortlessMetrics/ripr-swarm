@@ -1,5 +1,5 @@
 //! Hosted source contract only: telemetry is enabled for PR evidence, not globally.
-//! This does not establish analyzer speed or a native queue measurement (#12940).
+//! This does not establish analyzer speed or a native queue measurement (#13577).
 const WORKFLOW: &str = include_str!("../../../.github/workflows/rust-gates.yml");
 const ENABLE: &str = "          RIPR_REPO_EXPOSURE_LATENCY_TRACE: \"1\"";
 
