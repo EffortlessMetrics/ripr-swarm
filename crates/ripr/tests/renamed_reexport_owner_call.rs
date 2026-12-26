@@ -157,17 +157,20 @@ const TAX_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n
 #[test]
 fn a_renamed_reexport_call_keeps_the_answer_of_the_tests_other_checks() -> Result<(), String> {
     let lib = "pub fn tax(n: i32) -> i32 {\n    n + 1\n}\npub fn price(n: i32) -> i32 {\n    n * 5\n}\npub use price as cost;\n";
-    for (name, line) in [
-        ("price", "assert_eq!(price(1), 5);"),
-        ("cost", "assert_eq!(cost(1), 5);"),
-        ("cost", "let n = cost(1);\n    assert_eq!(n, 5);"),
+    for line in [
+        "assert_eq!(NAME(1), 5);",
+        "let n = NAME(1);\n    assert_eq!(n, 5);",
     ] {
-        let test = format!(
-            "use demo::{{tax, {name}}};\n\n#[test]\nfn t() {{\n    assert_eq!(tax(2), 3);\n    {line}\n}}\n"
-        );
-        let (class, related) = finding_in(lib, TAX_DIFF, &[("t.rs", &test)])?;
-        if class != "exposed" || related != ["t"] {
-            return Err(format!("{line}: got {class} with {related:?}"));
+        let read = |name: &str| {
+            let line = line.replace("NAME", name);
+            let test = format!(
+                "use demo::{{tax, {name}}};\n\n#[test]\nfn t() {{\n    assert_eq!(tax(2), 3);\n    {line}\n}}\n"
+            );
+            finding_in(lib, TAX_DIFF, &[("t.rs", &test)])
+        };
+        let (direct, renamed) = (read("price")?, read("cost")?);
+        if direct.0 != "exposed" || renamed != direct {
+            return Err(format!("{line}: price {direct:?}, cost {renamed:?}"));
         }
     }
     Ok(())

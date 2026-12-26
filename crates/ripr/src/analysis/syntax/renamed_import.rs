@@ -192,8 +192,9 @@ fn unambiguous_aliases_of(scopes: &NameScopes, shape: AliasShape) -> Vec<Alias> 
 
 /// The plain imports visible to the test that name a function its crate
 /// root re-exports under another name (#20212): `use demo::cost;` where
-/// `demo`'s root holds `pub use price as cost;`. Each import passes the same scope checks as a renaming import, so the call it binds
-/// is rewritten to that path only where the import provably binds it.
+/// `demo`'s root holds `pub use price as cost;`. Each import passes the same
+/// scope checks as a renaming import, so the call it binds is rewritten to
+/// that path only where the import provably binds it.
 fn reexport_aliases(scopes: &NameScopes, reexports: &RootReexports) -> Vec<Alias> {
     let mut visible: Vec<&NameScope> = Vec::new();
     for scope in &scopes.scopes {
