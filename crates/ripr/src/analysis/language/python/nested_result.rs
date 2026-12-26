@@ -118,7 +118,9 @@ pub(super) fn python_nested_result_gap(
     let mut excluded = None;
     let mut ignored = false;
     for (line, discarded) in sites? {
-        if let Some(gap) = python_guarded_arm_gap(parent, source, line, candidates, focus) {
+        if let Some(gap) =
+            python_guarded_arm_gap(parent, source, line, candidates, focus, &|| false)
+        {
             excluded = Some(gap);
         } else if discarded {
             ignored = true;

@@ -365,7 +365,28 @@ pub(super) fn owner_paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    run: RunOwnersAndTests<'_>,
+) -> bool {
+    paths_enumerated(owner, owner_source, related_candidates, run, false)
+}
+
+/// [`owner_paths_enumerated`] for a caller that also reads the call of a
+/// callable-form `raises` (`pytest.raises(TypeError, months, "a")`).
+pub(super) fn owner_paths_enumerated_with_raises(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    run: RunOwnersAndTests<'_>,
+) -> bool {
+    paths_enumerated(owner, owner_source, related_candidates, run, true)
+}
+
+fn paths_enumerated(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
     (owners, all_tests): RunOwnersAndTests<'_>,
+    callable_raises: bool,
 ) -> bool {
     // The owner's own module runs code at import: `BIG = months(137)` below
     // `months` computes a value a test may import and assert, an input no
@@ -458,7 +479,13 @@ pub(super) fn owner_paths_enumerated(
             && test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
             && outside_clear(test)
-            && body_calls_enumerated(&test.body_text, &owner.name, &callees, method)
+            && body_calls_enumerated(
+                &test.body_text,
+                &owner.name,
+                &callees,
+                method,
+                callable_raises,
+            )
     };
     let related_plain = related_candidates.iter().all(|candidate| {
         matches!(
@@ -867,7 +894,13 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
 /// replacement field, whose code the token scan cannot read. For a function
 /// owner an attribute call counts only under a spelling the row reader
 /// enumerates (`callees`): `m = src.lib; m.months(137)` is read by no row.
-fn body_calls_enumerated(body: &str, owner: &str, callees: &[String], method: bool) -> bool {
+fn body_calls_enumerated(
+    body: &str,
+    owner: &str,
+    callees: &[String],
+    method: bool,
+    callable_raises: bool,
+) -> bool {
     let aliases: Vec<&str> = callees
         .iter()
         .map(String::as_str)
@@ -912,6 +945,21 @@ fn body_calls_enumerated(body: &str, owner: &str, callees: &[String], method: bo
             // The owner as a value, an alias or a decorator argument is a
             // path no row reads.
             if !called {
+                // `<root>.raises(<name>, <owner>, ...)`, which passes only
+                // the arguments that follow.
+                if callable_raises
+                    && !attribute
+                    && is(before, &Tok::Comma)
+                    && name(i.checked_sub(2)).is_some()
+                    && is(i.checked_sub(3), &Tok::Lpar)
+                    && is(i.checked_sub(5), &Tok::Dot)
+                    && matches!(
+                        (name(i.checked_sub(6)), name(i.checked_sub(4))),
+                        (Some("pytest"), Some("raises")) | (Some("self"), Some("assertRaises"))
+                    )
+                {
+                    continue;
+                }
                 return false;
             }
             if attribute && !method {

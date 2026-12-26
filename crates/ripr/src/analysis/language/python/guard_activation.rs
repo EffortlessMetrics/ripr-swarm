@@ -55,12 +55,15 @@ pub(super) struct GuardedArmGap {
 /// related call enters. Returns `None` when the line is unguarded, when any
 /// observed input may enter the arm, or when static evidence cannot read the
 /// enclosing structure — every one keeps the caller's existing verdict.
+/// `every_path_is_read` answers whether the rows hold every input the tests
+/// give the owner; it is asked only before a raising call is set aside.
 pub(super) fn python_guarded_arm_gap(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    every_path_is_read: &dyn Fn() -> bool,
 ) -> Option<GuardedArmGap> {
     guarded_arm_gap(
         owner,
@@ -68,6 +71,7 @@ pub(super) fn python_guarded_arm_gap(
         changed_line,
         related_candidates,
         focus,
+        every_path_is_read,
         None,
     )
 }
@@ -203,6 +207,7 @@ pub(super) fn python_old_side_guarded_arm_gap(
     changed_line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    every_path_is_read: &dyn Fn() -> bool,
     parameters: &[String],
 ) -> Option<GuardedArmGap> {
     guarded_arm_gap(
@@ -211,6 +216,7 @@ pub(super) fn python_old_side_guarded_arm_gap(
         changed_line,
         related_candidates,
         focus,
+        every_path_is_read,
         Some(parameters),
     )
 }
@@ -253,6 +259,7 @@ fn guarded_arm_gap(
     changed_line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    every_path_is_read: &dyn Fn() -> bool,
     old_side_parameters: Option<&[String]>,
 ) -> Option<GuardedArmGap> {
     let GuardWalk {
@@ -362,9 +369,9 @@ fn guarded_arm_gap(
         // that leaves a guard untaken (`raising_calls.rs`, #21846). Such calls
         // are set aside, and the reading stands on the calls that remain.
         let expected = super::raising_calls::ExpectedRaises::read(owner, related_candidates)?;
-        let returns_plainly = old_side_parameters.is_none()
-            && super::raising_calls::returns_without_raising(owner, owner_source, changed_line);
-        let wrapped = super::raising_calls::is_wrapped(owner);
+        if super::raising_calls::is_wrapped(owner) {
+            return None;
+        }
         let raises_at = |(line, condition): &(usize, String), row: &CallRow, first: bool| {
             condition_raises(
                 condition,
@@ -383,13 +390,13 @@ fn guarded_arm_gap(
                     .chain(&readable_chains)
                     .any(|exit| raises_at(exit, row, true))
         };
-        let raises = |row: &CallRow| {
-            expected.contains(row) && (returns_plainly || (!wrapped && raises_at_a_condition(row)))
-        };
+        let raises = |row: &CallRow| expected.contains(row) && raises_at_a_condition(row);
         let (kept, raising): (Vec<CallRow>, Vec<CallRow>) = rows
             .into_iter()
             .partition(|row| excluded(row) || !raises(row));
-        if kept.is_empty() || !kept.iter().all(excluded) {
+        // The raising call hid any path to the owner that no row shows (a
+        // helper, an alias), so none may be left to enter the arm unseen.
+        if kept.is_empty() || !kept.iter().all(excluded) || !every_path_is_read() {
             return None;
         }
         raising_lines = raising.iter().map(|row| row.line).collect();

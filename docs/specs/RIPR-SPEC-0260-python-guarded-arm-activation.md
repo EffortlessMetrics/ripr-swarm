@@ -87,18 +87,16 @@ bind:
   lines of the calls set aside. Only a call that is the whole body of a
   `pytest.raises` / `assertRaises` / `assertRaisesRegex` block, or the call of
   the callable form, is read, because a passing test shows that it raised. It
-  stopped before the changed line in two cases. First, a guard, exit or chain
-  comparison above the line orders two scalar literals Python cannot order
-  (`"a" > 5`, `None < 1`). In an enclosing guard any `and` operand may be that
-  comparison; in an exit or chain condition it must be the first operand,
-  since a false one ahead of it would let the call reach the line. Second, the
-  changed line holds nothing but the `return` of a literal or of an owner
-  parameter: a call that ran it would have returned. A decorated owner (other
-  than `staticmethod` and `classmethod`), a `return` inside a `with` or a
-  `try` with a `finally`, a generator, `if x[3]: return 1` on one line, a
-  `raises` block nested in the test's own `try` or `with` (other than
-  `self.subTest`), a `raises` that is not pytest's, and a block that does
-  anything with the result (`f(3).upper()`) keep the existing verdict.
+  stopped before the changed line when a guard, exit or chain comparison above
+  the line orders two scalar literals Python cannot order (`"a" > 5`,
+  `None < 1`). In an enclosing guard any `and` operand may be that comparison;
+  in an exit or chain condition it must be the first operand, since a false one
+  ahead of it would let the call reach the line. A call is set aside only when
+  the tests give the owner no input the rows do not show: a helper, an alias, a
+  fixture or `map(clamp, ...)` in the test file keeps the existing verdict. So
+  do a decorated owner (other than `staticmethod` and `classmethod`), a
+  `raises` block nested in the test's own `try` or `with`, a bare `raises`, and
+  a call that raises for any other reason (`int("a")` above the line).
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -729,9 +727,9 @@ text is display only and never feeds a decision:
   `python_exit_above_guard_entered_control` pin the pair end to end.
 
 - `analysis::language::python::raising_calls_tests` (#21846) covers calls that
-  raise at a guard, an exit and a chain condition, calls expected to raise
-  beside a plain `return`, and the calls that keep credit because the raise
-  may follow the changed line. Fixtures
+  raise at a guard, an exit and a chain condition, and the ones that keep
+  credit: a raise no comparison shows, and a path to the owner no row shows.
+  Fixtures
   `python_expected_raise_beside_value_weakly_exposed` and
   `python_expected_raise_beside_entered_control` and their honesty corpus
   rows pin the pair end to end.

@@ -2158,6 +2158,14 @@ fn classify_change_for_owner_inner<'a>(
     // equality side. Unreadable guards, unbound operands, and rows without
     // literal inputs fail open and keep the existing oracle verdict.
     let read_guarded_arm = |related_candidates: &[PythonRelatedCandidate<'_>]| {
+        let every_path_is_read = || {
+            super::constant_arithmetic::owner_paths_enumerated_with_raises(
+                owner,
+                owner_source,
+                related_candidates,
+                (owners, all_tests),
+            )
+        };
         let guarded_arm_gap = (static_limit.is_none()
             && matches!(
                 family,
@@ -2216,6 +2224,7 @@ fn classify_change_for_owner_inner<'a>(
                     statement_line,
                     related_candidates,
                     &focus,
+                    &every_path_is_read,
                 )
                 .or_else(|| {
                     // #9429: a `match` arm or a `.get` default that no
@@ -2295,6 +2304,7 @@ fn classify_change_for_owner_inner<'a>(
                         view.line,
                         related_candidates,
                         &focus,
+                        &every_path_is_read,
                         &view.parameters,
                     )
                 })

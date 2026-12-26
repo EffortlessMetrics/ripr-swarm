@@ -43,7 +43,6 @@ fn assert_class(owner: &str, body: &str, class: ExposureClass) -> Result<(), Str
 
 const GUARDED: &str =
     "def size_of(size, top):\n    if size > top:\n        return 7\n    return size\n";
-const CONVERTS: &str = "def size_of(text, strict=False):\n    size = int(text)\n    if strict:\n        return 7\n    return size\n";
 
 #[test]
 fn a_call_whose_guard_comparison_raises_does_not_run_the_arm() -> Result<(), String> {
@@ -109,69 +108,35 @@ fn an_exit_whose_first_operand_is_false_raises_nothing() -> Result<(), String> {
     )
 }
 
+/// Only an ordering comparison shows where the call stopped. When the edited
+/// line itself used to raise, the `raises` block is what notices the edit.
 #[test]
-fn a_call_expected_to_raise_did_not_run_a_plain_return() -> Result<(), String> {
-    let raises = "    with pytest.raises(ValueError):\n        size_of('bad', strict=True)\n";
-    for returned in ["7", "-7", "(7, strict)"] {
-        let owner = CONVERTS.replace("return 7", &format!("return {returned}"));
+fn a_raise_no_comparison_shows_keeps_credit() -> Result<(), String> {
+    for line in ["return 7", "return int(text) + 7", "int(text); return 7"] {
+        let owner = format!(
+            "def size_of(text, strict=False):\n    if strict:\n        {line}\n    return text\n"
+        );
         assert_class(
             &owner,
-            &format!("{raises}    assert size_of('3') == 3\n"),
-            ExposureClass::WeaklyExposed,
-        )?;
-        assert_class(
-            &owner,
-            &format!(
-                "{raises}    assert size_of('3') == 3\n    assert size_of('3', True) == {returned}\n"
-            ),
+            "    with pytest.raises(ValueError):\n        size_of('bad', True)\n    assert size_of('3') == '3'\n",
             ExposureClass::Exposed,
         )?;
     }
     Ok(())
 }
 
-/// The call ran the changed `return` and something else raised, so the test
-/// may see the edit and the finding keeps its credit.
+/// A call no row shows may enter the arm, so the finding keeps its credit.
 #[test]
-fn a_raise_that_may_follow_the_changed_return_keeps_credit() -> Result<(), String> {
-    let value = "    assert size_of('3') == 3\n";
-    for block in [
-        "        size_of('3', strict=True).upper()\n",
-        "        size = size_of('3', strict=True)\n        size.upper()\n",
-        "        str.upper(size_of('3', strict=True))\n",
+fn a_raising_call_beside_an_unread_path_keeps_credit() -> Result<(), String> {
+    let raises = "    with pytest.raises(TypeError):\n        size_of('a', 5)\n";
+    for unread in [
+        "    size = size_of\n    assert size(9, 5) == 7\n",
+        "    assert list(map(size_of, [9], [5])) == [7]\n",
+        "    assert size_of(4, 5) == 4\n\n\ndef larger(size):\n    return size_of(size, 5)\n\n\ndef test_larger():\n    assert larger(9) == 7\n",
     ] {
-        let body = format!("    with pytest.raises((AttributeError, TypeError)):\n{block}{value}");
-        assert_class(CONVERTS, &body, ExposureClass::Exposed)?;
-    }
-    let raises = "    with pytest.raises(TypeError):\n        size_of('3', strict=True)\n";
-    let raising_return = CONVERTS.replace("return 7", "return size[7]");
-    assert_class(
-        &raising_return,
-        &format!("{raises}{value}"),
-        ExposureClass::Exposed,
-    )?;
-    let swallowed = "    try:\n        with pytest.raises(ValueError):\n            size_of('3', strict=True)\n    except BaseException:\n        pass\n";
-    assert_class(
-        CONVERTS,
-        &format!("{swallowed}{value}"),
-        ExposureClass::Exposed,
-    )
-}
-
-/// The call raised on the changed line itself, ahead of its `return`.
-#[test]
-fn a_return_that_shares_its_line_keeps_credit() -> Result<(), String> {
-    for line in [
-        "if text[7]: return 1",
-        "text = int(text) + 7; return text",
-        "int(text); return 7",
-    ] {
-        let owner = format!(
-            "def size_of(text, strict=False):\n    if strict:\n        {line}\n    return text\n"
-        );
         assert_class(
-            &owner,
-            "    with pytest.raises((IndexError, ValueError)):\n        size_of('bad', True)\n    assert size_of('3') == '3'\n",
+            GUARDED,
+            &format!("{raises}    assert size_of(4, 5) == 4\n{unread}"),
             ExposureClass::Exposed,
         )?;
     }
@@ -187,7 +152,7 @@ fn an_unorderable_argument_that_is_not_expected_to_raise_keeps_credit() -> Resul
         "    assert size_of('9', 5) == 7\n    assert size_of(4, 5) == 4\n",
         ExposureClass::Exposed,
     )?;
-    // Not pytest's `raises`: the file does not import it.
+    // A bare `raises` is not known to be pytest's.
     assert_class(
         GUARDED,
         "    with raises(TypeError):\n        size_of('a', 5)\n    assert size_of(4, 5) == 4\n",
