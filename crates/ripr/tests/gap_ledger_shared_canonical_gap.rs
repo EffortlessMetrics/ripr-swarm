@@ -361,6 +361,8 @@ fn a_folded_ledger_beside_the_guidance_decides_as_the_guidance_alone() -> Result
         ];
         args.extend_from_slice(inputs);
         args.extend_from_slice(&["--out", GATE_JSON]);
+        // Each run must write its own decision: never read the other's.
+        let _ = std::fs::remove_file(root.join(GATE_JSON));
         let output = ripr(root, &args)?;
         let gate = read_json(&root.join(GATE_JSON))?;
         verdicts.push((
