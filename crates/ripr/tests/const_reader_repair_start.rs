@@ -1052,6 +1052,26 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
             source(5, read, &old_reader.replace("n + 1", "n + 2")),
             true,
         ),
+        // A comment is no edit of the reader.
+        (
+            source(3, read, "").replace("pub fn", "/// Times 3.\npub fn"),
+            source(5, read, "").replace("pub fn", "/// Times 5.\npub fn"),
+            true,
+        ),
+        // The name may have been the imported constant before.
+        (
+            format!(
+                "mod two {{\n    pub const FACTOR: u32 = 5;\n}}\n{}",
+                source(3, read, "")
+                    .replace("pub const", "#[cfg(windows)]\npub const")
+                    .replace("pub fn", "#[cfg(not(windows))]\nuse two::FACTOR;\n\npub fn")
+            ),
+            format!(
+                "mod two {{\n    pub const OTHER: u32 = 5;\n}}\n{}",
+                source(5, read, "")
+            ),
+            false,
+        ),
     ] {
         let repo = Repo::create(&old, &new, test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);

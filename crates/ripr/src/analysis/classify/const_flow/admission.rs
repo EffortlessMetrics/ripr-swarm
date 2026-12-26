@@ -81,14 +81,16 @@ fn is_inert(attribute: &ast::Attr) -> bool {
         .is_some_and(|name| INERT.contains(&name.as_str()))
 }
 
-/// Whether the diff leaves `readers` as they were. The old value is evaluated
-/// through the new text of each reader, so with `n <= 12` rewritten to
-/// `n <= LIMIT` beside `LIMIT` 10 to 12 it answers for a function no version
-/// has. A removed `fn` of a reader's name (its `cfg` twin, or the function a
-/// rename replaces) counts as an edit too.
+/// Whether the diff leaves `readers` as they were, and `name` in them the
+/// constant it was. The old value is evaluated through the new text of each
+/// reader, so with `n <= 12` rewritten to `n <= LIMIT` beside `LIMIT` 10 to 12
+/// it answers for a function no version has. A removed `fn` of a reader's name
+/// (its `cfg` twin, or the function a rename replaces) counts as an edit too.
+/// A comment does not.
 ///
 /// `changed` is the diff of the file that holds the constant and its readers.
 pub(in crate::analysis) fn readers_are_unedited(
+    name: &str,
     readers: &[&FunctionSummary],
     changed: Option<&ChangedFile>,
     source: &str,
@@ -96,7 +98,11 @@ pub(in crate::analysis) fn readers_are_unedited(
     let Some(changed) = changed else {
         return false;
     };
+    if removes_another_meaning(name, changed) {
+        return false;
+    }
     let lines: Vec<&str> = source.lines().collect();
+    let is_comment = |text: &str| text.trim().is_empty() || text.trim().starts_with("//");
     readers.iter().all(|reader| {
         // Attributes and comments directly above belong to the reader.
         let above = lines
@@ -110,22 +116,54 @@ pub(in crate::analysis) fn readers_are_unedited(
             .count();
         let span = reader.start_line.saturating_sub(above)..=reader.end_line;
         let declares = |text: &str| {
-            mask_comments_and_strings(text)
-                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                .filter(|word| !word.is_empty())
-                .collect::<Vec<_>>()
+            words(text)
                 .windows(2)
-                .any(|pair| pair[0] == "fn" && pair[1] == reader.name)
+                .any(|pair| matches!(pair, [item, of] if item == "fn" && *of == reader.name))
         };
         !changed
             .added_lines
             .iter()
-            .any(|line| span.contains(&line.new_side_line))
-            && !changed
-                .removed_lines
-                .iter()
-                .any(|line| span.contains(&line.new_side_line) || declares(&line.text))
+            .any(|line| span.contains(&line.new_side_line) && !is_comment(&line.text))
+            && !changed.removed_lines.iter().any(|line| {
+                (span.contains(&line.new_side_line) && !is_comment(&line.text))
+                    || declares(&line.text)
+            })
     })
+}
+
+/// Whether the diff removes more than one declaration of `name`, or an import
+/// that may have brought it: the readers may have read that one before.
+fn removes_another_meaning(name: &str, changed: &ChangedFile) -> bool {
+    let mut declarations = 0;
+    changed.removed_lines.iter().any(|line| {
+        let words = words(&line.text);
+        let has = |word: &str| words.iter().any(|other| other == word);
+        if has("use") && line.text.contains('*') {
+            return true;
+        }
+        if !has(name) {
+            return false;
+        }
+        if has("const") || has("static") {
+            declarations += 1;
+            return declarations > 1;
+        }
+        // `LIMIT,` may stand in a `use` of several lines.
+        has("use")
+            || line
+                .text
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || ch.is_whitespace() || "_:,{}".contains(ch))
+    })
+}
+
+/// The words of `text` outside its comments and strings.
+fn words(text: &str) -> Vec<String> {
+    mask_comments_and_strings(text)
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Whether every assertion of `test` that calls one of `readers`
