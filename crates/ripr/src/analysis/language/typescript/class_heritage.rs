@@ -28,7 +28,8 @@
 //! statement-level freezing intrinsic. Nested member projections and
 //! constructor/prototype/`__proto__` projections are not direct member
 //! accesses. Dynamic code (`eval`, `Function` or `with`) can mutate the
-//! instance or intrinsics outside visible syntax and is opaque. Storing
+//! instance or intrinsics outside visible syntax and is opaque; computed
+//! global or string-literal dynamic-constructor access is included. Storing
 //! `this` in any variable, property or container is opaque immediately; no
 //! carrier-alias shape is enumerated. A
 //! second declaration or a reassignment of the class name, or any mention in
@@ -120,6 +121,38 @@ pub(crate) fn rebound_class_names(
     names
 }
 
+/// Whether runtime imports in this file can rewrite intrinsics before class
+/// code runs. The module that supplies an `extends` base is the target-side
+/// import needed by the class itself; the test runner is the other narrow
+/// exception. Every side-effect or unrelated runtime import is opaque because
+/// its module evaluation order precedes the constructor's freezing call.
+fn imports_make_freezing_intrinsics_uncertain(
+    body: &oxc_allocator::Vec<'_, Statement<'_>>,
+    heritage_base_names: &HashSet<&str>,
+) -> bool {
+    body.iter().any(|statement| {
+        let Statement::ImportDeclaration(import) = statement else {
+            return false;
+        };
+        if import.import_kind.is_type() {
+            return false;
+        }
+        let Some(specifiers) = &import.specifiers else {
+            return true;
+        };
+        if specifiers.is_empty() {
+            return true;
+        }
+        let specifier = import.source.value.as_str();
+        if super::pass_through_input::test_runner_module(specifier) {
+            return false;
+        }
+        !specifiers
+            .iter()
+            .any(|specifier| heritage_base_names.contains(specifier.local().name.as_str()))
+    })
+}
+
 /// The heritage facts of one parsed module.
 pub(crate) fn class_heritage_facts(
     body: &oxc_allocator::Vec<'_, Statement<'_>>,
@@ -172,16 +205,30 @@ pub(crate) fn class_heritage_facts(
             *declared.entry(id.name.as_str()).or_default() += 1;
         }
     }
+    let heritage_base_names: HashSet<&str> = classes
+        .iter()
+        .filter_map(|(class, _, _)| {
+            class.super_class.as_ref().and_then(|base| {
+                if let Expression::Identifier(base) = unwrap_type_wrappers(base) {
+                    Some(base.name.as_str())
+                } else {
+                    None
+                }
+            })
+        })
+        .collect();
     let file_opaque = FILE_OPAQUE_WORDS.iter().any(|word| source.contains(word));
     // Whitespace-free text, so `SpecialCart .prototype` and `this .apply =`
     // read like their unspaced forms.
     let compact_source: String = source.chars().filter(|ch| !ch.is_whitespace()).collect();
-    let freezing_intrinsics_uncertain = intrinsic_roots_shadowed(body)
-        || freezing_member_rewritten(body)
-        || (["freeze", "seal", "preventExtensions"]
-            .iter()
-            .any(|member| source.contains(member))
-            && super::pass_through_input::intrinsic_roots_may_be_rewritten(body, source));
+    let freezing_intrinsics_uncertain =
+        imports_make_freezing_intrinsics_uncertain(body, &heritage_base_names)
+            || intrinsic_roots_shadowed(body)
+            || freezing_member_rewritten(body)
+            || (["freeze", "seal", "preventExtensions"]
+                .iter()
+                .any(|member| source.contains(member))
+                && super::pass_through_input::intrinsic_roots_may_be_rewritten(body, source));
     let mut facts = Vec::new();
     for (class, exported, default_export) in classes {
         let (Some(id), Some(base)) = (class.id.as_ref(), class.super_class.as_ref()) else {
@@ -469,6 +516,7 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
             &mut self,
             member: &oxc_ast::ast::StaticMemberExpression<'a>,
         ) {
+            self.receiver_exposes_this |= member.property.name.as_str() == "constructor";
             let sensitive =
                 matches!(
                     member.property.name.as_str(),
@@ -482,6 +530,8 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
             &mut self,
             member: &oxc_ast::ast::ComputedMemberExpression<'a>,
         ) {
+            self.receiver_exposes_this |=
+                super::pass_through_input::computed_member_dynamic_code_access(member);
             let sensitive = member
                 .static_property_name()
                 .map(|name| matches!(name.as_ref(), "constructor" | "prototype" | "__proto__"))

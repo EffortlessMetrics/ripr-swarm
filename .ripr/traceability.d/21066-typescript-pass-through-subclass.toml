@@ -6,5 +6,6 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::direct_and_non_overriding_factory_inputs_keep_their_reading",
   "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::non_instance_and_resolved_factory_inputs_keep_their_reading",
   "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::constructor_this_escapes_fail_closed_wherever_they_are_nested",
+  "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::computed_access_imported_patches_and_accessor_projections_fail_closed",
   "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::repeated_mutation_intrinsic_aliases_stay_bounded",
 ]

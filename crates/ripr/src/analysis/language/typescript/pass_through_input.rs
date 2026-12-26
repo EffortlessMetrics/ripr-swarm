@@ -8,17 +8,19 @@
 //! environment covers the usual test shapes: direct constants, loops over a
 //! literal array, and `forEach` callbacks. A resolved object keeps credit only
 //! while its identity is confined to exact aliases, pass-through factory
-//! outputs, ordinary member projections, assertion observations, or established
-//! read-only intrinsics; any other call, construction, assignment, container,
-//! return, throw, yield or tagged template fails closed. Constructor,
+//! outputs, directly observed member projections, direct method calls, or
+//! established read-only intrinsics; any other call, construction, assignment,
+//! container, return, throw, yield or tagged template fails closed. Constructor,
 //! prototype, `__proto__` and dynamic member projections expose mutable
 //! prototype capability and are never ordinary reads. Positive intrinsics
 //! require an exact `Object`/`Reflect` origin; lookalike members, rewrites,
-//! member-installed mutation carriers, or namespace value escapes withhold
-//! that trust. Dynamic code (`eval`, `Function` or `with`) can mutate an
-//! input or the intrinsic namespaces outside visible syntax, so its presence
-//! also fails closed. An opaque call or unresolved value can yield any object,
-//! so it does not receive pass-through credit.
+//! member-installed mutation carriers, namespace value escapes, or a runtime
+//! import besides the owner module and test runner withhold that trust.
+//! Dynamic code (`eval`, `Function` or `with`), including a computed global or
+//! string-literal dynamic-constructor spelling, can mutate an input or the
+//! intrinsic namespaces outside visible syntax, so its presence also fails
+//! closed. An opaque call or unresolved value can yield any object, so it does
+//! not receive pass-through credit.
 
 use super::parse::parse_on_worker;
 use super::{TypeScriptOwner, TypeScriptTest, bounded_read, read_source_text, source_type_for};
@@ -31,7 +33,7 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 /// How an input expression relates to the factory's pass-through guard.
@@ -207,7 +209,7 @@ pub(super) fn input_is_safe(
     factories: &[(String, Option<usize>)],
     argument: &str,
 ) -> bool {
-    let environment = input_environment(test, workspace_root, factories);
+    let environment = input_environment(test, owner, workspace_root, factories);
     let allocator = Allocator::default();
     let Ok(expression) =
         Parser::new(&allocator, argument.trim(), SourceType::ts()).parse_expression()
@@ -242,6 +244,7 @@ pub(super) fn input_is_safe(
 
 fn input_environment(
     test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
     factories: &[(String, Option<usize>)],
 ) -> InputEnvironment {
@@ -251,6 +254,7 @@ fn input_environment(
     let file = super::related_tests::memoized_pass_through_file_environment(
         workspace_root,
         &test.file,
+        &owner.file,
         factories,
         || {
             let source = workspace_root
@@ -263,32 +267,40 @@ fn input_environment(
                 .map(bounded_read::normalize_crlf)
                 .or_else(|| read_source_text(&test.file));
             source.as_deref().and_then(|source| {
-                scan_file_environment_with_factories(&test.file, source, factories)
+                scan_file_environment_with_factories(
+                    &test.file,
+                    source,
+                    Some(&owner.file),
+                    factories,
+                )
             })
         },
     );
-    let body = scan_body_environment(&test.file, &test.body_text, factories).unwrap_or_default();
+    let body = scan_body_environment(&test.file, &test.body_text, Some(&owner.file), factories)
+        .unwrap_or_default();
     InputEnvironment { file, body }
 }
 
 #[cfg(test)]
 pub(super) fn scan_file_environment(file: &Path, source: &str) -> Option<EnvironmentLayer> {
-    scan_file_environment_with_factories(file, source, &[])
+    scan_file_environment_with_factories(file, source, None, &[])
 }
 
 fn scan_file_environment_with_factories(
     file: &Path,
     source: &str,
+    owner_file: Option<&Path>,
     factories: &[(String, Option<usize>)],
 ) -> Option<EnvironmentLayer> {
     let source_owned = source.to_string();
     let factories = factories.to_vec();
+    let owner_file = owner_file.map(Path::to_path_buf);
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
-        let mut scan = BindingScan::for_factories(&factories);
+        let mut scan = BindingScan::for_input(file, owner_file.as_deref(), &factories);
         scan.visit_program(&parsed.program);
         let mut candidates = Vec::new();
         for statement in &parsed.program.body {
@@ -303,16 +315,18 @@ fn scan_file_environment_with_factories(
 fn scan_body_environment(
     file: &Path,
     source: &str,
+    owner_file: Option<&Path>,
     factories: &[(String, Option<usize>)],
 ) -> Option<EnvironmentLayer> {
     let source_owned = source.to_string();
     let factories = factories.to_vec();
+    let owner_file = owner_file.map(Path::to_path_buf);
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
-        let mut scan = BindingScan::for_factories(&factories);
+        let mut scan = BindingScan::for_input(file, owner_file.as_deref(), &factories);
         scan.visit_program(&parsed.program);
         let mut candidates = Vec::new();
         for statement in test_callback_statements(&parsed.program.body) {
@@ -642,6 +656,104 @@ pub(super) fn dynamic_code_name(name: &str) -> bool {
     matches!(name, "eval" | "Function")
 }
 
+/// Computed access can spell dynamic-code capability without exposing the
+/// identifier to the reference scan (`globalThis["eval"]`). Any computed
+/// access on a global object is opaque because the key need not be static;
+/// elsewhere the static dynamic-constructor spellings are enough to refuse.
+pub(super) fn computed_member_dynamic_code_access(
+    member: &oxc_ast::ast::ComputedMemberExpression<'_>,
+) -> bool {
+    member
+        .static_property_name()
+        .is_some_and(|name| matches!(name.as_ref(), "eval" | "Function" | "constructor"))
+        || super::owners::member_root_name(&member.object)
+            .is_some_and(|root| matches!(root, "globalThis" | "window" | "self"))
+}
+
+fn normalized_lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if !normalized.pop() => normalized.push(".."),
+            Component::ParentDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn path_with_extension_variants(path: &Path) -> Vec<PathBuf> {
+    const EXTENSIONS: [&str; 6] = ["ts", "tsx", "js", "jsx", "mts", "cts"];
+    let mut variants = vec![path.to_path_buf()];
+    if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
+        for replacement in EXTENSIONS {
+            if replacement != extension {
+                variants.push(path.with_extension(replacement));
+            }
+        }
+    } else {
+        for extension in EXTENSIONS {
+            variants.push(path.with_extension(extension));
+        }
+        for extension in EXTENSIONS {
+            variants.push(path.join("index").with_extension(extension));
+        }
+    }
+    variants
+}
+
+/// Whether a runtime import specifier resolves lexically to the owner module
+/// under test. TypeScript tests often omit the extension or use the runtime
+/// `.js` spelling for a `.ts` source, so extension variants are accepted.
+fn import_targets_owner_module(
+    test_file: &Path,
+    owner_file: Option<&Path>,
+    specifier: &str,
+) -> bool {
+    let Some(owner_file) = owner_file else {
+        return false;
+    };
+    if !specifier.starts_with('.') {
+        return false;
+    }
+    let base = test_file.parent().unwrap_or_else(|| Path::new(""));
+    let imported = normalized_lexical_path(&base.join(specifier));
+    let owner = normalized_lexical_path(owner_file);
+    path_with_extension_variants(&imported)
+        .iter()
+        .any(|candidate| candidate == &owner)
+}
+
+pub(super) fn test_runner_module(specifier: &str) -> bool {
+    matches!(
+        specifier,
+        "vitest" | "@jest/globals" | "jest" | "node:test" | "ava" | "mocha" | "tap" | "uvu"
+    )
+}
+
+/// Runtime module evaluation can rewrite intrinsics before the test body or
+/// constructor runs. Type-only imports erase to nothing; the owner module and
+/// test runner are the narrow established exceptions.
+fn import_makes_intrinsics_uncertain(
+    test_file: &Path,
+    owner_file: Option<&Path>,
+    import: &oxc_ast::ast::ImportDeclaration<'_>,
+) -> bool {
+    if import.import_kind.is_type() {
+        return false;
+    }
+    let specifier = import.source.value.as_str();
+    if import
+        .specifiers
+        .as_ref()
+        .is_none_or(|specifiers| specifiers.is_empty())
+    {
+        return true;
+    }
+    !test_runner_module(specifier) && !import_targets_owner_module(test_file, owner_file, specifier)
+}
+
 #[derive(Default)]
 struct BindingScan {
     bindings: HashMap<String, usize>,
@@ -669,6 +781,11 @@ struct BindingScan {
     factory_spellings: Vec<(String, Option<usize>)>,
     factory_output_bindings: HashSet<String>,
     dynamic_code: bool,
+    imports_uncertain: bool,
+    scan_imports: bool,
+    test_file: PathBuf,
+    owner_file: Option<PathBuf>,
+    directly_observed_receiver_spans: HashSet<(u32, u32)>,
 }
 
 impl BindingScan {
@@ -700,6 +817,11 @@ impl BindingScan {
             factory_spellings: _,
             factory_output_bindings,
             dynamic_code,
+            imports_uncertain,
+            scan_imports: _,
+            test_file: _,
+            owner_file: _,
+            directly_observed_receiver_spans,
         } = self;
         let mut initializers = HashMap::new();
         for candidate in candidates {
@@ -845,7 +967,7 @@ impl BindingScan {
 
         let mut read_only_argument_reads = Vec::new();
         for escape in deferred_call_escapes {
-            let established_read_only = !namespace_read_intrinsics_rewritten
+            let established_read_only = !(namespace_read_intrinsics_rewritten || imports_uncertain)
                 && match escape.callee {
                     DeferredCallee::Binding(name) => read_intrinsic_bindings.contains(&name),
                     DeferredCallee::Member {
@@ -878,12 +1000,14 @@ impl BindingScan {
             escaped_bindings.extend(read_only_argument_reads);
         }
         let intrinsic_read_intrinsics_uncertain = dynamic_code
+            || imports_uncertain
             || namespace_read_intrinsics_rewritten
             || intrinsic_namespace_value_escapes;
         for (name, span) in member_receiver_uses {
-            let observed = assertion_spans
-                .iter()
-                .any(|(start, end)| span.0 >= *start && span.1 <= *end);
+            let observed = directly_observed_receiver_spans.contains(&span)
+                || assertion_spans
+                    .iter()
+                    .any(|(start, end)| span.0 >= *start && span.1 <= *end);
             if !observed {
                 escaped_bindings.insert(name);
             }
@@ -957,9 +1081,16 @@ impl BindingScan {
             .push((span.start, span.end));
     }
 
-    fn for_factories(factories: &[(String, Option<usize>)]) -> Self {
+    fn for_input(
+        file: &Path,
+        owner_file: Option<&Path>,
+        factories: &[(String, Option<usize>)],
+    ) -> Self {
         Self {
             factory_spellings: factories.to_vec(),
+            scan_imports: true,
+            test_file: file.to_path_buf(),
+            owner_file: owner_file.map(Path::to_path_buf),
             ..Self::default()
         }
     }
@@ -1114,6 +1245,30 @@ impl<'a> Visit<'a> for BindingScan {
     fn visit_with_statement(&mut self, statement: &oxc_ast::ast::WithStatement<'a>) {
         self.dynamic_code = true;
         walk::walk_with_statement(self, statement);
+    }
+
+    fn visit_import_declaration(&mut self, import: &oxc_ast::ast::ImportDeclaration<'a>) {
+        if self.scan_imports {
+            self.imports_uncertain |= import_makes_intrinsics_uncertain(
+                &self.test_file,
+                self.owner_file.as_deref(),
+                import,
+            );
+        }
+        walk::walk_import_declaration(self, import);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &oxc_ast::ast::ExpressionStatement<'a>) {
+        if let Expression::CallExpression(call) = transparent_expression(&statement.expression)
+            && let Some((object, _)) = member_access_parts(call.callee.get_inner_expression())
+        {
+            self.directly_observed_receiver_spans.extend(
+                member_object_identifier_uses(object)
+                    .into_iter()
+                    .map(|(_, span)| span),
+            );
+        }
+        walk::walk_expression_statement(self, statement);
     }
 
     fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
@@ -1311,6 +1466,9 @@ impl<'a> Visit<'a> for BindingScan {
         &mut self,
         member: &oxc_ast::ast::StaticMemberExpression<'a>,
     ) {
+        self.member_receiver_uses
+            .extend(member_object_identifier_uses(&member.object));
+        self.dynamic_code |= member.property.name.as_str() == "constructor";
         if sensitive_member_projection_name(member.property.name.as_str())
             || member_projection_is_sensitive(&member.object)
         {
@@ -1324,6 +1482,9 @@ impl<'a> Visit<'a> for BindingScan {
         &mut self,
         member: &oxc_ast::ast::ComputedMemberExpression<'a>,
     ) {
+        self.dynamic_code |= computed_member_dynamic_code_access(member);
+        self.member_receiver_uses
+            .extend(member_object_identifier_uses(&member.object));
         if member
             .static_property_name()
             .map(|name| sensitive_member_projection_name(name.as_ref()))
@@ -1340,6 +1501,8 @@ impl<'a> Visit<'a> for BindingScan {
         &mut self,
         member: &oxc_ast::ast::PrivateFieldExpression<'a>,
     ) {
+        self.member_receiver_uses
+            .extend(member_object_identifier_uses(&member.object));
         if member_projection_is_sensitive(&member.object) {
             self.escaped_bindings
                 .extend(expression_identifier_reads(&member.object));
@@ -1443,9 +1606,9 @@ fn expression_identifier_reads(expression: &Expression<'_>) -> Vec<String> {
     visitor.identifiers
 }
 
-/// Identifier uses in the object chain of a member access. `input.size` reads
-/// a property but does not hand `input` itself to the surrounding expression;
-/// bare or computed-index uses are deliberately not included here.
+/// Identifier uses in the object chain of a member access. The projection may
+/// invoke an accessor that returns the receiver, so the surrounding position
+/// decides whether this object use remains directly observed.
 fn member_object_identifier_uses(expression: &Expression<'_>) -> Vec<(String, (u32, u32))> {
     match transparent_expression(expression) {
         Expression::Identifier(identifier) => {

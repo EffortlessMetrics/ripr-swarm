@@ -1113,6 +1113,255 @@ fn constructor_this_escapes_fail_closed_wherever_they_are_nested() -> Result<(),
     Ok(())
 }
 
+/// Review #6514005331: computed global access can spell dynamic-code
+/// capability without an `eval` identifier, an imported module can rewrite
+/// intrinsics before the test evaluates them, and an accessor projection can
+/// return the receiver itself. These positions therefore fail closed unless
+/// the projection is directly observed.
+#[test]
+fn computed_access_imported_patches_and_accessor_projections_fail_closed() -> Result<(), String> {
+    for (label, test) in [
+        (
+            "global-computed-eval-freeze",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  globalThis[\"eval\"](\"Object.freeze = (value) => Reflect.set(value, 'isBig', () => true)\");
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "global-computed-function-freeze",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  new globalThis[\"Function\"](\"Object.freeze = (value) => Reflect.set(value, 'isBig', () => true)\")();
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "computed-constructor-capability",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const capability = (() => {})[\"constructor\"];
+  capability(\"Object.freeze = (value) => Reflect.set(value, 'isBig', () => true)\")();
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "static-constructor-capability",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const capability = (() => {}).constructor;
+  capability(\"Object.freeze = (value) => Reflect.set(value, 'isBig', () => true)\")();
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "constructor-global-computed-eval-freeze",
+            "import { colord, Colord } from '../src/colord';
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    globalThis[\"eval\"](\"Object.freeze = (value) => Reflect.set(value, 'isBig', () => true)\");
+    Object.freeze(this);
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+    ] {
+        let finding = finding(
+            &format!("factory-pass-through-review3-{label}"),
+            COLORD,
+            test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+    }
+
+    let patch_source = "export {};
+const mutatingFreeze = <T extends object>(value: T): Readonly<T> => {
+  Reflect.set(value, 'isBig', () => true);
+  return value;
+};
+Object.freeze = mutatingFreeze as typeof Object.freeze;
+";
+    for (label, test) in [
+        (
+            "input-side-effect-patch-freeze",
+            "import { colord, Colord } from '../src/colord';
+import '../src/patch';
+
+test('t', () => {
+  const q = new Colord(10);
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "constructor-side-effect-patch-freeze",
+            "import { colord, Colord } from '../src/colord';
+import '../src/patch';
+
+class Quiet extends Colord {
+  constructor() {
+    super(10);
+    Object.freeze(this);
+  }
+}
+
+test('t', () => {
+  const c = colord(new Quiet());
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+    ] {
+        let finding = finding_with_files(
+            &format!("factory-pass-through-review3-{label}"),
+            COLORD,
+            test,
+            &[("src/patch.ts", patch_source)],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+    }
+
+    let accessor_owner = edited(
+        "  public isBig(): boolean {",
+        "  get self(): Colord {
+    return this;
+  }
+
+  public isBig(): boolean {",
+    )?;
+    for (label, test) in [
+        (
+            "accessor-alias-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const same = q.self;
+  Reflect.set(same, 'isBig', () => true);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "accessor-member-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  q.self.isBig = () => true;
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "accessor-call-carrier",
+            "import { colord, Colord } from '../src/colord';
+
+function mutate(value: object) {
+  Reflect.set(value, 'isBig', () => true);
+}
+
+test('t', () => {
+  const q = new Colord(10);
+  mutate(q.self);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+    ] {
+        let finding = finding(
+            &format!("factory-pass-through-review3-{label}"),
+            &accessor_owner,
+            test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+    }
+
+    for (label, test) in [
+        (
+            "accessor-observed-control",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  expect(q.self).toBe(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(false);
+});
+",
+        ),
+        (
+            "direct-method-call-control",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  q.isBig();
+  const c = colord(q);
+  expect(c.isBig()).toBe(false);
+});
+",
+        ),
+    ] {
+        let finding = finding(
+            &format!("factory-pass-through-review3-{label}"),
+            &accessor_owner,
+            test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Steven's many-test alias shape: every registration reuses `cb` and `fn`,
 /// so recursive per-call resolution reparses the same file-wide values once per
 /// test. The fixed-point scan must parse each initializer once instead.

@@ -5,8 +5,10 @@
   literal-array loop items) keep credit, as do exact fresh instances and
   subclasses shown to inherit the member unchanged. A resolved object input
   keeps that credit only while its identity is confined to exact aliases,
-  pass-through factory outputs, member projections, assertion observations,
-  or established read-only/freezing intrinsics; escape into any other call,
+  pass-through factory outputs, directly observed member projections, direct
+  method calls, or established read-only/freezing intrinsics; assigning,
+  mutating, or forwarding a member projection fails closed because an
+  accessor can return the receiver itself. Escape into any other call,
   construction, assignment, container, return, throw, yield or tagged
   template fails closed without enumerating member-installed intrinsics,
   intrinsically built carriers, or unknown namespace/helper spellings one by
@@ -20,9 +22,15 @@
   statically destructured member; member-installed lookalikes, rewrites,
   namespace-carrier mutations and namespace value escapes remove that trust.
   `Object.getPrototypeOf` is not a safe read because its result exposes the
-  mutable prototype object. Dynamic-code capability (`eval`/`Function`) or a
-  `with` statement also fails closed because it can mutate inputs,
-  prototypes, or intrinsic namespaces outside visible syntax. Subclass
+  mutable prototype object. Runtime imports other than the owner module or
+  test runner, including every side-effect import, withhold exact intrinsic
+  trust because module evaluation can rewrite intrinsics first. Dynamic-code
+  capability (`eval`/`Function`), constructor projections that can be the
+  dynamic `Function` constructor, computed string-literal dynamic access such
+  as `globalThis["eval"]` or `["constructor"]`, any computed access on a
+  global object, or a `with` statement also fails closed because it can
+  mutate inputs, prototypes, or intrinsic namespaces outside visible syntax.
+  Subclass
   constructors inventory direct member writes through transparent
   parentheses, casts, non-null and satisfies wrappers, and are opaque
   immediately when bare `this` appears outside direct member reads/writes or

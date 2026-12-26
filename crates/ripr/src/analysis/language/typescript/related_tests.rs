@@ -9997,7 +9997,12 @@ struct ImportModuleTable {
 }
 
 type NestedAliasVerdict = Option<std::rc::Rc<TsAliasMap>>;
-type PassThroughFileEnvironmentKey = (Option<PathBuf>, PathBuf, Vec<(String, Option<usize>)>);
+type PassThroughFileEnvironmentKey = (
+    Option<PathBuf>,
+    PathBuf,
+    PathBuf,
+    Vec<(String, Option<usize>)>,
+);
 type PassThroughFileEnvironments = HashMap<
     PassThroughFileEnvironmentKey,
     Option<std::rc::Rc<super::pass_through_input::EnvironmentLayer>>,
@@ -10094,6 +10099,7 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
 pub(super) fn memoized_pass_through_file_environment(
     workspace_root: Option<&Path>,
     file: &Path,
+    owner_file: &Path,
     factories: &[(String, Option<usize>)],
     compute: impl FnOnce() -> Option<super::pass_through_input::EnvironmentLayer>,
 ) -> Option<std::rc::Rc<super::pass_through_input::EnvironmentLayer>> {
@@ -10101,6 +10107,7 @@ pub(super) fn memoized_pass_through_file_environment(
         &(
             workspace_root.map(Path::to_path_buf),
             file.to_path_buf(),
+            owner_file.to_path_buf(),
             factories.to_vec(),
         ),
         |cache| &mut cache.pass_through_file_environments,
