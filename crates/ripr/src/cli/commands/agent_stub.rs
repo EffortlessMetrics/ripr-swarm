@@ -38,7 +38,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     }
     ensure_command_root_noted(&options.root, "agent stub")?;
     let config = load_for_root(&options.root).map_err(CommandError::Failure)?;
-    let mut resolution = match resolve_test_stub(&options.root, &config, &options.selector) {
+    let resolution = match resolve_test_stub(&options.root, &config, &options.selector) {
         Ok(resolution) => resolution,
         Err(error) => {
             let (refusal_kind, message, list_selectors) = match error {
@@ -76,45 +76,15 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             return Err(CommandError::Decision(message));
         }
     };
-    // #11978: a stub for a gap elsewhere must not be taken for the one the
-    // caller named. Refuse before any disclosure or write.
-    let at_target = off_target_json(&options.selector, &resolution);
-    if let Some(at_target) = &at_target
-        && !options.nearest
-    {
-        let message = off_target_message(&options, &resolution);
-        if options.json {
-            let rendered =
-                render_selector_refusal_document(&options.selector, "no_gap_at_line", &message)?;
-            let mut document: serde_json::Value =
-                serde_json::from_str(&rendered).map_err(|error| {
-                    CommandError::Failure(format!("reread agent stub refusal failed: {error}"))
-                })?;
-            document["at_target"] = at_target.clone();
-            write_stdout_refusal_json(render(&document)?).map_err(CommandError::Failure)?;
-        }
-        return Err(CommandError::Decision(format!("agent stub: {message}")));
-    }
     // #8990 review X3: `already_present` was read from the placement file
     // before this moment; a concurrent edit can add or remove the stub in
     // between. Re-resolve from current bytes before the write gate trusts
     // the skip: a stub that vanished falls through to the normal guarded
     // write, and a workspace that no longer resolves the seam refuses with
     // the rerun message instead of reporting success from stale bytes.
-    if options.write
-        && resolution
-            .outcome
-            .as_ref()
-            .is_ok_and(|stub| stub.already_present)
-    {
-        match revalidate_already_present_stub(&options.root, &config, &options.selector) {
-            Ok(AlreadyPresentRevalidation::Current(fresh))
-            | Ok(AlreadyPresentRevalidation::Rewrite(fresh)) => {
-                resolution = *fresh;
-            }
-            Err(message) => return Err(CommandError::Failure(message)),
-        }
-    }
+    let (resolution, at_target) = revalidate_then_gate(&options, resolution, || {
+        revalidate_already_present_stub(&options.root, &config, &options.selector)
+    })?;
     let mut disclosure = stub_grip_disclosure(&resolution.seam_id, resolution.grip_class, &config);
     // #15278: the inventory judges the whole seam; `ripr check` judges the
     // changed line. When check reads a gap there, the stub is for that gap.
@@ -487,6 +457,53 @@ fn write_command(options: &AgentStubOptions) -> String {
     format!("ripr agent stub --root {root} {selector} --write")
 }
 
+/// The last word on which resolution is disclosed or written: revalidate an
+/// `already_present` skip before `--write` trusts it, then apply the
+/// off-target gate to whatever remains, so a re-resolution cannot swap in
+/// another line's gap past the refusal (#11978).
+fn revalidate_then_gate(
+    options: &AgentStubOptions,
+    mut resolution: TestStubResolution,
+    revalidate: impl FnOnce() -> Result<AlreadyPresentRevalidation, String>,
+) -> Result<(TestStubResolution, Option<serde_json::Value>), CommandError> {
+    if options.write
+        && resolution
+            .outcome
+            .as_ref()
+            .is_ok_and(|stub| stub.already_present)
+    {
+        match revalidate() {
+            Ok(AlreadyPresentRevalidation::Current(fresh))
+            | Ok(AlreadyPresentRevalidation::Rewrite(fresh)) => {
+                resolution = *fresh;
+            }
+            Err(message) => return Err(CommandError::Failure(message)),
+        }
+    }
+    // #11978: a stub for a gap elsewhere must not be taken for the one the
+    // caller named. Refuse before any disclosure or write.
+    let at_target = off_target_json(&options.selector, &resolution);
+    if let Some(at_target) = &at_target
+        && !options.nearest
+    {
+        let message = off_target_message(options, &resolution);
+        if options.json {
+            let rendered =
+                render_selector_refusal_document(&options.selector, "no_gap_at_line", &message)?;
+            let mut document: serde_json::Value =
+                serde_json::from_str(&rendered).map_err(|error| {
+                    CommandError::Failure(format!(
+                        "reread agent stub refusal failed: {error}; rerun without --json"
+                    ))
+                })?;
+            document["at_target"] = at_target.clone();
+            write_stdout_refusal_json(render(&document)?).map_err(CommandError::Failure)?;
+        }
+        return Err(CommandError::Decision(format!("agent stub: {message}")));
+    }
+    Ok((resolution, at_target))
+}
+
 /// The `at_target` block: the `--at` line asked for and the other gap the
 /// resolver found instead (#11978). `None` when the stub is for the line.
 fn off_target_json(
@@ -510,11 +527,29 @@ fn off_target_message(options: &AgentStubOptions, resolution: &TestStubResolutio
     let TestStubSelector::At { file, line, .. } = &options.selector else {
         return "no_gap_at_line".to_string();
     };
-    // `write_command` ends in ` --write`; the offered rerun previews first.
-    let command = write_command(options);
-    let command = command.strip_suffix(" --write").unwrap_or(&command);
+    // `--nearest` is offered only when it yields a stub; a next step that
+    // would itself refuse is no next step.
+    let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
+    let refresh = format!("run `ripr check --root {root}` to refresh the finding");
+    let next = match (&resolution.weak_oracle_guidance, &resolution.outcome) {
+        (None, Ok(_)) => {
+            // `write_command` ends in ` --write`; the offered rerun previews
+            // first.
+            let command = write_command(options);
+            let command = command.strip_suffix(" --write").unwrap_or(&command);
+            format!("To stub that one instead, run `{command} --nearest`")
+        }
+        (Some(guidance), _) => format!(
+            "`--nearest` would write no stub there, because a test already reaches it: {guidance}. Strengthen that test, then {refresh}"
+        ),
+        (None, Err(refusal)) => format!(
+            "`--nearest` would be refused there too ({}: {}). Add the test by hand, then {refresh}",
+            refusal.as_str(),
+            refusal.reason()
+        ),
+    };
     format!(
-        "no_gap_at_line: {file}:{line} has no stubbable gap, so no stub was produced or written. The nearest gap is in `{}` at {file}:{} (seam {}). To stub that one instead, run `{command} --nearest`",
+        "no_gap_at_line: {file}:{line} has no stubbable gap, so no stub was produced or written. The nearest gap is in `{}` at {file}:{} (seam {}). {next}",
         resolution.owner, resolution.seam_line, resolution.seam_id
     )
 }

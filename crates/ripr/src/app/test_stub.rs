@@ -860,14 +860,27 @@ pub(crate) fn stub_selector(
     }
 }
 
+/// What the seam a [`StubRouteSeamChoice::Line`] command stubs is to the
+/// finding's line, the distinction `ripr agent stub` draws (#11978).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StubRouteTarget {
+    /// The seam's span contains the finding's line: it is that line's gap.
+    OnTarget,
+    /// Another line's gap, such as a changed constant's consumer.
+    OtherLine,
+}
+
 /// How a finding's MCP stub route command selects its seam.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StubRouteSeamChoice {
     /// `--at FILE:LINE --kind FAMILY` picks one seam.
     Location,
-    /// The finding's line holds no seam of its own: `--at` must name this
-    /// line, the one `ripr check` prints (#11978).
-    Line(usize),
+    /// `--at` must name `line`, the one `ripr check` prints, not the
+    /// finding's own line (#11978).
+    Line {
+        line: usize,
+        target: StubRouteTarget,
+    },
     /// `--at` would refuse as ambiguous; exactly one seam on the line produces
     /// a stub (`StubRouteDecision::SeamStub`, the route `ripr check` renders),
     /// so the command names `--seam-id ID`.
@@ -890,34 +903,36 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
         Some(StubRouteDecision::Ambiguous { .. } | StubRouteDecision::Withheld { .. }) => {
             StubRouteSeamChoice::Unrunnable
         }
-        Some(StubRouteDecision::Stub { line, .. })
-            if stub_route_location(finding, root).is_some_and(|(_, at, _)| at != line) =>
-        {
-            StubRouteSeamChoice::Line(line)
-        }
-        Some(
-            StubRouteDecision::Stub { .. }
-            | StubRouteDecision::Refused { .. }
-            | StubRouteDecision::WeakOracle { .. },
-        )
-        | None => {
+        decision => {
             // A refused or weak-oracle fold, and a route the resolver could
             // not build (an ambiguity that names no seam ids), can also come
-            // from an ambiguous line; re-ask the `--at` resolver.
-            // A stub for another target that no other line reproduces is
-            // refused by the command too (#11978).
-            let unrunnable =
-                stub_route_location(finding, root).is_some_and(|(file, line, kind)| {
-                    match resolve_at_location(root, &config, &file, line, Some(kind), &mut index) {
-                        Err(TestStubError::Ambiguous { .. }) => true,
-                        Ok(resolution) => resolution.at_off_target && resolution.outcome.is_ok(),
-                        Err(_) => false,
+            // from an ambiguous line; re-ask the `--at` resolver about the
+            // finding's own line. Any off-target answer there fails closed,
+            // whatever the route decided (#11978).
+            let Some((file, at, kind)) = stub_route_location(finding, root) else {
+                return StubRouteSeamChoice::Location;
+            };
+            let own = resolve_at_location(root, &config, &file, at, Some(kind), &mut index);
+            let own_seam_line = match &own {
+                Err(TestStubError::Ambiguous { .. }) => return StubRouteSeamChoice::Unrunnable,
+                Ok(resolution) if resolution.at_off_target => {
+                    return StubRouteSeamChoice::Unrunnable;
+                }
+                Ok(resolution) => Some(resolution.seam_line),
+                Err(_) => None,
+            };
+            match decision {
+                Some(StubRouteDecision::Stub { line, .. }) if line != at => {
+                    StubRouteSeamChoice::Line {
+                        line,
+                        target: if own_seam_line == Some(line) {
+                            StubRouteTarget::OnTarget
+                        } else {
+                            StubRouteTarget::OtherLine
+                        },
                     }
-                });
-            if unrunnable {
-                StubRouteSeamChoice::Unrunnable
-            } else {
-                StubRouteSeamChoice::Location
+                }
+                _ => StubRouteSeamChoice::Location,
             }
         }
     }

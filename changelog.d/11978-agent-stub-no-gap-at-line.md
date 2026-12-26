@@ -4,4 +4,5 @@
   `no_gap_at_line`, naming the nearest one, and writes nothing. Pass
   `--nearest` for the previous behavior. The `rust_test_stub` schema is now
   `0.5`, with an `at_target` object naming the requested and nearest lines
-  (#11978).
+  The MCP `stub_route` names no command for such a line, and marks a route for
+  another line with `at_target` (#11978).

@@ -711,6 +711,9 @@ the envelope carries `at_target`: `{ "file", "requested_line",
 other gap (ready or refused) carries the same `at_target`, and the first
 `warnings` entry states the substitution. `at_target` is absent when the stub
 is for the requested line, including a multi-line seam that contains it.
+The refusal reason offers the `--nearest` rerun only when that rerun yields a
+stub; otherwise it names the weak related test or the other gap's own refusal,
+then `ripr check`.
 
 Schema `0.4` keeps the existing field set and adds the selector refusal
 `unsupported_language` (#10716). An `--at` path that does not route to Rust

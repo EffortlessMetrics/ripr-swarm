@@ -601,8 +601,13 @@ line resolves to the same seam with no substitution note; otherwise no route
 is printed. For `--kind return_value` only, a finding line with no
 return-value gap gets a direct stub for that line's return probe or a named
 refusal instead of substituting the nearest return-value gap (#8444 item 2).
-The MCP `stub_route` command follows the same line rule. A seam whose span
-contains the requested line is that line's own gap and is not refused.
+The MCP `stub_route` command is stricter: when the finding line resolves only
+to another line's gap (which the CLI refuses without `--nearest`), it names no
+command. A seam whose span contains the requested line is that line's own gap
+and is not refused; MCP names that seam's line. A command for another line on
+purpose (a changed constant's consumer) carries `stub_route.at_target`.
+The `no_gap_at_line` refusal offers `--nearest` only when that rerun yields a
+stub; otherwise it names the weak test or the refusal and `ripr check`.
 A changed constant routed through a consuming function follows the
 same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because

@@ -29,8 +29,8 @@ The same transaction with explicit phases:
   # edit one focused test outside RIPR
   ripr agent repair --attempt ID --phase after
 
-From a Rust `ripr check` finding, `ripr agent stub --at FILE:LINE` (the location
-the finding prints) gives a ready-to-run test for that gap in one step. Stub
+From a Rust `ripr check` finding, the `ripr agent stub --at FILE:LINE` command
+the finding prints gives a ready-to-run test for that gap in one step. Stub
 generation supports Rust files only; a Python or TypeScript path exits `3`.
 
 `--seam-id` takes a repair ID from `ripr pilot --root .` or `ripr agent status`,
@@ -179,7 +179,8 @@ Options:
                    walks up to the enclosing workspace or package, or the git
                    top level; `--root .` pins this directory.
   --seam-id ID     Select one visible seam by ID.
-  --at FILE:LINE   Select the gap at a `ripr check` finding location.
+  --at FILE:LINE   Select the gap at this line, as in the command a
+                   `ripr check` finding prints.
   --nearest        With --at: when no stubbable gap is at FILE:LINE, stub
                    the nearest one in the same function instead. Without it
                    that case is refused as `no_gap_at_line` (exit `3`),

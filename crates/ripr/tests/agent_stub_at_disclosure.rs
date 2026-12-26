@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "common/mod.rs"]
 mod common;
+#[path = "common/printed_words.rs"]
+mod printed_words;
 
 struct Scratch(PathBuf);
 
@@ -591,6 +593,75 @@ fn off_line_at_is_refused_as_no_gap_at_line_unless_nearest() -> Result<(), Strin
     assert_eq!(document["at_target"]["requested_line"], 3);
     assert_eq!(document["at_target"]["nearest_line"], 2);
     assert_ne!(read_lib()?, OFF_LINE);
+    Ok(())
+}
+
+/// #11978: the refusal offers `--nearest` only when that rerun yields a stub.
+/// Every command it does print is replayed.
+#[test]
+fn no_gap_at_line_offers_only_next_steps_that_work() -> Result<(), String> {
+    let printed = |stderr: &str| -> Result<Vec<String>, String> {
+        let command = stderr
+            .split('`')
+            .find(|part| part.starts_with("ripr "))
+            .ok_or_else(|| format!("no printed command: {stderr}"))?;
+        printed_words::printed_words(command)
+    };
+    let replay = |words: &[String]| {
+        ripr_command()
+            .args(&words[1..])
+            .output()
+            .map_err(|error| format!("replay {words:?}: {error}"))
+    };
+
+    let stubbable = Scratch::create("next-stubbable", OFF_LINE)?;
+    let refused = stub(&stubbable.0, "src/lib.rs:3", Some("predicate"), false)?;
+    let words = printed(&String::from_utf8_lossy(&refused.stderr))?;
+    assert_eq!(words.last().map(String::as_str), Some("--nearest"));
+    let replayed = replay(&words)?;
+    assert_eq!(replayed.status.code(), Some(0), "{replayed:?}");
+
+    let asynchronous = Scratch::create("next-async", ASYNC_PREDICATE)?;
+    const LIB: &str = "pub fn discount(price: u32, qty: u32) -> u32 {\n    if qty > 10 { price * 10 / 100 } else { 0 }\n}\n";
+    let weak = Scratch::create("weakoracle", LIB)?;
+    std::fs::create_dir_all(weak.0.join("tests")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        weak.0.join("tests/t.rs"),
+        "use weakoracle::discount;\n#[test]\nfn t() {\n    assert!(discount(10, 10) > 0);\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    for (scratch, why) in [
+        (&asynchronous, "owner_async"),
+        (&weak, "Related test: tests/t.rs:3 t"),
+    ] {
+        let refused = stub(&scratch.0, "src/lib.rs:3", Some("predicate"), false)?;
+        assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("no_gap_at_line") && stderr.contains(why),
+            "{stderr}"
+        );
+        let words = printed(&stderr)?;
+        assert_eq!(words[1], "check", "{stderr}");
+        assert!(!words.iter().any(|word| word == "--nearest"), "{stderr}");
+        for args in [
+            ["add", "-A"].as_slice(),
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "fixture",
+            ],
+        ] {
+            common::fixture_git::fixture_git_ok(&scratch.0, args)?;
+        }
+        let replayed = replay(&words)?;
+        assert_eq!(replayed.status.code(), Some(0), "{replayed:?}");
+    }
     Ok(())
 }
 

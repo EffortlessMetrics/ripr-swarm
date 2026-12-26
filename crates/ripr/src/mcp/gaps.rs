@@ -538,6 +538,9 @@ pub(crate) struct GapItem {
     /// ambiguous; the refusal's stub command then names `--seam-id` instead.
     /// An ambiguous line with no single validated seam has no `stub_route`.
     pub(crate) stub_seam_id: Option<String>,
+    /// The finding's line when `stub_route` names another line's gap; the
+    /// refusal then says so, as `ripr agent stub`'s `at_target` does.
+    pub(crate) stub_requested_line: Option<usize>,
     /// Complete bounded evidence document (without the per-request snapshot
     /// binding and links, which are injected at serve time). The repair
     /// projection reads `changed_behavior` and the discriminator from it.
@@ -670,6 +673,7 @@ impl GapItem {
         // for the ambiguity probe. An ambiguous `--at` line names the
         // validated seam id, or drops the route when no single seam stubs.
         let stub_route = crate::app::test_stub::stub_route_location(finding, root);
+        let mut stub_requested_line = None;
         let (stub_route, stub_seam_id) = if stub_route.is_some()
             && matches!(
                 repair_readiness.ineligibility,
@@ -677,7 +681,10 @@ impl GapItem {
             ) {
             match crate::app::test_stub::stub_route_seam_choice(root, finding) {
                 crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None),
-                crate::app::test_stub::StubRouteSeamChoice::Line(line) => {
+                crate::app::test_stub::StubRouteSeamChoice::Line { line, target } => {
+                    if target == crate::app::test_stub::StubRouteTarget::OtherLine {
+                        stub_requested_line = stub_route.as_ref().map(|(_, at, _)| *at);
+                    }
                     (stub_route.map(|(file, _, kind)| (file, line, kind)), None)
                 }
                 crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => (stub_route, Some(id)),
@@ -698,6 +705,7 @@ impl GapItem {
             list_summary_bytes,
             stub_route,
             stub_seam_id,
+            stub_requested_line,
             evidence_core,
             evidence_bytes,
             candidate_actionable: finding.is_candidate_actionable(),

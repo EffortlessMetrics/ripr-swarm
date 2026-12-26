@@ -340,39 +340,67 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
 
-/// #11978: the MCP stub route prints the finding's line, which `--at` now
-/// refuses when it holds no seam, so the route names the seam's line.
+/// #11978: a finding line that resolves only to another line's gap gets no MCP
+/// command; a line inside a multi-line condition, and a changed constant's
+/// consumer, name their line and say which of the two it is.
 #[cfg(feature = "lang-rust")]
 #[test]
-fn stub_route_seam_choice_names_the_seam_line_for_an_off_line_finding() -> Result<(), String> {
-    let root = scratch_stub_crate(
-        "route-seam-line",
+fn stub_route_seam_choice_fails_closed_off_target() -> Result<(), String> {
+    fn finding(label: &str, source: &str, diff_text: &str) -> Result<(PathBuf, Finding), String> {
+        let root = scratch_stub_crate(label, source)?;
+        let diff = root.join("change.patch");
+        std::fs::write(&diff, diff_text).map_err(|error| error.to_string())?;
+        let output = crate::app::check_workspace(crate::app::CheckInput {
+            root: root.clone(),
+            diff_file: Some(diff),
+            ..Default::default()
+        })?;
+        let finding = output
+            .findings
+            .into_iter()
+            .find(|finding| stub_route_location(finding, &root).is_some())
+            .ok_or("no stub-routed finding")?;
+        Ok((root, finding))
+    }
+    let (root, mut off_line) = finding(
+        "route-off-target",
         "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n",
-    )?;
-    let diff = root.join("change.patch");
-    std::fs::write(
-        &diff,
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    if x > 100 { 0 } else { x }\n+    if x >= 100 { 0 } else { x }\n",
-    )
-    .map_err(|error| error.to_string())?;
-    let output = crate::app::check_workspace(crate::app::CheckInput {
-        root: root.clone(),
-        diff_file: Some(diff),
-        ..Default::default()
-    })?;
-    let finding = output
-        .findings
-        .iter()
-        .find(|finding| {
-            stub_route_location(finding, &root).is_some_and(|(_, _, kind)| kind == "predicate")
-        })
-        .ok_or("no predicate stub-routed finding")?;
-    let mut off_line = finding.clone();
+    )?;
     off_line.probe.location.line = 3;
     assert_eq!(
         stub_route_seam_choice(&root, &off_line),
-        StubRouteSeamChoice::Line(2)
+        StubRouteSeamChoice::Unrunnable
     );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    let (root, mut contained) = finding(
+        "route-contained",
+        "pub fn both(a: u32, _b: bool) -> u32 {\n    if a\n        > 10\n    {\n        1\n    } else {\n        2\n    }\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3 +3 @@\n-        >= 10\n+        > 10\n",
+    )?;
+    contained.probe.location.line = 3;
+    assert_eq!(
+        stub_route_seam_choice(&root, &contained),
+        StubRouteSeamChoice::Line {
+            line: 2,
+            target: StubRouteTarget::OnTarget
+        }
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    let (root, constant) = finding(
+        "route-const",
+        "pub const LIMIT: u32 = 10;\n\npub fn over(x: u32) -> bool {\n    x > LIMIT\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 9;\n+pub const LIMIT: u32 = 10;\n",
+    )?;
+    assert!(matches!(
+        stub_route_seam_choice(&root, &constant),
+        StubRouteSeamChoice::Line {
+            target: StubRouteTarget::OtherLine,
+            ..
+        }
+    ));
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
 

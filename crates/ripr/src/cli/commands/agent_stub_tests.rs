@@ -558,3 +558,43 @@ fn off_line_at_that_ends_in_a_refusal_names_the_nearest_seam() -> Result<(), Str
     }
     Ok(())
 }
+
+/// #11978: a stub present at first resolution is revalidated before `--write`;
+/// a fresh resolution for another line is refused like the first would be.
+#[test]
+fn revalidation_cannot_bypass_the_off_target_refusal() -> Result<(), String> {
+    const OPEN_GAP: &str =
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+    let root = scratch_crate("revalidate-gate", OPEN_GAP)?;
+    stub_write_at(&root, "src/lib.rs:2", "predicate")
+        .map_err(|error| format!("first write must succeed: {error:?}"))?;
+    let resolve = |at: &str| {
+        let selector = TestStubSelector::parse_at(at).and_then(|s| s.with_kind("predicate"))?;
+        resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map(|resolution| (selector, resolution))
+            .map_err(|error| format!("{error:?}"))
+    };
+    let (selector, moved) = resolve("src/lib.rs:3")?;
+    let (_, present) = resolve("src/lib.rs:2")?;
+    assert!(moved.at_off_target);
+    assert!(present.outcome.as_ref().is_ok_and(|s| s.already_present));
+    let options = AgentStubOptions {
+        root: root.clone(),
+        root_explicit: true,
+        selector,
+        write: true,
+        nearest: false,
+        json: false,
+    };
+    let result = revalidate_then_gate(&options, present, || {
+        Ok(AlreadyPresentRevalidation::Rewrite(Box::new(moved)))
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    match result {
+        Err(CommandError::Decision(message)) if message.contains("no_gap_at_line") => Ok(()),
+        other => Err(format!(
+            "expected no_gap_at_line, got {:?}",
+            other.map(|(resolution, _)| resolution.seam_line)
+        )),
+    }
+}
