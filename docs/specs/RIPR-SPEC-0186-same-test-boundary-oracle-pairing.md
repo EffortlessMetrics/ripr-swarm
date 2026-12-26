@@ -22,6 +22,7 @@ Linked issues:
 - #7004 (post-`let` mutation voids a bound boundary name)
 - #20121 (a destructuring assignment, or `clone_from` on a `let mut` local,
   voids it too)
+- #20144 (a written binding stays in scope; a block ends at its brace)
 - #7042 item 4 (newline-split reassignment still voids)
 - #7042 items 1–3 (assertion-position liveness, whole-body comment mask,
   nested-block scope for voiding)
@@ -248,21 +249,41 @@ a wider reading costs discriminating tests their pairing. Both forms are read
 as the plain assignment is: by text, so a write to a same-named closure
 parameter, a write in code that never runs, and a write of a value that itself
 comes from the owner void the pairing as `got = ..` does. Another overwriting
-method (`got.clear()`, a test type's `got.reset()`), a field or index write, a
-write that is not at the start of a statement or whose right side holds a
-brace, and a write that ends its block without a `;`
-(`{ got.clone_from(&true) }`) are known limits: they leave the pairing. The
-two forms take the boundary mark off the binding and leave it in scope, so it
-keeps hiding an outer binding of the same name and later writes land where
-they would have: beside the earlier forms they can remove a pairing and never
-add one. As for the earlier forms, a write on a line after the assertion does
-not void it. A #20121 form that follows the assertion on its own line does not
-either (`assert_eq!(got, vec![1]); got.clone_from(&other);`), when that line
-holds one `assert..!` call; with several, every such write on the line counts.
-An earlier form later on the assertion's own line still voids it, unless the
-assertion is a direct boolean read of the unwritten value (#17059). Fixtures:
-`fixtures/rust_predicate_owner_value_masked_clone_from` and
+method (`got.clear()`, a test type's `got.reset()`), a field or index write,
+and a write that is not at the start of a statement or whose right side holds
+a brace are known limits. As for the earlier forms, a write after the
+assertion does not void it.
+Fixtures: `fixtures/rust_predicate_owner_value_masked_clone_from` and
 `fixtures/rust_predicate_owner_value_masked_tuple_assign`.
+
+Scope of a written binding (#20144). A write of any of these forms takes the
+boundary mark off the binding it lands on, the deepest same-named one in
+scope, and leaves that binding in scope: it keeps hiding an outer binding of
+the same name, so an assertion on a written inner local does not pair with the
+outer boundary call. A block ends at its closing brace, not at the end of the
+brace's line, so an inner local is gone before code that shares the closing
+line is read (`} else { got = true; }` writes the outer binding, and an
+assertion in a block opened by `} {` observes the outer one), and a block's
+last expression without a `;` is read inside it (`if c { got = 0 }`). The
+assertion's own line is read up to the assertion: blocks closed before it are
+closed, blocks closed after it are not (`assert_eq!(got, true); }` observes
+inside the block), writes in the assertion's own operands on that line are
+still read at the assertion's depth (one on a later line of a wrapped
+assertion is not, a known limit), and code after the assertion on its line is
+not read,
+whatever the assertion's form (#17059 read past it for a direct boolean read
+only). The assertion's place is settled when the first line of its text stands
+on the line as code exactly once, or ends the line for an assertion that
+continues below; when the text stands there more than once the assertion pairs
+with no local, and when it is not found braces after the line's first code
+character are not followed. A `let` that does not start its line is still not
+registered, so a one-line block's inner local is a known limit, as is a name
+bound by a pattern (`for got in ..`, a closure parameter), which is not tracked
+and so does not hide an outer binding: `|got: bool| assert_eq!(got, true)`
+beside a boundary local `got` pairs with it, also when a write of that local
+and the closure's call follow on the same line. An assertion on an inner
+boundary local after a value-preserving write (`got = got.clone();`) is not
+paired, where it used to pair through an outer same-named boundary binding.
 
 A name bound by the pattern of a `for` over a constant-row table (RIPR-SPEC-0197,
 #5328) is also a boundary input, one value per row: `for (amount, want) in

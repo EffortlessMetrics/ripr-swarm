@@ -1,2 +1,5 @@
 <!-- section: Fixed -->
-- When a Python key builder changes which positional arguments supply its type tags, a related test may already catch the change by checking the returned key for membership. Python preview now points to that test before suggesting another assertion (#17435).
+- Python: the run-the-existing-test advice for a membership check on the changed
+  function's result now also applies when the test imports the function under
+  another name (`from pkg.keys import typedkey as key`). A function with the same
+  name from a different module no longer counts as the changed one (#17435).

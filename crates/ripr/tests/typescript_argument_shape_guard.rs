@@ -143,6 +143,7 @@ fn class_with_test(before: &str, after: &str, test: &str) -> Result<String, Stri
 const TEXT_EMPTY: &str = "export function f(s: string): number {\n  if (s.length === 0) {\n    return 0;\n  }\n  return s.length;\n}\n";
 const TEXT_LONG: &str = "export function f(s: string): number {\n  if (s.length > 2) {\n    return 9;\n  }\n  return s.length;\n}\n";
 const LIST_EMPTY: &str = "export function f(xs: number[]): number {\n  if (xs.length === 0) {\n    return -1;\n  }\n  return xs[0];\n}\n";
+const LIST_SHORT: &str = "export function f(xs: unknown[]): number {\n  if (xs.length < 3) {\n    return -1;\n  }\n  return xs.length;\n}\n";
 const NULL_GUARD: &str = "export function f(u: { name: string } | null): string {\n  if (u === null) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
 const FALSY_GUARD: &str = "export function f(u?: { name: string }): string {\n  if (!u) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
 const LOOSE_GUARD: &str = "export function f(u: { name: string } | null): string {\n  if (u == undefined) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
@@ -169,6 +170,7 @@ fn a_literal_argument_that_leaves_the_guard_unmet_is_not_credited() -> Result<()
         falsy_guard,
         loose_guard,
     ] = cases();
+    let list_short = (LIST_SHORT, LIST_SHORT.replace("return -1;", "return -2;"));
     for (name, (before, after), body) in [
         (
             "text length, non-empty text",
@@ -184,6 +186,12 @@ fn a_literal_argument_that_leaves_the_guard_unmet_is_not_credited() -> Result<()
             "array length, non-empty array",
             &list_empty,
             "  expect(f([4, 5])).toBe(4);",
+        ),
+        // #18637: three elements, one of them holding a comma of its own.
+        (
+            "array length, a generic element among three",
+            &list_short,
+            "  expect(f([new Map<string, number>(), 1, 2])).toBe(3);",
         ),
         (
             "strict null comparison, object argument",
@@ -224,6 +232,7 @@ fn a_call_that_enters_the_guard_keeps_credit() -> Result<(), String> {
     let popped = (popped, popped.replace("return -1;", "return -2;"));
     let rebound = "export function f(u: { name: string } | null): string {\n  u = null;\n  if (u === null) {\n    return \"anon\";\n  }\n  return \"x\";\n}\n";
     let rebound = (rebound, rebound.replace("anon", "nobody"));
+    let list_short = (LIST_SHORT, LIST_SHORT.replace("return -1;", "return -2;"));
     let callback = "export function f(cb: (() => number) | null): number {\n  if (cb) {\n    return cb() + 1;\n  }\n  return 0;\n}\n";
     let callback = (callback, callback.replace("+ 1", "+ 2"));
     for (name, (before, after), body) in [
@@ -266,6 +275,17 @@ fn a_call_that_enters_the_guard_keeps_credit() -> Result<(), String> {
             "an array the body shrinks before the guard",
             &popped,
             "  expect(f([4])).toBe(-1);",
+        ),
+        // #18637: two elements, though a comma count gives three.
+        (
+            "an array with a generic element enters the guard",
+            &list_short,
+            "  expect(f([new Map<string, number>(), 1])).toBe(-1);",
+        ),
+        (
+            "an array with a regex element enters the guard",
+            &list_short,
+            "  expect(f([/,/, 1])).toBe(-1);",
         ),
         (
             "null enters the guard",
@@ -586,6 +606,24 @@ fn a_table_some_row_or_call_may_enter_keeps_credit() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn only_a_known_string_position_can_exclude_the_guarded_line() -> Result<(), String> {
+    let before = "export function f(qty: number, s: string): number {\n  let total = qty * 10;\n  if (s[0] === 'H') {\n    total = total / 2;\n  }\n  return total;\n}\n";
+    let after = before.replace("total / 2", "total / 3");
+    for (test, expected) in [
+        ("  expect(f(6, 'NO')).toBe(60);", "reachable_unrevealed"),
+        ("  expect(f(6, 'HALF')).toBe(30);", "exposed"),
+        (
+            "  expect(f(6, 'NO')).toBe(60);\n  expect(f(6, 'HALF')).toBe(30);",
+            "exposed",
+        ),
+        ("  expect(f(6, '')).toBe(60);", "exposed"),
+    ] {
+        assert_eq!(class(before, &after, test)?, expected, "{test}");
+    }
+    Ok(())
+}
+
 const HELPER: &str =
     "function check(p: number, vip: boolean, want: string) {\n  expect(f(p, vip)).toBe(want);\n}\n";
 
@@ -638,6 +676,27 @@ fn a_helper_some_call_may_enter_through_keeps_credit() -> Result<(), String> {
         ),
     ] {
         assert_eq!(tier_class(&test)?, "exposed", "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_string_index_requires_the_original_binding_and_argument_position() -> Result<(), String> {
+    for (parameters, prefix, args) in [
+        ("s: string, extra = (s = 'HALF')", "", "6, 'NO'"),
+        ("s: string", "eval(\"s = 'HALF'\");", "6, 'NO'"),
+        (
+            "unused: string, s: string",
+            "",
+            "6 as Extract<number, number>, 'NO', 'HALF'",
+        ),
+    ] {
+        let before = format!(
+            "export function f(qty: number, {parameters}): number {{\n  {prefix}\n  let total = qty * 10;\n  if (s[0] === 'H') {{\n    total = total / 2;\n  }}\n  return total;\n}}\n"
+        );
+        let after = before.replace("total / 2", "total / 3");
+        let test = format!("  expect(f({args})).toBe(30);");
+        assert_eq!(class(&before, &after, &test)?, "exposed", "{before}");
     }
     Ok(())
 }

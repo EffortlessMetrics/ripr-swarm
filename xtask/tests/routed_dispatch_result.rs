@@ -229,6 +229,10 @@ fn run_result(
         ("MOCK_PR", LIVE_PR),
         ("MOCK_GRAPHQL", LIVE_GRAPHQL),
         ("GROUP_HEAD_SHA", GROUP_HEAD),
+        ("GITHUB_SHA", GROUP_HEAD),
+        ("GROUP_HEAD_REF", "refs/heads/gh-readonly-queue/main/pr-10-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        ("GITHUB_REF", "refs/heads/gh-readonly-queue/main/pr-10-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        ("MOCK_QUEUE_REF", r#"{"ref":"refs/heads/gh-readonly-queue/main/pr-10-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","object":{"type":"commit","sha":"cccccccccccccccccccccccccccccccccccccccc"}}"#),
         ("MOCK_RUN", own_run.as_str()),
         ("MOCK_RUNS_1", first_page.as_str()),
         ("MOCK_JOBS", NO_QUEUE_GUARD_JOBS),
@@ -292,6 +296,9 @@ respond() {
 endpoint=$2
 [ "$endpoint" != --hostname ] || endpoint=$4
 case "$endpoint" in
+  repos/*/git/ref/heads/gh-readonly-queue/main/pr-10-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
+    [ "$MOCK_QUEUE_REF" != fail ] || exit 99
+    printf '%s\n' "$MOCK_QUEUE_REF" ;;
   graphql)
     [ -z "${MOCK_GRAPHQL_RESPONSES:-}" ] || respond graphql "$MOCK_GRAPHQL_RESPONSES"
     case "$*" in
@@ -896,6 +903,44 @@ fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<
         assert!(
             report.contains("GitHub-hosted job result was failure"),
             "{report}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn final_eligibility_requires_the_live_exact_queue_ref() -> Result<(), String> {
+    let source = workflow()?;
+    let run = |controls: &[(&str, &str)]| {
+        run_result(
+            &source,
+            "merge_group",
+            "refs/heads/main",
+            "success",
+            "admitted",
+            controls,
+        )
+    };
+    let (success, report) = run(&[])?;
+    assert!(success, "current queue ref: {report}");
+    for control in [
+        ("MOCK_QUEUE_REF", "fail"),
+        ("MOCK_QUEUE_REF", "{}"),
+        (
+            "MOCK_QUEUE_REF",
+            r#"{"ref":"refs/heads/gh-readonly-queue/main/pr-10-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+        ),
+        (
+            "MOCK_QUEUE_REF",
+            r#"{"ref":"refs/heads/main","object":{"type":"commit","sha":"cccccccccccccccccccccccccccccccccccccccc"}}"#,
+        ),
+        ("GITHUB_SHA", PR_HEAD),
+        ("GITHUB_REF", "refs/heads/main"),
+    ] {
+        let (passed, log) = run(&[control])?;
+        assert!(
+            !passed && log.contains("stage queue_ref "),
+            "control {control:?}: {log}"
         );
     }
     Ok(())

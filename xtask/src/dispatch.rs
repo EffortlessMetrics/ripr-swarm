@@ -84,6 +84,9 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::SuggestedFixes => super::suggested_fixes(),
         XtaskCommand::Precommit => workspace_gate::from_root(precommit_v2::run),
         XtaskCommand::CiPolicy => precommit_v2::run_policy(),
+        XtaskCommand::CiPolicyNative(args) => {
+            crate::policy::run_native_policy(&args, precommit_v2::run_native_gate)
+        }
         XtaskCommand::CheckFast => workspace_gate::from_root(check_fast_strict::run),
         XtaskCommand::CheckPr => workspace_gate::from_root(super::check_pr),
         XtaskCommand::Fixtures(args) => super::reports::fixtures_with_args(&args),

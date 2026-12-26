@@ -74,7 +74,7 @@ pub(super) fn failure_vocabulary() -> Vec<&'static str> {
 /// this server does not, and the CLI route that runs analysis outside this
 /// session. Naming a route is not invoking it: the server still edits
 /// nothing and executes nothing (ADR 0022).
-pub(super) const INSTRUCTIONS: &str = "Flow for a known workspace: `ripr_refresh` (analyzes the default-branch diff), `ripr_list_gaps`, then one read: `ripr_get_gap` (ripr://gap/{canonical_id}) or `ripr_get_repair_card` (ripr://repair-card/{canonical_id}) to repair, not both. `ripr_workspace_status` diagnoses and polls a refresh; not a prerequisite. Repair transactions: `ripr_prepare_repair`, `ripr_get_repair_attempt` (ripr://repair-attempt/{attempt_id}), `ripr_get_receipt_status` (ripr://receipt/{receipt_id}), `ripr_list_repair_attempts`. RIPR is a static analyzer: would current tests notice wrong behavior in this diff? Gap evidence reads the changed code: a new test asserts what it does now. This read-only session never edits source, executes nothing, runs no tests or mutation, and launches no processes; it only names CLI routes. No document this server returns is a repair authorization: the client's approval and sandbox policy remain authoritative. By default, like `ripr check`, input is saved staged and unstaged tracked edits when any exist, else committed (`requested_source` and `captured_source` say which ran); `source: \"committed\"` or `source: \"worktree\"` forces one; unsaved buffers and untracked files remain outside. Worktree cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. CLI: `ripr check --committed`, or `ripr check --worktree --format json` for staged and unstaged tracked edits only. Untracked files need staging/intent-to-add (`git add -N <paths>`) before `--worktree`, or explicit `--diff`.";
+pub(super) const INSTRUCTIONS: &str = "Flow for a known workspace: `ripr_refresh` (analyzes the default-branch diff), `ripr_list_gaps`, then one read: `ripr_get_gap` (ripr://gap/{canonical_id}) or `ripr_get_repair_card` (ripr://repair-card/{canonical_id}) to repair, not both. `ripr_workspace_status` diagnoses and polls a refresh; not a prerequisite. Repair transactions: `ripr_prepare_repair`, `ripr_get_repair_attempt` (ripr://repair-attempt/{attempt_id}), `ripr_get_receipt_status` (ripr://receipt/{receipt_id}), `ripr_list_repair_attempts`. RIPR is a static analyzer: would current tests notice wrong behavior in this diff? Gap evidence reads the changed code: a new test asserts what the change is meant to do; if the code does otherwise, report it. This read-only session never edits source, executes nothing, runs no tests or mutation, and launches no processes; it only names CLI routes. No document this server returns is a repair authorization: the client's approval and sandbox policy remain authoritative. By default, like `ripr check`, input is saved staged and unstaged tracked edits when any exist, else committed (`requested_source` and `captured_source` say which ran); `source: \"committed\"` or `source: \"worktree\"` forces one; unsaved buffers and untracked files remain outside. Worktree cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. CLI: `ripr check --committed`, or `ripr check --worktree --format json` for staged and unstaged tracked edits only. Untracked files need staging/intent-to-add (`git add -N <paths>`) before `--worktree`, or explicit `--diff`.";
 
 const STATUS_TOOL_DESCRIPTION: &str = "Reports repository-root discovery (ready or unavailable, with why), authority facts (source edit, verification, mutation and model provider are all none) and session state: attempt (no_snapshot, in_flight, completed, failed), last completed snapshot, last-known-good, freshness and config profile. `workspace_state: ready` means only that a root was found, not that analysis ran or found nothing. No gap evidence: call ripr_refresh to analyze. It never edits source, runs tests or mutation, or executes verification commands.";
 
@@ -280,9 +280,16 @@ pub(super) fn status_document(
     max_message_bytes: usize,
     max_response_bytes: usize,
 ) -> Value {
+    // #20436: after a refresh the document reports the configuration that
+    // refresh loaded, in both the workspace and the session block.
+    let refreshed = session.refreshed_profile().map(|profile| {
+        status
+            .clone()
+            .with_configuration(profile.workspace_configuration())
+    });
     serde_json::to_value(McpStatusDocument {
         schema_version: "ripr-mcp-workspace-status-v1",
-        workspace: status,
+        workspace: refreshed.as_ref().unwrap_or(status),
         session: session.session_document(profile),
         mcp: McpSurfaceStatus {
             transport: "stdio",
@@ -833,13 +840,32 @@ fn outcome_digest(outcome: Option<&Value>) -> String {
         }
         None => "absent".to_string(),
     };
-    format!(
+    let mut digest = format!(
         "kind={}, analysis_status={}, clean={}, limitations={}",
         scalar("kind"),
         scalar("analysis_status"),
         scalar("clean"),
         limitations
-    )
+    );
+    // #20436: a text-only host needs the setting too, not only the token.
+    for row in outcome
+        .get("languages_not_analyzed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let field = |key: &str| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .map_or_else(|| "?".to_string(), escape_summary)
+        };
+        digest.push_str(&format!(
+            ", not analyzed: {} ({})",
+            field("language"),
+            field("why")
+        ));
+    }
+    digest
 }
 
 const SUMMARY_STRING_CHARS: usize = 200;
@@ -1988,6 +2014,25 @@ fn refresh_output_schema() -> Value {
     })
 }
 
+/// Changed languages no adapter analyzed (#20436), a closed row each.
+fn languages_not_analyzed_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "language": { "type": "string" },
+                "file_count": { "type": "integer" },
+                "enabled": { "type": "boolean" },
+                "analyzed": { "const": false },
+                "why": { "type": "string" }
+            },
+            "required": ["language", "why"],
+            "additionalProperties": false
+        }
+    })
+}
+
 fn gap_list_output_schema() -> Value {
     success_with_stale_marker(json!({
         "type": "object",
@@ -2020,7 +2065,8 @@ fn gap_list_output_schema() -> Value {
                                 "items": { "type": "string" }
                             },
                             "analysis_status": { "type": "string", "enum": ["not_analyzed"] },
-                            "clean": { "type": "boolean", "enum": [false] }
+                            "clean": { "type": "boolean", "enum": [false] },
+                            "languages_not_analyzed": languages_not_analyzed_schema()
                         },
                         "required": ["kind", "label", "limitations"],
                         "additionalProperties": false

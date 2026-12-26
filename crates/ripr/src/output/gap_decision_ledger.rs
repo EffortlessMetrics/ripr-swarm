@@ -455,6 +455,11 @@ pub(crate) struct GapProposedRepairTarget {
 /// projection can explain the missing identity. Once a canonical gap contains
 /// any producer-owned seam identity, duplicates or mixed missing identities are
 /// configuration errors rather than a choice for the gate adapter to guess.
+///
+/// Two gaps in one function can share a canonical gap id, for example the same
+/// comparison on two lines (#20367). Those rows are separate gaps, not a
+/// conflict: each names its own seam at its own anchor, and the gate decides
+/// each one. Two seam ids for one anchor are still a conflict.
 pub(crate) fn validate_gap_record_seam_identities(
     records: &[GapRecord],
 ) -> Result<(), Vec<String>> {
@@ -483,6 +488,16 @@ pub(crate) fn validate_gap_record_seam_identities(
                 .as_deref()
                 .is_none_or(|seam_id| seam_id.trim().is_empty())
         });
+        let anchors = group
+            .iter()
+            .filter_map(|record| {
+                let anchor = record.anchor.as_ref()?;
+                Some((anchor.file.as_deref()?, anchor.line?))
+            })
+            .collect::<BTreeSet<_>>();
+        if seam_ids.len() == group.len() && anchors.len() == group.len() {
+            continue;
+        }
         if seam_ids.len() > 1 || (has_missing_identity && !seam_ids.is_empty()) {
             errors.push(format!(
                 "conflicting seam identities for canonical gap {canonical_gap_id}"
@@ -2988,6 +3003,9 @@ fn gap_record_from_python_no_repair_card_finding(
     // the same extraction the human triage and the agent refusal use.
     let multi_comparison = crate::output::human::multi_comparison_predicate(&missing)
         .filter(|_| first_missing_discriminator_value(finding).is_none());
+    // #17344: an existing test already calls the owner on the changed
+    // boundary; ask to run it first, through the same wording as human triage.
+    // #17435: an uncredited membership check on the owner's result reads the same.
     let uncredited = crate::output::human::uncredited_assertion_reason_and_step(&string_array_at(
         finding,
         &["evidence"],

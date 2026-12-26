@@ -583,3 +583,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_comment_literal_no_promotion (45)
+
+Reason:
+RIPR-SPEC-0122 (#20283): the Write a test for it block names the inputs its stub already holds, on one added line above the command; no class, route or JSON change. The bless also writes the Evidence terms block at its current place above Start here (#17835), which the comparison already accepted.
+
+Command:
+`cargo xtask goldens bless match_arm_comment_literal_no_promotion --reason "..."`
+
+Updated:
+- `expected/human.txt`

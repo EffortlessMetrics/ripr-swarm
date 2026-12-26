@@ -22,28 +22,40 @@ pub(crate) fn reconstruct_old_lines_with_origins(
     new_source: &str,
     changed: &ChangedFile,
 ) -> Option<Vec<(Option<usize>, String)>> {
-    let mut lines = new_source
-        .lines()
-        .enumerate()
-        .map(|(index, text)| (Some(index + 1), text.to_string()))
-        .collect::<Vec<_>>();
     let mut added = changed.added_lines.iter().collect::<Vec<_>>();
-    added.sort_by_key(|line| std::cmp::Reverse(line.line));
-    for line in added {
-        let index = line.line.checked_sub(1)?;
-        if lines.get(index)?.1 != line.text {
-            return None;
+    added.sort_by_key(|line| line.line);
+    let mut added = added.into_iter().peekable();
+    let mut kept = Vec::new();
+    for (index, text) in new_source.lines().enumerate() {
+        if added.peek().is_some_and(|line| line.line == index + 1) {
+            if added.next()?.text != text {
+                return None;
+            }
+        } else {
+            kept.push((Some(index + 1), text.to_string()));
         }
-        lines.remove(index);
+    }
+    // An added line that repeats a number, or names no line of the source.
+    if added.next().is_some() {
+        return None;
     }
     let mut removed = changed.removed_lines.iter().collect::<Vec<_>>();
     removed.sort_by_key(|line| line.line);
+    // One pass over both sides. Shifting the rest of the file for each changed
+    // line made a large rewrite quadratic for every function in it (#17226).
+    let mut kept = kept.into_iter();
+    let mut lines = Vec::with_capacity(kept.len() + removed.len());
     for line in removed {
         let index = line.line.checked_sub(1)?;
-        if index > lines.len() {
-            return None;
+        while lines.len() < index {
+            lines.push(kept.next()?);
         }
+        // `index` is the end, except for a repeated number.
         lines.insert(index, (None, line.text.clone()));
     }
+    lines.extend(kept);
     Some(lines)
 }
+
+#[cfg(test)]
+mod tests;

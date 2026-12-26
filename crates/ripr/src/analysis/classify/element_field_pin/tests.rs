@@ -652,8 +652,8 @@ fn closed_workspace_refuses_renamed_raw_and_token_tree_includes() -> Result<(), 
             "wrap! { #[path = \"imp.inc\"] mod hidden; }\n",
         ),
         (
-            "include bytes",
-            "const B: &[u8] = include_bytes!(\"imp.inc\");\n",
+            "include renamed to a literal macro's name",
+            "use std::include as include_str;\ninclude_str!(\"imp.inc\");\n",
         ),
     ] {
         let index = drop_index(&[("src/lib.rs", source)])?;
@@ -667,6 +667,27 @@ fn closed_workspace_refuses_renamed_raw_and_token_tree_includes() -> Result<(), 
         ("ordinary macro call", "wrap! { pub fn g() {} }\n"),
         ("a use of std", "use std::fmt;\npub fn f() {}\n"),
         ("an include-like name", "pub fn include() {}\n"),
+        // #20194: these expand to a literal and bring in no item.
+        (
+            "include bytes",
+            "const B: &[u8] = include_bytes!(\"imp.inc\");\n",
+        ),
+        (
+            "include str",
+            "pub const S: &str = include_str!(\"a.txt\");\n",
+        ),
+        (
+            "include str in a function",
+            "pub fn s() -> &'static str {\n    include_str!(\"a.txt\")\n}\n",
+        ),
+        (
+            "include str in macro args",
+            "pub fn n() -> usize {\n    vec![include_str!(\"a.txt\")].len()\n}\n",
+        ),
+        (
+            "renamed include str",
+            "use std::include_str as text;\npub const S: &str = text!(\"a.txt\");\n",
+        ),
     ] {
         let index = drop_index(&[("src/lib.rs", source)])?;
         assert!(
