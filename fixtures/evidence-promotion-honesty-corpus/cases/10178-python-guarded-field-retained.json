@@ -1,0 +1,21 @@
+{
+  "id": "python_guarded_field_retained",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_guarded_field_retained",
+  "vector": "instance_namespace_write_retained_observed_guarded_field",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -3,6 +3,7 @@
   "decisions": [
     {
       "canonical_gap_id": "gap:alpha000000000004",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::discounted_total:predicate_boundary:predicate:amount==discount_threshold",
       "decision": "advisory",
       "evidence": {
         "assertion_shape": "assert_eq!(discounted_total(/* boundary input for amount == discount_threshold */), /* expected */)",
@@ -67,6 +68,7 @@
     },
     {
       "canonical_gap_id": "gap:beta0000000000005",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::discounted_total:predicate_boundary:predicate:amount==0",
       "decision": "blocking",
       "evidence": {
         "assertion_shape": "assert_eq!(discounted_total(/* boundary input for amount == 0 */), /* expected */)",

@@ -990,7 +990,7 @@ fn existing_comment_at_same_line<'a>(
 fn projected_published_body_bytes(body: &str, dedupe_key: &str) -> usize {
     body.len()
         .saturating_mul(2)
-        .saturating_add(dedupe_key.len())
+        .saturating_add(super::pr_inline_comment_github::encode_marker_key(dedupe_key).len())
         .saturating_add(PUBLISHED_BODY_WRAPPER_BYTES)
 }
 

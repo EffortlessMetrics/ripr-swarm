@@ -47,6 +47,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Tests the diff adds or changes (#8387); ranking only. `None`
     /// (unit-test contexts) ranks nothing first.
     pub diff_touched: Option<&'a super::DiffTouchedTests>,
+    /// #18826: every changed file's line counts; `None` credits no Display
+    /// rendering.
+    pub changed_line_counts: Option<&'a super::ChangedLineCounts>,
     /// #9173: the probe sits in a root build script no package source mounts,
     /// so no package test can call it; only changes the `no_static_path`
     /// guidance text.
@@ -60,6 +63,14 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// RIPR-SPEC-0096: what evaluating a changed `let` returned unmodified
     /// showed; `None` when any part was unreadable.
     pub binding_return_flow: Option<super::BindingReturnFlow>,
+    /// Workspace root for optional admitted SCIP reference authority (#8116).
+    pub workspace_root: Option<&'a std::path::Path>,
+    /// When present, semantic reference edges may resolve ambiguous cross-package
+    /// bare calls to the changed owner (#8116).
+    pub scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
+    /// #5334: a test pins the whole text the changed line of a `Display`
+    /// `fmt` writes, on the error of a workspace function it calls.
+    pub display_text_flow: Option<super::DisplayTextFlow>,
     /// #14852: the owner's whole-body constant tail replaced a different
     /// whole-body constant tail on the base side; `None` when any part of
     /// that reading failed.
@@ -172,6 +183,7 @@ impl<'a> ProbeContext<'a> {
             test_value_facts: None,
             refusal_memo: super::RefusalMemo::default(),
             owner_pin_syntax: None,
+            changed_line_counts: None,
             implicit_expansion: None,
             unseen_reach_names: None,
             owner_caller_names: None,
@@ -180,6 +192,9 @@ impl<'a> ProbeContext<'a> {
             const_readers: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
+            workspace_root: None,
+            scip_bindings: None,
+            display_text_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
             owner_may_be_swapped: false,
@@ -201,6 +216,16 @@ impl<'a> ProbeContext<'a> {
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,
         }
+    }
+
+    pub(in crate::analysis) fn with_scip_authority(
+        mut self,
+        workspace_root: &'a std::path::Path,
+        scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
+    ) -> Self {
+        self.workspace_root = Some(workspace_root);
+        self.scip_bindings = scip_bindings;
+        self
     }
 
     /// The probe the activation stage reads the changed boundary from:
@@ -276,6 +301,15 @@ impl<'a> ProbeContext<'a> {
         diff_touched: &'a super::DiffTouchedTests,
     ) -> Self {
         self.diff_touched = Some(diff_touched);
+        self
+    }
+
+    /// Share the diff's per-file changed line counts (#18826).
+    pub(in crate::analysis) fn with_changed_line_counts(
+        mut self,
+        counts: Option<&'a super::ChangedLineCounts>,
+    ) -> Self {
+        self.changed_line_counts = counts;
         self
     }
 

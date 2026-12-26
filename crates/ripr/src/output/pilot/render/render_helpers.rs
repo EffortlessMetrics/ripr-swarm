@@ -57,12 +57,14 @@ pub(super) fn plain_route_needs(missing: &[String]) -> Option<String> {
 
 /// Whether the humanized phrase for `evidence` reads as the object of "it
 /// still needs ...; add one by hand". The opaque stage ("code ripr cannot see
-/// into ...") and the collection-contents check (a full sentence with its own
-/// by-hand step) do not, so they are skipped rather than spliced in (#17340
-/// review).
+/// into ..."), the collection-contents check (a full sentence with its own
+/// by-hand step) and an unconfirmed activation stage (what ripr could not
+/// confirm, not what to add) do not, so they are skipped rather than spliced
+/// in (#17340 review, #12257).
 fn fits_still_needs_line(evidence: &str) -> bool {
     evidence != crate::analysis::repair_route::COLLECTION_CONTENTS_CHECK_EVIDENCE
         && evidence != "incomplete evidence stage: opaque"
+        && evidence != crate::analysis::repair_route::UNCONFIRMED_ACTIVATION_EVIDENCE
 }
 
 /// The hand step that replaces a repair start when the top seam has no
