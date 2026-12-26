@@ -15,3 +15,50 @@ A consumer requiring independently judged controls can check readiness with the 
 ```sh
 jq -e '(.cases | length) > 0 and all(.cases[]; .judgment.independent_judgment_ref != null)' fixtures/go-judged-corpus/manifest.json
 ```
+
+## Selected upstream regression
+
+`upstream/selection.json` pins the first public Go subject for #6547. It has
+its own SHA-256 selection digest, source and test file digests, raw patch
+and upstream commit/tree IDs. `check-fixture-contracts` checks this material
+without network access or a Go installation and reports its denominator
+separately. The retained module contains five verbatim files from the MIT
+licensed parent of the [Masterminds/semver fix](https://github.com/Masterminds/semver/commit/f1b17e8202e84e45fcb8cf0b68b49acb2bd7cb16).
+The patch is the complete `git diff --full-index --no-renames --unified=0`
+from that parent to the fix. `input/LICENSE.txt` accompanies the source.
+
+The `<=4.5` constraint should accept version `3.7.0`. At the parent,
+`constraintLessThanEqual` compared minor versions even when the major version
+was lower. The fix restricts that comparison to equal major versions.
+The upstream `TestConstraintsCheck` table adds both a direct comparison and a
+range containing that upper bound. `TestRewriteRange` is an independent
+passing control in the same test file.
+
+To replay the separating test offline, start from the repository root with
+Git and the Go toolchain installed. The temporary modules have no external
+dependencies. `-count=1` requests a fresh run each time.
+
+```sh
+subject="$PWD/fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal"
+replay_dir=$(mktemp -d)
+cp -R "$subject/input/." "$replay_dir/"
+cd "$replay_dir"
+git init -q
+export GOWORK=off GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0
+run_tests() { go test -count=1 -v -run '^(TestConstraintsCheck|TestRewriteRange)$' .; }
+run_tests
+git apply --unidiff-zero --include=constraints_test.go "$subject/change.patch"
+run_tests
+git apply --unidiff-zero --include=constraints.go "$subject/change.patch"
+run_tests
+```
+
+At the parent and after both patches, both selected tests pass. With the new
+test rows and old production code, `TestConstraintsCheck` fails on `3.7.0`
+for `<=4.5` and `1.5.0 - 4.5`. `TestRewriteRange` passes in all three runs.
+Applying only the production edit to a fresh parent also passes both tests.
+
+This one repository supplies a table-driven regression and a reachable test
+location. Additional build contexts, projects and limitation cases belong to
+the wider #6547 selection. The retained test exercises upstream behavior.
+Independent analyzer judgments and repair yield are still unmeasured.
