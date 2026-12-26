@@ -3591,7 +3591,7 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
     let lib = PathBuf::from("src/lib.rs");
     let evidence = vec![PathBuf::from("tests/it.rs")];
     let whole =
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None, None)?;
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None)?;
     let owners = whole
         .iter()
         .map(|entry| entry.seam.owner().to_string())
@@ -3624,7 +3624,6 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
         &lib,
         &evidence,
         &mut None,
-        None,
         &|seams| {
             seams
                 .iter()
@@ -3684,14 +3683,8 @@ fn shared_file_seam_index_serves_both_route_consumers() -> Result<(), String> {
     let evidence = vec![PathBuf::from("tests/it.rs")];
 
     let mut shared: Option<FileSeamIndex> = None;
-    let classified_shared = classify_seams_in_file_with_shared_index(
-        &root,
-        &config,
-        &lib,
-        &evidence,
-        &mut shared,
-        None,
-    )?;
+    let classified_shared =
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared)?;
     if shared
         .as_ref()
         .is_none_or(|index| !index.covers(&[lib.clone(), evidence[0].clone()]))
@@ -3701,7 +3694,7 @@ fn shared_file_seam_index_serves_both_route_consumers() -> Result<(), String> {
     let seams_shared = scoped_file_seams(&root, &config, &lib, &mut shared)?;
 
     let classified_fresh =
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None, None)?;
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None)?;
     let seams_fresh = scoped_file_seams(&root, &config, &lib, &mut None)?;
 
     if seams_shared != seams_fresh || seams_shared.is_empty() {
@@ -4139,14 +4132,8 @@ fn check_shaped_sequence_builds_one_workspace_and_one_route_index() -> Result<()
     let evidence = vec![PathBuf::from("tests/it.rs")];
     let mut shared: Option<FileSeamIndex> = None;
     let (routes, route_builds) = observe(|| {
-        let classified = classify_seams_in_file_with_shared_index(
-            &root,
-            &config,
-            &lib,
-            &evidence,
-            &mut shared,
-            None,
-        )?;
+        let classified =
+            classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared)?;
         let seams = scoped_file_seams(&root, &config, &lib, &mut shared)?;
         Ok::<_, String>((classified, seams))
     });
@@ -7252,22 +7239,16 @@ fn given_failed_evidence_warm_when_file_is_classified_then_it_fails_closed() -> 
     let lib = PathBuf::from("src/pricing.rs");
     let evidence = vec![PathBuf::from("tests/pricing.rs")];
     let mut shared: Option<FileSeamIndex> = None;
-    let healthy = classify_seams_in_file_with_shared_index(
-        &root,
-        &config,
-        &lib,
-        &evidence,
-        &mut shared,
-        None,
-    );
+    let healthy =
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared);
     // The shared-index form reuses the index the healthy run stored.
     let failed_shared = {
         let _armed = test_grip_evidence::WarmPanicGuard::arm(1);
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared, None)
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut shared)
     };
     let failed_fresh = {
         let _armed = test_grip_evidence::WarmPanicGuard::arm(1);
-        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None, None)
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None)
     };
     let _ = std::fs::remove_dir_all(&root);
     let healthy = healthy?;

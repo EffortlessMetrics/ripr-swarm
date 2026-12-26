@@ -4196,7 +4196,6 @@ fn repair_route_lookup(
             &gap_file,
             &evidence_files,
             seam_index,
-            owner_receipt,
             &|seams| {
                 super::repair_card_handoff::seams_a_finding_join_reads(gap, &output.findings, seams)
             },
@@ -4209,6 +4208,15 @@ fn repair_route_lookup(
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::ClassificationFailed);
     };
+    if let Some(receipt) = owner_receipt
+        && seam_index
+            .as_ref()
+            .is_some_and(|index| !index.holds_receipt_sources(receipt))
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::GapRouteUnavailable {
+            reason: "the bounded match-arm owner sources no longer match the producer authority",
+        });
+    }
     match crate::analysis::repo_exposure_seam_limit() {
         Ok(Some((limit, _))) if seams_in_file > limit => {
             return CheckRepairRoute::Refused(RepairRouteRefusal::SeamLimit);

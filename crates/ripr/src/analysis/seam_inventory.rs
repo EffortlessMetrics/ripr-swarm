@@ -4904,6 +4904,16 @@ impl FileSeamIndex {
         })
     }
 
+    /// Whether this index still holds the sources a bounded match-arm owner
+    /// receipt was issued for. A caller that acts on such a receipt asks this
+    /// of the index its seams were classified with.
+    pub(crate) fn holds_receipt_sources(
+        &self,
+        receipt: &super::match_arm_scope::MatchArmOwnerReceipt,
+    ) -> bool {
+        super::match_arm_scope::matches_index(receipt, &self.index)
+    }
+
     pub(crate) fn covers(&self, files: &[PathBuf]) -> bool {
         files.iter().all(|file| self.files.contains(file))
     }
@@ -5082,7 +5092,6 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
     file: &Path,
     evidence_files: &[PathBuf],
     seam_index: &mut Option<FileSeamIndex>,
-    owner_receipt: Option<&super::match_arm_scope::MatchArmOwnerReceipt>,
 ) -> Result<Vec<ClassifiedSeam>, String> {
     classify_seams_in_file_with_shared_index_where(
         root,
@@ -5090,7 +5099,6 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
         file,
         evidence_files,
         seam_index,
-        owner_receipt,
         &|seams| vec![true; seams.len()],
     )
     .map(|(classified, _)| classified)
@@ -5109,7 +5117,6 @@ pub(crate) fn classify_seams_in_file_with_shared_index_where(
     file: &Path,
     evidence_files: &[PathBuf],
     seam_index: &mut Option<FileSeamIndex>,
-    owner_receipt: Option<&super::match_arm_scope::MatchArmOwnerReceipt>,
     select: &SeamSelection<'_>,
 ) -> Result<(Vec<ClassifiedSeam>, usize), String> {
     let context = production_role_context(root, config, std::iter::once(file));
@@ -5123,19 +5130,9 @@ pub(crate) fn classify_seams_in_file_with_shared_index_where(
         }
     }
     if let Some(index) = seam_index.as_ref().filter(|index| index.covers(&files)) {
-        if owner_receipt
-            .is_some_and(|receipt| !super::match_arm_scope::matches_index(receipt, &index.index))
-        {
-            return Err("bounded match-arm owner authority source mismatch".to_string());
-        }
         return index.classify_in_file_where(file, select);
     }
     let built = FileSeamIndex::build(root, config, &files)?;
-    if owner_receipt
-        .is_some_and(|receipt| !super::match_arm_scope::matches_index(receipt, &built.index))
-    {
-        return Err("bounded match-arm owner authority source mismatch".to_string());
-    }
     let classified = built.classify_in_file_where(file, select)?;
     *seam_index = Some(built);
     Ok(classified)
