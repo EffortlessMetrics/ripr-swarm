@@ -830,9 +830,10 @@ impl WithheldMacroBindings {
     /// Fold one withheld file in, reading its binding sites from `stored`
     /// when a stored scan of the same text replays exactly (#11613) and
     /// parsing the file otherwise. Returns `true` once nothing further can
-    /// change the result, so the caller can stop reading. The fold visits every withheld file of a narrowed run, and
-    /// a repeat run or an editor save withholds the same unchanged files, so
-    /// without the store each run parsed all of them again (#13754).
+    /// change the result, so the caller can stop reading. The fold visits
+    /// every withheld file of a narrowed run, and a repeat run or an editor
+    /// save withholds the same unchanged files, so without the store each
+    /// run parsed all of them again (#13754).
     pub(in crate::analysis) fn absorb_with_stored_scans(
         &mut self,
         path: &Path,

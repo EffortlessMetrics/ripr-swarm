@@ -16923,3 +16923,59 @@ fn the_withheld_fold_reads_stored_scans_and_keeps_its_result() -> Result<(), Str
     assert_eq!(fold(corpora[2], None).1, 2);
     Ok(())
 }
+
+/// #13754: a stored scan is served only while the drop-in questions it
+/// asked still get the answers it recorded. One store is read under two
+/// manifest states for the same text: the fold under each state is the one
+/// a parse gives, the two differ, and the changed answer parses again.
+#[test]
+fn the_withheld_fold_rescans_when_a_recorded_drop_in_answer_changes() -> Result<(), String> {
+    use crate::analysis::seam_cache::RepoMacroSiteScanCache;
+    use crate::analysis::syntax::take_binding_free_index_count;
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-withheld-stored-drop-in-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/owner_return_pin_json_real_literal/input");
+    let verified = DropInManifests::new(&fixture);
+    let unverified = DropInManifests::default();
+    let path = Path::new("tests/hidden.rs");
+    let source =
+        "use serde_json::json;\n\npub fn payload() -> serde_json::Value {\n    json!(null)\n}\n";
+    assert!(verified.verified_literal_json(path), "premise: verified");
+    assert!(!unverified.verified_literal_json(path), "premise: refused");
+    let packages = BTreeSet::from(["demo".to_string()]);
+    let members = crate::analysis::facts::member_crates::MemberCrates::default();
+    let fold = |drop_ins: &DropInManifests, stored: Option<&RepoMacroSiteScanCache>| {
+        let mut withheld = WithheldMacroBindings::default();
+        let _ = take_binding_free_index_count();
+        withheld.absorb_with_stored_scans(path, source, &packages, drop_ins, &members, stored);
+        (format!("{withheld:?}"), take_binding_free_index_count())
+    };
+    let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
+    let parsed_verified = fold(&verified, None);
+    let parsed_unverified = fold(&unverified, None);
+    assert_ne!(
+        parsed_verified.0, parsed_unverified.0,
+        "premise: the drop-in answer decides this file's sites"
+    );
+    // The first fold stores the scan with the answer `true`.
+    assert_eq!(fold(&verified, Some(&cache)), parsed_verified);
+    assert_eq!(
+        fold(&verified, Some(&cache)),
+        (parsed_verified.0.clone(), 0)
+    );
+    // The answer is now `false`: the stored scan does not replay.
+    assert_eq!(fold(&unverified, Some(&cache)), parsed_unverified);
+    assert_eq!(fold(&unverified, Some(&cache)), parsed_unverified);
+    // The entry is written once, so the first answer still replays.
+    assert_eq!(fold(&verified, Some(&cache)), (parsed_verified.0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
