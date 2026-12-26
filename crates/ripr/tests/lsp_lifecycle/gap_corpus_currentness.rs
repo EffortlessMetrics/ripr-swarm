@@ -272,7 +272,7 @@ fn assert_current_action(status: &Value) -> ProofResult {
             && status["diagnostics"]["actionable_gap_artifacts"] == 1
             && status["diagnostics"]["seam_diagnostics"] == 1
             && status["top_actionable_packet"]["canonical_gap_id"] == GAP
-            && status["top_actionable_packet"]["repair_kind"] == "actionable",
+            && status["top_actionable_packet"]["repair_kind"] == "AddBoundaryAssertion",
         || format!("unchanged corpus must retain the exact nonempty useful action: {status}"),
     )?;
     let selected = status["diagnostic_budget"]["selected"]
