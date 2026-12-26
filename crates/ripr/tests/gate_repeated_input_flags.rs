@@ -261,38 +261,42 @@ fn baseline_commands_refuse_a_conflicting_repeat_of_each_path_flag() -> Result<(
 }
 
 /// The refusal comes before any read or write, and the same path twice runs
-/// exactly as the path once does.
+/// exactly as the path once does. `baseline diff` writes its report even
+/// when an input is unreadable (#15254), so a written report shows a run
+/// that got past argument parsing.
 #[test]
 fn a_second_baseline_is_refused_and_the_same_baseline_twice_is_one_baseline() -> Result<(), String>
 {
     let dir = scratch("baseline-diff")?;
-    let once = ripr(
-        &dir.0,
-        &[
-            "baseline",
-            "diff",
-            "--baseline",
-            "a.json",
-            "--current",
-            "c.json",
-        ],
-    )?;
-    let twice = ripr(
-        &dir.0,
-        &[
-            "baseline",
-            "diff",
-            "--baseline",
-            "a.json",
-            "--baseline",
-            "a.json",
-            "--current",
-            "c.json",
-            "--current",
-            "c.json",
-        ],
-    )?;
-    if once.status.code() != twice.status.code() || once.stderr != twice.stderr {
+    let out = dir.0.join("delta.json");
+    let out_md = dir.0.join("delta.md");
+    let out_arg = out.to_string_lossy().into_owned();
+    let md_arg = out_md.to_string_lossy().into_owned();
+    let run = |baselines: &[&str], repeat: usize| {
+        let mut args = vec!["baseline", "diff"];
+        for baseline in baselines {
+            args.extend_from_slice(&["--baseline", baseline]);
+        }
+        for _ in 0..repeat {
+            args.extend_from_slice(&["--current", "c.json", "--out", &out_arg]);
+            args.extend_from_slice(&["--out-md", &md_arg]);
+        }
+        ripr(&dir.0, &args)
+    };
+    let remove_report =
+        || std::fs::remove_file(&out).map_err(|error| format!("remove {}: {error}", out.display()));
+
+    let once = run(&["a.json"], 1)?;
+    if !out.exists() {
+        return Err(format!(
+            "control: one baseline wrote no report, exit {:?}:\n{}",
+            once.status.code(),
+            String::from_utf8_lossy(&once.stderr)
+        ));
+    }
+    remove_report()?;
+    let twice = run(&["a.json", "a.json"], 2)?;
+    if once.status.code() != twice.status.code() || once.stderr != twice.stderr || !out.exists() {
         return Err(format!(
             "an identical repeat changed the run: {:?} then {:?}:\n{}\n---\n{}",
             once.status.code(),
@@ -301,22 +305,8 @@ fn a_second_baseline_is_refused_and_the_same_baseline_twice_is_one_baseline() ->
             String::from_utf8_lossy(&twice.stderr)
         ));
     }
-    if String::from_utf8_lossy(&twice.stderr).contains("once (got") {
-        return Err("an identical repeat was refused".to_string());
-    }
-    let different = ripr(
-        &dir.0,
-        &[
-            "baseline",
-            "diff",
-            "--baseline",
-            "a.json",
-            "--baseline",
-            "b.json",
-            "--current",
-            "c.json",
-        ],
-    )?;
+    remove_report()?;
+    let different = run(&["a.json", "b.json"], 1)?;
     let stderr = String::from_utf8_lossy(&different.stderr);
     if different.status.code() != Some(2)
         || !stderr.contains("baseline diff takes --baseline once (got 'a.json' and 'b.json')")
@@ -326,8 +316,8 @@ fn a_second_baseline_is_refused_and_the_same_baseline_twice_is_one_baseline() ->
             different.status.code()
         ));
     }
-    if dir.0.join("target").exists() {
-        return Err("a refused baseline diff wrote under target/".to_string());
+    if out.exists() {
+        return Err("a refused baseline diff wrote its report".to_string());
     }
     Ok(())
 }

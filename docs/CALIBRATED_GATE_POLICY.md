@@ -74,13 +74,16 @@ omitted input fields. Missing required inputs for the selected mode produce
 `config_error` with a repair-oriented Markdown report.
 
 Each input and output flag names one file. Repeating one with a different
-path (`--exception-policy a.toml --exception-policy b.toml`) is a usage error
+value (`--exception-policy a.toml --exception-policy b.toml`) is a usage error
 (exit 2) that names both values, in `gate evaluate` and `gate check`; the same
-path twice is accepted. A later file never silently replaces an earlier one.
-`gate check` applies the same rule to `--base` and `--head`, and
-`review-comments` and `baseline create`, `diff` and `update` apply it to their
-range, input and output flags. `--label`, `--acknowledgement-label` and
-`--mode` are the exceptions: the labels accumulate and the last `--mode` wins.
+value twice is accepted. A later file never silently replaces an earlier one.
+Values are compared as written, so `a.toml` and `./a.toml` count as different.
+`gate check` applies the same rule to `--base` and `--head`. `review-comments`
+and `baseline diff` and `update` apply it to their range, input and output
+flags, and `baseline create` to `--out` (its one source, `--from` or
+`--from-check`, is refused on any repeat). `--label`,
+`--acknowledgement-label`, `--mode` and `--timeout-ms` are the exceptions: the
+labels accumulate, and the last `--mode` or `--timeout-ms` wins.
 
 ## Modes
 
