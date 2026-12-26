@@ -99,6 +99,7 @@ mod unary_tail;
 mod unpolled_future;
 mod value_transfer;
 mod variant_field_pattern;
+mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 #[cfg(feature = "lang-python")]
@@ -321,6 +322,7 @@ pub(in crate::analysis) use related_tests::{
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
+pub(in crate::analysis) use written_field_read::{LeadingCalls, assertion_misses_written_field};
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
