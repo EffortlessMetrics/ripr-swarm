@@ -465,8 +465,8 @@ fn empty_brief_discloses_scoped_selection_omissions() -> Result<(), String> {
 
 #[test]
 fn agent_brief_config_fingerprint_changes_with_source_text() {
-    let left = config_fingerprint("[analysis]\nmode = \"fast\"\n");
-    let right = config_fingerprint("[analysis]\nmode = \"deep\"\n");
+    let left = config_text_identity("[analysis]\nmode = \"fast\"\n");
+    let right = config_text_identity("[analysis]\nmode = \"deep\"\n");
 
     assert!(left.starts_with("fnv1a64:"));
     assert_eq!(left.len(), "fnv1a64:0000000000000000".len());
