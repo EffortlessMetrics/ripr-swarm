@@ -56,12 +56,16 @@ pub(super) fn literal(value: f64, ty: Option<FloatType>) -> Data {
 pub(super) fn held(value: f64, known: Option<FloatType>, ty: Option<FloatType>) -> Option<Data> {
     let single = value as f32;
     let back = f64::from(single);
-    let other = f64::from(if back < value {
-        single.next_up()
-    } else {
-        single.next_down()
+    // The other neighbour of a value that lies between two; none for an `f32`.
+    let other = match back.partial_cmp(&value) {
+        Some(Ordering::Less) => Some(f64::from(single.next_up())),
+        Some(Ordering::Greater) => Some(f64::from(single.next_down())),
+        _ => None,
+    };
+    let between = other.is_some_and(|other| {
+        let distance = (value - back).abs().partial_cmp(&(other - value).abs());
+        distance == Some(Ordering::Equal)
     });
-    let between = back != value && (value - back).abs() == (other - value).abs();
     let lost = known.is_none() && ty == Some(FloatType::Single) && between;
     (!lost && (known.is_none() || known == ty)).then(|| literal(value, ty))
 }

@@ -76,7 +76,7 @@ impl Names {
         let mut read = vec![(own, Spelled::of(context.source())?)];
         for (path, items) in &files {
             if **path != owner.file && tests.iter().any(|test| test.file == **path) {
-                let source = &index.files().get(*path)?.data().source;
+                let source = &index.files().get(path)?.data().source;
                 let tree = parse_clean_source_file_memoized(source)?.tree();
                 if redefines_a_known_name(&tree) {
                     return None;

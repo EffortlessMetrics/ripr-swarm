@@ -1353,6 +1353,14 @@ impl Clone for Row {
         let lib = format!("{before}{PRICE}");
         assert!(exposed(&lib, PRICE_CHANGE, &test)?, "{lib}{test}");
     }
+    // The literal is just above the middle between two `f32`, so not 1.0.
+    let lib = "pub fn cap(n: i32) -> f32 {
+    let big: f32 = 1.00000005960464477539062500001;
+    big.floor() * n.min(9) as f32
+}
+";
+    let change = ("big * n as f32", "big.floor() * n.min(9) as f32");
+    assert!(exposed(lib, change, "assert_eq!(cap(1), 1.0);")?);
     // The same method without the second name is followed.
     let lib = format!("{}{PRICE}", counter("self.total += by * 0;"));
     assert!(!exposed(&lib, PRICE_CHANGE, added)?);
