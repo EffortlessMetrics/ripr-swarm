@@ -3,6 +3,7 @@ use super::coarse_projection::{EditShape, owner_call_only_in_coarse_projection};
 use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
+use super::message_pin::membership::MembershipPin;
 use super::method_result_local::{assertion_runs_after_bind, oracle_reads_result_local};
 use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
@@ -1109,6 +1110,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// Direct `is None` pins of the owner's return the changed line decides
+    /// (`direct_none.rs`, #18100 J2).
+    pub(super) none_pins: Option<&'a super::direct_none::Witnesses>,
     /// Names the owner declares `global`: an assignment to one writes module
     /// state a test reads as `<module>.<name>`, not a local (#17644).
     pub(super) module_globals: &'a [String],
@@ -1120,9 +1124,14 @@ pub(super) struct AlignmentSite<'a> {
     /// carries them (#19495 item 2); empty otherwise. A bound-receiver
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
-    /// Direct `is None` pins of the owner's return the changed line decides
-    /// (`none_identity.rs`, #18100 J2).
-    pub(super) none_pins: Option<&'a super::none_identity::Witnesses>,
+}
+
+/// Changed-line text and the membership checks that pin its message.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SinkAlignmentChange<'a> {
+    pub(super) line_text: &'a str,
+    pub(super) old_line_text: Option<&'a str>,
+    pub(super) membership_pins: &'a [MembershipPin],
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1219,12 +1228,15 @@ pub(super) fn classify_sink_alignment_with_old(
     let prep = AlignmentPrep::new(owner, all_tests);
     classify_sink_alignment_prepared(
         owner,
-        line_text,
-        old_line_text,
         related,
         &prep,
         line_facts,
         site,
+        SinkAlignmentChange {
+            line_text,
+            old_line_text,
+            membership_pins: &[],
+        },
     )
 }
 
@@ -1240,12 +1252,15 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
         owner,
-        line_text,
-        old_line_text,
         related,
         prep,
         line_facts,
         site,
+        SinkAlignmentChange {
+            line_text,
+            old_line_text,
+            membership_pins: &[],
+        },
     )
     .1
 }
@@ -1513,23 +1528,13 @@ fn row_sink_alignments_for_evaluated_related<'a>(
 
 pub(super) fn classify_sink_alignment_prepared(
     owner: &PythonOwner,
-    line_text: &str,
-    old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
+    change: SinkAlignmentChange<'_>,
 ) -> SinkAlignment {
-    sink_alignment_and_rows(
-        owner,
-        line_text,
-        old_line_text,
-        related,
-        prep,
-        line_facts,
-        site,
-    )
-    .0
+    sink_alignment_and_rows(owner, related, prep, line_facts, site, change).0
 }
 
 #[allow(
@@ -1538,13 +1543,17 @@ pub(super) fn classify_sink_alignment_prepared(
 )]
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
-    line_text: &str,
-    old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
+    change: SinkAlignmentChange<'_>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
+    let SinkAlignmentChange {
+        line_text,
+        old_line_text,
+        membership_pins,
+    } = change;
     let ChangedLineFacts {
         guard_entered,
         result_unread_effect,
@@ -1562,11 +1571,11 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        none_pins,
         module_globals,
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
-        none_pins,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -1632,6 +1641,7 @@ pub(super) fn sink_alignment_and_rows(
         error_path,
         &focus,
         effect.as_ref(),
+        membership_pins,
     );
     units.extend(alignment_units(
         &mock_tests,
@@ -1639,6 +1649,7 @@ pub(super) fn sink_alignment_and_rows(
         error_path,
         &focus,
         effect.as_ref(),
+        membership_pins,
     ));
     // Each credited list assertion must call this owner in its own test row.
     // Apply the guard to the gate text, after per-assertion expansion.
@@ -1648,7 +1659,7 @@ pub(super) fn sink_alignment_and_rows(
     // completes with None on exactly one side. A print-only edit still
     // returns None, and an unrelated assertion cannot supply the witness.
     units.retain(|unit| {
-        super::none_identity::admits(none_pins, &unit.related.file, unit.line, &unit.text)
+        super::direct_none::admits(none_pins, &unit.related.file, unit.line, &unit.text)
     });
     if units.is_empty() {
         let row_alignments = row_sink_alignments_for_evaluated_related(
@@ -2536,6 +2547,7 @@ fn alignment_units<'a>(
     error_path: bool,
     focus: &PythonAssertionFocus,
     effect: Option<&ChangedEffect>,
+    membership_pins: &[MembershipPin],
 ) -> Vec<AlignmentUnit<'a>> {
     let admits = |kind: &OracleKind| !error_path || matches!(kind, OracleKind::ExactErrorVariant);
     let admits_mock = effect.is_some_and(ChangedEffect::admits_mock_assertion);
@@ -2547,8 +2559,20 @@ fn alignment_units<'a>(
         let before = units.len();
         if let Some(test) = test {
             units.extend(test.assertions.iter().filter_map(|assertion| {
-                let strong = assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                    && admits(&assertion.oracle_kind)
+                let membership_promotes =
+                    membership_pins.iter().any(|pin| pin.names(test, assertion));
+                let kind = if membership_promotes {
+                    OracleKind::ExactErrorVariant
+                } else {
+                    assertion.oracle_kind.clone()
+                };
+                let strength = if membership_promotes {
+                    OracleStrength::Strong
+                } else {
+                    assertion.oracle_strength.clone()
+                };
+                let strong = strength.rank() >= OracleStrength::Strong.rank()
+                    && admits(&kind)
                     && focus.admits(assertion);
                 let mock =
                     admits_mock && matches!(assertion.oracle_kind, OracleKind::MockExpectation);
@@ -2561,7 +2585,7 @@ fn alignment_units<'a>(
                     line: Some(assertion.line),
                     source_range: assertion.source_range,
                     observed_operands: assertion.observed_operands.clone(),
-                    kind: assertion.oracle_kind.clone(),
+                    kind,
                     inline_exact: assertion.oracle_kind == OracleKind::ExactValue
                         && assertion.oracle_shape == super::PythonOracleShape::ExactAssertion
                         && !assertion.helper_origin.is_helper(),
