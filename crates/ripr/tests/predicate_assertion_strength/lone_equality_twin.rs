@@ -32,7 +32,8 @@ fn class_with(before: &str, body: &str) -> Result<ExposureClass, String> {
     std::fs::create_dir(&root)
         .map_err(|error| format!("create fixture root {}: {error}", root.display()))?;
     let fixture = Fixture(root);
-    let test = format!("use demo::price;\n{before}\n#[test]\nfn price_boundary() {{\n    {body}\n}}\n");
+    let test =
+        format!("use demo::price;\n{before}\n#[test]\nfn price_boundary() {{\n    {body}\n}}\n");
     for (relative, text) in [
         ("Cargo.toml", MANIFEST),
         (

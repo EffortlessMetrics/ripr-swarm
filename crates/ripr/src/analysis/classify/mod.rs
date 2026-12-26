@@ -32,8 +32,8 @@ pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_displa
 pub(in crate::analysis) mod disjunction_boundary;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
-pub(in crate::analysis) mod equality_twin;
 mod element_field_pin;
+pub(in crate::analysis) mod equality_twin;
 mod field_reach;
 mod flow;
 pub(in crate::analysis) use flow::inline_tail_if_has_arm;
