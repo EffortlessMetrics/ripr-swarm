@@ -1199,6 +1199,22 @@ impl OwnerPinSyntax {
         assertion: &OracleFact,
         index: &RustIndex,
     ) -> Option<AssertionRefusal> {
+        // The test's own `#[ignore]` is read from its attributes, not from
+        // the scan's first refusal: an earlier `#[should_panic]`, a gated
+        // `mod` declaration or an attribute macro on the test would otherwise
+        // be named first and hide it. `is_ignored` also reads a
+        // `cfg_attr` that applies `ignore` in a test build.
+        if super::gap_admission::is_ignored(test) {
+            let attribute = test
+                .attrs
+                .iter()
+                .find(|attr| attr.contains("ignore"))
+                .cloned()
+                .unwrap_or_else(|| "#[ignore]".to_string());
+            return Some(AssertionRefusal::Syntax(
+                AssertionContextRefusal::TestAttribute(attribute),
+            ));
+        }
         self.refusal(test, assertion, index)
             .filter(AssertionRefusal::test_never_runs)
     }
