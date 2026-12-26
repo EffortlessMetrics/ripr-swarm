@@ -3,8 +3,9 @@
 //! method (#17644: `FakeClient().get("/")` is not `StatusView.get`).
 //!
 //! Only a plain class qualifies: defined once at module level, with no
-//! decorators, no base other than `object`, no class keywords, and a module
-//! that does not also import or assign its name. Its directly defined methods
+//! decorators but `@dataclass` (whose class records no method), no base other
+//! than `object`, no class keywords, and a module that does not also import or
+//! assign its name. Its directly defined methods
 //! are the methods an instance of it dispatches to; with no base there is no
 //! inherited owner method behind them.
 //!
@@ -57,7 +58,13 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
             .bases
             .iter()
             .all(|base| matches!(base, Expr::Name(base) if base.id.as_str() == "object"));
-        if !class.decorator_list.is_empty()
+        // `@dataclass` writes its own methods, none of which this reading sees,
+        // but it leaves a store on an instance alone.
+        let dataclass = !class.decorator_list.is_empty();
+        if !class
+            .decorator_list
+            .iter()
+            .all(|decorator| is_standard_dataclass(statements, decorator))
             || !class.keywords.is_empty()
             || !only_object_base
             || module_binds_name_elsewhere(after_star, name, statement)
@@ -81,9 +88,10 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         // makes every method of the class a possible path to it.
         let methods = match &delegate_names {
             Some(delegate_names)
-                if !defined
-                    .iter()
-                    .any(|(_, body)| may_delegate(body, delegate_names, &inert)) =>
+                if !dataclass
+                    && !defined
+                        .iter()
+                        .any(|(_, body)| may_delegate(body, delegate_names, &inert)) =>
             {
                 defined
                     .iter()
@@ -99,6 +107,41 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         });
     }
     classes
+}
+
+/// Whether `decorator` is the standard library's `dataclass`, bare or called
+/// with options, under its own name.
+fn is_standard_dataclass(statements: &[Stmt], decorator: &Expr) -> bool {
+    let decorator = match decorator {
+        Expr::Call(call) => call.func.as_ref(),
+        other => other,
+    };
+    let imports = |name: &str, from: bool| {
+        statements.iter().any(|statement| match statement {
+            Stmt::ImportFrom(import) if from => {
+                import.module.as_deref() == Some("dataclasses")
+                    && import
+                        .names
+                        .iter()
+                        .any(|alias| alias.name.as_str() == name && alias.asname.is_none())
+            }
+            Stmt::Import(import) if !from => import
+                .names
+                .iter()
+                .any(|alias| alias.name.as_str() == name && alias.asname.is_none()),
+            _ => false,
+        })
+    };
+    match decorator {
+        Expr::Name(name) => name.id.as_str() == "dataclass" && imports("dataclass", true),
+        Expr::Attribute(attribute) => {
+            attribute.attr.as_str() == "dataclass"
+                && matches!(attribute.value.as_ref(), Expr::Name(module)
+                    if module.id.as_str() == "dataclasses")
+                && imports("dataclasses", false)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `statement` is or holds `from x import *`.

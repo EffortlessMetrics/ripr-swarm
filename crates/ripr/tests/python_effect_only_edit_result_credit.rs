@@ -793,3 +793,92 @@ fn the_missing_check_names_the_stored_slot() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn an_effect_behind_a_guard_or_a_default_is_not_credited_through_the_result() -> Result<(), String>
+{
+    rows_read_as(
+        &[
+            (
+                "a print under a loop and a branch",
+                "def check(names):\n    bad = 0\n    for name in names:\n        if name.endswith(\"x\"):\n            print(f\"Rejected {name}\")\n            bad = 1\n    return bad\n",
+                "Rejected",
+                "Refused",
+                "from m import check\n\n\ndef test_p():\n    assert check([\"ax\"]) == 1\n",
+            ),
+            (
+                "a print beside argparse and a file",
+                "import argparse\n\n\ndef check(argv):\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"names\", nargs=\"*\")\n    args = parser.parse_args(argv)\n    for name in args.names:\n        with open(name) as handle:\n            if \"KEY\" in handle.read():\n                print(f\"Found {name}\")\n                return 1\n    return 0\n",
+                "Found",
+                "Seen",
+                "from m import check\n\n\ndef test_p(tmp_path):\n    path = tmp_path / \"a\"\n    path.write_text(\"KEY\")\n    assert check([str(path)]) == 1\n",
+            ),
+            (
+                "a local only a print reads",
+                "def check(n):\n    x = n\n    print(x)\n    return n\n",
+                "x = n",
+                "x = n + 1",
+                "from m import check\n\n\ndef test_p():\n    assert check(3) == 3\n",
+            ),
+            (
+                "a parameter given a default first",
+                "def check(n, d=None):\n    d = d or {}\n    d[\"a\"] = n\n    return n\n",
+                "] = n",
+                "] = n + 1",
+                "from m import check\n\n\ndef test_p():\n    assert check(3) == 3\n",
+            ),
+            (
+                "a dataclass of the test file",
+                "def check(d, n):\n    d.a = n\n    return n\n",
+                "= n",
+                "= n + 1",
+                "from dataclasses import dataclass\n\nfrom m import check\n\n\n@dataclass\nclass Obj:\n    a: int = 0\n\n\ndef test_p():\n    assert check(Obj(), 3) == 3\n",
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_guarded_effect_the_test_can_still_see_keeps_exposed() -> Result<(), String> {
+    rows_read_as(
+        &[
+            (
+                "the test captures the guarded print",
+                "def check(names):\n    bad = 0\n    for name in names:\n        if name.endswith(\"x\"):\n            print(f\"Rejected {name}\")\n            bad = 1\n    return bad\n",
+                "Rejected",
+                "Refused",
+                "from m import check\n\n\ndef test_p(capsys):\n    assert check([\"ax\"]) == 1\n    assert capsys.readouterr().out == \"Rejected ax\\n\"\n",
+            ),
+            (
+                "a parameter captures the output",
+                "def check(tape):\n    tape.start()\n    print(\"hello\")\n    return tape.stop()\n",
+                "hello",
+                "howdy",
+                "from m import check\nfrom tape import Tape\n\n\ndef test_p():\n    assert check(Tape()) == \"hello\\n\"\n",
+            ),
+            (
+                "the test captures a printed local",
+                "def check(n):\n    x = n\n    print(x)\n    return n\n",
+                "x = n",
+                "x = n + 1",
+                "from m import check\n\n\ndef test_p(capsys):\n    assert check(3) == 3\n    assert capsys.readouterr().out == \"3\\n\"\n",
+            ),
+            (
+                "the test hands over the object",
+                "def check(n, d=None):\n    if d is None:\n        d = {}\n    d[\"a\"] = n\n    return n\n",
+                "] = n",
+                "] = n + 1",
+                "from m import check\n\n\ndef test_p():\n    d = {}\n    assert check(3, d) == 3\n    assert d == {\"a\": 3}\n",
+            ),
+            (
+                "a dataclass that checks its stores",
+                "def check(d, n):\n    d.a = n\n    return n\n",
+                "= n",
+                "= n + 1",
+                "from dataclasses import dataclass\n\nfrom m import check\n\n\n@dataclass\nclass Obj:\n    a: int = 0\n\n    def __setattr__(self, name, value):\n        if value > 3:\n            raise ValueError(value)\n        super().__setattr__(name, value)\n\n\ndef test_p():\n    assert check(Obj(), 3) == 3\n",
+            ),
+        ],
+        "exposed",
+    )
+}

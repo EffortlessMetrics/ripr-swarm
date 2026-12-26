@@ -310,6 +310,30 @@ pub(super) fn result_cannot_read_effect(
     }
 }
 
+/// Whether the line prints or writes to a standard stream.
+pub(super) fn writes_to_stream(line: &str) -> bool {
+    statement_call(line.trim()).is_some_and(|(callee, _)| {
+        matches!(callee, "print" | "sys.stdout.write" | "sys.stderr.write")
+    })
+}
+
+/// Whether both lines are `print(...)` calls on the same standard stream.
+pub(super) fn prints_to_one_stream(line: &str, old_line: &str) -> bool {
+    let stream = |text: &str| {
+        let (callee, args) = statement_call(text)?;
+        if callee != "print" {
+            return None;
+        }
+        let file = split_top_level_args(args).into_iter().find_map(|arg| {
+            let (name, value) = arg.split_once('=')?;
+            (name.trim() == "file").then(|| value.trim().to_string())
+        });
+        matches!(file.as_deref(), None | Some("sys.stdout" | "sys.stderr"))
+            .then(|| file.unwrap_or_else(|| "sys.stdout".to_string()))
+    };
+    stream(line).is_some_and(|new| stream(old_line) == Some(new))
+}
+
 /// Python keywords and literal names an owner body may spell without
 /// reading any state.
 const PLAIN_WORDS: [&str; 35] = [
@@ -928,13 +952,24 @@ pub(super) fn test_may_read_effect(
                 "stdout",
                 "stderr",
                 "redirect_",
+                "getvalue",
+                "print",
             ]
             .iter()
-            .any(|word| test.body_text.contains(word))
-                || test
-                    .fixtures
-                    .iter()
-                    .any(|fixture| !NON_CAPTURING_FIXTURES.contains(&fixture.as_str()))
+            .any(|word| {
+                test.body_text.contains(word)
+                    || test.decorators.iter().any(|name| name.contains(word))
+                    || test
+                        .replacing_helpers
+                        .iter()
+                        .any(|helper| helper.contains(word))
+            })
+                // A doctest compares what its example prints.
+                || test.doctest_example
+                || test.fixtures.iter().any(|fixture| {
+                    !NON_CAPTURING_FIXTURES.contains(&fixture.as_str())
+                        && !test.takes_parametrize_value(fixture)
+                })
         }
         ChangedEffect::FileWrite { receiver } | ChangedEffect::CallOnParameter { receiver, .. } => {
             let calls = owner_call_arguments(test, owner, receiver);
