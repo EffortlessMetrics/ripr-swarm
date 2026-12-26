@@ -1003,6 +1003,44 @@ fn deleted_body_line_under_an_annotation_only_header_edit_keeps_its_owner() -> R
     Ok(())
 }
 
+/// A formatter joins the wrapped header in the edit that deletes the body
+/// line below it, so the deletion sits at the new header (#21315).
+#[test]
+fn deleted_body_line_under_a_joined_header_keeps_its_owner() -> Result<(), String> {
+    let source = "def g():\n    return 2\n\n\ndef f(x: str) -> str:\n    return x\n";
+    let findings = analyze(
+        "joined-header",
+        source,
+        &[5],
+        vec![
+            line(5, 5, "def f("),
+            line(6, 5, "    x: str,"),
+            line(7, 5, ") -> str:"),
+            line(8, 5, "    x = adjust(x)"),
+        ],
+    )?;
+    assert_eq!(
+        base_side(&findings),
+        vec![(5, "f".to_string(), SourceCurrentness::BaseDeleted)],
+        "{findings:?}"
+    );
+    // The function went, and another took its place: no owner is left.
+    let findings = analyze(
+        "replaced-function",
+        source,
+        &[5, 6],
+        vec![
+            line(5, 5, "def h("),
+            line(6, 5, "    x: str,"),
+            line(7, 5, ") -> str:"),
+            line(8, 5, "    x = adjust(x)"),
+            line(9, 5, "    return x"),
+        ],
+    )?;
+    assert_eq!(base_side(&findings), Vec::new(), "{findings:?}");
+    Ok(())
+}
+
 /// Devin review of #7680: a module statement deleted at the end of the file
 /// projects past every surviving line and still belongs to the module.
 #[test]
