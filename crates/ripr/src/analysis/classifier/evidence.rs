@@ -3958,14 +3958,14 @@ impl ClassifiedProbeEvidence {
             && let Some(owner) = context.owner_fn
             && only_tests_call_owner(context.index, owner, &test_summaries)
             && let Some(change) = replaced_text(context, owner)
-            && let Some(changed_lines) = context.owner_file_changed_lines.as_deref()
             && let Some(file) = context.index.files().get(&owner.file)
+            && let Some(changed_lines) = lines_changed_beside(owner, &file.data().source, context)
             && let Some(reason) = crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
                 owner,
                 (&change.0, &change.1),
                 &reached_tests,
                 &file.data().source,
-                changed_lines,
+                &changed_lines,
                 context.index,
             )
         {
@@ -4302,6 +4302,48 @@ fn replaced_text(context: &ProbeContext<'_>, owner: &FunctionSummary) -> Option<
         }
         _ => None,
     }
+}
+
+/// The lines of the owner's file that the diff changes, without the one line
+/// that is the owner's whole change: a function right beside a one-line owner
+/// keeps its text. That line stays when it holds more than the owner.
+fn lines_changed_beside(
+    owner: &FunctionSummary,
+    source: &str,
+    context: &ProbeContext<'_>,
+) -> Option<Vec<usize>> {
+    let changed = context.owner_file_changed_lines.as_deref()?.iter().copied();
+    let line = context.probe.location.line;
+    let own = context.owner_sole_change.is_some()
+        && (owner.start_line..=owner.end_line).contains(&line)
+        && source
+            .lines()
+            .nth(line.checked_sub(1)?)
+            .is_some_and(|text| only_the_owner_on(text, owner, line));
+    Some(changed.filter(|at| !own || *at != line).collect())
+}
+
+/// Whether `text`, line `line` of the owner's file, holds no item beside the
+/// owner: none before its `fn` and none after its closing brace.
+fn only_the_owner_on(text: &str, owner: &FunctionSummary, line: usize) -> bool {
+    let text = text.trim_end();
+    let opens = line == owner.start_line;
+    if opens
+        && text
+            .split_once("fn ")
+            .is_none_or(|(head, _)| head.contains([';', '{', '}']))
+    {
+        return false;
+    }
+    if line != owner.end_line {
+        return true;
+    }
+    let mut depth = i32::from(!opens);
+    let closes = text.char_indices().find(|(_, part)| {
+        depth += i32::from(*part == '{') - i32::from(*part == '}');
+        *part == '}' && depth == 0
+    });
+    closes.is_some_and(|(at, _)| at + 1 == text.len())
 }
 
 /// Whether `before` can stand where the probe's expression does: a field takes

@@ -196,12 +196,20 @@ fn a_test_that_is_not_evaluated_keeps_its_credit() -> Result<(), String> {
 /// what it returned.
 #[test]
 fn a_constant_that_the_diff_moves_is_not_read() -> Result<(), String> {
-    let lib = "pub struct Row { pub total: i32 }\nconst BASE: i32 = 1;\npub fn f(a: i32, b: i32) -> Row { return Row { total: a + b + BASE }; }\n";
-    assert!(exposed(
-        lib,
-        ("a - b", "a + b"),
-        "assert_eq!(f(11, 0).total, 12);"
-    )?);
+    let test = "assert_eq!(f(11, 0).total, 12);";
+    let row = "pub struct Row { pub total: i32 }\n";
+    let base = "const BASE: i32 = 1;";
+    let f = "pub fn f(a: i32, b: i32) -> Row { return Row { total: a + b + BASE }; }";
+    let moved = f.replace("a + b", "a - b");
+    let old = format!("{} {moved}", base.replace('1', "2"));
+    let new = format!("{base} {f}");
+    assert!(exposed(&format!("{row}{new}\n"), (&old, &new), test)?);
+    let old = format!("{moved} {}", base.replace('1', "2"));
+    let new = format!("{f} {base}");
+    assert!(exposed(&format!("{row}{new}\n"), (&old, &new), test)?);
+    // On a line of its own the constant is the same on both versions.
+    let lib = format!("{row}{base}\n{f}\n");
+    assert!(!exposed(&lib, ("a - b", "a + b"), test)?);
     Ok(())
 }
 
@@ -343,21 +351,12 @@ fn a_constructor_the_file_leaves_open_is_not_read() -> Result<(), String> {
     let test = "let subject = Set::empty();\n    assert_eq!(subject.is_empty(), true);";
     let change = ("len == 0", "len <= 1");
     assert!(!exposed(SET, change, test)?);
-    for (from, to) in [
-        // The function is written beside the changed line.
-        (
-            "    }\n\n    pub fn one() -> Self {\n        Self::with(1)\n    }\n\n    fn with(len: usize) -> Self {\n        Self { len, ..Self::default() }\n    }\n\n    pub fn is_empty(&self) -> bool {\n        self.len <= 1\n    }",
-            "    }\n    pub fn is_empty(&self) -> bool { self.len <= 1 }",
-        ),
-        (
-            "Set { len: 0, rows: Vec::new() }\n",
-            "std::convert::identity(Set { len: 0, rows: Vec::new() })\n",
-        ),
-    ] {
-        let lib = SET.replace(from, to);
-        assert_ne!(lib, SET);
-        assert!(exposed(&lib, change, test)?, "{lib}");
-    }
+    let lib = SET.replace(
+        "Set { len: 0, rows: Vec::new() }\n",
+        "std::convert::identity(Set { len: 0, rows: Vec::new() })\n",
+    );
+    assert_ne!(lib, SET);
+    assert!(exposed(&lib, change, test)?, "{lib}");
     Ok(())
 }
 
@@ -1419,6 +1418,26 @@ assert_eq!(t.value(), Some(String::new()));",
             assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
         }
     }
+    Ok(())
+}
+
+// #21691: a method right below the changed one, which stands on one line.
+#[test]
+fn a_method_beside_a_one_line_function_is_evaluated() -> Result<(), String> {
+    let line = "    pub fn new(url: &str) -> Self { R { url: url.into(), tries: 3 } }";
+    let lib = |new: &str| {
+        format!(
+            "pub struct R {{ url: String, pub tries: u32 }}\nimpl R {{\n{new}\n    pub fn tries(mut self, n: u32) -> Self {{ self.tries = n; self }}\n    pub fn get(&self) -> u32 {{ self.tries }}\n}}\n"
+        )
+    };
+    let set = "assert_eq!(R::new(\"a\").tries(5).get(), 5);";
+    let change = ("tries: 1", "tries: 3");
+    assert!(!exposed(&lib(line), change, set)?);
+    assert!(exposed(
+        &lib(line),
+        change,
+        "assert_eq!(R::new(\"a\").tries, 3);"
+    )?);
     Ok(())
 }
 
