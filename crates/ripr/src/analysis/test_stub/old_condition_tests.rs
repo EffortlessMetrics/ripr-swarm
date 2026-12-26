@@ -716,6 +716,20 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
         stub(length, "v.len() > 0", "v.len() != 0").err().as_deref(),
         Some("same_condition")
     );
+    // `is_empty` is a length of zero, on either side of the change.
+    for (ty, new, old, same) in [
+        ("&str", "v.len() == 0", "v.is_empty()", true),
+        ("&[u8]", "v.len() > 0", "!v.is_empty()", true),
+        ("&str", "v.is_empty()", "v.len() == 0", true),
+        ("&[u8]", "v.is_empty()", "v.len() < 1", true),
+        ("&str", "v.len() == 1", "v.is_empty()", false),
+        ("&str", "v.is_empty()", "v.len() < 2", false),
+    ] {
+        let source = format!("pub fn owner(v: {ty}) -> bool {{\n    {new}\n}}\n");
+        let refusal = stub(&source, new, old).err();
+        let expected = same.then_some("same_condition");
+        assert_eq!(refusal.as_deref(), expected, "{old} -> {new}");
+    }
     // Nothing is above `u8::MAX`.
     let bound = "const CAP: u8 = u8::MAX;\npub fn owner(v: u8) -> bool {\n    v == CAP\n}\n";
     assert_eq!(

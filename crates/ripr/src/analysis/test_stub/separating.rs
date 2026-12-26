@@ -96,9 +96,28 @@ impl Old {
         match text.trim() {
             "true" => Self::Always(true),
             "false" => Self::Always(false),
-            text => single_comparison(text).map_or(Self::Other, Self::Compares),
+            text => comparison_in(text).map_or(Self::Other, Self::Compares),
         }
     }
+}
+
+/// The comparison `text` makes. `x.is_empty()` compares a length with zero.
+fn comparison_in(text: &str) -> Option<ComparisonFact> {
+    let empty = |text: &str| {
+        let ast::Expr::MethodCallExpr(call) = parse_condition(text)? else {
+            return None;
+        };
+        let plain = call.generic_arg_list().is_none() && call.arg_list()?.args().next().is_none();
+        (plain && call.name_ref()?.text() == "is_empty")
+            .then(|| Some(format!("{}.len()", call.receiver()?.syntax().text())))?
+    };
+    single_comparison(text).or_else(|| {
+        let text = text.trim();
+        let (text, op) = text
+            .strip_prefix('!')
+            .map_or((text, "=="), |rest| (rest, "!="));
+        single_comparison(&format!("{} {op} 0", empty(text)?))
+    })
 }
 
 /// Whether `text` is one expression `--was` can hold: it parses on its own,
@@ -135,6 +154,23 @@ pub(super) fn compare(
     let new = one_line(seam_condition(seam));
     let old = Old::read(was);
     let Some(comparison) = single_comparison(seam.expression()) else {
+        // The stub writes no value for a condition that is no comparison, but
+        // it can still be another spelling of the old one.
+        if let (Some(empty), Old::Compares(before)) = (comparison_in(&new), &old) {
+            let (sides, before_sides) = sides(seam, signature, source, &empty, Some(before));
+            let question = Question {
+                new: &new,
+                was: Some(was),
+                old: Truth::Compares {
+                    op: Op::read(&before.op)?,
+                    sides: before_sides?,
+                },
+                others: Vec::new(),
+            };
+            if question.answer(&empty, sides) == Comparison::Same {
+                return Some(Comparison::Same);
+            }
+        }
         return Some(Comparison::Differ(vec![logical(seam, &new, was, &old)]));
     };
     let others = integers_near(seam, source);
