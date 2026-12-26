@@ -75,7 +75,11 @@ fn lazy_modules_list(file: &Path, source: &str) -> Option<RangeInclusive<usize>>
     let text = SourceText::new(source);
     let (list, lines) = module.body.iter().find_map(|statement| {
         let (target, value) = match statement {
-            Stmt::Assign(assign) => (assign.targets.first()?, assign.value.as_ref()),
+            // `__lazy_modules__ = LIMIT = [..]` gives other code the list too.
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] => (target, assign.value.as_ref()),
+                _ => return None,
+            },
             Stmt::AnnAssign(assign) => (assign.target.as_ref(), assign.value.as_deref()?),
             _ => return None,
         };

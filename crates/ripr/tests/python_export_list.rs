@@ -295,6 +295,10 @@ fn a_module_listed_for_lazy_import_is_not_a_finding() -> Result<(), String> {
             format!("{more}print(__lazy_modules__)\n"),
         ),
         ("a computed entry", list("    os.name,\n")),
+        (
+            "a list with a second name",
+            more.replace("__lazy_modules__ =", "__lazy_modules__ = LIMIT ="),
+        ),
         ("another list", more.replace("__lazy_modules__", "MODULES")),
     ] {
         let old = new
