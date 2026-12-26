@@ -598,7 +598,8 @@ fn a_row_shows_the_changed_code_and_what_the_tests_may_miss() -> Result<(), Stri
 
 /// #18748: inside the changed-code span a comparison keeps its operators,
 /// while a backtick or `|` that would end the span or the cell is still
-/// replaced, and the prose cell still turns `<` into `(`. Other code spans
+/// replaced. The prose cell keeps a spaced comparison too (#17926) and still
+/// turns an angle bracket before a name into a parenthesis. Other code spans
 /// (gate text, paths) keep the stricter mapping, pinned in
 /// `gate_text_from_the_analyzed_change_cannot_inject_markup_or_mentions`.
 #[test]
@@ -606,9 +607,15 @@ fn the_changed_code_cell_keeps_comparison_operators() -> Result<(), String> {
     let mut compare = row("src/lib.rs", 3);
     compare["seam"]["expression"] = json!("a < b && c <= d || e > `f`");
     compare["missing_discriminator"] = json!("a < b");
+    let body = body_of(vec![compare.clone()])?;
+    assert!(
+        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a < b |"),
+        "{body}"
+    );
+    compare["missing_discriminator"] = json!("a <b");
     let body = body_of(vec![compare])?;
     assert!(
-        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a ( b |"),
+        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a (b |"),
         "{body}"
     );
     Ok(())
@@ -723,6 +730,73 @@ fn a_gap_ledger_card_is_a_changed_behavior_row() -> Result<(), String> {
 }
 
 #[test]
+fn missing_check_preserves_comparisons_inside_a_script_finding() -> Result<(), String> {
+    let mut card = gap_card("src/discount.ts", 2);
+    card["gap_id"] = json!("gap:pr:gap:typescript:src/discount.ts:discount:predicate_boundary");
+    card["language"] = json!("typescript");
+    for comparison in [
+        "total > 100",
+        "total < 100",
+        "total >= 100",
+        "total <= 100",
+        "total>100",
+        "total<100",
+        "total>=100",
+        "total<=100",
+        "total> 100",
+        "total< 100",
+        "total >-1",
+        "total>-1",
+        "total<-1",
+        "total>.5",
+        "total<.5",
+        "total<-.5",
+        "total> - .5",
+        "total<+1",
+        "total > limit",
+        "total < limit",
+        "x >> 2",
+        "x >>> 0",
+        "x << 2",
+        "x >>= 2",
+        "(a >> 8) === 1",
+        "x => x > 10",
+        "x=>x",
+    ] {
+        let expression = format!("return {comparison} ? 10 : 0;");
+        card["missing_discriminator"] = json!(format!(
+            "predicate changed at src/discount.ts:2: `{expression}` <img src=x> | @team"
+        ));
+        let body = gap_body(&gap_ledger_guidance(vec![card.clone()], vec![]))
+            .ok_or("missing script finding")?;
+        assert!(
+            body.contains(&format!(
+                "| predicate changed at src/discount.ts:2: '{expression}' (img src=x) / @\u{200b}team |"
+            )),
+            "{body}"
+        );
+    }
+    card["missing_discriminator"] = json!("<-tag> <.tag> <+tag> <b>text</b> <!-- x");
+    let body = gap_body(&gap_ledger_guidance(vec![card], vec![])).ok_or("missing markup row")?;
+    assert!(
+        body.contains("| (-tag) (.tag) (+tag) (b)text(/b) (\\!-- x |"),
+        "{body}"
+    );
+    for (raw, shown) in [
+        ("total >\n limit", "total >  limit"),
+        ("total <\tlimit", "total < limit"),
+        ("<<b> <<!-- x <<?y <</z>", "((b) ((\\!-- x ((?y ((/z)"),
+        ("x <<script>", "x ((script)"),
+        ("a <\u{c}b", "a (b"),
+        ("a =><b>", "a =)(b)"),
+    ] {
+        assert_eq!(prose(raw), shown, "{raw:?}");
+    }
+    assert_eq!(code("total>-1"), "`total)-1`");
+    Ok(())
+}
+
+#[test]
 fn a_gap_record_without_a_card_is_never_reported_as_clean() -> Result<(), String> {
     for reason in [
         "not_pr_comment_eligible",
@@ -776,6 +850,127 @@ fn a_gap_ledger_report_without_an_outcome_is_not_clean() -> Result<(), String> {
         .ok_or("object")?
         .remove("analysis_outcome");
     let body = gap_body(&guidance).ok_or("expected a comment")?;
-    assert!(body.contains("did not complete"), "{body}");
+    assert!(
+        body.contains("does not record whether the analysis completed"),
+        "{body}"
+    );
+    // The ledger supplies a gap-ledger report's outcome, not `--check-output`.
+    assert!(!body.contains("--check-output"), "{body}");
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    Ok(())
+}
+
+/// A card as `review-comments` writes it for a changed line it has no test
+/// to suggest for: a present, non-actionable `gap_state` (#20318).
+fn no_suggestion_row(line: u64) -> Value {
+    let mut card = limitation_row();
+    card["seam"]["line"] = json!(line);
+    card["placement"]["line"] = json!(line);
+    card["gap_state"] = json!("static_limitation");
+    card["missing_discriminator"] = json!("\"ab\" (equality boundary)");
+    card
+}
+
+#[test]
+fn a_card_with_no_test_to_suggest_is_not_counted_as_a_weak_spot() -> Result<(), String> {
+    // #20318: one weak spot and one static limitation on the same change.
+    let mut weak = row("src/lib.rs", 3);
+    weak["gap_state"] = json!("actionable");
+    let body = body_of(vec![weak, no_suggestion_row(12), no_suggestion_row(14)])?;
+    assert!(
+        body.contains("\n1 changed-behavior spot where the tests may not notice a wrong result."),
+        "{body}"
+    );
+    assert!(
+        body.contains("\nRIPR has no test to suggest for 2 changed-behavior spots. First: `src/parse.rs:12` — "),
+        "{body}"
+    );
+    // The limitation gets no table row and no missing check.
+    assert_eq!(body.matches("| `src/").count(), 1, "{body}");
+    assert!(!body.contains("\"ab\""), "{body}");
+    Ok(())
+}
+
+#[test]
+fn only_cards_with_no_test_to_suggest_is_neither_weak_nor_clean() -> Result<(), String> {
+    let body = body_of(vec![no_suggestion_row(12)])?;
+    assert!(
+        body.contains(
+            "RIPR has no test to suggest for 1 changed-behavior spot. First: `src/parse.rs:12`"
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("may not notice a wrong result"), "{body}");
+    assert!(!body.contains("| Where |"), "{body}");
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    assert!(!body.contains("Start the top repair"), "{body}");
+    Ok(())
+}
+
+#[test]
+fn a_report_without_an_analysis_outcome_is_not_called_incomplete() -> Result<(), String> {
+    // #20520: `review-comments` without `--check-output` records no outcome.
+    // That is not an analysis that did not complete, and not an unreadable report.
+    let mut unrecorded = guidance(vec![row("src/lib.rs", 3)]);
+    unrecorded
+        .as_object_mut()
+        .ok_or("guidance object")?
+        .remove("analysis_outcome");
+    let body = summary_request(
+        &unrecorded,
+        &json!([]),
+        "7",
+        "ab",
+        RUN,
+        &GateState::default(),
+    )
+    .ok_or("expected a request")?
+    .payload["body"]
+        .as_str()
+        .ok_or("body")?
+        .to_string();
+    assert!(
+        body.contains("does not record whether the analysis completed")
+            && body.contains("`--check-output`"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("did not complete") && !body.contains("unreadable"),
+        "{body}"
+    );
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+
+    let stopped = json!({ "comments": [], "summary": { "summary_only": 0 }, "analysis_outcome": { "analysis_complete": false } });
+    let body = summary_request(&stopped, &json!([]), "7", "ab", RUN, &GateState::default())
+        .ok_or("expected a request")?
+        .payload["body"]
+        .as_str()
+        .ok_or("body")?
+        .to_string();
+    assert!(
+        body.contains("The analysis did not complete for this revision")
+            && !body.contains("unreadable"),
+        "{body}"
+    );
+
+    let unreadable =
+        json!({ "comments": "none", "analysis_outcome": { "analysis_complete": true } });
+    let body = summary_request(
+        &unreadable,
+        &json!([]),
+        "7",
+        "ab",
+        RUN,
+        &GateState::default(),
+    )
+    .ok_or("expected a request")?
+    .payload["body"]
+        .as_str()
+        .ok_or("body")?
+        .to_string();
+    assert!(
+        body.contains("The analysis report is unreadable for this revision"),
+        "{body}"
+    );
     Ok(())
 }

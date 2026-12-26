@@ -44,6 +44,9 @@ shows through its diagnostics and commands, are in the
   ([#2053](https://github.com/EffortlessMetrics/ripr-swarm/issues/2053)). A limited or deferred run says so instead of showing a
   completed run, and a limited run names the component that degraded, whether
   its findings can be trusted and how to recover ([#4338](https://github.com/EffortlessMetrics/ripr-swarm/issues/4338), [#5046](https://github.com/EffortlessMetrics/ripr-swarm/issues/5046)).
+- The status bar shows `ripr: findings hidden` when a finished run has findings
+  that the actionable diagnostic profile does not show. The status gives their
+  number and points to `ripr.diagnosticProfile` ([#17214](https://github.com/EffortlessMetrics/ripr-swarm/pull/17214)).
 - ripr warnings offer a Show Output action, and an error popup shows the
   server's real failure instead of a generic message ([#2062](https://github.com/EffortlessMetrics/ripr-swarm/issues/2062), [#2167](https://github.com/EffortlessMetrics/ripr-swarm/issues/2167)).
 - The managed server download shows progress and says which release it
@@ -273,6 +276,9 @@ shows through its diagnostics and commands, are in the
   `ripr: Show Main Analysis Limit`. Before, it said findings may be missing
   and asked for a retry, which gives the same result
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- Copy Context names a line as `src/lib.rs:2` on Windows too, the way ripr
+  prints it, instead of `src\lib.rs:2`
+  ([#20791](https://github.com/EffortlessMetrics/ripr-swarm/issues/20791)).
 
 ### Security
 

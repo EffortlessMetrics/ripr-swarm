@@ -405,8 +405,8 @@ pub(crate) use reports::{
     GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics, first_line_difference,
     fixture_cache_dir, fixture_contract_violations,
     golden_assistant_loop_health_contract_violations_at, golden_drift_semantics, golden_drift_type,
-    goldens_check_failure_message, json_string_values_for_key, next_pending_heading,
-    normalize_golden_text, parse_reason, run_fixture, run_fixture_outputs, validate_bless_reason,
+    goldens_check_failure_message, json_string_values_for_key, normalize_golden_text, parse_reason,
+    run_fixture, run_fixture_outputs, validate_bless_reason,
 };
 #[cfg(test)]
 pub(crate) use reports::{
@@ -15580,7 +15580,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 17] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15599,6 +15599,10 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // #5577: a gated trait's syntax in a test-file helper counts for any
         // type, like a test's; in production code only for types it names.
         "crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs",
+        // #20645: an error a test file builds is not a second production
+        // source of the error a guard returns. The layout authority stays
+        // `is_test_file` and the module decides no role of its own.
+        "crates/ripr/src/analysis/test_grip_evidence/error_guard_pin.rs",
         // #4775: consulted unchanged lexical-fallback files that live under
         // `tests/**` are test evidence even when the lexical scanner extracted
         // no TestFact. The layout authority stays `is_test_file`; this module
@@ -21544,10 +21548,10 @@ fn critic_findings(
         findings.push(CriticFinding {
             id: "golden_changed_without_blessing_reason",
             severity: "warn",
-            message: "Fixture expected output changed without a matching blessing reason changelog.",
+            message: "Fixture expected output changed without a matching bless-log entry.",
             evidence: missing_blessings,
             recommended_action:
-                "Record the intentional output change in the fixture expected-output changelog.",
+                "Run `cargo xtask goldens bless <fixture> --reason \"RIPR-SPEC-NNNN: <reviewed change>\"`; it records the reason under the fixture's `expected/bless-log/`.",
         });
     }
 
@@ -21628,20 +21632,29 @@ fn format_report_status(reports: &[ReportIndexEntry], file: &str) -> String {
 }
 
 fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
-    let changed_paths = changes
-        .iter()
-        .map(|change| change.path.as_str())
-        .collect::<BTreeSet<_>>();
     let mut missing = Vec::new();
     for change in changes.iter().filter(|change| is_golden_path(&change.path)) {
         let Some(fixture) = fixture_name_from_expected_output(&change.path) else {
             continue;
         };
-        let changelog = format!("fixtures/{fixture}/expected/CHANGELOG.md");
-        if !changed_paths.contains(changelog.as_str()) {
+        // A bless records its reason in its own `expected/bless-log/` file
+        // (#20594); a change to the legacy `expected/CHANGELOG.md` still
+        // counts, for a branch blessed before that layout.
+        // A bless-log entry records a reason only when this change adds it:
+        // deleting or editing an older entry explains nothing.
+        let recorded = changes.iter().any(|record| {
+            reports::bless_record_fixture(&record.path) == Some(fixture.as_str())
+                && (record.path.ends_with("/expected/CHANGELOG.md")
+                    || record
+                        .statuses
+                        .iter()
+                        .any(|status| status.contains('A') || status.contains('?')))
+        });
+        if !recorded {
             missing.push(format!(
-                "{} changed without `{changelog}`",
-                format_changed_path(change)
+                "{} changed without a new `fixtures/{fixture}/expected/{}/` entry",
+                format_changed_path(change),
+                reports::BLESS_LOG_DIR
             ));
         }
     }
@@ -21653,7 +21666,7 @@ fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
 fn fixture_name_from_expected_output(path: &str) -> Option<String> {
     let rest = path.strip_prefix("fixtures/")?;
     let (fixture, after_fixture) = rest.split_once('/')?;
-    if after_fixture.starts_with("expected/") && after_fixture != "expected/CHANGELOG.md" {
+    if after_fixture.starts_with("expected/") && !reports::is_bless_record_path(path) {
         Some(fixture.to_string())
     } else {
         None
@@ -22533,10 +22546,13 @@ fn tracked_files() -> Result<Vec<String>, String> {
 }
 
 fn is_static_language_candidate(path: &str) -> bool {
-    // Skip fixture CHANGELOG files (#2338): these contain bless reasons that
+    // Skip fixture bless records (#2338): these contain bless reasons that
     // may legitimately reference banned words (e.g. "reword 'proven'"). They
     // are bookkeeping, not product output or source prose.
-    if path.contains("/expected/CHANGELOG.md") || path == "expected/CHANGELOG.md" {
+    if path.contains("/expected/CHANGELOG.md")
+        || path == "expected/CHANGELOG.md"
+        || reports::is_bless_record_path(path)
+    {
         return false;
     }
     let extensions = [
@@ -23469,6 +23485,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
 
     if matches!(
         path,
+        "benchmarks/mutation_spot_check/replay_stryker.py"
+            | "benchmarks/mutation_spot_check/test_replay_stryker.py"
+    ) {
+        return Some(
+            "The Stryker survivor replay edits a throwaway copy of a pinned package and runs that package's own Vitest; it is stdlib-only and runs only in the dispatch-only TypeScript mutation workflow, and the Rust-owned mutation_spot_check tests own the limitation reasons it reports (#17470).",
+        );
+    }
+
+    if matches!(
+        path,
         "tools/python/installed-wheel-identity/verify_installed_wheel.py"
             | "tools/python/installed-wheel-identity/test_verify.py"
     ) {
@@ -23502,6 +23528,18 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     {
         return Some(
             "Exact-head merge guard runs from an agent session at merge time with only gh and stdlib Python; its fake-API tests are executed by the Rust-owned guarded_merge_selftest (#11781).",
+        );
+    }
+
+    if matches!(
+        path,
+        "fixtures/effect-corpus/runtime/replay.mjs"
+            | "fixtures/effect-corpus/runtime/harness.test.mjs"
+            | "fixtures/effect-corpus/runtime/static-contract.test.mjs"
+            | "fixtures/effect-corpus/runtime/test-support.mjs"
+    ) {
+        return Some(
+            "The opt-in Effect semantic corpus replays pinned Vitest runtimes and challenges its Node subprocess instrument. These four Node modules never run during ordinary analysis; Rust-owned fixture contracts retain their required inputs.",
         );
     }
 

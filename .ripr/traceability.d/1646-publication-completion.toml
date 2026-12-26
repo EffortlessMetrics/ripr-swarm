@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/completion_journal.rs::a_completed_publication_closes_its_authorization_after_one_post",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/completion_journal.rs::a_completion_is_claimed_only_from_current_authority_and_exact_readback",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/completion_journal.rs::an_uncertain_completion_post_is_never_repeated_on_its_runner",
+  "xtask/src/release_authority/event_commands/workflow_admission/tests/joined_observation/completion_journal.rs::a_completion_never_denies_a_write_it_cannot_rule_out",
+  "xtask/src/release_crates_io_transaction/live/tests.rs::a_rerun_without_its_record_verifies_a_finished_set_and_never_uploads",
+]
+code = [
+  "xtask/src/release_authority/event_commands/workflow_admission/journal/completion.rs::record",
+  "xtask/src/release_authority/event_commands/workflow_admission/journal/completion.rs::record_with",
+]
