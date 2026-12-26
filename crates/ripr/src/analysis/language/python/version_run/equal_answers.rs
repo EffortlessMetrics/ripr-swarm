@@ -13,6 +13,10 @@
 //! The reading runs each call the tests make on both versions. It speaks only
 //! when it has read every one of them: a call it cannot run, an argument it
 //! cannot read, or one call with two answers leaves the credit as it is.
+//!
+//! It also needs an input that does tell the versions apart. `a * b` made
+//! `b * a` has none: there is nothing for a test to notice, and an exact
+//! assertion on the result keeps its credit.
 
 use super::super::boundary::integer_equivalent_rewrite;
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
@@ -34,7 +38,8 @@ const MAX_CALLS: usize = 256;
 /// The longest value a message shows.
 const SHOWN: usize = 60;
 
-/// The evidence that no related call tells the old line from the new one.
+/// The evidence that no related call tells the old line from the new one, and
+/// that another input would.
 pub(in super::super) fn equal_answers(
     owner: &PythonOwner,
     site: WitnessSite<'_>,
@@ -77,7 +82,7 @@ pub(in super::super) fn equal_answers(
             (old, new),
             &reader.given,
             &[site.old_line_text, new_line],
-        );
+        )?;
         Some((reader.seen, telling))
     })?;
     // The calls read are all there are.
@@ -92,15 +97,12 @@ pub(in super::super) fn equal_answers(
     let mut observed_values = seen;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
-    let next = telling
-        .as_ref()
-        .map(|input| format!("; {}", input.results))
-        .unwrap_or_default();
     Some(PythonTermEvidence {
-        discriminator: telling.map(|input| input.input),
+        discriminator: telling.input,
         observed_values,
         reason: format!(
-            "every related call returns the same value with the old line and with the new one{shown}{next}"
+            "every related call returns the same value with the old line and with the new one{shown}; {}",
+            telling.results
         ),
         infection: "Related tests reach the changed line, but every related call returns the same value with the old line and with the new one.".to_string(),
     })

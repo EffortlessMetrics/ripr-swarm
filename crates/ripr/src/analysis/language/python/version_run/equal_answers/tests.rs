@@ -271,8 +271,7 @@ fn an_equal_value_that_a_test_tells_apart_keeps_the_credit() -> Result<(), Strin
         other_than(ExposureClass::Exposed, &apart)?,
         Vec::<String>::new()
     );
-    let alike = [(copy, "assert f([1]) == [1]"), (half, "assert f(4) == 2")]
-        .map(|((old, new), body)| (RETURN, old, new, body));
+    let alike = [(RETURN, half.0, half.1, "assert f(4) == 2")];
     assert_eq!(
         other_than(ExposureClass::WeaklyExposed, &alike)?,
         Vec::<String>::new()
@@ -361,29 +360,47 @@ fn the_message_names_a_call_and_an_input_that_notices() -> Result<(), String> {
     Ok(())
 }
 
-/// No input can notice these edits, so none is asked for.
+/// No input can notice these edits, so a test that pins the result exactly is
+/// not weak (#17309).
 #[test]
-fn an_edit_that_changes_no_result_asks_for_no_test() -> Result<(), String> {
-    for (old, new, assertion) in [
-        ("sum(n)", "sum(n, 0)", "f([1, 2]) == 3"),
-        ("n.strip()", "n.lstrip().rstrip()", "f(\" a \") == \"a\""),
-    ] {
-        let finding = finding(RETURN, old, new, &test_of(&format!("assert {assertion}")))?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::WeaklyExposed,
-            "{old} -> {new}"
-        );
-        assert_eq!(finding.activation.missing_discriminators.len(), 0);
-        assert!(
-            finding
-                .missing
-                .join("\n")
-                .contains("check first whether the edit can change"),
-            "{:?}",
-            finding.missing
-        );
-    }
+fn an_edit_that_changes_no_result_keeps_the_credit() -> Result<(), String> {
+    let product = "def f(a, b):\n    return EDIT\n";
+    let rows = [
+        (product, "a * b", "b * a", "assert f(2, 3) == 6"),
+        (product, "a + b", "b + a", "assert f(2, 3) == 5"),
+        (RETURN, "n * 2", "2 * n", "assert f(3) == 6"),
+        (RETURN, "not n > 3", "n <= 3", "assert f(3) is True"),
+        (RETURN, "n", "n[:]", "assert f([1]) == [1]"),
+        (RETURN, "sum(n)", "sum(n, 0)", "assert f([1, 2]) == 3"),
+        (
+            RETURN,
+            "n.strip()",
+            "n.lstrip().rstrip()",
+            "assert f(\" a \") == \"a\"",
+        ),
+    ];
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &rows)?,
+        Vec::<String>::new()
+    );
+    // The same shape with an input that tells the versions apart.
+    let apart = [
+        (product, "a * b", "a + b", "assert f(2, 2) == 4"),
+        (
+            RETURN,
+            "sum(n)",
+            "sum(n, 1)",
+            "assert f([]) == 0\nassert f([2]) == 2",
+        ),
+    ];
+    assert_eq!(
+        other_than(ExposureClass::WeaklyExposed, &apart[..1])?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &apart[1..])?,
+        Vec::<String>::new()
+    );
     Ok(())
 }
 

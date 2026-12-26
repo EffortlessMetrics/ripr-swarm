@@ -2526,7 +2526,8 @@ fn classify_change_for_owner_inner<'a>(
     let mut band_downgraded = false;
     // The readers above name the input an edit needs from its shape. Where
     // none of them speaks, running both versions on every related call can
-    // still show that no test gets another value from the new line.
+    // still show that no test gets another value from the new line, although
+    // some input would.
     let inactive_term = inactive_term.or_else(|| {
         if static_limit.is_some()
             || boundary_gap.is_some()
@@ -3171,16 +3172,10 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
-            vec![match &term.discriminator {
-                Some(discriminator) => format!(
-                    "A strong Python oracle reaches `{}`, but {}. Add a test input where `{discriminator}`.",
-                    owner.name, term.reason,
-                ),
-                None => format!(
-                    "A strong Python oracle reaches `{}`, but {}. No nearby input gives two values either, so check first whether the edit can change a result.",
-                    owner.name, term.reason,
-                ),
-            }],
+            vec![format!(
+                "A strong Python oracle reaches `{}`, but {}. Add a test input where `{}`.",
+                owner.name, term.reason, term.discriminator,
+            )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
@@ -3755,12 +3750,12 @@ fn classify_change_for_owner_inner<'a>(
         } else if term_downgraded {
             inactive_term
                 .as_ref()
-                .and_then(|term| {
-                    Some(MissingDiscriminatorFact::equality_spelled(
-                        term.discriminator.clone()?,
+                .map(|term| {
+                    MissingDiscriminatorFact::equality_spelled(
+                        term.discriminator.clone(),
                         term.reason.clone(),
                         flow_sink.clone(),
-                    ))
+                    )
                 })
                 .into_iter()
                 .collect()

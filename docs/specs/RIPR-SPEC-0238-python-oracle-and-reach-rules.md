@@ -3330,15 +3330,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     (#21137). When a one-line edit of a module-level, undecorated function
     would be `exposed`, ripr runs every call the related tests make on both
     versions. When it has read every call and each returns the same value both
-    times, no assertion on a result can notice the edit, and the finding is
-    `weakly_exposed`. So `max(n, 0)` made `max(n, 1)` is not credited by
+    times, no assertion on a result can notice the edit. The finding is then
+    `weakly_exposed`, provided some other input does tell the versions apart. So `max(n, 0)` made `max(n, 1)` is not credited by
     `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
     same test or another. The same holds for a comparison of a computed value
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
-    changed default. The message names one call with its value. ripr then runs
-    nearby inputs, and asks for one that returned two different values; when it
-    finds none, as for `sum(n)` made `sum(n, 0)`, it asks for no test and says
-    that the edit may not change a result.
+    changed default. The message names one call with its value, and asks for a
+    nearby input that returned two different values. When ripr finds no such
+    input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
+    stays: the edit may change no result, and then no test could notice it.
 
     The function's assignments, `if` statements and expressions over numbers,
     ASCII text, lists, tuples and dicts are run, with calls of plain functions of
