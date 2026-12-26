@@ -397,6 +397,70 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
     )
 }
 
+/// As in ufo's `toASCII`: what only a `throw` reads is noticed by a test that
+/// looks for an error, not by one that checks a value.
+#[test]
+fn code_that_only_throws_takes_a_test_that_looks_for_an_error() -> Result<(), String> {
+    let changed = "export const width = (n: number) => {\n  return n + 1;\n};\n";
+    let thrown = "import { width } from \"./width\";\nfunction fail(n: number): never {\n  throw new RangeError(`too wide: ${[n].map(width)}`);\n}\nexport const persist = (n: number) => (n > 9 ? fail(n) : n);\n";
+    let inline = "import { width } from \"./width\";\nexport const persist = (n: number) => {\n  if (n > 9) {\n    throw new RangeError([n].map(width).join());\n  }\n  return n;\n};\n";
+    let both = "import { width } from \"./width\";\nexport const persist = (n: number) => {\n  const wide = [n].map(width)[0];\n  if (n > 9) {\n    throw new RangeError([n].map(width).join());\n  }\n  return wide;\n};\n";
+    let value = "expect(persist(1)).toBe(1);";
+    let unknown = ExposureClass::StaticUnknown;
+    let gap = ExposureClass::NoStaticPath;
+    for (label, persist, body, expected) in [
+        ("throw-value", thrown, value, &gap),
+        ("throw-inline-value", inline, value, &gap),
+        ("throw-also-returned", both, value, &unknown),
+        (
+            "throw-looked-for",
+            thrown,
+            "expect(() => persist(10)).toThrow(\"11\");",
+            &unknown,
+        ),
+        (
+            "throw-inline-looked-for",
+            inline,
+            "expect(() => persist(10)).toThrow(\"11\");",
+            &unknown,
+        ),
+        (
+            "throw-caught",
+            inline,
+            "try { persist(10); } catch (e) { expect(String(e)).toBe(\"11\"); }",
+            &unknown,
+        ),
+        (
+            "throw-helper",
+            inline,
+            "refuses(() => persist(10)); });\nit(\"b\", () => { expect(1).toBe(1);",
+            &unknown,
+        ),
+        // Another test looks for another error.
+        (
+            "throw-other-test",
+            inline,
+            "expect(persist(1)).toBe(1); });\nit(\"b\", () => { expect(() => JSON.parse(\"\")).toThrow();",
+            &gap,
+        ),
+    ] {
+        let test = format!(
+            "import {{ expect, it }} from \"vitest\";\nimport {{ persist }} from \"../src/persist\";\nconst refuses = (run: () => unknown) => {{ expect(run).toThrow(\"11\"); }};\nit(\"a\", () => {{ {body} }});\n"
+        );
+        let finding = finding(
+            label,
+            "src/width.ts",
+            &[
+                ("src/width.ts", changed),
+                ("src/persist.ts", persist),
+                ("test/persist.test.ts", &test),
+            ],
+        )?;
+        assert_eq!(&finding.class, expected, "{label}");
+    }
+    Ok(())
+}
+
 /// `const { persist } = require(..)` takes a member of the object that
 /// `module.exports` is set to; a named import of an ES module does not take
 /// one of its default export.

@@ -723,6 +723,10 @@ helper that may assert (one of its file, of a package or of other test code)
 or takes a parameter; and one that only looks at a function on the way, as in
 `expect(persist).toBeDefined()`, `persist.length` or
 `expectTypeOf(persist(1))`. `expect(persist).toThrow()` calls it and counts.
+When a step on the way stands only in a `throw`, or is a function that does
+nothing but throw, the test that uses the caller has to look for an error
+(`toThrow`, `rejects`, a `catch`) or use a helper of its file: a check of a
+returned value does not notice what an error says.
 `const { a } = require("./m")` takes the member `a` of the object the module
 assigns to `module.exports`; a named import of an ES module takes no member of
 its default export.
