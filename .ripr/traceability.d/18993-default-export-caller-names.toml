@@ -4,4 +4,5 @@
 id = "RIPR-SPEC-0027"
 tests = [
   "crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs::default_export_callers_are_named_by_their_file",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_helper_reach_tests.rs::a_commonjs_default_property_keeps_its_name_in_the_reach_summary",
 ]

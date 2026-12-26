@@ -19066,13 +19066,15 @@ fn module_entry_reach_summary(
 /// carries only the name `default`, whatever the function is called in its
 /// file, and two of them in one sentence cannot be told apart (#18993), so
 /// it is named by the file that exports it. A member a test calls on an
-/// imported receiver (a static method named `default`) is not the file's
-/// default export and keeps its name.
+/// imported receiver (a static method named `default`) or a CommonJS
+/// property named `default` is not the file's default export and keeps its
+/// name.
 fn module_entry_summary_name(
     entry: &TypeScriptModuleEntry,
     workspace_root: Option<&Path>,
 ) -> String {
     let unnamed_default = entry.name == "default"
+        && entry.exported_as_default
         && entry
             .cross_module
             .as_ref()
