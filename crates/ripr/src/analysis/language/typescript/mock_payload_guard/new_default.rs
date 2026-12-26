@@ -9,11 +9,14 @@
 //! `expect(setPositionMock).toHaveBeenCalledWith('bottom')` passes only when
 //! some call hands `'bottom'` over. The owner names it once, on the changed
 //! line; the old call passed the same expression without it; and the test
-//! does not name it anywhere else, so no prop or argument carries it. The
-//! mock need not be passed to the owner: it stands for the called method of a
+//! shows that it leaves that value out ([`absent_value`]), so no prop or
+//! argument carries the literal. The mock need not be passed to the owner: it stands for the called method of a
 //! class the test file replaces (`this.setPosition = setPositionMock`) or
 //! spies on (`vi.spyOn(Devtools.prototype, 'setPosition')`).
 
+mod absent_value;
+
+use self::absent_value::{Input, OwnerUses};
 use super::super::classifier::ts_mask_literals_and_comments;
 use super::super::{TypeScriptMockPayload, TypeScriptMockPayloadKind, TypeScriptTest};
 use super::{identifier_offsets, is_identifier_part, is_identifier_start};
@@ -27,15 +30,35 @@ pub(super) struct NewDefault {
     literal: String,
     /// `(test file, mock)` for each file-level mock bound to `method`.
     file_mocks: Vec<(PathBuf, String)>,
+    /// `||` or `??`.
+    operator: &'static str,
+    /// What the owner reads in front of the default.
+    input: Input,
+    /// What each test file passes for it.
+    uses: Vec<(PathBuf, OwnerUses)>,
+}
+
+/// The function that holds the changed line.
+pub(crate) struct OwnerModule<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) file: &'a Path,
+    pub(crate) start_line: usize,
+    /// The text of `file`.
+    pub(crate) module: &'a str,
 }
 
 impl NewDefault {
     /// `removed` holds the lines the diff removes from the file.
-    pub(super) fn read(line: &str, owner_source: &str, removed: &[String]) -> Option<Self> {
+    pub(super) fn read(
+        line: &str,
+        owner_source: &str,
+        removed: &[String],
+        owner: &OwnerModule<'_>,
+    ) -> Option<Self> {
         let (method, argument) = whole_method_call(line)?;
-        let (value, literal) = argument
-            .rsplit_once("||")
-            .or_else(|| argument.rsplit_once("??"))?;
+        let (operator, (value, literal)) = ["||", "??"]
+            .into_iter()
+            .find_map(|operator| Some((operator, argument.rsplit_once(operator)?)))?;
         let value = value.trim();
         let literal = string_content(literal.trim())?;
         let masked = ts_mask_literals_and_comments(owner_source);
@@ -61,26 +84,42 @@ impl NewDefault {
                             })
                     }))
         };
-        removed
-            .iter()
-            .all(|line| {
-                spellings(line, literal) == 0
-                    && match method_calls(&ts_mask_literals_and_comments(line), method) {
-                        0 => true,
-                        1 => plain_argument(line, method).is_some_and(same_value),
-                        _ => false,
-                    }
-            })
-            .then(|| Self {
-                method: method.to_string(),
-                literal: literal.to_string(),
-                file_mocks: Vec::new(),
-            })
+        let from_the_caller = removed.iter().all(|line| {
+            spellings(line, literal) == 0
+                && match method_calls(&ts_mask_literals_and_comments(line), method) {
+                    0 => true,
+                    1 => plain_argument(line, method).is_some_and(same_value),
+                    _ => false,
+                }
+        });
+        if !from_the_caller {
+            return None;
+        }
+        Some(Self {
+            method: method.to_string(),
+            literal: literal.to_string(),
+            file_mocks: Vec::new(),
+            operator,
+            input: Input::find(owner.file, owner.module, owner.start_line, line, value)?,
+            uses: Vec::new(),
+        })
     }
 
     /// Records the mocks `source`, the text of the test file, puts in place of
     /// the method: `this.m = mock`, `m: mock`, for `const mock = vi.fn(..)`.
-    pub(super) fn admit_file(&mut self, file: &Path, source: &str) {
+    /// Reads what the file passes to `owner` too.
+    pub(super) fn admit_file(&mut self, file: &Path, source: &str, owner: &str) {
+        let Some(uses) = OwnerUses::read(
+            file,
+            source,
+            owner,
+            &self.input,
+            self.operator,
+            &self.literal,
+        ) else {
+            return;
+        };
+        self.uses.push((file.to_path_buf(), uses));
         let masked = ts_mask_literals_and_comments(source);
         for (at, _) in masked.match_indices(self.method.as_str()) {
             let before = &masked[..at];
@@ -118,6 +157,10 @@ impl NewDefault {
         payload.kind == TypeScriptMockPayloadKind::CalledWith
             && string_content(payload.expected.trim()) == Some(self.literal.as_str())
             && spellings(&test.body_text, &self.literal) == 1
+            && self
+                .uses
+                .iter()
+                .any(|(file, uses)| *file == test.file && uses.leave_the_value_out(test.line))
             && if spies_on(&test.body_text, &payload.target, &self.method) {
                 other_uses(&test.body_text, &payload.target) == 1
             } else {

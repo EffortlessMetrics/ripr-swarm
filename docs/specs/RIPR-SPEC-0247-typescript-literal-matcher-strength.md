@@ -585,8 +585,17 @@ changed call's when all of these hold:
 - no removed line of the file names the literal, and each removed call of the
   method passed `value` itself, or a `const` a removed line bound to it. So
   the old code could not hand the literal over;
-- the test names the literal only in that assertion, so no argument or prop
-  carries it;
+- the test names the literal only in that assertion;
+- `value` is what the caller passes: a parameter, a member of one
+  (`props.position`), or a name taken from one (`const { position } = props`),
+  without a default of its own, bound once and never written in the owner;
+- the test leaves `value` out at least once: no argument, attribute or
+  property for it, or `undefined`, `null` or (with `||`) `''`. Every other use
+  of the owner in the test, in a hook or in a helper of the file passes
+  another string. A constant, a spread or an owner handed on as a value
+  refuses the credit, because it can carry the literal to the old call too. A
+  use in another test counts as well, unless a hook or this test clears the
+  mocks;
 - the mock stands for the method: the test file binds it once
   (`this.method = mock` or `method: mock`, for `const mock = vi.fn(..)` or
   `jest.fn(..)`), or the test declares it as
@@ -834,7 +843,8 @@ such an input, or for proof that a callback runs, do not withdraw this credit.
   parameter. `fixtures/typescript-verdict-corpus` pins it:
   `shape-barrel-namespace-reexport` reads `credited`.
 - `crates/ripr/tests/typescript_new_default_mock.rs` pins rule 7: the replaced
-  class and the prototype spy, and each fact that refuses.
+  class and the prototype spy, each fact that refuses, and the ways a test
+  leaves the value out or may still pass it.
 
 ## Implementation Mapping
 
@@ -854,7 +864,8 @@ such an input, or for proof that a callback runs, do not withdraw this credit.
   `admit_spy_files` and `credits_in_test`.
 - `crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default.rs`:
   `NewDefault` (rule 7), read through `MockCallFacts::read_new_default` and
-  `sees_new_default_in`.
+  `sees_new_default_in`. `new_default/absent_value.rs`: `Input` and
+  `OwnerUses`, what the owner reads and what the test file passes.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `strongest_family_matching_oracle` and `ts_changed_value_is_observed`
   read the credited payload as strong (rules 1 and 4), and `project_credited_mock_rows`

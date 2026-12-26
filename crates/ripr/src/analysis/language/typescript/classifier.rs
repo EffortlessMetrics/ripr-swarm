@@ -11921,22 +11921,30 @@ fn classify_resolved_owner_once(
                 import_source_matches_owner(import, test_file, owner, alias_map, workspace_root)
             },
         );
-        mock_facts.read_new_default(
-            line_text,
-            owner_body,
-            &context.removed_lines,
-            related_candidates
-                .iter()
-                .filter(|candidate| candidate.relation.uses_oracle())
-                .map(|candidate| candidate.test.file.as_path()),
-            |test_file| {
-                crate::analysis::committed_source::read_source_bytes(root, test_file)
-                    .ok()
-                    .flatten()
-                    .and_then(super::decode_source_bytes)
-                    .map(super::bounded_read::normalize_crlf)
-            },
-        );
+        if let Some(module) = module_source.as_deref() {
+            mock_facts.read_new_default(
+                line_text,
+                owner_body,
+                &context.removed_lines,
+                &super::mock_payload_guard::OwnerModule {
+                    name: &owner.name,
+                    file: &owner.file,
+                    start_line: owner.start_line,
+                    module,
+                },
+                related_candidates
+                    .iter()
+                    .filter(|candidate| candidate.relation.uses_oracle())
+                    .map(|candidate| candidate.test.file.as_path()),
+                |test_file| {
+                    crate::analysis::committed_source::read_source_bytes(root, test_file)
+                        .ok()
+                        .flatten()
+                        .and_then(super::decode_source_bytes)
+                        .map(super::bounded_read::normalize_crlf)
+                },
+            );
+        }
     }
     if reads_mock_payload {
         project_credited_mock_rows(&mut related, &mut row_evidence, &mock_facts);
