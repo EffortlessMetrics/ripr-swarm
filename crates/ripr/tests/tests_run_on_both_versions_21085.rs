@@ -1370,3 +1370,54 @@ fn what_an_own_type_implements_is_evaluated() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21691: what is taken out of its place, and `into()` in a field.
+#[test]
+fn a_value_taken_out_of_its_place_is_evaluated() -> Result<(), String> {
+    let types = "#[derive(Debug, Default)]
+pub struct T {
+    pub name: Option<String>,
+    pub items: Vec<i32>,
+}
+";
+    for (signature, change, agrees, separates) in [
+        (
+            "(&mut self) -> Option<String>",
+            ("self.name.take()", "self.name.clone()"),
+            "let mut t = T { name: Some(\"a\".into()), ..T::default() };
+assert_eq!(t.value(), Some(\"a\".to_string()));",
+            "let mut t = T { name: Some(\"a\".into()), ..T::default() };
+t.value();
+assert_eq!(t.value(), Some(\"a\".to_string()));",
+        ),
+        (
+            "(&mut self) -> Vec<i32>",
+            ("std::mem::take(&mut self.items)", "self.items.clone()"),
+            "let mut t = T { items: vec![1], ..T::default() };
+assert_eq!(t.value(), vec![1]);",
+            "let mut t = T { items: vec![1], ..T::default() };
+t.value();
+assert_eq!(t.value(), vec![1]);",
+        ),
+        (
+            "(&mut self) -> Option<String>",
+            (
+                "std::mem::replace(&mut self.name, None)",
+                "std::mem::replace(&mut self.name, Some(String::new()))",
+            ),
+            "assert_eq!(T::default().value(), None);",
+            "let mut t = T::default();
+t.value();
+assert_eq!(t.value(), Some(String::new()));",
+        ),
+    ] {
+        let lib = format!(
+            "{types}impl T {{\n    pub fn value{signature} {{\n        {}\n    }}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}

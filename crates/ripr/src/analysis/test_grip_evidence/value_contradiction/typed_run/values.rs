@@ -532,6 +532,16 @@ impl Data {
         }
     }
 
+    /// Written to a place, which keeps the type that the value `held` there had.
+    pub(super) fn in_place_of(self, held: &Data) -> Data {
+        match (held, self) {
+            (Data::Int(_, Some(ty)), Data::Int(value, None)) if ty.holds(value) => {
+                Data::Int(value, Some(*ty))
+            }
+            (_, value) => value,
+        }
+    }
+
     /// Whether no record inside has a `clone` of its own.
     pub(super) fn clones_by_part(&self) -> bool {
         match self {

@@ -6130,7 +6130,8 @@ that a local holds is run where it is called, if nothing it reads is written or
 bound twice, and so is the one function that a body declares (#21683). An
 operator that a type of the file implements, the default method of a trait,
 `..Default::default()`, the number of a variant and the sorts that take a
-closure are read too (#21686). It
+closure are read too (#21686), and so are `Option::take`, `std::mem::take`,
+`std::mem::replace` and an `into()` that fills a field of a struct (#21691). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct

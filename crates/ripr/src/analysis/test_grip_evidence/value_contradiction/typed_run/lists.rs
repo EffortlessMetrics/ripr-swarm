@@ -192,6 +192,23 @@ pub(super) fn change(name: &str, place: &mut Data, arguments: Vec<Data>) -> Opti
         return None;
     }
     let at = |place: &Option<Data>| place.as_ref().and_then(Data::index);
+    // `value.take()` and `std::mem::take(&mut value)`.
+    if name == "take" {
+        let left = match place {
+            Data::Variant("Some" | "None", _) => optional(None),
+            Data::Text(_) => Data::Text(String::new()),
+            Data::Array(_) => Data::Array(Vec::new()),
+            Data::Bool(_) => Data::Bool(false),
+            Data::Int(_, ty) => Data::Int(0, *ty),
+            _ => return None,
+        };
+        return (first.is_none()).then(|| std::mem::replace(place, left));
+    }
+    // Only `std::mem::replace(&mut place, value)`: a text has another method.
+    if name == "replace" {
+        let value = first.filter(|_| second.is_none())?.in_place_of(place);
+        return Some(std::mem::replace(place, value));
+    }
     match place {
         Data::Text(text) => {
             match (name, first, second) {

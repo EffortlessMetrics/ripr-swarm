@@ -541,9 +541,23 @@ impl<'p> Machine<'p> {
                 match (place, closure) {
                     (Some(_), Some(_)) => return None,
                     (Some((_, place)), None) => {
-                        let mut lent = vec![stands.as_ref()];
+                        // `T::new().take()`: nothing reads what is left there.
+                        let made = matches!(
+                            **receiver,
+                            Expression::Call(..) | Expression::Record(..) | Expression::Constant(_)
+                        );
+                        let dropped = Place {
+                            local: String::new(),
+                            steps: Vec::new(),
+                        };
+                        let outer = self.locals.len();
+                        self.locals.push((String::new(), Data::Unit));
+                        let stands = stands.as_ref().or(made.then_some(&dropped));
+                        let mut lent = vec![stands];
                         lent.extend(arguments.iter().map(lent_place));
-                        self.at((*place)?, found, &lent)?
+                        let value = self.at((*place)?, found, &lent)?;
+                        self.locals.truncate(outer);
+                        value
                     }
                     // What the standard library would write is not read.
                     (None, _) if arguments.iter().any(|lent| lent_place(lent).is_some()) => {
@@ -723,13 +737,7 @@ impl<'p> Machine<'p> {
         let place = self.at_place(name, path)?;
         let value = match op {
             Some(op) => values::arithmetic(op, place, &right, unlinked)?,
-            // The place keeps the type its value had.
-            None => match (&*place, right) {
-                (Data::Int(_, Some(ty)), Data::Int(value, None)) if ty.holds(value) => {
-                    Data::Int(value, Some(*ty))
-                }
-                (_, right) => right,
-            },
+            None => right.in_place_of(place),
         };
         *place = value;
         Some(())

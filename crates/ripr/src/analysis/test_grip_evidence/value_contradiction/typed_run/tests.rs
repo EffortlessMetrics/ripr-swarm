@@ -1287,3 +1287,37 @@ fn a_list_is_sorted_or_cut_by_a_closure_as_rust_does() {
         assert!(found.same(&expected), "{body}: {found:?}");
     }
 }
+
+#[test]
+fn a_value_is_taken_out_of_its_place() {
+    for (ty, body, expected) in [
+        ("Option<i32>", "let b = a.take(); (a, b)", "(None, Some(3))"),
+        (
+            "Option<i32>",
+            "a.take(); let b = a.take(); (a, b)",
+            "(None, None)",
+        ),
+        ("i32", "let b = std::mem::take(&mut a); (a, b)", "(0, 3)"),
+        (
+            "i32",
+            "let b = std::mem::replace(&mut a, 7); (a, b)",
+            "(7, 3)",
+        ),
+        (
+            "Option<i32>",
+            "let b = std::mem::replace(&mut a, Some(7)); (a, b)",
+            "(Some(7), Some(3))",
+        ),
+    ] {
+        let given = if ty == "i32" { "3" } else { "Some(3)" };
+        let made = |body: &str| {
+            answer(
+                &format!("fn f(n: i32) -> ({ty}, {ty}) {{ {body} }}"),
+                Data::Int(0, None),
+            )
+        };
+        let found = made(&format!("let mut a: {ty} = {given}; {body}"));
+        assert!(!matches!(found, Data::Unit), "{body} is evaluated");
+        assert!(found.same(&made(expected)), "{body}: {found:?}");
+    }
+}

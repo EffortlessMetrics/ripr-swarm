@@ -112,8 +112,11 @@ enum Held {
 }
 
 /// The type that a `parse()` or an `into()` without one takes from the declared
-/// type of the `let` or the function that its value goes to.
-pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
+/// type of the `let`, the field or the function that its value goes to.
+pub(super) fn wanted_type(
+    call: &ast::MethodCallExpr,
+    of_a_field: impl Fn(&ast::RecordExprField) -> Option<ast::Type>,
+) -> Option<ast::Type> {
     let mut held = if matches!(call.name_ref()?.text(), "parse" | "try_into") {
         Held::Result
     } else {
@@ -159,6 +162,8 @@ pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
             }
             node = parent.parent()?;
             continue;
+        } else if let Some(field) = ast::RecordExprField::cast(parent.clone()) {
+            break of_a_field(&field)?;
         } else if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
             break statement.ty()?;
         } else if ast::ReturnExpr::can_cast(parent.kind()) {

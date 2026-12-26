@@ -1286,6 +1286,15 @@ impl Reader<'_, '_> {
                 let unit = durations::UNITS.into_iter().find(|unit| *unit == name)?;
                 return Some(Expression::Duration(unit, argument(&mut arguments)?));
             }
+            if ["std::mem", "core::mem", "mem"].contains(&pointer)
+                && matches!(name.as_str(), "take" | "replace")
+            {
+                let mut arguments = arguments.into_iter();
+                let Expression::Lent(place) = arguments.next()? else {
+                    return None;
+                };
+                return Some(Expression::Change(place, name, arguments.collect()));
+            }
             if ["std::cmp", "core::cmp", "cmp"].contains(&pointer)
                 && matches!(name.as_str(), "max" | "min")
             {
@@ -1381,6 +1390,20 @@ impl Reader<'_, '_> {
         }
     }
 
+    /// The type that `call` takes from where its value goes.
+    fn wanted(&self, call: &ast::MethodCallExpr) -> Option<ast::Type> {
+        wanted_type(call, |field| {
+            let record = field.syntax().ancestors().find_map(ast::RecordExpr::cast)?;
+            let name = field.field_name()?;
+            let name = name.text().trim_start_matches("r#").to_string();
+            let declaration = self.declaration(&record.path()?)?;
+            let mut fields = declaration.fields().iter();
+            fields
+                .find(|(held, _)| *held == name)
+                .map(|(_, ty)| ty.clone())
+        })
+    }
+
     /// `ToString::to_string`, `Some` or the name of a function as the closure
     /// that calls it with the `taken` parts it is given.
     fn named_closure(
@@ -1449,7 +1472,9 @@ impl Reader<'_, '_> {
             return None;
         }
         // One of a type or trait of the file is read below.
-        if lists::changes(&name) && self.context.members(&name).is_empty() {
+        // Of an `Option`; an iterator is told how many to take.
+        let emptied = name == "take" && call.arg_list()?.args().next().is_none();
+        if (emptied || lists::changes(&name)) && self.context.members(&name).is_empty() {
             match self.place(call.receiver()?, depth) {
                 Some(place) => {
                     let arguments = self.arguments(&name, call, depth)?;
@@ -1481,18 +1506,18 @@ impl Reader<'_, '_> {
         if name == "parse" && of_the_library {
             let ty = match spelled {
                 Some(ty) => ty,
-                None => self.declared(&wanted_type(call)?)?,
+                None => self.declared(&self.wanted(call)?)?,
             };
             return Some(Expression::Parse(ty, Box::new(receiver)));
         }
         if name == "try_into" && of_the_library {
-            let Type::Int(ty) = self.declared(&wanted_type(call)?)? else {
+            let Type::Int(ty) = self.declared(&self.wanted(call)?)? else {
                 return None;
             };
             return Some(Expression::Fit(ty, Box::new(receiver)));
         }
         if name == "into" && of_the_library {
-            let wanted = wanted_type(call)?;
+            let wanted = self.wanted(call)?;
             if is_any_error(&wanted) {
                 return Some(receiver);
             }
