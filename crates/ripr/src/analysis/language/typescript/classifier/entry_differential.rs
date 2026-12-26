@@ -18,7 +18,8 @@ mod machine;
 mod tests;
 
 use super::*;
-use machine::{Module, Value, literal_value};
+use machine::{Module, Value, literal_value, shown};
+use oxc_ast::ast::VariableDeclarationKind;
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeSet, HashMap};
 
@@ -38,6 +39,26 @@ enum Edit {
 }
 
 impl ChangedLineRuns {
+    /// The module as it was: every added line of `new` dropped and every
+    /// removed line put back.
+    fn old_source(&self, new: &str) -> String {
+        let lines: Vec<&str> = new.split('\n').collect();
+        let mut removed: Vec<&(usize, String)> = self.removed.iter().collect();
+        removed.sort_by_key(|(at, _)| *at);
+        let mut removed = removed.into_iter().peekable();
+        let mut old: Vec<&str> = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            while let Some((_, text)) = removed.next_if(|(at, _)| *at <= index + 1) {
+                old.push(text.trim_end_matches('\r'));
+            }
+            if !self.added.contains(&(index + 1)) {
+                old.push(line);
+            }
+        }
+        old.extend(removed.map(|(_, text)| text.trim_end_matches('\r')));
+        old.join("\n")
+    }
+
     fn edit_at(&self, line: usize) -> Option<Edit> {
         if !self.added.contains(&line) {
             return None;
@@ -71,6 +92,8 @@ struct Case {
     arguments: Vec<Value>,
     expected: Value,
     call: String,
+    /// The test callback the assertion is in, and its place there.
+    test: (u32, usize),
     test_name: String,
     file: PathBuf,
     line: usize,
@@ -128,7 +151,15 @@ pub(crate) fn entry_differential_witness(
     {
         return None;
     }
+    // A test under a condition may never be registered.
+    if candidates
+        .iter()
+        .any(|candidate| candidate.test.conditional_registration.is_some())
+    {
+        return None;
+    }
     let alterations = alterations(&owner.file, &source, line, &edit, family)?;
+    let old = runs.old_source(&source);
 
     // Test files that could hold a case, with the lines of their related tests.
     let mut test_files: Vec<TestFile> = Vec::new();
@@ -159,7 +190,7 @@ pub(crate) fn entry_differential_witness(
     if cases.is_empty() {
         return None;
     }
-    decide(&owner.file, source, alterations, cases).map(|sentence| {
+    decide(&owner.file, source, old, alterations, cases).map(|sentence| {
         format!(
             "Evaluating `{}` with the literal inputs of related tests: {sentence}",
             normalized_path(&owner.file)
@@ -174,10 +205,12 @@ fn read_source(root: &Path, file: &Path) -> Option<String> {
         .and_then(super::super::decode_source_bytes)
 }
 
-/// Every alteration needs its own assertion that tells it from the module.
+/// Every alteration needs its own assertion that tells it from the module,
+/// and the same assertion must tell the whole old module from it too.
 fn decide(
     file: &Path,
     source: String,
+    old: String,
     alterations: Vec<Alteration>,
     cases: Vec<Case>,
 ) -> Option<String> {
@@ -187,14 +220,37 @@ fn decide(
             return None;
         }
         let module = Module::load(&parsed.program)?;
-        let written: Vec<Option<Value>> = cases
+        let old = allocator.alloc_str(&old);
+        let parsed_old = Parser::new(allocator, old, source_type_for(file)).parse();
+        if !parsed_old.errors.is_empty()
+            || !module_text_is_closed(old)
+            || !rebinds_nothing(&parsed_old.program)
+        {
+            return None;
+        }
+        let old = Module::load(&parsed_old.program)?;
+        // An assertion runs only when every earlier one of its test passes.
+        let mut failed: BTreeSet<u32> = BTreeSet::new();
+        let written: Vec<bool> = cases
             .iter()
             .map(|case| {
-                module
-                    .call_export(&case.export, case.arguments.clone())
-                    .filter(|value| value.same_primitive(&case.expected))
+                let holds = !failed.contains(&case.test.0)
+                    && module
+                        .call_export(&case.export, case.arguments.clone())
+                        .is_some_and(|value| value.same_primitive(&case.expected));
+                if !holds {
+                    failed.insert(case.test.0);
+                }
+                holds
             })
             .collect();
+        let differs = |module: &Module<'_, '_>, case: &Case| {
+            module
+                .call_export(&case.export, case.arguments.clone())
+                .filter(|value| {
+                    !matches!(value, Value::Object(_)) && !value.same_primitive(&case.expected)
+                })
+        };
         let mut sentences = Vec::new();
         for alteration in &alterations {
             let text = allocator.alloc_str(&alteration.source);
@@ -206,18 +262,18 @@ fn decide(
             let (case, value) = cases
                 .iter()
                 .zip(&written)
-                .filter(|(_, written)| written.is_some())
+                .filter(|(_, written)| **written)
                 .find_map(|(case, _)| {
-                    let value = altered.call_export(&case.export, case.arguments.clone())?;
-                    (!matches!(value, Value::Object(_)) && !value.same_primitive(&case.expected))
-                        .then_some((case, value))
+                    let value = differs(&altered, case)?;
+                    differs(&old, case)?;
+                    Some((case, value))
                 })?;
             sentences.push(format!(
                 "`{}` ({}:{}) asserts `{}` is `{}`, and {} it is `{}`",
-                case.test_name,
+                shown(&case.test_name),
                 normalized_path(&case.file),
                 case.line,
-                case.call,
+                shown(&case.call),
                 case.expected.describe(),
                 alteration.label,
                 value.describe()
@@ -495,6 +551,13 @@ fn rebinds_nothing(program: &oxc_ast::ast::Program<'_>) -> bool {
         }
 
         fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            if let Some(Expression::Identifier(id)) = target
+                .as_member_expression()
+                .map(oxc_ast::ast::MemberExpression::object)
+                && matches!(id.name.as_str(), "Math" | "Number")
+            {
+                self.unsupported = true;
+            }
             if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = target {
                 self.names.push(id.name.to_string());
             }
@@ -558,7 +621,7 @@ const TEST_MODULES: [&str; 9] = [
 
 /// Names that mock, stub, focus, skip or patch what a test calls. A setup
 /// hook can skip the test that follows it.
-const INTERFERING: [&str; 17] = [
+const INTERFERING: [&str; 21] = [
     "before",
     "beforeAll",
     "beforeEach",
@@ -576,6 +639,10 @@ const INTERFERING: [&str; 17] = [
     "proxyquire",
     "esmock",
     "testdouble",
+    "skip",
+    "skipIf",
+    "runIf",
+    "process",
 ];
 
 fn test_text_is_closed(source: &str) -> bool {
@@ -777,7 +844,10 @@ fn test_file_cases(
         let Some(imports) = test_imports(&parsed.program, &owner_specifiers) else {
             return Vec::new();
         };
-        if !names_are_unshadowed(&parsed.program, &imports) || !rebinds_nothing(&parsed.program) {
+        if !names_are_unshadowed(&parsed.program, &imports)
+            || !rebinds_nothing(&parsed.program)
+            || !registers_all(&parsed.program.body, 0)
+        {
             return Vec::new();
         }
         let mut reader = CaseReader {
@@ -834,17 +904,84 @@ fn suite_callback<'p, 'a>(
     }
 }
 
+/// Whether loading the file, and running every `describe` body in it,
+/// provably reaches every registration: nothing else is allowed, so nothing
+/// can return, throw or branch past a test.
+fn registers_all(statements: &[Statement<'_>], depth: usize) -> bool {
+    statements.iter().all(|statement| match statement {
+        Statement::EmptyStatement(_)
+        | Statement::FunctionDeclaration(_)
+        | Statement::TSTypeAliasDeclaration(_)
+        | Statement::TSInterfaceDeclaration(_) => true,
+        // `test_imports` has read the sources; only the file's top has them.
+        Statement::ImportDeclaration(_) => depth == 0,
+        Statement::VariableDeclaration(declaration) => literal_declaration(declaration),
+        Statement::ExpressionStatement(statement) => {
+            let Expression::CallExpression(call) = &statement.expression else {
+                return false;
+            };
+            let Expression::Identifier(callee) = &call.callee else {
+                return false;
+            };
+            match callee.name.as_str() {
+                "it" | "test" => registration_arguments(call),
+                "describe" => {
+                    depth < 8
+                        && registration_arguments(call)
+                        && suite_callback(call)
+                            .is_some_and(|body| registers_all(&body.statements, depth + 1))
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    })
+}
+
+/// A written title, a function and at most a numeric timeout: evaluating
+/// them runs no code.
+fn registration_arguments(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    let (title, callback) = match call.arguments.as_slice() {
+        [title, callback] => (title, callback),
+        [title, callback, Argument::NumericLiteral(_)] => (title, callback),
+        _ => return false,
+    };
+    let written = match title {
+        Argument::StringLiteral(_) => true,
+        Argument::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    };
+    written
+        && !call.optional
+        && matches!(
+            callback,
+            Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+        )
+}
+
+/// `const` / `let` names bound to literals, which cannot throw.
+fn literal_declaration(declaration: &VariableDeclaration<'_>) -> bool {
+    matches!(
+        declaration.kind,
+        VariableDeclarationKind::Const | VariableDeclarationKind::Let
+    ) && declaration.declarations.iter().all(|declarator| {
+        matches!(declarator.id, BindingPattern::BindingIdentifier(_))
+            && declarator
+                .init
+                .as_ref()
+                .is_some_and(|init| literal_value(init, 0).is_some())
+    })
+}
+
 impl CaseReader<'_> {
+    /// Walk a body `registers_all` has accepted.
     fn suite(&mut self, statements: &[Statement<'_>], depth: usize) {
         for statement in statements {
-            let call = match statement {
-                Statement::ExpressionStatement(statement) => match &statement.expression {
-                    Expression::CallExpression(call) => call,
-                    _ => continue,
-                },
-                // Nothing after these is registered.
-                Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => return,
-                _ => continue,
+            let Statement::ExpressionStatement(statement) = statement else {
+                continue;
+            };
+            let Expression::CallExpression(call) = &statement.expression else {
+                continue;
             };
             let Expression::Identifier(callee) = &call.callee else {
                 continue;
@@ -862,7 +999,7 @@ impl CaseReader<'_> {
                         .find(|(test_line, _)| *test_line == line)
                         .map(|(_, name)| name.clone());
                     if let Some(name) = name {
-                        self.test(body, &name);
+                        self.test(body, &name, call.span.start);
                     }
                 }
                 _ => {}
@@ -870,34 +1007,36 @@ impl CaseReader<'_> {
         }
     }
 
-    /// Read assertions while every earlier statement of the test is another
-    /// assertion or a literal declaration, so none can skip or end it.
-    fn test(&mut self, body: &oxc_ast::ast::FunctionBody<'_>, name: &str) {
+    /// Read assertions while every earlier statement of the test is a read
+    /// assertion (`decide` requires it to pass) or a literal declaration, so
+    /// none can skip or end it.
+    fn test(&mut self, body: &oxc_ast::ast::FunctionBody<'_>, name: &str, test: u32) {
+        let mut place = 0;
         for statement in &body.statements {
             match statement {
                 Statement::ExpressionStatement(statement) => {
                     let Expression::CallExpression(call) = &statement.expression else {
                         return;
                     };
-                    if !self.assertion(call, name) {
+                    if !self.assertion(call, name, (test, place)) {
                         return;
                     }
+                    place += 1;
                 }
-                Statement::VariableDeclaration(declaration)
-                    if declaration.declarations.iter().all(|declarator| {
-                        declarator
-                            .init
-                            .as_ref()
-                            .is_some_and(|init| literal_value(init, 0).is_some())
-                    }) => {}
+                Statement::VariableDeclaration(declaration) if literal_declaration(declaration) => {
+                }
                 _ => return,
             }
         }
     }
 
-    /// `false` when `call` is not an assertion at all. An assertion of an
-    /// unread form records no case.
-    fn assertion(&mut self, call: &oxc_ast::ast::CallExpression<'_>, name: &str) -> bool {
+    /// Record `call` as a case; `false` when it is not one this reads.
+    fn assertion(
+        &mut self,
+        call: &oxc_ast::ast::CallExpression<'_>,
+        name: &str,
+        test: (u32, usize),
+    ) -> bool {
         match &call.callee {
             Expression::StaticMemberExpression(member) => {
                 let mut object = &member.object;
@@ -917,9 +1056,9 @@ impl CaseReader<'_> {
                             && let [actual] = subject.arguments.as_slice()
                             && let [expected] = call.arguments.as_slice()
                         {
-                            self.record(call.span.start, actual, expected, name);
+                            return self.record(call.span.start, actual, expected, name, test);
                         }
-                        true
+                        false
                     }
                     Expression::Identifier(id)
                         if self.imports.assert_objects.contains(id.name.as_str()) =>
@@ -927,11 +1066,13 @@ impl CaseReader<'_> {
                         if matches!(
                             member.property.name.as_str(),
                             "strictEqual" | "deepStrictEqual"
-                        ) && let [actual, expected, ..] = call.arguments.as_slice()
+                        ) && let [actual, expected, rest @ ..] = call.arguments.as_slice()
+                            // A message argument runs before the comparison.
+                            && rest.iter().all(|message| matches!(message, Argument::StringLiteral(_)))
                         {
-                            self.record(call.span.start, actual, expected, name);
+                            return self.record(call.span.start, actual, expected, name, test);
                         }
-                        true
+                        false
                     }
                     _ => false,
                 }
@@ -940,15 +1081,22 @@ impl CaseReader<'_> {
         }
     }
 
-    fn record(&mut self, offset: u32, actual: &Argument<'_>, expected: &Argument<'_>, name: &str) {
+    fn record(
+        &mut self,
+        offset: u32,
+        actual: &Argument<'_>,
+        expected: &Argument<'_>,
+        name: &str,
+        test: (u32, usize),
+    ) -> bool {
         let Some(Expression::CallExpression(call)) = actual.as_expression() else {
-            return;
+            return false;
         };
         let Expression::Identifier(callee) = &call.callee else {
-            return;
+            return false;
         };
         let Some(export) = self.imports.entries.get(callee.name.as_str()) else {
-            return;
+            return false;
         };
         let arguments = call
             .arguments
@@ -967,10 +1115,13 @@ impl CaseReader<'_> {
                 arguments,
                 expected,
                 call: text.split_whitespace().collect::<Vec<_>>().join(" "),
+                test,
                 test_name: name.to_string(),
                 file: self.file.clone(),
                 line: line_of(self.source, offset),
             });
+            return true;
         }
+        false
     }
 }

@@ -14,9 +14,21 @@ use oxc_ast::ast::{
     BinaryOperator, ChainElement, LogicalOperator, ObjectPropertyKind, PropertyKey, PropertyKind,
     UnaryOperator, VariableDeclarationKind,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
+/// Statements and expressions one evaluation may run.
 const MAX_STEPS: usize = 20_000;
+/// Steps all evaluations of one loaded module may run together.
+const MAX_MODULE_STEPS: usize = 2_000_000;
+/// Values one object may hold, counted as a tree: a property that reuses
+/// another object counts all of that object again.
+const MAX_OBJECT_NODES: usize = 256;
+/// Bytes of text one evaluation may construct or copy, plus one per value.
+const MAX_SPENT: usize = 1_000_000;
+/// Names one block may declare.
+const MAX_BLOCK_NAMES: usize = 256;
 const MAX_CALL_DEPTH: usize = 16;
 const MAX_TEXT: usize = 2_000;
 /// The largest magnitude below which every integer is an exact `f64`.
@@ -29,11 +41,94 @@ pub(super) enum Value {
     Flag(bool),
     Null,
     Undefined,
-    /// An object literal. No evaluated construct writes a property.
-    Object(Vec<(String, Value)>),
+    /// An object literal. No evaluated construct writes a property, so
+    /// copies share it.
+    Object(Arc<Object>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Object {
+    properties: Vec<(String, Value)>,
+    /// Size as a tree, at most `MAX_OBJECT_NODES`.
+    nodes: usize,
+}
+
+/// The longest rendering of one value in a finding, in characters.
+const MAX_SHOWN: usize = 120;
+
+/// `text` fit for one line of a Markdown code span, cut with `...`.
+pub(super) fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for (index, c) in text.chars().enumerate() {
+        if index == MAX_SHOWN {
+            out.push_str("...");
+            break;
+        }
+        match c {
+            '`' => out.push_str("\\u0060"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A number as JavaScript prints it, with `-0` kept apart from `0`.
+fn shown_number(number: f64) -> String {
+    if number.is_nan() {
+        "NaN".to_string()
+    } else if number.is_infinite() {
+        if number > 0.0 {
+            "Infinity".to_string()
+        } else {
+            "-Infinity".to_string()
+        }
+    } else if number != 0.0 && !(1e-6..1e21).contains(&number.abs()) {
+        let text = format!("{number:e}");
+        if text.contains("e-") {
+            text
+        } else {
+            text.replace('e', "e+")
+        }
+    } else {
+        number.to_string()
+    }
 }
 
 impl Value {
+    /// `None` for an object larger than the budget.
+    fn object(properties: Vec<(String, Value)>) -> Option<Value> {
+        let mut nodes = 1usize;
+        for (key, value) in &properties {
+            if key.len() > MAX_TEXT {
+                return None;
+            }
+            nodes = nodes.saturating_add(match value {
+                Value::Object(object) => object.nodes,
+                _ => 1,
+            });
+            if nodes > MAX_OBJECT_NODES {
+                return None;
+            }
+        }
+        Some(Value::Object(Arc::new(Object { properties, nodes })))
+    }
+
+    /// `None` for a text larger than the budget.
+    fn text(text: &str) -> Option<Value> {
+        (text.len() <= MAX_TEXT).then(|| Value::Text(text.to_string()))
+    }
+
+    /// What copying this value costs.
+    fn cost(&self) -> usize {
+        match self {
+            Value::Text(text) => 1 + text.len(),
+            _ => 1,
+        }
+    }
+
     fn truthy(&self) -> bool {
         match self {
             Value::Number(number) => *number != 0.0 && !number.is_nan(),
@@ -60,11 +155,14 @@ impl Value {
     /// The value as a failure message would show it.
     pub(super) fn describe(&self) -> String {
         match self {
-            Value::Text(text) => format!("{text:?}"),
+            Value::Text(text) => {
+                let head: String = text.chars().take(MAX_SHOWN + 1).collect();
+                shown(&format!("{head:?}"))
+            }
             Value::Undefined => "undefined".to_string(),
             Value::Null => "null".to_string(),
             Value::Flag(flag) => flag.to_string(),
-            Value::Number(number) => number.to_string(),
+            Value::Number(number) => shown_number(*number),
             Value::Object(_) => "an object".to_string(),
         }
     }
@@ -91,6 +189,14 @@ pub(super) struct Module<'p, 'a> {
     consts: HashMap<&'p str, Value>,
     /// Exported name to local name.
     exports: HashMap<String, String>,
+    /// Steps spent by every evaluation of this module.
+    steps: Cell<usize>,
+}
+
+/// A top-level `const`, which is readable only from its declaration on.
+enum Binding<'p, 'a> {
+    Arrow(&'p ArrowFunctionExpression<'a>),
+    Computed(&'p Expression<'a>),
 }
 
 /// Initializers that run no code and hold nothing the evaluator reads.
@@ -117,8 +223,9 @@ impl<'p, 'a> Module<'p, 'a> {
             functions: HashMap::new(),
             consts: HashMap::new(),
             exports: HashMap::new(),
+            steps: Cell::new(0),
         };
-        let mut consts: Vec<(&'p str, &'p Expression<'a>)> = Vec::new();
+        let mut consts: Vec<(&'p str, Binding<'p, 'a>)> = Vec::new();
         for statement in &program.body {
             match statement {
                 Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_) => {}
@@ -173,12 +280,17 @@ impl<'p, 'a> Module<'p, 'a> {
                 _ => return None,
             }
         }
-        for (name, init) in consts {
-            let mut machine = Machine {
-                module: &module,
-                steps: 0,
-                depth: 0,
+        // In source order: an initializer that reads or calls a later `const`
+        // throws when Node loads the module.
+        for (name, binding) in consts {
+            let init = match binding {
+                Binding::Arrow(arrow) => {
+                    module.functions.insert(name, Callable::Arrow(arrow));
+                    continue;
+                }
+                Binding::Computed(init) => init,
             };
+            let mut machine = Machine::new(&module);
             match machine.expression(init, &mut Vec::new()) {
                 Some(value) if !matches!(value, Value::Object(_)) => {
                     module.consts.insert(name, value);
@@ -204,7 +316,7 @@ impl<'p, 'a> Module<'p, 'a> {
     fn declare_const(
         &mut self,
         declaration: &'p VariableDeclaration<'a>,
-        consts: &mut Vec<(&'p str, &'p Expression<'a>)>,
+        consts: &mut Vec<(&'p str, Binding<'p, 'a>)>,
     ) -> Option<Vec<&'p str>> {
         if declaration.declare {
             return Some(Vec::new());
@@ -220,9 +332,9 @@ impl<'p, 'a> Module<'p, 'a> {
             let name = id.name.as_str();
             match declarator.init.as_ref()? {
                 Expression::ArrowFunctionExpression(arrow) => {
-                    self.functions.insert(name, Callable::Arrow(arrow));
+                    consts.push((name, Binding::Arrow(arrow)));
                 }
-                init => consts.push((name, init)),
+                init => consts.push((name, Binding::Computed(init))),
             }
             names.push(name);
         }
@@ -232,11 +344,7 @@ impl<'p, 'a> Module<'p, 'a> {
     /// Call the export `name` with `arguments`.
     pub(super) fn call_export(&self, name: &str, arguments: Vec<Value>) -> Option<Value> {
         let local = self.exports.get(name)?;
-        let mut machine = Machine {
-            module: self,
-            steps: 0,
-            depth: 0,
-        };
+        let mut machine = Machine::new(self);
         machine.call(*self.functions.get(local.as_str())?, arguments)
     }
 }
@@ -247,6 +355,7 @@ type Scope = Vec<(String, Option<Value>)>;
 struct Machine<'m, 'p, 'a> {
     module: &'m Module<'p, 'a>,
     steps: usize,
+    spent: usize,
     depth: usize,
 }
 
@@ -266,11 +375,11 @@ pub(super) fn literal_value(expression: &Expression<'_>, depth: usize) -> Option
         Expression::TSAsExpression(inner) => literal_value(&inner.expression, next),
         Expression::NumericLiteral(literal) => Some(Value::Number(literal.value)),
         Expression::StringLiteral(literal) if !literal.lone_surrogates => {
-            Some(Value::Text(literal.value.to_string()))
+            Value::text(literal.value.as_str())
         }
-        Expression::TemplateLiteral(template) if template.expressions.is_empty() => Some(
-            Value::Text(template.quasis.first()?.value.cooked.as_ref()?.to_string()),
-        ),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+            Value::text(template.quasis.first()?.value.cooked.as_ref()?.as_str())
+        }
         Expression::BooleanLiteral(literal) => Some(Value::Flag(literal.value)),
         Expression::NullLiteral(_) => Some(Value::Null),
         Expression::Identifier(identifier) => match identifier.name.as_str() {
@@ -299,11 +408,11 @@ pub(super) fn literal_value(expression: &Expression<'_>, depth: usize) -> Option
         }
         Expression::ObjectExpression(object) => {
             let mut properties = Vec::new();
-            for property in &object.properties {
+            for property in object.properties.iter().take(MAX_OBJECT_NODES + 1) {
                 let (key, value) = plain_property(property)?;
                 properties.push((key, literal_value(value, next)?));
             }
-            Some(Value::Object(properties))
+            Value::object(properties)
         }
         _ => None,
     }
@@ -345,10 +454,10 @@ const INHERITED: [&str; 12] = [
 ];
 
 fn member(object: &Value, name: &str) -> Option<Value> {
-    let Value::Object(properties) = object else {
+    let Value::Object(object) = object else {
         return None;
     };
-    match properties.iter().rev().find(|(key, _)| key == name) {
+    match object.properties.iter().rev().find(|(key, _)| key == name) {
         Some((_, value)) => Some(value.clone()),
         None => (!INHERITED.contains(&name)).then_some(Value::Undefined),
     }
@@ -509,10 +618,21 @@ fn lookup<'s>(scopes: &'s [Scope], name: &str) -> Option<&'s Option<Value>> {
         .map(|(_, value)| value)
 }
 
-impl<'p, 'a> Machine<'_, 'p, 'a> {
+impl<'m, 'p, 'a> Machine<'m, 'p, 'a> {
+    fn new(module: &'m Module<'p, 'a>) -> Self {
+        Machine {
+            module,
+            steps: 0,
+            spent: 0,
+            depth: 0,
+        }
+    }
+
     fn step(&mut self) -> Option<()> {
         self.steps += 1;
-        (self.steps <= MAX_STEPS).then_some(())
+        let total = self.module.steps.get().saturating_add(1);
+        self.module.steps.set(total);
+        (self.steps <= MAX_STEPS && total <= MAX_MODULE_STEPS).then_some(())
     }
 
     fn call(&mut self, function: Callable<'p, 'a>, arguments: Vec<Value>) -> Option<Value> {
@@ -575,6 +695,8 @@ impl<'p, 'a> Machine<'_, 'p, 'a> {
         // Every name the block declares shadows outer ones from its start.
         let mut scope = Scope::new();
         for statement in statements {
+            // Each call reads the whole list of declarations.
+            self.step()?;
             // A hoisted declaration would shadow a module name before the
             // statement is reached.
             if matches!(
@@ -591,6 +713,9 @@ impl<'p, 'a> Machine<'_, 'p, 'a> {
                     let BindingPattern::BindingIdentifier(id) = &declarator.id else {
                         return None;
                     };
+                    if scope.len() == MAX_BLOCK_NAMES {
+                        return None;
+                    }
                     scope.push((id.name.to_string(), None));
                 }
             }
@@ -659,12 +784,20 @@ impl<'p, 'a> Machine<'_, 'p, 'a> {
         }
     }
 
+    /// Every value an expression gives is charged, so both constructing and
+    /// copying spend the budget.
     fn expression(
         &mut self,
         expression: &Expression<'a>,
         scopes: &mut Vec<Scope>,
     ) -> Option<Value> {
         self.step()?;
+        let value = self.evaluate(expression, scopes)?;
+        self.spent = self.spent.saturating_add(value.cost());
+        (self.spent <= MAX_SPENT).then_some(value)
+    }
+
+    fn evaluate(&mut self, expression: &Expression<'a>, scopes: &mut Vec<Scope>) -> Option<Value> {
         match expression {
             Expression::ParenthesizedExpression(inner) => {
                 self.expression(&inner.expression, scopes)
@@ -674,7 +807,7 @@ impl<'p, 'a> Machine<'_, 'p, 'a> {
             Expression::TSNonNullExpression(inner) => self.expression(&inner.expression, scopes),
             Expression::NumericLiteral(literal) => Some(Value::Number(literal.value)),
             Expression::StringLiteral(literal) if !literal.lone_surrogates => {
-                Some(Value::Text(literal.value.to_string()))
+                Value::text(literal.value.as_str())
             }
             Expression::BooleanLiteral(literal) => Some(Value::Flag(literal.value)),
             Expression::NullLiteral(_) => Some(Value::Null),
@@ -712,8 +845,11 @@ impl<'p, 'a> Machine<'_, 'p, 'a> {
                 for property in &object.properties {
                     let (key, value) = plain_property(property)?;
                     properties.push((key, self.expression(value, scopes)?));
+                    if properties.len() > MAX_OBJECT_NODES {
+                        return None;
+                    }
                 }
-                Some(Value::Object(properties))
+                Value::object(properties)
             }
             Expression::UnaryExpression(unary) => {
                 let operand = self.expression(&unary.argument, scopes)?;
