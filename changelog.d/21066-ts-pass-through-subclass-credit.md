@@ -11,12 +11,19 @@
   template fails closed without enumerating member-installed intrinsics,
   intrinsically built carriers, or unknown namespace/helper spellings one by
   one. Fresh inline inputs also refuse conservatively when a bound factory
-  output in the same environment is written or escapes. Statically
-  destructured non-mutating intrinsics such as `keys` and
-  `freeze` keep precision, while dynamic and container projections stay
-  opaque. Subclass constructors are opaque immediately when bare `this`
-  appears outside direct member reads/writes or an established statement-level
-  freezing intrinsic, including reverse object-identity carrier aliases.
+  output in the same environment is written or escapes. Ordinary member
+  projections stay precise, but `constructor`, `prototype`, `__proto__` and
+  dynamic member projections expose mutable prototype capability and fail
+  closed, as does any member projection passed to an unknown call.
+  Read-only/freezing intrinsics are trusted only from an exact unshadowed
+  `Object`/`Reflect` origin, an exact whole-object alias, or an exact
+  statically destructured member; member-installed lookalikes, rewrites,
+  namespace-carrier mutations and namespace value escapes remove that trust.
+  `Object.getPrototypeOf` is not a safe read because its result exposes the
+  mutable prototype object. Subclass constructors are opaque immediately when
+  bare `this` appears outside direct member reads/writes or an established
+  statement-level freezing intrinsic, including nested member, constructor,
+  prototype and reverse object-identity carrier aliases.
   Overriding subclasses, prototype/object mutation shapes, composed
   expressions that can yield them, unresolved helper/import calls, and
   overridden object constants do not receive credit. File-level pass-through

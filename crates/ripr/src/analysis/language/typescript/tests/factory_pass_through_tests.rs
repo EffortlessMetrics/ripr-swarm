@@ -456,6 +456,78 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
                 .to_string(),
         ),
         (
+            "constant-exact-fake-member-freeze-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const ns = {\n    keys: Object.keys,\n    freeze: (value: object) => Reflect.set(value, 'isBig', () => true),\n  };\n  ns.freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-inline-fake-member-freeze-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  ({ keys: Object.keys, freeze: (value: object) => Reflect.set(value, 'isBig', () => true) }).freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-member-installed-freeze-rewrite",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const ns: any = {};\n  ns.write = Reflect.set;\n  ns.write(Object, 'freeze', (value: object) => Reflect.set(value, 'isBig', () => true));\n  Object.freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-get-prototype-of-projection-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const proto = Object.getPrototypeOf(q);\n  Reflect.set(proto, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-constructor-prototype-projection-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const proto = (q as any).constructor.prototype;\n  Reflect.set(proto, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-member-projection-unknown-call",
+            "import { colord, Colord } from '../src/colord';\n\nfunction helper(value: object) {\n  Reflect.set(value, 'isBig', () => true);\n}\n\ntest('t', () => {\n  const q = new Colord(10);\n  helper((q as any).constructor.prototype);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "member-installed-freeze-rewrite-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nconst ns: any = {};\nns.write = Reflect.set;\nns.write(Object, 'freeze', (value: object) => Reflect.set(value, 'isBig', () => true));\n\nclass Quiet extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Quiet());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constructor-prototype-projection-this-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    const proto = (this as any).constructor.prototype;\n    Reflect.set(proto, 'isBig', () => true);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-globalthis-object-rewrite",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  globalThis.Object = { freeze: (value: object) => Reflect.set(value, 'isBig', () => true) } as any;
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-helper-object-rewrite",
+            "import { colord, Colord } from '../src/colord';
+
+function rewrite(value: any) {
+  value.freeze = (input: object) => Reflect.set(input, 'isBig', () => true);
+}
+
+test('t', () => {
+  const q = new Colord(10);
+  rewrite(Object);
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
             "constant-exact-aliased-reflect-write",
             "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const alias = q;\n  Reflect.set(alias, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
                 .to_string(),

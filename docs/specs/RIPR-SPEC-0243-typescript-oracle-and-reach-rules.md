@@ -4496,17 +4496,32 @@ the masker.
     constant, a loop over a literal array, and a nested owner factory call are
     resolved the same way. A resolved object constant keeps credit only while
     its identity stays in established positions: an exact identifier alias, the
-    output alias of an owner pass-through factory whose own input is safe, a
-    member projection, the factory's pass-through position, a test assertion
-    observation, or a read-only/freezing `Object`/`Reflect` intrinsic
-    established after local namespace and destructuring aliases resolve. When
-    the input is a fresh inline construction rather than a named local, a
+    output alias of an owner pass-through factory whose own input is safe, an
+    ordinary member projection, the factory's pass-through position, a test
+    assertion observation, or a read-only/freezing `Object`/`Reflect`
+    intrinsic whose exact origin is established. An ordinary member
+    projection excludes `constructor`, `prototype`, `__proto__`, dynamic
+    member spellings, and anything nested beneath one of them; those forms
+    expose mutable constructor or prototype capability and refuse
+    immediately. An ordinary member projection passed to an unknown call or
+    construction also refuses. A positive intrinsic is exact only when its
+    member is read directly from an unshadowed `Object`/`Reflect` root, an
+    exact whole-object alias, or an exact destructured member. A namespace
+    object that merely contains or is assigned a same-named member is not an
+    exact origin. Trust disappears when the scan scope writes, reassigns or
+    deletes the root, writes a member named `Object` or `Reflect`, writes or
+    deletes a same-named read-only member, passes or stores the root outside
+    a trusted read-only position, or may invoke a mutation intrinsic through
+    a member-installed carrier. `Object.getPrototypeOf` is not read-only for
+    this purpose because its result exposes the mutable prototype object.
+    When the input is a fresh inline construction rather than a named local, a
     write or escape of a bound factory output in the same environment refuses
     that input shape conservatively because no input binding can carry the
     output identity back to the argument. Statically named non-mutating
-    destructured members (`freeze`, `keys`, and
-    the other read-only intrinsics) keep that precision; dynamic, rest,
-    array and container projections do not. If the object or an identity
+    destructured members (`freeze`, `keys`, and the other read-only
+    intrinsics) keep that precision only under the exact origin and rewrite
+    rules above; dynamic, rest, array and container projections do not. If
+    the object or an identity
     alias reaches any other call, construction, assignment, container,
     return, throw, yield or tagged template, credit refuses without
     enumerating the aliasing shape: member-installed mutation intrinsics,
@@ -4519,18 +4534,21 @@ the masker.
     `class Quiet extends Colord {}` keeps credit while `class Loud extends
     Colord { isBig() { ... } }` refuses. In a subclass constructor or other
     class code, `this` is confined to direct member reads/writes and a
-    statement-level established freezing intrinsic. Any other bare `this` --
-    stored in a variable, property, array or object, returned, thrown,
-    yielded, placed in a template, or passed to another call, construction
-    or tagged template -- makes the class opaque immediately; reverse
-    object-identity aliases such as `same = box; same.value = this` need no
-    carrier fixed point because the member write already contains the bare
-    escape. Freezing intrinsics are the
+    statement-level established freezing intrinsic. A nested projection such
+    as `this.member.nested`, `this.constructor`, `this.constructor.prototype`,
+    `this.__proto__` or a dynamic member spelling is not a direct member
+    access. Any other bare `this` -- stored in a variable, property, array or
+    object, returned, thrown, yielded, placed in a template, or passed to
+    another call, construction or tagged template -- makes the class opaque
+    immediately; reverse object-identity aliases such as `same = box;
+    same.value = this` need no carrier fixed point because the member write
+    already contains the bare escape. Freezing intrinsics are the
     narrow exception only when their `Object`/`Reflect` root is unshadowed,
     their exact member spelling is used, no assignment in the file writes a
     `freeze`/`seal`/`preventExtensions` member through any object spelling,
-    and no mutation intrinsic in the file may write either intrinsic
-    namespace. A logical
+    no member named `Object` or `Reflect` is rewritten, no mutation intrinsic
+    or value escape in the file may rewrite either intrinsic namespace, and
+    no member-installed carrier can supply that mutation intrinsic. A logical
     or conditional branch that can yield an overriding or unresolved object
     refuses; `Object.create`, `Object.assign`, `Object.setPrototypeOf`, a
     chained construction and a spread that makes the pass-through position
