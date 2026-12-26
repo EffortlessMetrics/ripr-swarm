@@ -644,6 +644,38 @@ which is not a predicate boundary, keep the reading they have without this
 rule.
 `crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
 
+An inserted numeric return guard (#21930) has a different witness. For
+`if (v < 0) return 0;` inserted before `return v * 2;`, zero skips the
+guard. The missing check names `v == -1`. An exact check of `f(-8)` can
+also observe the change. If the previous return was `v + 1`, the guard
+runs at -1 but both versions return zero. Here the example is -2.
+
+The diff must insert exactly that guard into an existing synchronous
+function or block arrow with one plain positional parameter and one
+unchanged return. The adapter removes the inserted lines and checks that
+the previous body parses to that return. Separate edits outside the
+function do not supply its old condition. The guard compares the
+parameter with a finite decimal
+literal, on either side of `<`, `<=`, `>` or `>=`. For an integer bound
+the preview tries the bound and the two nearest safe integers on each side,
+keeping only inputs that enter the guard. It suggests an input
+only if evaluating the two numeric returns at that input gives distinct
+finite results in the safe range. An unsupported expression, another
+possible exit or equal results on all samples supply no example.
+
+For observation the adapter checks the actual literal input independently.
+A strong `toBe`, `toEqual` or `toStrictEqual` on a directly imported
+call must check the entire result against a numeric literal matching
+exactly one version. The callback must contain direct checks in execution
+order. Earlier checks must pass on both versions to credit a later one.
+Opposite signed zeros alone never count. The guard and its separate
+return share that requirement. Preview repair still
+requires the existing module and packet checks and leaves the expected
+value to the test author. For a validated packet, compact agent explain
+keeps the missing check even if the related test already uses an exact
+matcher on another input. Existing comparison edits keep their own rules.
+`crates/ripr/tests/typescript_added_guard.rs` checks both paths.
+
 A constant-only edit (#18978) keeps the operator and the non-constant side of
 the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,
 `=== false` to `=== true`, `=== "replace"` to `=== "add"`). The old and new

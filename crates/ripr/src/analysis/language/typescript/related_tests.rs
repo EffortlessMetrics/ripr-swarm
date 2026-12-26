@@ -7826,6 +7826,18 @@ pub(crate) fn default_import_owner_locals<'t>(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<&'t str> {
+    default_import_locals(test, owner, alias_map, workspace_root, false)
+}
+
+/// Shadow-checked direct default imports. A proof that starts from an
+/// import binding also needs the same-name local (#21930).
+pub(super) fn default_import_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    include_owner_name: bool,
+) -> Vec<&'t str> {
     if !owner.exported_as_default {
         return Vec::new();
     }
@@ -7834,7 +7846,7 @@ pub(crate) fn default_import_owner_locals<'t>(
         .filter(|import| {
             (!import.namespace || commonjs_default_binding(import, owner))
                 && import.imported.as_deref() == Some("default")
-                && import.local != owner.name
+                && (include_owner_name || import.local != owner.name)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && (contains_bare_call_in(test, test.execution_body(), &import.local)
                     // #20704: rendering `<Local />` runs the default export.

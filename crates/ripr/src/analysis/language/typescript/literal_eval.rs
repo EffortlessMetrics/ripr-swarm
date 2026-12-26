@@ -747,6 +747,30 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
     }
 }
 
+/// #21930. The old body returns `before`. Only an entering call returns
+/// `after` on the new side. Evaluate the condition itself, including operand
+/// order and strictness, in the same environment as both numeric returns.
+pub(super) fn guarded_results(
+    test: &Expression<'_>,
+    before: &Expression<'_>,
+    after: &Expression<'_>,
+    parameter: &str,
+    input: f64,
+) -> Option<(f64, f64)> {
+    let env = vec![(parameter.to_owned(), Val::Num(input))];
+    let Val::Num(old) = evaluate(before, &env, 0)? else {
+        return None;
+    };
+    match evaluate(test, &env, 0)? {
+        Val::Bool(false) => Some((old, old)),
+        Val::Bool(true) => match evaluate(after, &env, 0)? {
+            Val::Num(new) => Some((old, new)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The direct option reader calls this only on a literal or a binary
 /// expression over literals. JavaScript string concatenation here also
 /// handles `true + "suffix"` without widening the general evaluator.

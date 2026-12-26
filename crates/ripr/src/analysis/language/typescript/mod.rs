@@ -1887,6 +1887,11 @@ impl TypeScriptAdapter {
                 .filter(|facts| facts.parse_error.is_none())?;
                 Some((source.lines().collect::<Vec<_>>(), facts))
             });
+            let guard_changes = ast_probe_facts.as_ref().and_then(|(lines, _)| {
+                classifier::added_guard::Changes::new(changed, lines, |line| {
+                    counterparts.contains_key(&line)
+                })
+            });
             // #14097: the wrapped signature of a new owner, read once per
             // changed file. A header line whose removed counterpart looks
             // like it is a changed signature, so it does not count as added
@@ -2031,6 +2036,14 @@ impl TypeScriptAdapter {
                                 },
                                 &module_graph,
                             );
+                            context.added_guard = guard_changes.as_ref().and_then(|changes| {
+                                classifier::added_guard::Guard::read(
+                                    owner,
+                                    changes,
+                                    &context.related_candidates,
+                                )
+                                .map(std::sync::Arc::new)
+                            });
                             context.single_line_replacement = matches!(
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line

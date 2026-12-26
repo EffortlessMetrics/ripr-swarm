@@ -1,0 +1,462 @@
+//! RIPR-SPEC-0027 / #21930. An inserted return guard needs an asserted call that both enters
+//! the guard and tells the two results apart. Exercise the real CLI and packet.
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::{fs, process::Command};
+
+fn inspect(old: &str, new: &str, tail: &str, assertions: &str) -> Result<Vec<Value>, String> {
+    inspect_after("", old, new, tail, assertions)
+}
+
+fn inspect_after(
+    prefix: &str,
+    old: &str,
+    new: &str,
+    tail: &str,
+    assertions: &str,
+) -> Result<Vec<Value>, String> {
+    let head = format!("export function f(v: number) {{{prefix}");
+    let body = if tail.is_empty() {
+        "}\n".to_owned()
+    } else {
+        format!("  return {tail};\n}}\n")
+    };
+    let hunk = |prefix: char, lines: &str| {
+        lines
+            .lines()
+            .map(|line| format!("{prefix}{line}\n"))
+            .collect::<String>()
+    };
+    let diff = format!(
+        "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,{} +1,{} @@\n{}{}{}{}",
+        body.lines().count() + head.lines().count() + old.lines().count(),
+        body.lines().count() + head.lines().count() + new.lines().count(),
+        hunk(' ', &head),
+        hunk('-', old),
+        hunk('+', new),
+        hunk(' ', &body)
+    );
+    let mut test = "import { expect, test } from 'vitest';\nimport { f } from './f';\n".to_owned();
+    for (i, body) in assertions.split("\n\n").enumerate() {
+        test.push_str(&format!("test('check{i}', () => {{\n{body}\n}});\n"));
+    }
+    run_check(
+        format!("{head}\n{new}\n{body}"),
+        test,
+        diff,
+        head.lines().count() + 1,
+    )
+}
+
+fn run_check(
+    source: String,
+    test: String,
+    diff: String,
+    first_line: usize,
+) -> Result<Vec<Value>, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = dir.path();
+    for (file, contents) in [
+        (
+            "ripr.toml",
+            "[languages]\nenabled = ['typescript']\n".to_owned(),
+        ),
+        (
+            "package.json",
+            r#"{"type":"module","devDependencies":{"vitest":"*"}}"#.to_owned(),
+        ),
+        ("f.ts", source),
+        ("f.test.ts", test),
+        ("change.diff", diff),
+    ] {
+        fs::write(root.join(file), contents).map_err(|e| e.to_string())?;
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args([
+            "check",
+            "--quiet",
+            "--root",
+            ".",
+            "--format",
+            "json",
+            "--diff",
+            "change.diff",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert_eq!(
+        findings.first().ok_or("missing guard")?["probe"]["line"],
+        first_line
+    );
+    let finding = &findings[0];
+    if finding["preview_actionability"]["repair_packet_ready"] == true {
+        let missing = finding["missing_discriminators"][0]["value"]
+            .as_str()
+            .ok_or("missing input")?;
+        let id = finding["id"].as_str().ok_or("missing finding id")?;
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(root)
+            .args([
+                "explain",
+                "--quiet",
+                "--root",
+                ".",
+                "--format",
+                "agent",
+                "--diff",
+                "change.diff",
+                id,
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(text.contains(&format!("|missing={missing}|")), "{text}");
+        assert!(
+            text.contains("\nopen=preview-language evidence is advisory"),
+            "{text}"
+        );
+    }
+    Ok(findings.clone())
+}
+
+fn added(condition: &str, arm: &str, tail: &str, assertions: &str) -> Result<Vec<Value>, String> {
+    let guard = format!("  if ({condition}) {{\n    return {arm};\n  }}");
+    let findings = inspect("", &guard, tail, assertions)?;
+    assert_eq!(findings.len(), 2, "{condition}");
+    assert_eq!(findings[1]["probe"]["line"], 3);
+    Ok(findings)
+}
+
+fn advises(finding: &Value, input: i64) {
+    let missing = format!("v == {input}");
+    let shape = format!("expect(f({input})).toBe(expected)");
+    assert_eq!(finding["classification"], "weakly_exposed");
+    assert_eq!(finding["missing_discriminators"][0]["value"], missing);
+    assert_eq!(
+        finding["typescript_repair_packet"]["missing_discriminator"],
+        missing
+    );
+    assert_eq!(
+        finding["typescript_repair_packet"]["assertion_shape"],
+        shape
+    );
+    assert_eq!(
+        finding["preview_actionability"]["repair_packet_ready"],
+        true
+    );
+    assert_eq!(
+        finding["preview_actionability"]["authority_boundary"],
+        "preview_advisory_only"
+    );
+    assert!(
+        finding["preview_actionability"]["repair_route"]
+            .as_str()
+            .is_some_and(|route| route.contains(&shape))
+    );
+}
+
+#[test]
+fn an_input_at_a_strict_bound_cannot_witness_the_insertion() -> Result<(), String> {
+    for (guard, assertion, witness) in [
+        ("v < 0", "expect(f(50)).toBe(100);", -1),
+        ("v < 0", "expect(f(0)).toBe(0);", -1),
+        ("v > 100", "expect(f(100)).toBe(200);", 101),
+        ("100 < v", "expect(f(100)).toBe(200);", 101),
+        ("-3 > v", "expect(f(-3)).toBe(-6);", -4),
+        ("v <= 0", "expect(f(0)).toBe(0);", -1),
+    ] {
+        let findings = added(guard, "0", "v * 2", assertion)?;
+        advises(&findings[0], witness);
+        assert_ne!(findings[1]["classification"], "exposed", "{guard}");
+    }
+    Ok(())
+}
+
+#[test]
+fn actual_separating_calls_clear_both_findings() -> Result<(), String> {
+    for (guard, assertion) in [
+        ("v < 0", "expect(f(-1)).toBe(0);"),
+        ("v < 0", "expect(f(-8)).toBe(-16);"),
+        ("0 > v", "expect(f(-1)).toBe(0);"),
+        ("v > 100", "expect(f(101)).toBe(0);"),
+        ("100 <= v", "expect(f(100)).toBe(0);"),
+        ("v <= 0", "expect(f(-1)).toBe(0);"),
+    ] {
+        for finding in added(guard, "0", "v * 2", assertion)? {
+            assert_eq!(finding["classification"], "exposed", "{guard}: {assertion}");
+            assert!(finding["typescript_repair_packet"].is_null());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn guard_entry_alone_does_not_prove_output_change() -> Result<(), String> {
+    for tail in ["v + 1", "v === -1 ? 0 : v * 2"] {
+        let equal = added("v < 0", "0", tail, "expect(f(-1)).toBe(0);")?;
+        if tail == "v + 1" {
+            advises(&equal[0], -2);
+        } else {
+            // The module gate for a conditional return still withholds the packet.
+            assert_eq!(equal[0]["classification"], "weakly_exposed");
+            assert_eq!(equal[0]["missing_discriminators"][0]["value"], "v == -2");
+            assert_eq!(
+                equal[0]["preview_actionability"]["repair_packet_ready"],
+                false
+            );
+            assert!(equal[0]["typescript_repair_packet"].is_null());
+        }
+        assert_ne!(equal[1]["classification"], "exposed");
+        for finding in added("v < 0", "0", tail, "expect(f(-2)).toBe(0);")? {
+            assert_eq!(finding["classification"], "exposed");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn existing_comparison_edits_keep_their_own_witness() -> Result<(), String> {
+    for (old, new, input) in [("v >= 10", "v >= 11", 10), ("v <= 1", "v < 1", 1)] {
+        let guard = |test: &str| format!("  if ({test}) return 0;");
+        let check = |v: i64| {
+            inspect(
+                &guard(old),
+                &guard(new),
+                "v * 2",
+                &format!("expect(f({v})).toBe({});", v * 2),
+            )
+        };
+        assert_eq!(check(input)?[0]["classification"], "exposed");
+        advises(&check(input + 1)?[0], input);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unproved_split_supplies_no_missing_value_or_ready_packet() -> Result<(), String> {
+    for (condition, tail, input) in [
+        ("v < 0", "0", "-1"),
+        ("v < 0", "-0", "-1"),
+        ("v < 0", "1e308 * 2", "-1"),
+        ("v < LIMIT", "v * 2", "-1"),
+        ("v < 2 + 3", "v * 2", "1"),
+        ("v < 0 && v > -5", "v * 2", "-1"),
+        ("!(v < 0)", "v * 2", "1"),
+        ("v < 1e999", "v * 2", "1"),
+        ("v < NaN", "v * 2", "0"),
+        ("v < 10n", "v * 2", "0"),
+        ("v > 9007199254740991", "v", "9007199254740991"),
+        ("v < -9007199254740991", "v", "-9007199254740992"),
+        ("v > 9007199254740992", "v", "9007199254740993"),
+    ] {
+        let assertion = format!("expect(f({input})).toBe(0);");
+        for finding in added(condition, "0", tail, &assertion)? {
+            assert_ne!(finding["classification"], "exposed", "{condition}, {tail}");
+            assert_eq!(
+                finding["missing_discriminators"],
+                serde_json::json!([]),
+                "{condition}, {tail}"
+            );
+            assert_eq!(
+                finding["preview_actionability"]["repair_packet_ready"],
+                false
+            );
+            assert!(finding["typescript_repair_packet"].is_null());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_observed_call_and_the_expected_value_belong_to_the_same_assertion() -> Result<(), String> {
+    for test in [
+        "expect(f(-1)).toBe(99);",
+        "f(-1);\nexpect(f(0)).toBe(0);",
+        "expect(f(-1)).toBe(f(-1));",
+        "expect(f(-1) <= 0).toBe(true);",
+        "expect(f(-1)).toBeDefined();",
+        "expect(f('-1' as any)).toBe(0);",
+        "try {} catch { expect(f(-1)).toBe(0); }",
+        "switch (false) { case true: expect(f(-1)).toBe(0); }",
+        "const flag = false; if (flag) { expect(f(-1)).toBe(0); }",
+        "expect(f(0)).toBe(0); for (let i = 0; i < 0; i++) { expect(f(-1)).toBe(0); }",
+        "expect(f(0)).toBe(1); expect(f(-1)).toBe(0);",
+        r"const \u0066 = () => 0; expect(f(-1)).toBe(0);",
+    ] {
+        for finding in added("v < 0", "0", "v * 2", test)? {
+            assert_ne!(finding["classification"], "exposed", "{test}");
+        }
+    }
+    for test in [
+        "expect(f(-1)).toBe(0);\nexpect(f(0)).toBe(0);",
+        "expect(f(0)).toBe(0);\nexpect(f(-1)).toBe(0);",
+    ] {
+        for finding in added("v < 0", "0", "v * 2", test)? {
+            assert_eq!(finding["classification"], "exposed", "{test}");
+            assert!(finding["evidence"].as_array().is_some_and(|evidence| {
+                evidence
+                    .iter()
+                    .any(|line| line == "typescript_oracle_observed: f(-1)")
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_earlier_return_can_intercept_the_suggested_call() -> Result<(), String> {
+    let findings = inspect_after(
+        "\n  if (v === -1) return 7;",
+        "",
+        "  if (v < 0) {\n    return 0;\n  }",
+        "v * 2",
+        "expect(f(-1)).toBe(7);",
+    )?;
+    assert_eq!(findings.len(), 2);
+    for finding in findings {
+        assert_ne!(finding["classification"], "exposed");
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        assert!(finding["typescript_repair_packet"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn actual_inputs_are_independent_of_the_integer_examples() -> Result<(), String> {
+    for (condition, tail, input) in [
+        ("v < 0", "v < -2 ? v : 0", "-3"),
+        ("v < 0.5", "v * 2", "0.25"),
+        ("v > 9007199254740990", "v", "9007199254740991"),
+    ] {
+        for finding in added(
+            condition,
+            "0",
+            tail,
+            &format!("expect(f({input})).toBe(0);"),
+        )? {
+            assert_eq!(finding["classification"], "exposed", "{condition}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fallthrough_added_with_the_guard_is_not_the_old_result() -> Result<(), String> {
+    // Before this insertion f returned undefined. An expectation of -2
+    // fails both before and after even though the new tail would give -2.
+    let findings = inspect(
+        "",
+        "  if (v < 0) return 0; return v * 2;",
+        "",
+        "expect(f(-1)).toBe(-2);",
+    )?;
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["classification"], "infection_unknown");
+    assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
+    assert!(findings[0]["typescript_repair_packet"].is_null());
+    Ok(())
+}
+
+#[test]
+fn multiline_and_ambiguous_insertions_do_not_credit_the_strict_bound() -> Result<(), String> {
+    for change in [
+        "  if (\n    v > 100\n  ) return 0;",
+        "  if (v > 100) return 0;\n  if (v < 0) return 0;",
+        "  if (v > 100) {\n    console.log(v);\n    return 0;\n  }",
+        "  if (v > 100) {\n    return (\n      0\n    );\n  }",
+        "  if (v > 100) return 0;\n  else",
+    ] {
+        for finding in inspect("", change, "v * 2", "expect(f(100)).toBe(200);")? {
+            assert_ne!(finding["classification"], "exposed", "{change}");
+            assert!(
+                finding["missing_discriminators"]
+                    .as_array()
+                    .is_some_and(|facts| facts.iter().all(|fact| fact["value"] == "v == 101"))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_later_observer_heads_the_card_and_retains_the_earlier_row() -> Result<(), String> {
+    let checks = "expect(f(0)).toBe(0);\n\nexpect(f(-1)).toBe(0);";
+    for finding in added("v < 0", "0", "v * 2", checks)? {
+        assert_eq!(finding["classification"], "exposed");
+        let rows = finding["related_tests"]
+            .as_array()
+            .ok_or("missing test rows")?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "check1");
+        assert_eq!(rows[1]["name"], "check0");
+        let evidence = finding["evidence"].as_array().ok_or("missing observer")?;
+        assert!(
+            evidence
+                .iter()
+                .any(|line| line == "related_test_observer: f.test.ts:6")
+        );
+        assert!(
+            evidence
+                .iter()
+                .any(|line| line == "typescript_oracle_evidence_ref: f.test.ts:7")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn independent_edits_preserve_the_inserted_guard_evidence() -> Result<(), String> {
+    for (tail, input) in [("v * 2", 0), ("0", -1)] {
+        let head = "export function f(v: number) {";
+        let guard = "  if (v < 0) return 0;";
+        let source = format!("{head}\n{guard}\n  return {tail};\n}}\nexport const x = 2;\n");
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ f }} from './f';\ntest('check', () => {{ expect(f({input})).toBe(0); }});\n"
+        );
+        let diff = format!(
+            "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,4 +1,5 @@\n {head}\n+{guard}\n   return {tail};\n }}\n-export const x = 1;\n+export const x = 2;\n"
+        );
+        let findings = run_check(source, test, diff, 2)?;
+        if tail == "0" {
+            assert_ne!(findings[0]["classification"], "exposed");
+            assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
+            assert!(findings[0]["typescript_repair_packet"].is_null());
+        } else {
+            advises(&findings[0], -1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_direct_default_import_can_observe_the_changed_result() -> Result<(), String> {
+    for local in ["f", "renamed"] {
+        let head = "export default function f(v: number) {";
+        let guard = "  if (v < 0) return 0;";
+        let source = format!("{head}\n{guard}\n  return v * 2;\n}}\n");
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {local} from './f';\ntest('check', () => {{ expect({local}(-1)).toBe(0); }});\n"
+        );
+        let diff = format!(
+            "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,3 +1,4 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n"
+        );
+        let findings = run_check(source, test, diff, 2)?;
+        assert_eq!(findings[0]["classification"], "exposed");
+        assert!(findings[0]["typescript_repair_packet"].is_null());
+    }
+    Ok(())
+}

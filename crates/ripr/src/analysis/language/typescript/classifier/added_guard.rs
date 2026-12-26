@@ -1,0 +1,501 @@
+//! #21930. Deleting exactly one newly inserted early return recovers the
+//! previous body. An input must select that return and separate its value
+//! from the unchanged fall-through. The suggested input is only an example.
+
+use super::*;
+use oxc_ast::ast::BinaryExpression;
+use oxc_ast_visit::{Visit, walk};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Facts shared by the added guard and its separately classified return.
+/// Index both returns by the actual Number input bits. Candidate order can
+/// change under per-finding filters and mock scoping.
+#[derive(Default)]
+pub(in super::super) struct Guard {
+    sites: BTreeMap<usize, Site>,
+    pub(super) example: Option<(String, i64)>,
+    results: BTreeMap<u64, (f64, f64)>,
+}
+
+#[derive(Clone, Copy)]
+enum Site {
+    Predicate,
+    Return,
+}
+
+/// Index edit coordinates once per changed file. An unrelated edit outside
+/// this owner must neither restore the equality fallback nor count as the
+/// old side of the added guard.
+pub(in super::super) struct Changes {
+    headers: BTreeSet<usize>,
+    added: BTreeMap<usize, bool>,
+    removed: BTreeSet<usize>,
+}
+
+impl Changes {
+    pub(in super::super) fn new(
+        changed: &ChangedFile,
+        lines: &[&str],
+        paired: impl Fn(usize) -> bool,
+    ) -> Option<Self> {
+        let headers: BTreeSet<_> = changed
+            .added_lines
+            .iter()
+            .filter(|row| row.text.contains("if") && !paired(row.line))
+            .map(|row| row.line)
+            .collect();
+        if headers.is_empty() {
+            return None;
+        }
+        let added = changed
+            .added_lines
+            .iter()
+            .map(|row| {
+                let matches = row.line.checked_sub(1).and_then(|i| lines.get(i)).copied()
+                    == Some(row.text.as_str());
+                (row.line, matches)
+            })
+            .collect();
+        let removed = changed
+            .removed_lines
+            .iter()
+            .map(|row| row.new_side_line)
+            .collect();
+        Some(Self {
+            headers,
+            added,
+            removed,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Comparison(bool);
+
+impl<'a> Visit<'a> for Comparison {
+    fn visit_binary_expression(&mut self, expr: &BinaryExpression<'a>) {
+        if expr.operator.is_compare() {
+            self.0 = true;
+        } else {
+            walk::walk_binary_expression(self, expr);
+        }
+    }
+}
+
+/// Identify inserted sites even when another statement, an earlier exit,
+/// or an opaque condition prevents evaluating the old path.
+struct Sites<'s> {
+    source: SourceText<'s>,
+    base: usize,
+    headers: BTreeSet<usize>,
+    sites: BTreeMap<usize, Site>,
+}
+
+impl Sites<'_> {
+    fn line(&self, pos: u32) -> usize {
+        self.base + self.source.line_for_offset(pos as usize) - 1
+    }
+}
+
+impl<'a> Visit<'a> for Sites<'_> {
+    fn visit_if_statement(&mut self, branch: &oxc_ast::ast::IfStatement<'a>) {
+        let first = self.line(branch.span.start);
+        let mut comparison = Comparison::default();
+        if self.headers.contains(&first) {
+            comparison.visit_expression(&branch.test);
+        }
+        if comparison.0 {
+            let mut has_return = false;
+            for arm in std::iter::once(&branch.consequent).chain(&branch.alternate) {
+                let statements = match arm {
+                    Statement::BlockStatement(block) => block.body.as_slice(),
+                    stmt => std::slice::from_ref(stmt),
+                };
+                for stmt in statements {
+                    if let Statement::ReturnStatement(ret) = stmt {
+                        has_return = true;
+                        for line in self.line(ret.span.start)..=self.line(ret.span.end) {
+                            self.sites.insert(line, Site::Return);
+                        }
+                    }
+                }
+            }
+            if has_return {
+                for line in first..=self.line(branch.test.span().end) {
+                    self.sites.insert(line, Site::Predicate);
+                }
+            }
+        }
+        walk::walk_if_statement(self, branch);
+    }
+
+    fn visit_expression(&mut self, _expr: &Expression<'a>) {}
+}
+
+impl Guard {
+    pub(super) fn contains(&self, line: usize) -> bool {
+        self.sites.contains_key(&line)
+    }
+
+    pub(super) fn predicate(&self, line: usize) -> bool {
+        matches!(self.sites.get(&line), Some(Site::Predicate))
+    }
+
+    pub(super) fn label(&self) -> &str {
+        self.example.as_ref().map_or("", |(label, _)| label)
+    }
+
+    pub(super) fn adjust_fact(
+        &self,
+        fact: TypeScriptBoundaryFact,
+    ) -> Option<TypeScriptBoundaryFact> {
+        let (_, value) = self.example.as_ref()?;
+        let TypeScriptBoundaryFact::Input(mut input) = fact else {
+            return None;
+        };
+        input.value = *value;
+        input.operand = value.to_string();
+        Some(TypeScriptBoundaryFact::Input(input))
+    }
+}
+
+/// Keep this on the existing Number evaluator. Reject all call and member
+/// syntax, including folds that would rely on unshadowed built-ins.
+fn pure(expr: &Expression<'_>, depth: u8) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    let child = |arg| pure(arg, depth + 1);
+    match expr.get_inner_expression() {
+        Expression::NumericLiteral(n) => safe(n.value),
+        Expression::Identifier(_) => true,
+        Expression::UnaryExpression(unary) => child(&unary.argument),
+        Expression::BinaryExpression(binary) => child(&binary.left) && child(&binary.right),
+        Expression::ConditionalExpression(branch) => {
+            child(&branch.test) && child(&branch.consequent) && child(&branch.alternate)
+        }
+        _ => false,
+    }
+}
+
+fn safe(value: f64) -> bool {
+    value.is_finite() && value.abs() <= 9_007_199_254_740_991.0
+}
+
+/// Decimal scalar syntax only. Reject rounded integers, infinities, BigInt,
+/// expressions, casts, and numeric strings. Preserve the sign of zero.
+fn number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if let Some((integer, fraction)) = text.split_once('.') {
+        if fraction.is_empty() || !fraction.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        boundary_input::integer_literal(integer)?;
+    } else {
+        boundary_input::integer_literal(text)?;
+    }
+    text.replace('_', "")
+        .parse::<f64>()
+        .ok()
+        .filter(|n| safe(*n))
+}
+
+/// Only a comparison of the single binding with a decimal literal
+/// supplies a bound. Reversing the operands needs no operator rewrite.
+fn bound<'a>(test: &Expression<'_>, name: &str, source: &'a str) -> Option<&'a str> {
+    let Expression::BinaryExpression(test) = test.get_inner_expression() else {
+        return None;
+    };
+    if !test.operator.is_compare() {
+        return None;
+    }
+    let literal = match (
+        test.left.get_inner_expression(),
+        test.right.get_inner_expression(),
+    ) {
+        (Expression::Identifier(p), n) | (n, Expression::Identifier(p)) if p.name == name => n,
+        _ => return None,
+    };
+    let raw = literal.span().source_text(source);
+    number(raw)?;
+    Some(raw)
+}
+
+/// One whole bare call with one decimal argument, and one strict numeric
+/// expected value. Import identity is checked against the final row below.
+fn literal_check(check: &TypeScriptAssertion) -> Option<(&str, f64, f64)> {
+    if check.oracle_kind != OracleKind::ExactValue
+        || check.oracle_strength != OracleStrength::Strong
+        || !matches!(check.matcher.as_str(), "toBe" | "toEqual" | "toStrictEqual")
+        || check.has_dynamic_matcher_arg
+        || check.mock_payload.is_some()
+        || check.error_payload.is_some()
+    {
+        return None;
+    }
+    let (name, argument) = check
+        .observed_expression
+        .as_deref()?
+        .trim()
+        .strip_suffix(')')?
+        .split_once('(')?;
+    Some((
+        name.trim(),
+        number(argument)?,
+        number(check.expected_value_or_variant.as_deref()?)?,
+    ))
+}
+
+/// The assertion extractor also reports nested and conditional assertions.
+/// Require the callback itself to consist of the same direct checks in
+/// source order. A catch, loop, shadowing declaration or promise chain
+/// cannot supply evidence by containing a matching assertion.
+fn direct_checks(test: &TypeScriptTest) -> bool {
+    let checks = test
+        .assertions
+        .iter()
+        .map(|check| {
+            (
+                check.matcher.clone(),
+                check.observed_expression.clone(),
+                check.expected_value_or_variant.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    parse_on_worker(&test.file, &test.body_text, move |file, text, allocator| {
+        let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
+        let [registration] = parsed.program.body.as_slice() else {
+            return false;
+        };
+        let Some(body) = helper_inline::test_callback_body(registration) else {
+            return false;
+        };
+        parsed.errors.is_empty()
+            && body.len() == checks.len()
+            && body
+                .iter()
+                .zip(checks)
+                .all(|(statement, (matcher, observed, expected))| {
+                    let Some((actual, value)) =
+                        getter_query_guard::assertion(statement, &[&matcher])
+                    else {
+                        return false;
+                    };
+                    observed.as_deref() == Some(actual.span().source_text(text))
+                        && expected.as_deref() == Some(value.span().source_text(text))
+                })
+    })
+    .unwrap_or(false)
+}
+
+impl Guard {
+    pub(super) fn observer<'a>(
+        &self,
+        candidate: TypeScriptRelatedCandidate<'a>,
+        owner: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Option<&'a TypeScriptAssertion> {
+        let test = candidate.test;
+        if self.results.is_empty()
+            || candidate.owner_path() != TypeScriptOwnerPathDisposition::TrustedOwnerPath
+            || !candidate.relation.uses_oracle()
+            || test.assertion_admission != TypeScriptAssertionAdmission::Recognized
+            || !test.mocks_in_file.is_empty()
+        {
+            return None;
+        }
+        let mut names = named_import_owner_locals(test, owner, alias_map, workspace_root);
+        names.extend(related_tests::default_import_locals(
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+            true,
+        ));
+        for check in &test.assertions {
+            let (name, input, expected) = literal_check(check)?;
+            let &(old, new) = self.results.get(&input.to_bits())?;
+            let matches = |value: f64| expected.to_bits() == value.to_bits();
+            if !names.contains(&name) || !(matches(old) || matches(new)) {
+                // A preceding check failing on both sides blocks later checks.
+                return None;
+            }
+            if !old.partial_cmp(&new)?.is_eq() {
+                return direct_checks(test).then_some(check);
+            }
+            if !matches(old) || !matches(new) {
+                // A sign-only zero change is not credited (#16325).
+                return None;
+            }
+        }
+        None
+    }
+
+    /// A missing aligned old line can also mean an ambiguous replacement.
+    /// Require one contiguous insertion in an existing, parsed owner and
+    /// verify every added line against the module post-image.
+    pub(in super::super) fn read(
+        owner: &TypeScriptOwner,
+        changes: &Changes,
+        candidates: &[TypeScriptRelatedCandidate<'_>],
+    ) -> Option<Self> {
+        if owner.start_line >= owner.end_line {
+            return None;
+        }
+        let range = owner.start_line..=owner.end_line;
+        let headers: BTreeSet<_> = changes.headers.range(range.clone()).copied().collect();
+        if headers.is_empty() {
+            return None;
+        }
+        let added = changes.added.range(range.clone());
+        let (&start, _) = added.clone().next()?;
+        let (&end, _) = added.clone().next_back()?;
+        if start == owner.start_line
+            && end == owner.end_line
+            && added.clone().count() == end - start + 1
+        {
+            // A newly added owner has no prior body to compare.
+            return None;
+        }
+        let isolated = start > owner.start_line
+            && end < owner.end_line
+            && changes.removed.range(range).next().is_none()
+            && added
+                .enumerate()
+                .all(|(i, (&line, &matches))| matches && start.checked_add(i) == Some(line));
+        let source = owner.source_text.as_deref()?;
+        let base = owner.source_start_line();
+        let inputs: BTreeSet<_> = candidates
+            .iter()
+            .flat_map(|candidate| &candidate.test.assertions)
+            .filter_map(literal_check)
+            .map(|(_, input, _)| input.to_bits())
+            .collect();
+        parse_on_worker(&owner.file, source, move |file, source, allocator| {
+            let expr = Parser::new(allocator, source, source_type_for(file))
+                .parse_expression()
+                .ok()?;
+            let (params, body, sync) = match &expr {
+                Expression::FunctionExpression(f) => {
+                    (&f.params, f.body.as_ref()?, !f.r#async && !f.generator)
+                }
+                Expression::ArrowFunctionExpression(f) => (&f.params, &f.body, !f.r#async),
+                _ => return None,
+            };
+            let mut sites = Sites {
+                source: SourceText::new(source),
+                base,
+                headers,
+                sites: BTreeMap::new(),
+            };
+            sites.visit_statements(&body.statements);
+            if sites.sites.is_empty() {
+                return None;
+            }
+            let mut result = Guard {
+                sites: std::mem::take(&mut sites.sites),
+                ..Guard::default()
+            };
+            let [
+                Statement::IfStatement(branch),
+                Statement::ReturnStatement(tail),
+            ] = body.statements.as_slice()
+            else {
+                return Some(result);
+            };
+            // A fall-through on an added line was not the old result.
+            if !isolated
+                || sites.line(branch.span.end) > end
+                || sites.line(tail.span.start) <= end
+                || branch.alternate.is_some()
+                || !sync
+                || params.rest.is_some()
+            {
+                return Some(result);
+            }
+            let [param] = params.items.as_slice() else {
+                return Some(result);
+            };
+            let ret = match &branch.consequent {
+                Statement::ReturnStatement(ret) => ret,
+                Statement::BlockStatement(block) => match block.body.as_slice() {
+                    [Statement::ReturnStatement(ret)] => ret,
+                    _ => return Some(result),
+                },
+                _ => return Some(result),
+            };
+            // Reconstruct the previous owner from the verified insertion.
+            // Its only statement must be this same fall-through. In
+            // particular, a line comment or newly closed block comment
+            // cannot turn a newly live return into evidence about the base.
+            let previous: String = source
+                .split_inclusive('\n')
+                .enumerate()
+                .filter_map(|(offset, text)| {
+                    (!(start..=end).contains(&(base + offset))).then_some(text)
+                })
+                .collect();
+            let Ok(old) =
+                Parser::new(allocator, &previous, source_type_for(file)).parse_expression()
+            else {
+                return Some(result);
+            };
+            let old_body = match &old {
+                Expression::FunctionExpression(f) => f.body.as_deref(),
+                Expression::ArrowFunctionExpression(f) => Some(&*f.body),
+                _ => None,
+            };
+            let Some([Statement::ReturnStatement(original)]) =
+                old_body.map(|body| body.statements.as_slice())
+            else {
+                return Some(result);
+            };
+            if original.span.source_text(&previous) != tail.span.source_text(source) {
+                return Some(result);
+            }
+            let (BindingPattern::BindingIdentifier(id), Some(before), Some(after)) = (
+                &param.pattern,
+                original.argument.as_ref(),
+                ret.argument.as_ref(),
+            ) else {
+                return Some(result);
+            };
+            if param.initializer.is_some() || !pure(before, 0) || !pure(after, 0) {
+                return Some(result);
+            }
+            let name = id.name.as_str();
+            let Some(raw) = bound(&branch.test, name, source) else {
+                return Some(result);
+            };
+            let results = |input: f64| {
+                let (old, new) =
+                    literal_eval::guarded_results(&branch.test, before, after, name, input)?;
+                (safe(old) && safe(new)).then_some((old, new))
+            };
+            // Search at most two integers either side. The condition itself
+            // rules out non-entering values. Actual calls are independent of
+            // this finite search and the integer-only packet format.
+            if let Some(n) = boundary_input::integer_literal(raw) {
+                result.example = [0, -1, 1, -2, 2]
+                    .into_iter()
+                    .filter_map(|offset| n.checked_add(offset))
+                    .filter(|n| boundary_input::is_safe_number_integer(*n))
+                    .find(|n| {
+                        results(*n as f64).is_some_and(|(old, new)| {
+                            old.partial_cmp(&new).is_some_and(|cmp| !cmp.is_eq())
+                        })
+                    })
+                    .map(|n| (format!("{name} == {n}"), n));
+            }
+            for bits in inputs {
+                if let Some(pair) = results(f64::from_bits(bits)) {
+                    result.results.insert(bits, pair);
+                }
+            }
+            Some(result)
+        })
+        .ok()
+        .flatten()
+    }
+}

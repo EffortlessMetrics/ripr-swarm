@@ -1,0 +1,31 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_added_guard.rs::an_input_at_a_strict_bound_cannot_witness_the_insertion",
+  "crates/ripr/tests/typescript_added_guard.rs::actual_separating_calls_clear_both_findings",
+  "crates/ripr/tests/typescript_added_guard.rs::guard_entry_alone_does_not_prove_output_change",
+  "crates/ripr/tests/typescript_added_guard.rs::existing_comparison_edits_keep_their_own_witness",
+  "crates/ripr/tests/typescript_added_guard.rs::an_unproved_split_supplies_no_missing_value_or_ready_packet",
+  "crates/ripr/tests/typescript_added_guard.rs::the_observed_call_and_the_expected_value_belong_to_the_same_assertion",
+  "crates/ripr/tests/typescript_added_guard.rs::an_earlier_return_can_intercept_the_suggested_call",
+  "crates/ripr/tests/typescript_added_guard.rs::actual_inputs_are_independent_of_the_integer_examples",
+  "crates/ripr/tests/typescript_added_guard.rs::a_fallthrough_added_with_the_guard_is_not_the_old_result",
+  "crates/ripr/tests/typescript_added_guard.rs::multiline_and_ambiguous_insertions_do_not_credit_the_strict_bound",
+  "crates/ripr/tests/typescript_added_guard.rs::a_later_observer_heads_the_card_and_retains_the_earlier_row",
+  "crates/ripr/tests/typescript_added_guard.rs::independent_edits_preserve_the_inserted_guard_evidence",
+  "crates/ripr/tests/typescript_added_guard.rs::a_direct_default_import_can_observe_the_changed_result",
+]
+fixtures = [
+  "fixtures/typescript_added_guard_same_result",
+  "fixtures/typescript_added_guard_strict_bound",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier/added_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/getter_query_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/literal_eval.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/output/human/agent.rs",
+  "crates/ripr/src/analysis/language/typescript/mock_scope.rs",
+  "crates/ripr/src/analysis/language/typescript/mod.rs",
+]
