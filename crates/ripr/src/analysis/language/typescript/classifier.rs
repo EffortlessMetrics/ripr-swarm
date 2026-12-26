@@ -11712,7 +11712,13 @@ fn classify_resolved_owner_once(
         .collect();
     let bun_array_buffer_facts = collect_related_bun_array_buffer_facts(related_candidates);
     let bun_bridge_hints = collect_related_bun_bridge_hints(&bun_array_buffer_facts);
-    let mut static_limit = static_limit_for_change(line_text, owner, &context.mock_paths);
+    let hook_edit = old_line_text
+        .filter(|_| context.single_line_replacement)
+        .and_then(|old| {
+            super::react_hook_edit::read(owner, sources?.get(file)?, line, line_text, old)
+        });
+    let mut static_limit =
+        static_limit_for_change(line_text, owner, &context.mock_paths, hook_edit.as_ref());
     // Ownership-resolution limitations (RIPR-SPEC-0085 §PR6):
     // Emitted when a cross-package test references the owner by name but is
     // excluded by the package-local filter — the target is unresolvable.
@@ -13472,7 +13478,14 @@ fn classify_resolved_owner_once(
         .collect();
     // #14381: an unrecognised plain value declaration presents as a value;
     // every analysis decision above and below reads `probe_shape`.
-    let (family, delta) = presented_typescript_shape(&probe_shape, line_text);
+    // As with a plain declaration, present the known shape without changing
+    // which assertions the classifier credits (#21733).
+    let (family, delta) =
+        if !probe_shape.specific && hook_edit.as_ref().is_some_and(|edit| edit.call_effect) {
+            (ProbeFamily::SideEffect, DeltaKind::Effect)
+        } else {
+            presented_typescript_shape(&probe_shape, line_text)
+        };
     let expected_sinks = if probe_shape.specific {
         probes::expected_sinks(line_text, &family)
     } else {
@@ -13860,6 +13873,10 @@ fn classify_resolved_owner_once(
                 .next_step_for_language(Some(output_language_for(file)))
                 .trim_end_matches('.')
         )
+    } else if let Some(edit) = &hook_edit
+        && !matches!(class, ExposureClass::StaticUnknown)
+    {
+        edit.step.to_string()
     } else if let Some(site) = named_object_site
         && class == ExposureClass::StaticUnknown
     {
