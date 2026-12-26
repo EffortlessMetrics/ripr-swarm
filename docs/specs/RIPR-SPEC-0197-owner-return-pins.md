@@ -4315,19 +4315,28 @@ the owner's tail to its return is settled when all of these hold:
 
 - every line of the owner is added, and the probe is the owner's whole tail;
 - the body is that one tail, built only from field reads, plain names,
-  literals, parentheses, `&`, `*`, `!`, `-`, and arithmetic or comparison
-  operators, with at least one field read. A statement, call, macro, block,
-  cast, index, `?`, `&&`, `||`, assignment, `async` owner or missing return type
-  refuses;
-- no file of the diff removes a function of the owner's name, and no trait of
-  the workspace declares or implements one, because such a function may have
-  answered the test's call before the diff;
+  literals, parentheses, `&`, `*`, `!`, `-`, and arithmetic operators, with at
+  least one field read. A statement, call, macro, block, cast, index, `?`,
+  `&&`, `||`, comparison (one pinned `bool` cannot place its boundary),
+  assignment, `async` owner or missing return type refuses;
+- no file of the diff removes a function of the owner's name, no trait of the
+  workspace declares or implements one, and the workspace does not implement
+  `Deref` for the owner's type, because such a function may have answered the
+  test's call before the diff;
+- no `cfg` twin or `#[path]` module may stand in for the owner. This refuses
+  only the new edge; a witness another reader completes is kept;
 - some related test takes the call's whole result: `item.name().len()` pins
   one property of the field, which another field may share.
 
 Only that edge is settled. Whether a test tells the value apart stays with the
 existing readers of its assertion, so a dropped result, `assert_ne!` and a
 comparison of the call with itself keep the reading they had.
+
+A name that something else answered before the diff is not always seen: a trait
+of a dependency, a function a macro or an `include!`d file supplies, a derived
+`Deref`, or a re-export the new function shadows. A test of such a name can
+pass on both versions and is credited, as it already is for a new method that
+computes its value (`self.size * 2`). This is a recorded limit.
 
 A changed getter is outside this rule. Its old field may hold the pinned value
 too (`self.cap` to `self.size` at `Item { size: 5, cap: 5 }`), and telling the

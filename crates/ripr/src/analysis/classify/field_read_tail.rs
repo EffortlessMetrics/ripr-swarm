@@ -32,8 +32,9 @@ pub(in crate::analysis) struct FieldReadTail {
 }
 
 /// Reads `owner`'s body, and fails closed on a statement, a call, a macro, a
-/// block, a cast, an index, `?`, `&&`/`||` (a run may skip an operand) or an
-/// assignment, on an `async` owner, and on an owner that declares no return
+/// block, a cast, an index, `?`, `&&`/`||` (a run may skip an operand), a
+/// comparison (one pinned `bool` cannot place its boundary) or an assignment,
+/// on an `async` owner, and on an owner that declares no return
 /// type.
 fn field_read_tail(owner: &FunctionSummary) -> Option<FieldReadTail> {
     if !owner.body.contains('.') {
@@ -69,8 +70,11 @@ fn field_read_tail(owner: &FunctionSummary) -> Option<FieldReadTail> {
 /// a reading of the receiver, which this module does not do. A new owner has
 /// no old value to agree with, unless its name answered the call before, so
 /// it is refused when the diff removes a function of that name in any file or
-/// when a trait of the workspace declares or implements one. A related test
-/// must also take the call's whole result: `v.label().len()` pins one property
+/// when a trait of the workspace declares or implements one, and when the
+/// owner's type implements `Deref`, whose target may have the method. A name
+/// that a dependency's trait, a macro, an `include!`d file or a re-export
+/// supplied is not seen here (RIPR-SPEC-0197 records the limit). A related
+/// test must also take the call's whole result: `v.label().len()` pins one property
 /// of the field, which another field may share.
 pub(in crate::analysis) fn added_field_read_tail(
     probe: &Probe,
@@ -95,10 +99,10 @@ pub(in crate::analysis) fn added_field_read_tail(
     });
     (added
         && !counts?.may_remove_function(&owner.name)
-        && !index
-            .functions()
-            .iter()
-            .any(|function| function.name == owner.name && belongs_to_a_trait(function))
+        && !index.functions().iter().any(|function| {
+            (function.name == owner.name && belongs_to_a_trait(function))
+                || (function.name == "deref" && may_share_the_type(function, owner))
+        })
         && tests
             .iter()
             .any(|test| takes_the_whole_result(&test.body, &owner.name)))
@@ -110,6 +114,17 @@ pub(in crate::analysis) fn added_field_read_tail(
 /// which a trait's default body is.
 fn belongs_to_a_trait(function: &FunctionSummary) -> bool {
     is_trait_impl_method(function) || function.impl_context == FunctionImplContext::Unknown
+}
+
+/// Whether `function` is, or may be, a method of the type `owner` belongs to.
+fn may_share_the_type(function: &FunctionSummary, owner: &FunctionSummary) -> bool {
+    match &owner.impl_context {
+        FunctionImplContext::Impl { self_type } => {
+            function.impl_context.may_be_target_of_type_path(self_type)
+        }
+        FunctionImplContext::Free => false,
+        FunctionImplContext::Unknown => true,
+    }
 }
 
 /// Whether some call `name(..)` in a test's text is not followed by a method
@@ -157,12 +172,12 @@ fn reads_a_field(expr: &ast::Expr) -> Option<bool> {
             UnaryOp::Deref | UnaryOp::Not | UnaryOp::Neg => reads_a_field(&prefix.expr()?),
         },
         ast::Expr::BinExpr(binary) => match binary.op_kind()? {
-            BinaryOp::ArithOp(_) | BinaryOp::CmpOp(_) => {
+            BinaryOp::ArithOp(_) => {
                 let left = reads_a_field(&binary.lhs()?)?;
                 let right = reads_a_field(&binary.rhs()?)?;
                 Some(left || right)
             }
-            BinaryOp::LogicOp(_) | BinaryOp::Assignment { .. } => None,
+            BinaryOp::CmpOp(_) | BinaryOp::LogicOp(_) | BinaryOp::Assignment { .. } => None,
         },
         _ => None,
     }

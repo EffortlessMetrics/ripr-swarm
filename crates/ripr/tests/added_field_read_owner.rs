@@ -152,8 +152,7 @@ fn row(
 
 const SIZE: &str = "+    pub fn read(&self) -> u64 {\n+        self.size\n+    }";
 const NAME: &str = "+    pub fn read(&self) -> &str {\n+        &self.name\n+    }";
-const ITEM_SIZE: &str = "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
-    assert_eq!(item.read(), 2);";
+const ITEM_SIZE: &str = "assert_eq!(Item { size: 2, cap: 5, name: \"ab\".to_string() }.read(), 2);";
 
 /// Checks every row and reports all that read otherwise.
 fn check(rows: &[Row], want_exposed: bool) -> Result<(), String> {
@@ -197,6 +196,15 @@ fn an_added_field_read_is_exposed_by_a_test_that_pins_its_result() -> Result<(),
                 "+    pub fn read(&self) -> u64 {\n+        self.0 + self.1\n+    }",
                 "assert_eq!(Tag(3, 4).read(), 7);",
             ),
+            // Another reader completes this one, so a gate the new edge
+            // refuses on must not withdraw it.
+            row(
+                "computed value in a gated impl",
+                "Item",
+                "}\n+#[cfg(unix)]\n+impl Item {\n+    pub fn read(&self) -> u64 {\n+        self.size * 2\n+    }",
+                "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
+    assert_eq!(item.read(), 4);",
+            ),
         ],
         true,
     )
@@ -232,8 +240,7 @@ fn a_test_that_does_not_pin_the_whole_result_is_not_credited() -> Result<(), Str
                 "length only",
                 "Item",
                 NAME,
-                "let item = Item { size: 2, cap: 5, name: \"ab\".to_string() };
-    assert_eq!(item.read().len(), 2);",
+                "assert_eq!(Item { size: 2, cap: 5, name: \"ab\".to_string() }.read().len(), 2);",
             ),
             row(
                 "length through a binding",
@@ -281,6 +288,23 @@ impl Read for Item {}",
 -        self.cap - 3
 -    }
 -}",
+                test: ITEM_SIZE,
+            },
+            Row {
+                name: "method of the type behind Deref",
+                implementor: "Item",
+                owner: SIZE,
+                beside: "impl Tag {
+    pub fn read(&self) -> u64 {
+        self.0
+    }
+}
+impl std::ops::Deref for Item {
+    type Target = Tag;
+    fn deref(&self) -> &Tag {
+        &Tag(2, 2)
+    }
+}",
                 test: ITEM_SIZE,
             },
         ],

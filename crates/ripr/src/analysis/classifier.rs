@@ -598,16 +598,6 @@ fn classify_with_owner(
             candidate_index.module_declarations(),
         )
     });
-    context.added_field_read_tail = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
-        super::classify::added_field_read_tail(
-            probe,
-            owner,
-            changed,
-            candidate_index.changed_line_counts(),
-            index,
-            &context.related_test_summaries(),
-        )
-    });
     // #15104: the legacy constant-tail edge reads only the new-side owner,
     // so it asks the shared owner's gate decision whether a test may run a
     // `cfg` twin instead, only for a probe that edge would read. The #13037
@@ -629,23 +619,38 @@ fn classify_with_owner(
                 })
         })
     };
+    let file_may_swap = |owner: &FunctionSummary| {
+        find_file_facts(index, &owner.file).is_none_or(|facts| {
+            crate::analysis::diff::owner_may_be_swapped(
+                facts.source.as_ref(),
+                &owner.file,
+                candidate_index.module_declarations(),
+                &owner.name,
+                owner.start_line,
+                owner.end_line,
+                || index.member_crates.features_possibly_enabled(&owner.file),
+            )
+        })
+    };
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
         (super::classify::changes_constant_owner_tail(probe, owner)
             || bare_name_tail
-            || context.added_field_read_tail.is_some()
             || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index)
             || twin_beside_computed_tail())
-            && find_file_facts(index, &owner.file).is_none_or(|facts| {
-                crate::analysis::diff::owner_may_be_swapped(
-                    facts.source.as_ref(),
-                    &owner.file,
-                    candidate_index.module_declarations(),
-                    &owner.name,
-                    owner.start_line,
-                    owner.end_line,
-                    || index.member_crates.features_possibly_enabled(&owner.file),
-                )
-            })
+            && file_may_swap(owner)
+    });
+    // #21971: refused beside a possible twin instead of joining the condition
+    // above, which would also withdraw a witness another reader completes.
+    context.added_field_read_tail = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
+        super::classify::added_field_read_tail(
+            probe,
+            owner,
+            changed,
+            candidate_index.changed_line_counts(),
+            index,
+            &context.related_test_summaries(),
+        )
+        .filter(|_| !file_may_swap(owner))
     });
     context.compile_time_guarded = owner_fn.is_none()
         && candidate_index
