@@ -39,14 +39,49 @@ pub(super) fn raised_message_discriminator(
     line_text: &str,
     old_line_text: Option<&str>,
 ) -> Option<String> {
+    let (exception, runs) = raised_runs(source, line)?;
+    let old = old_line_text
+        .and_then(|old| raised_runs(&with_line(source, line, old)?, line))
+        .map(
+            |(old_exception, old_runs)| match old_exception == exception {
+                // The gaps between runs hold a value or a character that a
+                // pattern's `.` may match.
+                true => old_runs.join("\0"),
+                // Another class: a check of this one fails there with any text.
+                false => String::new(),
+            },
+        );
+    let named = named_text(
+        &runs,
+        line_text,
+        old.as_deref().or(old_line_text),
+        old.is_some(),
+    )?;
+    Some(format!("raises {exception} matching \"{named}\""))
+}
+
+/// The class and the plain message runs of the raise that `line` belongs to.
+fn raised_runs(source: &str, line: usize) -> Option<(String, Vec<String>)> {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<raised-message>"), source) else {
         return None;
     };
-    let text = SourceText::new(source);
-    let (exception, message) = raise_at(&module.body, &text, line)?;
-    let runs = plain_message_runs(message)?;
-    let named = named_text(&runs, line_text, old_line_text)?;
-    Some(format!("raises {exception} matching \"{named}\""))
+    let (exception, message) = raise_at(&module.body, &SourceText::new(source), line)?;
+    Some((exception, plain_message_runs(message)?))
+}
+
+/// `source` with its line `line` replaced by `old`, at the indentation the
+/// line has now.
+fn with_line(source: &str, line: usize, old: &str) -> Option<String> {
+    let index = line.checked_sub(1)?;
+    let current = source.lines().nth(index)?;
+    let indent = &current[..current.len() - current.trim_start().len()];
+    let replaced = format!("{indent}{}", old.trim());
+    let lines: Vec<&str> = source
+        .lines()
+        .enumerate()
+        .map(|(at, text)| if at == index { replaced.as_str() } else { text })
+        .collect();
+    Some(lines.join("\n"))
 }
 
 /// The class and message expression of the raise the changed line belongs to:
@@ -117,35 +152,65 @@ fn assigned<'a>(stmt: &'a Stmt, name: &str) -> Option<&'a Expr> {
     }
 }
 
-/// The text to name: the first plain run the changed line contributes to and
-/// its old version does not already hold. A changed line without message text
-/// (`raise E(`) names the message's first run.
+/// The text to name: the first plain text of the message that a check would
+/// not also find in `old`, cut to a length that fits a record line.
+///
+/// `old_is_message` says that `old` is the whole message before the edit, so
+/// whatever it lacks comes from the changed line. Otherwise `old` is at most
+/// the replaced line, and the text must be on the changed line itself, except
+/// that a changed line which only opens the raise (`raise E(`) stands for the
+/// message's first run.
 fn named_text<'a>(
     runs: &'a [String],
     line_text: &str,
-    old_line_text: Option<&str>,
+    old: Option<&str>,
+    old_is_message: bool,
 ) -> Option<&'a str> {
     let on_line = first_python_string_literal(line_text);
     let on_line = on_line
         .as_deref()
         .map(|literal| literal.trim_matches(['"', '\'']).trim())
         .filter(|text| !text.is_empty());
-    let kept = |text: &str| old_line_text.is_some_and(|old| old.contains(text));
-    let run = runs
-        .iter()
-        .map(|run| run.trim())
-        .filter(|run| run.len() >= SHORTEST_NAMED_TEXT && !kept(run))
-        .find(|run| on_line.is_none_or(|text| line_text.contains(run) || run.contains(text)))?;
+    let opens_raise =
+        line_text.trim_start().starts_with("raise ") && !line_text.contains(['"', '\'']);
+    let nameable = |text: &str| {
+        text.len() >= SHORTEST_NAMED_TEXT && !old.is_some_and(|old| pattern_finds(text, old))
+    };
+    let run = runs.iter().map(|run| run.trim()).find(|run| {
+        nameable(run)
+            && (old_is_message
+                || opens_raise
+                || line_text.contains(run)
+                || on_line.is_some_and(|text| run.contains(text)))
+    })?;
     // A run built from several lines is cut from the changed line's own text.
     let start = on_line
         .filter(|_| !line_text.contains(run))
         .and_then(|text| run.find(text))
         .unwrap_or(0);
-    let short = shortened(run.get(start..)?);
-    Some(if short.len() >= SHORTEST_NAMED_TEXT && !kept(short) {
-        short
-    } else {
-        run
+    let tail = run.get(start..)?;
+    // A change past the cut moves the start on, word by word.
+    let later_words = tail
+        .char_indices()
+        .filter(|(_, ch)| ch.is_whitespace())
+        .map(|(index, _)| tail[index..].trim_start());
+    std::iter::once(tail)
+        .chain(later_words)
+        .map(shortened)
+        .find(|text| nameable(text))
+        .or(Some(run))
+}
+
+/// Whether `pytest.raises(match=text)` would find `text` in `message`. The
+/// only character of a run that a pattern reads differently is `.`, which
+/// matches any character.
+fn pattern_finds(text: &str, message: &str) -> bool {
+    let text: Vec<char> = text.chars().collect();
+    let message: Vec<char> = message.chars().collect();
+    message.windows(text.len()).any(|part| {
+        text.iter()
+            .zip(part)
+            .all(|(wanted, found)| *wanted == '.' || wanted == found)
     })
 }
 

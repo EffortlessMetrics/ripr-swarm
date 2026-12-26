@@ -44,14 +44,19 @@ impl Drop for Scratch {
 /// The one finding when `OLD` in `source` becomes `NEW`, one line
 /// of `limits.py`, and `test` is its only test file.
 fn finding(source: &str, test: &str) -> Result<Value, String> {
+    finding_for_edit(source, "OLD", "NEW", test)
+}
+
+/// [`finding`] for the edit from `old` to `new`.
+fn finding_for_edit(source: &str, old: &str, new: &str, test: &str) -> Result<Value, String> {
     let scratch = Scratch::create()?;
-    scratch.write("limits.py", &source.replace("OLD", "NEW"))?;
+    scratch.write("limits.py", &source.replace(old, new))?;
     scratch.write("tests/test_limits.py", test)?;
     let lines = source.lines().count();
     let hunk: String = source
         .lines()
-        .map(|line| match line.contains("OLD") {
-            true => format!("-{line}\n+{}\n", line.replace("OLD", "NEW")),
+        .map(|line| match line.contains(old) {
+            true => format!("-{line}\n+{}\n", line.replace(old, new)),
             false => format!(" {line}\n"),
         })
         .collect();
@@ -382,7 +387,17 @@ fn a_message_off_the_raise_line_is_named_and_closes_the_row() -> Result<(), Stri
         (
             "a long text whose change is past the cut",
             "    raise ValueError(\n        \"size must be positive, or zero for no limit at all when OLD\"\n    )\n",
-            "size must be positive, or zero for no limit at all when NEW",
+            "be positive, or zero for no limit at all when NEW",
+        ),
+        (
+            "a changed line inside a triple-quoted text",
+            "    raise ValueError(\n        \"\"\"size must\n        be at OLD ten\n        or more\"\"\"\n    )\n",
+            "be at NEW ten",
+        ),
+        (
+            "the last line of a triple-quoted text",
+            "    raise ValueError(\n        \"\"\"size must\n        be at least OLD items\"\"\"\n    )\n",
+            "be at least NEW items",
         ),
         (
             "the changed line of a longer message",
@@ -434,6 +449,32 @@ fn text_the_edit_kept_is_not_named() -> Result<(), String> {
                 .all(|check| !check.contains("matching")),
             "{name}: {open}"
         );
+    }
+    Ok(())
+}
+
+/// `.` in `match=` finds any character, so a text that differs from the old
+/// message only there passes on both versions.
+#[test]
+fn a_changed_period_is_named_only_when_the_old_message_does_not_match() -> Result<(), String> {
+    let source = "def limit(size):\n    if size:\n        return 1\n    msg = \"needs OLD\"\n    raise ValueError(msg)\n";
+    for (old, new, named) in [
+        ("version 3,11 or later", "version 3.11 or later", false),
+        ("at least ten!", "at least ten.", false),
+        ("at least ten", "at least ten.", true),
+        ("at least ten.", "at least two.", true),
+    ] {
+        let open = finding_for_edit(&source.replace("OLD", old), old, new, TYPE_ONLY)?;
+        assert_eq!(open["classification"], "weakly_exposed", "{new}");
+        let expected = format!("raises ValueError matching \"needs {new}\"");
+        assert_eq!(
+            named_checks(&open).contains(&expected),
+            named,
+            "{old} -> {new}: {open}"
+        );
+        if !named {
+            assert!(!open.to_string().contains("matching \\\""), "{new}: {open}");
+        }
     }
     Ok(())
 }
