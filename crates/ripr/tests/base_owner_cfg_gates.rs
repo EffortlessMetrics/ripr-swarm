@@ -832,14 +832,15 @@ fn fake_impl(path: TailPath) -> String {
 /// #15035 round-6 review F3 and round-7 review: a gated alias or glob of
 /// the owner's inline module (`#[cfg(not(test))] pub use real_impl as imp;`,
 /// `pub use crate::real_impl::*;`) beside a test-only twin gates like a
-/// file module's. Controls: the ungated alias and glob keep main's credit.
+/// file module's. Controls: the ungated alias keeps main's credit, and the
+/// ungated glob names the owner, whose new value the test pins (#21350).
 #[test]
 fn a_gated_alias_of_the_owners_inline_module_is_a_gate() -> Result<(), String> {
     check(rows! {
         gap("gated alias of the inline module", inline_module(|path| format!("{}#[cfg(not(test))]\npub use real_impl as imp;\n#[cfg(test)]\npub use fake_impl as imp;\n", fake_impl(path)))),
         row("ungated alias of the inline module", inline_module(|_| "pub use real_impl as imp;\n".to_string()), [W, W]),
         gap("gated glob of the inline module", inline_module(|path| format!("{}pub mod imp {{\n    #[cfg(not(test))]\n    pub use crate::real_impl::*;\n    #[cfg(test)]\n    pub use crate::fake_impl::*;\n}}\n", fake_impl(path)))),
-        row("ungated glob of the inline module", inline_module(|_| "pub mod imp {\n    pub use crate::real_impl::*;\n}\n".to_string()), [W, W]),
+        row("ungated glob of the inline module", inline_module(|_| "pub mod imp {\n    pub use crate::real_impl::*;\n}\n".to_string()), [E, E]),
     })
 }
 

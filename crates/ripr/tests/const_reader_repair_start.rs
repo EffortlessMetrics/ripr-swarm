@@ -958,3 +958,191 @@ fn test_that_keeps_the_readers_own_output_as_expected_keeps_the_declaration() ->
     )?;
     assert_declaration_kept("reader output as expected", &repo)
 }
+
+const SCALE_OLD: &str =
+    "pub const FACTOR: u32 = 3;\n\npub fn scale(n: u32) -> u32 {\n    n * FACTOR\n}\n";
+const SCALE_NEW: &str =
+    "pub const FACTOR: u32 = 5;\n\npub fn scale(n: u32) -> u32 {\n    n * FACTOR\n}\n";
+
+/// The `ripr check` summary counts for `FACTOR` 3 to 5 under a test `body`.
+fn scale_check(body: &str) -> Result<String, String> {
+    let test = format!("use fx::{{FACTOR, scale}};\n\n#[test]\nfn scales() {{\n    {body}\n}}\n");
+    let repo = Repo::create(SCALE_OLD, SCALE_NEW, &test)?;
+    Ok(text(&repo.ripr(&[
+        "check",
+        "--base",
+        "main",
+        "--format",
+        "human-full",
+    ])?))
+}
+
+/// #21255: the test written for the new value is the correct one, and it
+/// clears the constant.
+#[test]
+fn a_test_of_the_new_value_clears_the_constant() -> Result<(), String> {
+    let imported = scale_check("use fx::{FACTOR, scale};\n    assert_eq!(scale(2), 10);")?;
+    assert!(imported.contains("1 exposed"), "{imported}");
+    let check = scale_check("assert_eq!(scale(2), 10);")?;
+    assert!(check.contains("1 exposed"), "{check}");
+    assert!(
+        check.contains("`assert_eq!(scale(2), 10);` holds with FACTOR = 5 and fails with 3"),
+        "{check}"
+    );
+    Ok(())
+}
+
+/// The same assertion where the test's result does not depend on it.
+#[test]
+fn a_test_with_one_result_for_both_values_does_not_clear_the_constant() -> Result<(), String> {
+    for body in [
+        "if scale(0) == 1 { assert_eq!(scale(2), 10); }",
+        "let _later = || { assert_eq!(scale(2), 10); };",
+        "let scale = |n: u32| n * 5;\n    assert_eq!(scale(2), 10);",
+        "assert!(false);\n    assert_eq!(scale(2), 10);",
+        // The test's own check of the constant still expects the old value.
+        "if fx::FACTOR != 3 { panic!(); }\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(format!(\"{FACTOR}\"), \"3\");\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(fx :: scale(2), 10);",
+        "use fx::FACTOR as MAX;\n    assert_eq!(MAX, 3);\n    assert_eq!(scale(2), 10);",
+        "let same = scale;\n    assert_eq!(same(2), 6);\n    assert_eq!(scale(2), 10);",
+        // u32 underflow with either value.
+        "assert!(scale(2) - 10 != 0);\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(scale(0), 0);",
+    ] {
+        let check = scale_check(body)?;
+        assert!(check.contains("0 exposed"), "{body}\n{check}");
+        assert!(check.contains("1 changed behavior(s)"), "{body}\n{check}");
+    }
+    Ok(())
+}
+
+/// `demo::scale(..)` is the reader as much as an imported `scale(..)`, and an
+/// ignored sibling test takes nothing from the test that runs.
+#[test]
+fn a_path_call_and_an_ignored_sibling_keep_the_credit() -> Result<(), String> {
+    let check = scale_check(
+        "assert_eq!(10, fx::scale(2));\n}\n\n#[test]\n#[ignore]\nfn later() {\n    assert_eq!(scale(3), 15);",
+    )?;
+    assert!(check.contains("1 exposed"), "{check}");
+    assert!(check.contains("`scale` returns 10 instead of 6"), "{check}");
+    Ok(())
+}
+
+/// A test file whose `scale` is not the function that reads the constant.
+#[test]
+fn a_test_of_another_function_of_the_name_does_not_clear_the_constant() -> Result<(), String> {
+    let other = "pub fn scale(n: u32) -> u32 {\n    n * 5\n}\n";
+    let test = "mod support;\nuse support::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let repo = Repo::create_with_files(
+        SCALE_OLD,
+        SCALE_NEW,
+        test,
+        &[("tests/support/mod.rs", other)],
+    )?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("0 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// A `cfg` may give the build another constant or another reader.
+#[test]
+fn a_constant_or_reader_behind_a_cfg_is_not_cleared() -> Result<(), String> {
+    let elsewhere = "pub const FACTOR: u32 = 5;\npub fn scale(n: u32) -> u32 {\n    n * 5\n}\n";
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    for item in ["FACTOR", "scale"] {
+        let gated = |source: &str| {
+            let spelled = if item == "FACTOR" {
+                "pub const"
+            } else {
+                "pub fn"
+            };
+            format!(
+                "mod elsewhere;\n#[cfg(not(windows))]\npub use elsewhere::{item};\n{}",
+                source.replace(spelled, &format!("#[cfg(windows)]\n{spelled}"))
+            )
+        };
+        let repo = Repo::create_with_files(
+            &gated(SCALE_OLD),
+            &gated(SCALE_NEW),
+            test,
+            &[("src/elsewhere.rs", elsewhere)],
+        )?;
+        let check = text(&repo.ripr(&["check", "--base", "main"])?);
+        assert!(check.contains("0 appear noticed"), "{item}\n{check}");
+    }
+    Ok(())
+}
+
+/// A test of the old value fails after the change, so it notices it. That
+/// credit does not depend on following the call through a re-export.
+#[test]
+fn an_old_value_test_through_a_re_export_keeps_its_credit() -> Result<(), String> {
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 6);\n}\n";
+    let library = "mod rates;\npub use rates::scale;\n";
+    let repo = Repo::create_with_files(
+        library,
+        &format!("{library}// rates\n"),
+        test,
+        &[("src/rates.rs", SCALE_OLD)],
+    )?;
+    repo.write("src/rates.rs", SCALE_NEW)?;
+    repo.git(&["commit", "-qam", "rate"])?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("1 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// `"ab".len() - 3` panics with either value of the flag.
+#[test]
+fn a_length_below_zero_is_no_result() -> Result<(), String> {
+    let source = |flag: bool| {
+        format!(
+            "pub const STRICT: bool = {flag};\n\npub fn short(s: &str) -> bool {{\n    s.len() - 3 < 2 && STRICT\n}}\n"
+        )
+    };
+    let test = "use fx::short;\n\n#[test]\nfn shorts() {\n    assert!(short(\"ab\"));\n}\n";
+    let repo = Repo::create(&source(false), &source(true), test)?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("0 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// `{:>WIDTH$}` reads the constant too: this test fails with both widths.
+#[test]
+fn a_constant_used_as_a_format_width_is_read_by_the_test() -> Result<(), String> {
+    let source = |width: usize| {
+        format!(
+            "pub const WIDTH: usize = {width};\n\npub fn indent(level: usize) -> usize {{\n    level * WIDTH\n}}\n"
+        )
+    };
+    let test = "use fx::{WIDTH, indent};\n\n#[test]\nfn indents() {\n    assert_eq!(format!(\"{:>WIDTH$}\", \"ab\"), \"  ab\");\n    assert_eq!(indent(2), 16);\n}\n";
+    let repo = Repo::create(&source(4), &source(8), test)?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("0 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// A test that is left out takes nothing from another test, and no gap is
+/// claimed for "every test" without it.
+#[test]
+fn a_test_left_out_neither_cancels_a_credit_nor_supports_a_gap() -> Result<(), String> {
+    let left_out = "}\n\n#[test]\nfn adds() {\n    assert_eq!(scale(2) + 1, 11);";
+    let credited = scale_check(&format!("assert_eq!(scale(2), 10);\n{left_out}"))?;
+    assert!(credited.contains("1 exposed"), "{credited}");
+    let unknown = scale_check(&format!("assert_eq!(scale(0), 0);\n{left_out}"))?;
+    assert!(unknown.contains("0 weakly_exposed"), "{unknown}");
+    assert!(unknown.contains("0 exposed"), "{unknown}");
+    Ok(())
+}
+
+/// `const _: () = assert!(..)` may stop the build with the old value.
+#[test]
+fn a_constant_checked_at_compile_time_is_not_cleared() -> Result<(), String> {
+    let checked = |source: &str| format!("{source}\nconst _: () = assert!(FACTOR % 2 == 1);\n");
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let repo = Repo::create(&checked(SCALE_OLD), &checked(SCALE_NEW), test)?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("0 appear noticed"), "{check}");
+    Ok(())
+}

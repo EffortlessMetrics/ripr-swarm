@@ -12,7 +12,8 @@
 //! 2. `explain --from` prints the same text as a fresh `explain --diff`;
 //! 3. the follow-up command each output prints names the source it was given
 //!    (`--from` stays `--from`, `--diff` stays `--diff`), and is the only
-//!    place the two outputs differ;
+//!    place the two outputs differ. The context packet of an `exposed`
+//!    finding has no gap to follow up and names no source at all;
 //! 4. the `explain` command a reused context packet prints runs as printed
 //!    and gives the reused explain output, so the printed next step is a
 //!    real one.
@@ -135,6 +136,46 @@ fn subject() -> impl Strategy<Value = Subject> {
             })
             .collect(),
     })
+}
+
+/// A [`subject`] whose first module's boundary no test reaches.
+fn subject_with_a_gap() -> impl Strategy<Value = Subject> {
+    subject().prop_map(|mut subject| {
+        if let Some(first) = subject.modules.first_mut() {
+            first.pinned = false;
+        }
+        subject
+    })
+}
+
+/// A one-module subject whose boundary a test pins reads `exposed`, so the
+/// relations cover a packet without a follow-up command.
+#[test]
+fn a_pinned_single_module_is_exposed_and_prints_no_command() -> Result<(), String> {
+    let run = checked(&Subject {
+        modules: vec![Module {
+            threshold: 2,
+            pinned: true,
+            extra_tests: 0,
+        }],
+    })?;
+    let id = run
+        .ids
+        .first()
+        .ok_or_else(|| "subject produced no finding".to_string())?;
+    let fresh = run.repo.context(&run.repo.fresh(), id)?;
+    let reused = run.repo.context(&run.repo.reused(), id)?;
+    if !packet_is_exposed(&fresh)? || printed_explain_command(&fresh).is_ok() {
+        return Err(format!(
+            "expected an exposed packet without a command: {fresh}"
+        ));
+    }
+    let (fresh, reused) = normalized(&run.repo, &fresh, &reused, 0)?;
+    if fresh == reused {
+        Ok(())
+    } else {
+        Err(format!("reused packet differs:\n{fresh}\n{reused}"))
+    }
 }
 
 /// What one run of the binary printed.
@@ -334,6 +375,18 @@ fn normalized(
     ))
 }
 
+/// Whether the packet's finding is `exposed`: a test notices the change, so
+/// the packet prints no follow-up command.
+fn packet_is_exposed(packet: &str) -> Result<bool, String> {
+    let value: Value = serde_json::from_str(packet)
+        .map_err(|error| format!("context packet did not parse: {error}"))?;
+    value
+        .get("classification")
+        .and_then(Value::as_str)
+        .map(|class| class == "exposed")
+        .ok_or_else(|| format!("context packet has no classification: {packet}"))
+}
+
 /// The `explain` command a context packet prints for its finding.
 fn printed_explain_command(packet: &str) -> Result<Vec<String>, String> {
     let value: Value = serde_json::from_str(packet)
@@ -367,7 +420,8 @@ proptest! {
         for id in &run.ids {
             let fresh = run.repo.context(&run.repo.fresh(), id).map_err(fail)?;
             let reused = run.repo.context(&run.repo.reused(), id).map_err(fail)?;
-            let (fresh, reused) = normalized(&run.repo, &fresh, &reused, 1).map_err(fail)?;
+            let commands = usize::from(!packet_is_exposed(&fresh).map_err(fail)?);
+            let (fresh, reused) = normalized(&run.repo, &fresh, &reused, commands).map_err(fail)?;
             prop_assert_eq!(fresh, reused, "context for {} differs for {:?}", id, subject);
         }
     }
@@ -385,18 +439,26 @@ proptest! {
     }
 
     /// Relation 4: the explain command a reused context packet prints runs
-    /// as printed and gives the reused explain output.
+    /// as printed and gives the reused explain output. The first module is
+    /// never pinned, so every case has a gap whose packet prints one.
     #[test]
-    fn the_printed_explain_command_runs_as_printed(subject in subject()) {
+    fn the_printed_explain_command_runs_as_printed(subject in subject_with_a_gap()) {
         let run = checked(&subject).map_err(fail)?;
+        let mut ran = 0;
         for id in &run.ids {
             let packet = run.repo.context(&run.repo.reused(), id).map_err(fail)?;
+            if packet_is_exposed(&packet).map_err(fail)? {
+                prop_assert!(printed_explain_command(&packet).is_err(), "{}", packet);
+                continue;
+            }
+            ran += 1;
             let words = printed_explain_command(&packet).map_err(fail)?;
             let args: Vec<&str> = words.iter().map(String::as_str).collect();
             let printed = run.repo.ripr_ok(&args).map_err(fail)?;
             let direct = run.repo.explain(&run.repo.reused(), id).map_err(fail)?;
             prop_assert_eq!(printed, direct, "printed command for {} differs for {:?}", id, subject);
         }
+        prop_assert!(ran > 0, "no packet printed a command for {:?}", subject);
     }
 }
 

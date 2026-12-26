@@ -308,3 +308,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_nested_use_dependency_glob (26)
+
+Reason:
+RIPR-SPEC-0197: followed names (#21350) resolve thr::internal::thr(..) to the owner, so its far-side calls are read as owner inputs; the class stays infection_unknown
+
+Command:
+`cargo xtask goldens bless rust_nested_use_dependency_glob --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
