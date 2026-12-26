@@ -11,7 +11,7 @@ use crate::app::agent_brief::{
     AgentBriefWorkingSetSource,
 };
 use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
-use crate::config::{RiprConfig, config_fingerprint};
+use crate::config::{RiprConfig, config_text_identity};
 use crate::output::agent_seam_packets;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -222,7 +222,7 @@ fn config_json(config: &RiprConfig) -> Value {
     json!({
         "state": if config.source_path().is_some() { "loaded" } else { "missing" },
         "path": config.source_path().map(display_path),
-        "fingerprint": config.source_text().map(config_fingerprint),
+        "fingerprint": config.source_text().map(config_text_identity),
     })
 }
 

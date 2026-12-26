@@ -24,6 +24,7 @@ mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
 pub(crate) mod renamed_import;
+mod returned_value;
 pub(crate) mod scoped_binding;
 mod tolerance_macro;
 mod top_level_loads;
@@ -78,6 +79,7 @@ pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};
+pub(crate) use returned_value::item_level_fn_returns_a_value;
 pub(crate) mod ra;
 
 pub use adapter::{
@@ -133,7 +135,7 @@ pub(crate) use ra::{
     invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
     module_path_targets, module_statics_by_fn, opaque_callable_param_names, param_never_mentioned,
     passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions,
+    unconditionally_invoked_param_positions, unresolved_module_path_literals,
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{

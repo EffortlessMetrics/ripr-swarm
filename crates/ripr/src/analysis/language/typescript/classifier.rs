@@ -6476,6 +6476,9 @@ fn test_file_names_owner_only_outside(
     {
         return false;
     }
+    // A suite title names nothing at run time (`describe('priceFor', ...)`,
+    // `describe(priceFor.name, ...)`), so it is not an owner reference.
+    outside_lines.retain(|line| describe_title_line(line.trim()).is_none());
     let outside = outside_lines.join("\n");
     !outside.contains("require(")
         && !outside.contains("import(")
@@ -6608,17 +6611,25 @@ fn is_inert_outside_line(line: &str) -> bool {
             None => true,
         };
     }
-    let Some(rest) = trimmed.strip_prefix("describe(") else {
-        return false;
+    describe_title_line(trimmed).is_some()
+}
+
+/// The title of a line that is exactly `describe(<title>, () => {`, where
+/// the title is a quoted string, a bare name or that name's `.name`.
+fn describe_title_line(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix("describe(")?;
+    let title_end = match rest.chars().next()? {
+        quote @ ('\'' | '"') => rest[1..].find(quote)? + 2,
+        _ => rest.find(',')?,
     };
-    let Some(quote) = rest.chars().next().filter(|ch| matches!(ch, '\'' | '"')) else {
-        return false;
-    };
-    let Some(name_end) = rest[1..].find(quote) else {
-        return false;
-    };
-    let tail = rest[1 + name_end + 1..].trim();
-    matches!(tail, ", () => {" | ", function () {" | ", function() {")
+    let (title, tail) = rest.split_at(title_end);
+    let names_a_value = || is_bare_identifier(title.strip_suffix(".name").unwrap_or(title));
+    ((title.starts_with(['\'', '"']) || names_a_value())
+        && matches!(
+            tail.trim(),
+            ", () => {" | ", function () {" | ", function() {"
+        ))
+    .then_some(title)
 }
 
 /// The test body's `const` integer constant names when the body is closed:
@@ -12278,14 +12289,27 @@ fn classify_resolved_owner_once(
         || exact_return_observer.is_some();
     // An off-boundary argument in the test does not establish a miss when
     // the owner may call itself with another input (#18223). Keep positive
-    // witnesses and the row's existing unresolved activation.
+    // witnesses and the row's existing unresolved activation. A function that
+    // only stores itself on the object it returns calls nothing (#20486),
+    // unless a related test reads that property back.
     let recursive_boundary_unresolved = !boundary_witnessed
         && matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
         && owner
             .source_text
             .as_deref()
             .and_then(mock_payload_guard::masked_owner_body)
-            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name));
+            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name))
+        && !boundary_selection::stored_self_reference_keys(owner, &owner.name).is_some_and(
+            |keys| {
+                related_candidates.iter().all(|candidate| {
+                    !boundary_selection::test_reads_stored_reference(
+                        &candidate.test.body_text,
+                        &keys,
+                        &owner.name,
+                    )
+                })
+            },
+        );
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -14669,6 +14693,7 @@ fn ts_apply_post_ladder_rules(
             .and_then(|old| ts_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
+            context.single_line_replacement,
             context.owner,
             context.candidates,
             context.all_tests,
@@ -14692,6 +14717,7 @@ fn ts_apply_post_ladder_rules(
         .and_then(|old| ts_operand_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
+            context.single_line_replacement,
             context.owner,
             context.candidates,
             context.all_tests,
@@ -14720,6 +14746,7 @@ fn ts_apply_post_ladder_rules(
         )
     }) && ts_comparison_witness(
         &edit,
+        context.single_line_replacement,
         context.owner,
         context.candidates,
         context.all_tests,
@@ -19020,9 +19047,23 @@ pub(crate) fn no_static_path_missing(owner: &TypeScriptOwner) -> String {
             owner.name
         ),
         _ => format!(
-            "No statically linked test call to `{}(` was established; inspect existing test calls and their import/export paths.",
-            owner.name
+            "No statically linked test call to {} was established; inspect existing test calls and their import/export paths.",
+            called_owner(owner)
         ),
+    }
+}
+
+/// How a test's call names `owner`: `` `name(` ``. An unnamed default export
+/// has no name of its own, and a test imports it under any name, so there is
+/// no `default(` call to look for (#20570).
+fn called_owner(owner: &TypeScriptOwner) -> String {
+    if owner.name == "default" {
+        format!(
+            "the default export of `{}`",
+            crate::analysis::stable_display_path_text(&owner.file)
+        )
+    } else {
+        format!("`{}(`", owner.name)
     }
 }
 
@@ -19148,13 +19189,14 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
             let entries = exported_entry_names(owner);
             if !entries.is_empty() {
                 return format!(
-                    "TypeScript preview advisory: no statically linked test calls `{}(` or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
-                    owner.name, entries
+                    "TypeScript preview advisory: no statically linked test calls {} or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                    called_owner(owner),
+                    entries
                 );
             }
             format!(
-                "TypeScript preview advisory: no statically linked test calls `{}(`; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
-                owner.name
+                "TypeScript preview advisory: no statically linked test calls {}; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                called_owner(owner)
             )
         }
     }
