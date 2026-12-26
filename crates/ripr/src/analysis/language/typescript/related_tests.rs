@@ -3775,7 +3775,9 @@ pub(crate) fn owner_call_relation(
                 })
         })
     };
-    if (contains_test_call_name(test, &owner.name) || observes_generic_call())
+    if (contains_test_call_name(test, &owner.name)
+        || observes_generic_call()
+        || observes_wrapped_local_call(test, owner, alias_map, workspace_root))
         && !owner_name_shadowed_by_unrelated_import(test, owner, alias_map, workspace_root)
         // Shadow guard (#4102): a test body that declares its own
         // `function <owner>(...)` / `const <owner> = ...` (or a destructured
@@ -8541,6 +8543,112 @@ fn is_typescript_syntax_file(file: &Path) -> bool {
         file.extension().and_then(|ext| ext.to_str()),
         Some("ts" | "tsx" | "mts" | "cts")
     )
+}
+
+/// The general call scan skips grouped callees and wrapped generics (#18650).
+/// One observed local can establish a narrower relation now that its
+/// entire initializer is available (#19354). Require the first input to
+/// be an integer the boundary reader can actually use.
+fn observes_wrapped_local_call(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let typescript = is_typescript_syntax_file(&test.file);
+    if !test
+        .body_text
+        .match_indices(owner.name.as_str())
+        .any(|(i, _)| {
+            let tail = test.body_text[i + owner.name.len()..].trim_start();
+            (typescript && tail.starts_with('<')) || tail.starts_with(')') || tail.starts_with('/')
+        })
+    {
+        return false;
+    }
+    test.assertions.iter().any(|assertion| {
+        let Some(local) = super::classifier::observed_local_initializer(test, assertion) else {
+            return false;
+        };
+        let first = if local.normalized_call {
+            let text = super::whole_owner_value::observed_without_comments(&local.text);
+            text.strip_prefix(&owner.name)
+                .and_then(|suffix| suffix.trim_start().strip_prefix('('))
+                .and_then(super::classifier::balanced_call_arguments)
+                .and_then(|args| args.into_iter().next())
+        } else if typescript {
+            wrapped_generic_input(local.text.trim(), &owner.name)
+        } else {
+            None
+        };
+        let Some(first) = first else {
+            return false;
+        };
+        super::classifier::substitute_constant_arguments(
+            vec![first],
+            test,
+            owner,
+            alias_map,
+            workspace_root,
+        )
+        .first()
+        .and_then(|input| super::boundary_input::integer_literal(input))
+        .is_some()
+    })
+}
+
+/// Only a parsed call spanning the entire observed initializer can use
+/// this exception to #18650. Allow only whitespace around `<number>` and
+/// its keyword. The parser supplies the value argument boundary.
+pub(super) fn split_number_prefix(call: &str, name: &str, arguments: &str) -> bool {
+    let Some(prefix) = call
+        .strip_prefix(name)
+        .and_then(|tail| tail.strip_suffix(arguments))
+    else {
+        return false;
+    };
+    if prefix.len() > MAX_GENERIC_TYPE_ARGUMENTS_LEN
+        || !prefix.contains('\n')
+        || !arguments.starts_with('(')
+    {
+        return false;
+    }
+    let whitespace = [' ', '\t', '\r', '\n'];
+    prefix
+        .trim_matches(whitespace)
+        .strip_prefix('<')
+        .and_then(|types| types.strip_suffix('>'))
+        .is_some_and(|name| name.trim_matches(whitespace) == "number")
+}
+
+/// A bounded scan of the generic call prefix. The caller must also confirm
+/// the argument list against the parsed call, as a type can contain a '>'.
+pub(super) fn same_line_generic_arguments<'a>(value: &'a str, name: &str) -> Option<&'a str> {
+    let types = value.strip_prefix(name)?.trim_start();
+    if !types.starts_with('<') {
+        return None;
+    }
+    let end = type_argument_list_end(types)?;
+    let list = types.get(end..)?.trim_start_matches([' ', '\t']);
+    let prefix = &value[..value.len() - list.len()];
+    (list.starts_with('(') && !prefix.contains(['\r', '\n', '\u{2028}', '\u{2029}']))
+        .then_some(list)
+}
+
+fn wrapped_generic_input(value: &str, name: &str) -> Option<String> {
+    let list = same_line_generic_arguments(value, name)?;
+    if !list.contains('\n') {
+        return None;
+    }
+    let call = super::whole_owner_value::observed_without_comments(value);
+    let args = super::classifier::generic_owner_argument_list(&call, name)?;
+    // A '>' inside a type literal must not end the type scan early.
+    if args.len() != list.len() {
+        return None;
+    }
+    super::classifier::balanced_call_arguments(args.strip_prefix('(')?)?
+        .into_iter()
+        .next()
 }
 
 /// Longest type-argument list followed for a generic call (bytes).
