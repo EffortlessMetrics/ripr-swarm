@@ -200,7 +200,8 @@ for this review.
 `--exception-policy PATH` loads a dated `quality-gate-exceptions` TOML ledger.
 An exception in it is a record with enforced dates, not a waiver: it never
 suppresses, acknowledges, or reclassifies a finding. Per-candidate decisions,
-`summary` counts, and `new_unsuppressed` do not depend on its entries.
+`summary` counts, and `new_unsuppressed` do not depend on the entries of a
+ledger that loads.
 
 Each entry's `scope` is required, non-blank descriptive text. It is copied to
 the active entry in `gate-decision.json` and is not matched against any path,
@@ -212,8 +213,8 @@ The ledger can only make the gate stricter or noisier, in every mode including
 
 - an expired entry, a missing `required_active` id, or an active entry under a
   `status = "final"` ledger is a blocking violation;
-- a passed `review_after` date blocks under `due_review = "fail"` (the default)
-  and is a warning under `"warn"`;
+- from its `review_after` date onward (that date included), an entry blocks
+  under `due_review = "fail"` (the default) and is a warning under `"warn"`;
 - a missing or malformed ledger is a `config_error`.
 
 An active entry with no violation leaves the status as it would be without the
