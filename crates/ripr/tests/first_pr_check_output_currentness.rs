@@ -1160,7 +1160,7 @@ fn repeated_boundary_project(typescript: bool) -> Result<tempfile::TempDir, Stri
             (
                 format!("src/{module}.py"),
                 format!(
-                    "LIMIT = 100\n\n\ndef {module}_total(amount):\n    if amount {op} LIMIT:\n        return amount - 10\n    return amount\n"
+                    "LIMIT = 100\n\n\ndef total_due(amount):\n    if amount {op} LIMIT:\n        return amount - 10\n    return amount\n"
                 ),
             )
         }
@@ -1191,7 +1191,7 @@ fn repeated_boundary_project(typescript: bool) -> Result<tempfile::TempDir, Stri
             write(
                 format!("tests/test_{module}.py"),
                 format!(
-                    "from src.{module} import {module}_total\n\n\ndef test_{module}_smoke():\n    result = {module}_total(500)\n    if result is None:\n        raise AssertionError(\"missing result\")\n"
+                    "from src.{module} import total_due\n\n\ndef test_{module}_smoke():\n    result = total_due(500)\n    if result is None:\n        raise AssertionError(\"missing result\")\n"
                 ),
             )?;
         }
@@ -1241,7 +1241,7 @@ fn ledger_from_check(root: &Path, document: &[u8]) -> Result<Value, String> {
 
 /// #13673: a ledger read from `json-terse` carries the same records and repair
 /// routes as one read from `json`, never the codes of a legend it does not hold.
-fn terse_ledger_matches_json(typescript: bool, card: &str) -> Result<(), String> {
+fn terse_ledger_matches_json(typescript: bool, card: &str, field: &str) -> Result<(), String> {
     let dir = repeated_boundary_project(typescript)?;
     let root = dir.path();
     let check = |format: &str| {
@@ -1257,13 +1257,13 @@ fn terse_ledger_matches_json(typescript: bool, card: &str) -> Result<(), String>
 
     // The fixture reaches the coded instruction, or the comparison is empty.
     let mut document: Value = serde_json::from_slice(&terse).map_err(|e| e.to_string())?;
-    let coded = document["findings"][0][card]["assertion_shape"]
+    let coded = document["findings"][0][card][field]
         .as_str()
-        .ok_or("first finding has no assertion_shape")?
+        .ok_or_else(|| format!("first finding has no {field}"))?
         .to_string();
     assert!(
         document["evidence_legend"].get(&coded).is_some(),
-        "assertion_shape is not coded: {coded}"
+        "{field} is not coded: {coded}"
     );
 
     let expected = ledger_from_check(root, &full)?;
@@ -1328,12 +1328,12 @@ fn terse_ledger_matches_json(typescript: bool, card: &str) -> Result<(), String>
 #[test]
 #[cfg(feature = "lang-typescript")]
 fn typescript_gap_ledger_from_terse_equals_json() -> Result<(), String> {
-    terse_ledger_matches_json(true, "typescript_repair_packet")
+    terse_ledger_matches_json(true, "typescript_repair_packet", "assertion_shape")
 }
 
 #[test]
 fn python_gap_ledger_from_terse_equals_json() -> Result<(), String> {
-    terse_ledger_matches_json(false, "python_repair_card")
+    terse_ledger_matches_json(false, "python_repair_card", "suggested_assertion")
 }
 
 #[test]
