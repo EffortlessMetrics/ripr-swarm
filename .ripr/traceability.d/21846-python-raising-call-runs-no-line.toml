@@ -1,0 +1,23 @@
+# RIPR-SPEC-0260: a call that raises before the changed line runs no input there (#21846).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_call_whose_guard_comparison_raises_does_not_run_the_arm",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_changed_line_that_can_raise_is_still_behind_a_raising_guard",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_call_that_raises_at_an_exit_or_chain_does_not_run_the_line_below",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::an_exit_whose_first_operand_is_false_raises_nothing",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_call_expected_to_raise_did_not_run_a_plain_return",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::a_raise_that_may_follow_the_changed_return_keeps_credit",
+  "crates/ripr/src/analysis/language/python/raising_calls_tests.rs::only_mixed_kinds_raise_when_ordered",
+]
+fixtures = [
+  "fixtures/python_expected_raise_beside_value_weakly_exposed",
+  "fixtures/python_expected_raise_beside_entered_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_expected_raise_beside_value_weakly_exposed",
+  "fixtures/python_expected_raise_beside_entered_control",
+]

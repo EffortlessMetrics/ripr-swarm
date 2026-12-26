@@ -80,6 +80,22 @@ bind:
   only when some call fails it. It says no input satisfies a guard only when
   every call provably fails that guard, so a guard ripr cannot evaluate is
   never called unsatisfied.
+- Calls that raise first (#21846): a related call that raises before the
+  changed line runs it no more than a call that leaves a guard untaken, so it
+  does not keep the verdict. It is set aside, and the finding fails closed
+  when every remaining call is excluded as above. The reason names the test
+  lines of the calls set aside. Two forms are read. First, a guard, exit or
+  chain comparison orders two scalar literals Python cannot order (`"a" > 5`,
+  `None < 1`). In an enclosing guard any `and` operand may be that comparison;
+  in an exit or chain condition it must be the first operand, since a false
+  one ahead of it would let the call reach the line. Second, the call is the
+  only statement of a `pytest.raises` / `assertRaises` block, or the call of
+  the callable form, and the changed line is a `return` of a literal or of an
+  owner parameter: a call that ran it would return, and the test would fail.
+  A decorated owner (other than `staticmethod` and `classmethod`), a `return`
+  inside a `with` or a `try` with a `finally`, a generator, a block nested in
+  the test's own `try` or `with` (other than `self.subTest`), and a block that
+  does anything with the result (`f(3).upper()`) keep the existing verdict.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -708,6 +724,14 @@ text is display only and never feeds a decision:
   levels out, an exit before a loop or `try`, and the exits that do not
   always leave. Fixtures `python_exit_above_guard_weakly_exposed` and
   `python_exit_above_guard_entered_control` pin the pair end to end.
+
+- `analysis::language::python::raising_calls_tests` (#21846) covers calls that
+  raise at a guard, an exit and a chain condition, calls expected to raise
+  beside a plain `return`, and the calls that keep credit because the raise
+  may follow the changed line. Fixtures
+  `python_expected_raise_beside_value_weakly_exposed` and
+  `python_expected_raise_beside_entered_control` and their honesty corpus
+  rows pin the pair end to end.
 
 - `analysis::language::python::handler_entry_tests` (#17965) covers the
   unentered handler and `else` clause, the entering-input controls, the

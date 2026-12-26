@@ -419,6 +419,7 @@ mod positional_only_marker;
 mod probe_shape;
 mod property_read;
 mod raised_local;
+mod raising_calls;
 mod reexports;
 mod related_tests;
 mod replaced_checks;
@@ -3445,6 +3446,8 @@ mod tests;
 mod import_adds_binding_tests;
 #[cfg(test)]
 mod loop_walk_tests;
+#[cfg(test)]
+mod raising_calls_tests;
 #[cfg(test)]
 mod range_activation_tests;
 #[cfg(test)]

@@ -304,7 +304,7 @@ fn guarded_arm_gap(
     let readable_exits = spelled(readable_whole(&early_exits));
     let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
-    let (rows, gaps) =
+    let (mut rows, gaps) =
         strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
     if rows.is_empty() {
         // No strong related test binds a readable literal input, so static
@@ -355,11 +355,54 @@ fn guarded_arm_gap(
             .iter()
             .any(|chain| holds(chain, row) == Some(true))
     };
-    let every_row_excluded = rows
-        .iter()
-        .all(|row| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row));
-    if !every_row_excluded {
-        return None;
+    let excluded = |row: &CallRow| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row);
+    let mut raising_lines = Vec::new();
+    if !rows.iter().all(excluded) {
+        // A call that raises before the changed line runs it no more than one
+        // that leaves a guard untaken (`raising_calls.rs`, #21846). Such calls
+        // are set aside, and the reading stands on the calls that remain.
+        let expected = old_side_parameters.is_none().then(|| {
+            super::raising_calls::ExpectedRaises::read(
+                owner,
+                owner_source,
+                changed_line,
+                related_candidates,
+            )
+        });
+        let expected = expected.flatten();
+        let raises_first = |(line, condition): &(usize, String), row: &CallRow, first: bool| {
+            condition_raises(
+                condition,
+                *line,
+                row,
+                &constants,
+                owner_source,
+                owner.start_line,
+                first,
+            )
+        };
+        let wrapped = super::raising_calls::is_wrapped(owner);
+        let raises_at_a_condition = |row: &CallRow| {
+            readable_guards.iter().any(|g| raises_first(g, row, false))
+                || readable_exits
+                    .iter()
+                    .chain(&readable_chains)
+                    .any(|exit| raises_first(exit, row, true))
+        };
+        let raises = |row: &CallRow| {
+            (!wrapped && raises_at_a_condition(row))
+                || expected.as_ref().is_some_and(|calls| calls.contains(row))
+        };
+        let (kept, raising): (Vec<CallRow>, Vec<CallRow>) = rows
+            .into_iter()
+            .partition(|row| excluded(row) || !raises(row));
+        if kept.is_empty() || !kept.iter().all(excluded) {
+            return None;
+        }
+        raising_lines = raising.iter().map(|row| row.line).collect();
+        raising_lines.sort_unstable();
+        raising_lines.dedup();
+        rows = kept;
     }
 
     let mut observed_values: Vec<ValueFact> = rows
@@ -494,8 +537,22 @@ fn guarded_arm_gap(
             observed_in(&[&failed_guards])
         ));
     }
+    let raising = match raising_lines.as_slice() {
+        [] => String::new(),
+        [line] => format!(
+            "; the related call on test line {line} raises before it reaches the changed line"
+        ),
+        lines => format!(
+            "; the related calls on test lines {} raise before they reach the changed line",
+            lines
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
     let reason = format!(
-        "{}; the changed line never executes under an observed input",
+        "{}{raising}; the changed line never executes under an observed input",
         parts.join(" and ")
     );
     Some(GuardedArmGap {
@@ -1905,6 +1962,26 @@ fn eval_comparison(
     owner_source: &str,
     owner_start: usize,
 ) -> Option<bool> {
+    let (left, op, right) = resolved_comparison(
+        text,
+        condition_line,
+        row,
+        constants,
+        owner_source,
+        owner_start,
+    )?;
+    compare_literal_values(&left, &op, &right)
+}
+
+/// The two operand values and the operator [`eval_comparison`] compares.
+fn resolved_comparison(
+    text: &str,
+    condition_line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+    owner_start: usize,
+) -> Option<(String, String, String)> {
     let (start, len) = comparison_operator(text)?;
     // `size < 1024**3` reads as `size < 1073741824` (`integer_expression.rs`);
     // any other comparison is unchanged.
@@ -1930,7 +2007,42 @@ fn eval_comparison(
     }
     let left = resolve_operand(&left, row, constants)?;
     let right = resolve_operand(&right, row, constants)?;
-    compare_literal_values(&left, &text[start..start + len], &right)
+    Some((left, text[start..start + len].to_string(), right))
+}
+
+/// Whether evaluating `condition` for `row` raises, or stops at a false
+/// operand ahead of the comparison that would: either way it is not true. With
+/// `certainly` only the first operand counts, so the condition is known to
+/// raise whatever the others say, and nothing after it runs.
+fn condition_raises(
+    condition: &str,
+    condition_line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+    owner_start: usize,
+    certainly: bool,
+) -> bool {
+    if has_boolean_operator(condition) {
+        return false;
+    }
+    condition
+        .split(" and ")
+        .take(if certainly { 1 } else { usize::MAX })
+        .take_while(|conjunct| !conjunct_can_rebind(conjunct))
+        .any(|conjunct| {
+            resolved_comparison(
+                conjunct.trim(),
+                condition_line,
+                row,
+                constants,
+                owner_source,
+                owner_start,
+            )
+            .is_some_and(|(left, op, right)| {
+                super::raising_calls::ordering_raises(&left, &op, &right)
+            })
+        })
 }
 
 /// The span of the single comparison operator in `text` (outside quotes),

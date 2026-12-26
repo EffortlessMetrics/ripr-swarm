@@ -1,0 +1,9 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,4 +1,4 @@
+ def clamp(n, top):
+     if n > top:
+-        return top - 1
++        return top
+     return n
