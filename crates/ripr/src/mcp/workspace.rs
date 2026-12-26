@@ -681,6 +681,24 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
+    /// One sentence naming the untracked files whose tests count toward this
+    /// snapshot (#20437), or `None`. A working-tree refresh reads test files
+    /// from disk, so a test in a file Git does not hold can close a gap that
+    /// a committed refresh lists again.
+    fn untracked_tests_read_note(&self) -> Option<String> {
+        let read = crate::output::analyzed_revisions::untracked_test_files_read(
+            &self.findings,
+            &self.scope.untracked,
+        );
+        if read.is_empty() {
+            return None;
+        }
+        let listing = crate::output::analyzed_revisions::name_paths(&read, str::to_string);
+        Some(format!(
+            "tests in untracked files ({listing}) were read and count toward this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will list the gap again."
+        ))
+    }
+
     /// The withheld-custody reason when this worktree snapshot's saved source
     /// or `HEAD` changed between its findings and seam inventory passes, so
     /// reads route the agent to refresh again instead of to a producer fact.
@@ -1694,8 +1712,15 @@ impl WorkspaceSession {
                 })
                 .all(|item| GapListFilter::default().excludes_exposed_by_default(item))
         {
-            outcome["label"] =
-                json!("no test gap found: every finding is already gripped by existing tests");
+            outcome["label"] = match snapshot.untracked_tests_read_note() {
+                // #20437: not "existing" tests when Git does not hold them.
+                Some(_) => json!(
+                    "no test gap listed: every finding is gripped by a test, some in untracked files Git does not hold (see limitations)"
+                ),
+                None => {
+                    json!("no test gap found: every finding is already gripped by existing tests")
+                }
+            };
         }
         // #13280: a zero-item no-scope snapshot examined no behavior, from
         // either capture source (#13096); say so beside the typed kind so
@@ -1759,6 +1784,11 @@ impl WorkspaceSession {
                 "the list is deterministic for its snapshot identity; a refresh replaces the snapshot and its identities",
             ],
         });
+        if let Some(note) = snapshot.untracked_tests_read_note()
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(json!(note));
+        }
         // Additive (#12921): the filtered items reached only by a proof harness
         // ripr does not evaluate. A subset of the `no_static_path` items and
         // never test coverage; absent when zero.
@@ -2196,12 +2226,21 @@ fn worktree_scope_disclosure(snapshot: &Snapshot) -> Value {
         } else {
             named.join(", ")
         };
+        // #20437: an untracked test file is read from disk, so its tests can
+        // close a gap here that a committed read reopens. Never call such a
+        // file invisible.
+        let remedy = match snapshot.untracked_tests_read_note() {
+            Some(read) => format!(
+                "{read} Changes in untracked files are not analyzed as changed code; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`"
+            ),
+            None => "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`".to_string(),
+        };
         disclosure["untracked_edits"] = json!({
             "files": named,
             "total": scope.untracked.len(),
             "more": more,
             "listing_example": listing,
-            "remedy": "untracked files are invisible to this analysis; stage them (`git add -N <paths>` intent-to-add is enough) and rerun ripr_refresh with source `worktree`",
+            "remedy": remedy,
         });
     }
     if !scope.ignored.is_empty() {

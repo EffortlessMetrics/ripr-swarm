@@ -102,6 +102,58 @@ pub(crate) fn name_paths(paths: &[String], display: impl Fn(&str) -> String) -> 
     }
 }
 
+/// The untracked files that supplied a related test to a finding of this run
+/// (#20437), in the order of `untracked`. A working-tree read walks test
+/// files on disk, so a new test file counts before Git holds it, while a
+/// committed read never sees it. Saying such a file was "not analyzed" beside
+/// a result its test decided would be untrue, so each surface names it apart.
+pub(crate) fn untracked_test_files_read(
+    findings: &[crate::domain::Finding],
+    untracked: &[String],
+) -> Vec<String> {
+    if untracked.is_empty() {
+        return Vec::new();
+    }
+    let stable = |path: &str| path.replace('\\', "/").trim_start_matches("./").to_string();
+    let related = findings
+        .iter()
+        .flat_map(|finding| finding.related_tests.iter())
+        .map(|test| stable(&test.file.to_string_lossy()))
+        .collect::<std::collections::BTreeSet<_>>();
+    untracked
+        .iter()
+        .filter(|path| related.contains(&stable(path)))
+        .cloned()
+        .collect()
+}
+
+/// The untracked files no finding's related test came from.
+pub(crate) fn untracked_files_not_read(untracked: &[String], read: &[String]) -> Vec<String> {
+    untracked
+        .iter()
+        .filter(|path| !read.contains(path))
+        .cloned()
+        .collect()
+}
+
+/// What to say about untracked files whose tests count toward the results
+/// (#20437): the tests were read, Git does not hold them, and the step that
+/// keeps the result after a commit. `None` when there is no such file.
+pub(crate) fn untracked_tests_read_message(
+    paths: &[String],
+    display: impl Fn(&str) -> String,
+) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let listing = name_paths(paths, display);
+    Some(format!(
+        "Tests in untracked files ({listing}) were read and count toward these results, but Git \
+         does not hold them: run `git add <path>` before you commit, or a committed read will \
+         not see them."
+    ))
+}
+
 /// The disclosure for untracked routed source files on a working-tree read.
 /// `git diff <merge-base>` covers tracked files only, so these files are not
 /// in the analyzed diff; the remedy is intent-to-add or staging, never

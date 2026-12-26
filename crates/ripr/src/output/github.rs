@@ -623,15 +623,32 @@ pub(crate) fn unanalyzed_state_notes(output: &CheckOutput) -> Vec<UnanalyzedStat
     // remedy is intent-to-add or staging.
     if !output.unanalyzed_working_tree
         && crate::output::analyzed_revisions::is_working_tree_read(output)
-        && let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
-            &output.untracked_working_tree_source_paths,
-            str::to_string,
-        )
     {
-        warnings.push(UnanalyzedStateNote {
-            title: "untracked files not analyzed",
-            message,
-        });
+        // #20437: a file whose tests were read is not "not analyzed".
+        let read = crate::output::analyzed_revisions::untracked_test_files_read(
+            &output.findings,
+            &output.untracked_working_tree_source_paths,
+        );
+        let rest = crate::output::analyzed_revisions::untracked_files_not_read(
+            &output.untracked_working_tree_source_paths,
+            &read,
+        );
+        if let Some(message) =
+            crate::output::analyzed_revisions::working_tree_untracked_message(&rest, str::to_string)
+        {
+            warnings.push(UnanalyzedStateNote {
+                title: "untracked files not analyzed",
+                message,
+            });
+        }
+        if let Some(message) =
+            crate::output::analyzed_revisions::untracked_tests_read_message(&read, str::to_string)
+        {
+            warnings.push(UnanalyzedStateNote {
+                title: "untracked tests read",
+                message,
+            });
+        }
     }
     // #7467: a run that excluded gitignored routed files names them, on a
     // working-tree read and on a committed-history read alike — neither diff

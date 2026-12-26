@@ -109,13 +109,24 @@ fn render_working_tree_disclosure(out: &mut String, output: &CheckOutput, bounde
         return;
     }
     let ignored = if crate::output::analyzed_revisions::is_working_tree_read(output) {
-        if !untracked_disclosed
-            && let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
+        if !untracked_disclosed {
+            let read = untracked_tests_read(output);
+            let rest = crate::output::analyzed_revisions::untracked_files_not_read(
                 &output.untracked_working_tree_source_paths,
+                &read,
+            );
+            if let Some(message) = crate::output::analyzed_revisions::working_tree_untracked_message(
+                &rest,
                 escape_terminal_display,
-            )
-        {
-            out.push_str(&format!("\nNote: {message}\n"));
+            ) {
+                out.push_str(&format!("\nNote: {message}\n"));
+            }
+            if let Some(message) = crate::output::analyzed_revisions::untracked_tests_read_message(
+                &read,
+                escape_terminal_display,
+            ) {
+                out.push_str(&format!("\nNote: {message}\n"));
+            }
         }
         crate::output::analyzed_revisions::working_tree_ignored_message(
             &output.ignored_working_tree_source_paths,
@@ -669,27 +680,53 @@ fn untracked_header_line(output: &CheckOutput, bounded: bool) -> Option<String> 
     if !has_untracked_header(output) || (!bounded && !output.unanalyzed_working_tree) {
         return None;
     }
-    let untracked = &output.untracked_working_tree_source_paths;
-    let noun = if untracked.len() == 1 {
-        "file"
-    } else {
-        "files"
-    };
-    let listing = crate::output::analyzed_revisions::name_paths(untracked, escape_terminal_display);
-    let header = format!(
-        "untracked: {} {noun} not analyzed ({listing})",
-        untracked.len()
+    // #20437: a file whose tests this run read is named apart, never as
+    // "not analyzed" beside a result its test decided.
+    let read = untracked_tests_read(output);
+    let untracked = crate::output::analyzed_revisions::untracked_files_not_read(
+        &output.untracked_working_tree_source_paths,
+        &read,
     );
-    if !bounded {
-        return Some(format!(
-            "{header}; run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+    let noun = |count: usize| if count == 1 { "file" } else { "files" };
+    let mut lines = String::new();
+    if !untracked.is_empty() {
+        let listing =
+            crate::output::analyzed_revisions::name_paths(&untracked, escape_terminal_display);
+        let header = format!(
+            "untracked: {} {} not analyzed ({listing})",
+            untracked.len(),
+            noun(untracked.len())
+        );
+        if !bounded {
+            lines.push_str(&format!(
+                "{header}; run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+            ));
+        } else if untracked_repair_in_start_here(output) {
+            lines.push_str(&format!("{header}\n"));
+        } else {
+            lines.push_str(&format!("{header}; {}\n", untracked_repair(output)));
+        }
+    }
+    if !read.is_empty() {
+        let listing = crate::output::analyzed_revisions::name_paths(&read, escape_terminal_display);
+        lines.push_str(&format!(
+            "untracked tests read: {} {} ({listing}); their tests count toward these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n",
+            read.len(),
+            noun(read.len())
         ));
     }
-    if untracked_repair_in_start_here(output) {
-        Some(format!("{header}\n"))
-    } else {
-        Some(format!("{header}; {}\n", untracked_repair(output)))
+    Some(lines)
+}
+
+/// The untracked files whose tests a working-tree read related to a finding.
+fn untracked_tests_read(output: &CheckOutput) -> Vec<String> {
+    if !crate::output::analyzed_revisions::is_working_tree_read(output) {
+        return Vec::new();
     }
+    crate::output::analyzed_revisions::untracked_test_files_read(
+        &output.findings,
+        &output.untracked_working_tree_source_paths,
+    )
 }
 
 /// Name the analyzed base and head (RIPR-SPEC-0116 amendment): a live
