@@ -13,6 +13,9 @@ use std::collections::BTreeSet;
 /// The imports one name may be followed through.
 const MAX_IMPORTS: usize = 5;
 
+/// The functions of the standard library whose path [`of_the_library`] reads.
+const KEPT_FROM_VIEW: [&str; 4] = ["drop", "black_box", "catch_unwind", "AssertUnwindSafe"];
+
 /// The library that holds the owner, as one test file names it.
 pub(super) struct Imports<'a> {
     context: &'a Context<'a>,
@@ -208,6 +211,53 @@ pub(super) fn imported_in_a_block(node: &SyntaxNode, name: &str) -> bool {
         })
 }
 
+/// `hint::black_box` for a path that means `std::hint::black_box` in the file
+/// of `node`. `None` when the file declares its first name.
+pub(super) fn of_the_library(path: &ast::Path, node: &SyntaxNode) -> Option<String> {
+    let mut path = segments(path)?;
+    if !KEPT_FROM_VIEW.contains(&path.last()?.as_str()) {
+        return None;
+    }
+    let first = path.first()?.clone();
+    let file = node.ancestors().last()?;
+    let of_std = ["std", "core"].contains(&first.as_str()) && path.len() > 1;
+    if of_std && means_another(&file, &first) || brings_unread_names(&file, &first) {
+        return None;
+    }
+    if !of_std {
+        let mut meant = None;
+        for item in file.descendants().filter_map(ast::Item::cast) {
+            if declared_name(&item).is_some_and(|name| name == first) {
+                return None;
+            }
+            let ast::Item::Use(import) = item else {
+                continue;
+            };
+            for leaf in leaves(&import)? {
+                if leaf.name.as_ref() != Some(&first) {
+                    continue;
+                }
+                if meant
+                    .replace(leaf.path.clone())
+                    .is_some_and(|other| other != leaf.path)
+                {
+                    return None;
+                }
+            }
+        }
+        let meant = match meant {
+            Some(meant) => meant,
+            None if path == ["drop"] => ["std", "mem", "drop"].map(String::from).to_vec(),
+            None => return None,
+        };
+        path.splice(..1, meant);
+    }
+    let (holder, rest) = path.split_first()?;
+    ["std", "core"]
+        .contains(&holder.as_str())
+        .then(|| rest.join("::"))
+}
+
 /// One name a `use` brings in, or a glob, which has no name.
 pub(super) struct Leaf {
     pub(super) path: Vec<String>,
@@ -260,6 +310,63 @@ fn segments(path: &ast::Path) -> Option<Vec<String>> {
                 .then(|| plain(text.trim_start_matches("::")))
         })
         .collect()
+}
+
+/// Whether an item of `file` or an import from elsewhere has the name of a
+/// module of the standard library.
+pub(super) fn means_another(file: &SyntaxNode, name: &str) -> bool {
+    let mut items = file.descendants().filter_map(ast::Item::cast);
+    items.any(|item| {
+        let ast::Item::Use(import) = &item else {
+            return declared_name(&item).is_some_and(|declared| declared == name);
+        };
+        leaves(import).is_none_or(|leaves| {
+            leaves.iter().any(|leaf| {
+                let of_std = || matches!(leaf.path.first(), Some(first) if first == "std" || first == "core");
+                leaf.name.as_deref() == Some(name) && !of_std()
+            })
+        })
+    })
+}
+
+/// Whether `name` may come from a macro among the items of `file`, or from a
+/// glob over a module in a file of its own.
+fn brings_unread_names(file: &SyntaxNode, name: &str) -> bool {
+    let items = || file.descendants().filter_map(ast::Item::cast);
+    let elsewhere: Vec<String> = items()
+        .filter_map(|item| match item {
+            ast::Item::Module(module) if module.item_list().is_none() => module.name(),
+            _ => None,
+        })
+        .map(|module| plain(module.text()))
+        .collect();
+    items().any(|item| match &item {
+        ast::Item::MacroRules(_) => holds_word(item.syntax(), name),
+        ast::Item::MacroCall(_) => {
+            let parent = item.syntax().parent();
+            let of_a_module = parent.is_some_and(|parent| {
+                SourceFile::can_cast(parent.kind()) || ast::ItemList::can_cast(parent.kind())
+            });
+            of_a_module && holds_word(item.syntax(), name)
+        }
+        ast::Item::Use(import) => leaves(import).is_none_or(|leaves| {
+            leaves.iter().any(|leaf| {
+                leaf.name.is_none()
+                    && leaf
+                        .path
+                        .iter()
+                        .find(|part| !["self", "crate", "super"].contains(&part.as_str()))
+                        .is_some_and(|first| elsewhere.contains(first))
+            })
+        }),
+        _ => false,
+    })
+}
+
+fn holds_word(node: &SyntaxNode, name: &str) -> bool {
+    let tokens = node.descendants_with_tokens();
+    let mut tokens = tokens.filter_map(|element| element.into_token());
+    tokens.any(|token| token.text() == name)
 }
 
 /// The name an item puts beside the constants and modules of its scope.

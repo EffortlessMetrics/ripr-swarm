@@ -181,6 +181,12 @@ pub(super) fn changes(name: &str) -> bool {
             | "truncate"
             | "extend"
             | "extend_from_slice"
+            | "retain"
+            | "sort_by"
+            | "sort_by_key"
+            | "sort_unstable_by"
+            | "sort_unstable_by_key"
+            | "swap"
     )
 }
 
@@ -192,6 +198,23 @@ pub(super) fn change(name: &str, place: &mut Data, arguments: Vec<Data>) -> Opti
         return None;
     }
     let at = |place: &Option<Data>| place.as_ref().and_then(Data::index);
+    // `value.take()` and `std::mem::take(&mut value)`.
+    if name == "take" {
+        let left = match place {
+            Data::Variant("Some" | "None", _) => optional(None),
+            Data::Text(_) => Data::Text(String::new()),
+            Data::Array(_) => Data::Array(Vec::new()),
+            Data::Bool(_) => Data::Bool(false),
+            Data::Int(_, ty) => Data::Int(0, *ty),
+            _ => return None,
+        };
+        return (first.is_none()).then(|| std::mem::replace(place, left));
+    }
+    // Only `std::mem::replace(&mut place, value)`: a text has another method.
+    if name == "replace" {
+        let value = first.filter(|_| second.is_none())?.in_place_of(place);
+        return Some(std::mem::replace(place, value));
+    }
     match place {
         Data::Text(text) => {
             match (name, first, second) {
@@ -225,6 +248,13 @@ pub(super) fn change(name: &str, place: &mut Data, arguments: Vec<Data>) -> Opti
                     }
                 }
                 ("reverse", None, None) => parts.reverse(),
+                ("swap", first, second) => {
+                    let (first, second) = (at(&first)?, at(&second)?);
+                    if first.max(second) >= parts.len() {
+                        return None;
+                    }
+                    parts.swap(first, second);
+                }
                 ("dedup", None, None) => {
                     let mut kept: Vec<Data> = Vec::new();
                     for part in parts.iter() {
@@ -275,11 +305,17 @@ pub(super) fn example_lists(part: &super::reader::Type, spelled: &[Data]) -> Vec
             integers(*ty, &[2, 2, 5, 0, 7, 100]),
             integers(*ty, &[-3, 4, -1]),
         ],
-        Type::Text => vec![
-            texts(&["a"]),
-            texts(&["b", "", "a"]),
-            texts(&[" A\u{c9}b ", "b", "b", "c"]),
-        ],
+        Type::Text => {
+            let mut lists = vec![
+                texts(&["a"]),
+                texts(&["b", "", "a"]),
+                texts(&[" A\u{c9}b ", "b", "b", "c"]),
+            ];
+            // One text that is no number stops a version that parses.
+            let alone = spelled.iter().skip(1).take(3);
+            lists.extend(alone.map(|text| Data::Array(vec![text.clone()])));
+            lists
+        }
         Type::Bool => vec![
             bools(&[true]),
             bools(&[true, false]),

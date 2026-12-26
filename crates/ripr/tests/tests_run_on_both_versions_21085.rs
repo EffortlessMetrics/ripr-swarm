@@ -236,12 +236,20 @@ fn an_owner_that_an_item_uses_keeps_its_credit() -> Result<(), String> {
 /// what it returned.
 #[test]
 fn a_constant_that_the_diff_moves_is_not_read() -> Result<(), String> {
-    let lib = "pub struct Row { pub total: i32 }\nconst BASE: i32 = 1;\npub fn f(a: i32, b: i32) -> Row { return Row { total: a + b + BASE }; }\n";
-    assert!(exposed(
-        lib,
-        ("a - b", "a + b"),
-        "assert_eq!(f(11, 0).total, 12);"
-    )?);
+    let test = "assert_eq!(f(11, 0).total, 12);";
+    let row = "pub struct Row { pub total: i32 }\n";
+    let base = "const BASE: i32 = 1;";
+    let f = "pub fn f(a: i32, b: i32) -> Row { return Row { total: a + b + BASE }; }";
+    let moved = f.replace("a + b", "a - b");
+    let old = format!("{} {moved}", base.replace('1', "2"));
+    let new = format!("{base} {f}");
+    assert!(exposed(&format!("{row}{new}\n"), (&old, &new), test)?);
+    let old = format!("{moved} {}", base.replace('1', "2"));
+    let new = format!("{f} {base}");
+    assert!(exposed(&format!("{row}{new}\n"), (&old, &new), test)?);
+    // On a line of its own the constant is the same on both versions.
+    let lib = format!("{row}{base}\n{f}\n");
+    assert!(!exposed(&lib, ("a - b", "a + b"), test)?);
     Ok(())
 }
 
@@ -383,21 +391,12 @@ fn a_constructor_the_file_leaves_open_is_not_read() -> Result<(), String> {
     let test = "let subject = Set::empty();\n    assert_eq!(subject.is_empty(), true);";
     let change = ("len == 0", "len <= 1");
     assert!(!exposed(SET, change, test)?);
-    for (from, to) in [
-        // The function is written beside the changed line.
-        (
-            "    }\n\n    pub fn one() -> Self {\n        Self::with(1)\n    }\n\n    fn with(len: usize) -> Self {\n        Self { len, ..Self::default() }\n    }\n\n    pub fn is_empty(&self) -> bool {\n        self.len <= 1\n    }",
-            "    }\n    pub fn is_empty(&self) -> bool { self.len <= 1 }",
-        ),
-        (
-            "Set { len: 0, rows: Vec::new() }\n",
-            "std::convert::identity(Set { len: 0, rows: Vec::new() })\n",
-        ),
-    ] {
-        let lib = SET.replace(from, to);
-        assert_ne!(lib, SET);
-        assert!(exposed(&lib, change, test)?, "{lib}");
-    }
+    let lib = SET.replace(
+        "Set { len: 0, rows: Vec::new() }\n",
+        "std::convert::identity(Set { len: 0, rows: Vec::new() })\n",
+    );
+    assert_ne!(lib, SET);
+    assert!(exposed(&lib, change, test)?, "{lib}");
     Ok(())
 }
 
@@ -1214,6 +1213,330 @@ fn an_order_and_a_named_function_are_evaluated() -> Result<(), String> {
     Ok(())
 }
 
+// #21682: `collect()` into a `Result`, and any error in a box.
+#[test]
+fn a_result_that_holds_a_list_or_any_error_is_evaluated() -> Result<(), String> {
+    for (signature, before, change, after, agrees, separates) in [
+        (
+            "(a: &str) -> Result<String, String>",
+            "",
+            ("Ok(a.chars().rev().collect())", "Ok(a.chars().collect())"),
+            "",
+            "assert_eq!(value(\"aa\"), Ok(\"aa\".to_string()));",
+            "assert_eq!(value(\"ab\"), Ok(\"ab\".to_string()));",
+        ),
+        (
+            "(a: &[&str]) -> Result<i32, std::num::ParseIntError>",
+            "let v = a.iter().map(|s| s.parse::<i32>()).collect::<Result<Vec<_>, _>>()?;",
+            ("Ok(v.iter().sum())", "Ok(v.iter().product())"),
+            "",
+            "assert_eq!(value(&[\"2\", \"2\"]), Ok(4));",
+            "assert_eq!(value(&[\"2\", \"3\"]), Ok(6));",
+        ),
+        (
+            "(a: i32) -> Result<i32, Box<dyn std::error::Error>>",
+            "if a < 0 { return Err(\"below\".into()); }",
+            ("Ok(a * 2)", "Ok(a + 2)"),
+            "",
+            "assert_eq!(value(2).unwrap(), 4);\n    assert_eq!(value(-1).unwrap_err().to_string(), \"below\");",
+            "assert_eq!(value(3).unwrap(), 5);",
+        ),
+    ] {
+        let lib = format!(
+            "pub fn value{signature} {{\n    {before}\n    {}\n    {after}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+// #21683: a closure in a local, a function in the body, and more methods.
+#[test]
+fn what_the_body_declares_is_evaluated() -> Result<(), String> {
+    for (signature, before, change, agrees, separates) in [
+        (
+            "(a: i32) -> i32",
+            "let double = |x: i32| x * 2;",
+            ("double(a)", "double(a) + a - 2"),
+            "assert_eq!(value(2), 4);",
+            "assert_eq!(value(3), 7);",
+        ),
+        (
+            "(a: i32) -> i32",
+            "fn double(x: i32) -> i32 {\n        x * 2\n    }",
+            ("double(a)", "double(a) + a - 2"),
+            "assert_eq!(value(2), 4);",
+            "assert_eq!(value(3), 7);",
+        ),
+        (
+            "(a: &str) -> Option<u32>",
+            "",
+            (
+                "u32::from_str_radix(a, 16).ok()",
+                "u32::from_str_radix(a, 10).ok()",
+            ),
+            "assert_eq!(value(\"7\"), Some(7));",
+            "assert_eq!(value(\"10\"), Some(10));",
+        ),
+        // Two radixes that give every text without a digit past 7 a number.
+        (
+            "(a: &str) -> Option<u32>",
+            "",
+            (
+                "u32::from_str_radix(a, 10).ok()",
+                "u32::from_str_radix(a, 8).ok()",
+            ),
+            "assert_eq!(value(\"7\"), Some(7));",
+            "assert_eq!(value(\"10\"), Some(8));",
+        ),
+        (
+            "(a: &str) -> Vec<String>",
+            "",
+            (
+                "a.split_terminator(',').map(String::from).collect()",
+                "a.split_inclusive(',').map(String::from).collect()",
+            ),
+            "assert_eq!(value(\"\"), Vec::<String>::new());",
+            "assert_eq!(value(\"a,b\"), Vec::from([\"a,\", \"b\"]));",
+        ),
+        (
+            "(a: Option<i32>) -> i32",
+            "let x = a.unwrap_or_default();",
+            ("x * 2", "x + 2"),
+            "assert_eq!(value(Some(2)), 4);",
+            "assert_eq!(value(None), 2);",
+        ),
+        (
+            "(a: i32) -> Option<i32>",
+            "let x = a.checked_abs()?;",
+            ("Some(x * 2)", "Some(x + 2)"),
+            "assert_eq!(value(2), Some(4));",
+            "assert_eq!(value(-1), Some(3));",
+        ),
+        (
+            "(a: i32, b: i32) -> Option<bool>",
+            "",
+            ("Some(a.cmp(&b).is_eq())", "Some(a.cmp(&b).is_lt())"),
+            "assert_eq!(value(3, 1), Some(false));",
+            "assert_eq!(value(1, 3), Some(true));",
+        ),
+        (
+            "(a: u8) -> u8",
+            "",
+            ("a.rotate_left(1)", "a << 1"),
+            "assert_eq!(value(1), 2);",
+            "assert_eq!(value(128), 0);",
+        ),
+        (
+            "(a: &str) -> &str",
+            "",
+            (
+                "a.trim_start_matches(char::is_numeric)",
+                "a.trim_start_matches('1')",
+            ),
+            "assert_eq!(value(\"1a\"), \"a\");",
+            "assert_eq!(value(\"2a\"), \"2a\");",
+        ),
+        (
+            "(a: &[&str]) -> Result<Vec<i32>, std::num::ParseIntError>",
+            "",
+            (
+                "a.iter().map(|s| s.parse::<i32>()).collect()",
+                "a.iter().map(|s| s.trim().parse::<i32>()).collect()",
+            ),
+            "assert_eq!(value(&[\"1\"]), Ok(vec![1]));",
+            "assert_eq!(value(&[\" 1\"]), Ok(vec![1]));",
+        ),
+    ] {
+        let lib = format!(
+            "pub fn value{signature} {{\n    {before}\n    {}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+const TYPES: &str = "#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct P {
+    pub x: i32,
+    pub y: i32,
+}
+impl std::ops::Add for P {
+    type Output = P;
+    fn add(self, other: P) -> P {
+        P { x: self.x + other.x, y: self.y + other.y }
+    }
+}
+pub trait Area {
+    fn area(&self) -> i32;
+    fn twice(&self) -> i32 {
+        self.area() * 2
+    }
+    fn large(&self) -> bool {
+        self.area() > 10
+    }
+}
+pub struct Square(pub i32);
+impl Area for Square {
+    fn area(&self) -> i32 {
+        self.0 * self.0
+    }
+}
+impl Area for P {
+    fn area(&self) -> i32 {
+        self.x * self.y
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Level {
+    Low = 1,
+    High = 5,
+}
+";
+
+// #21686: operators, traits and defaults of the file's own types.
+#[test]
+fn what_an_own_type_implements_is_evaluated() -> Result<(), String> {
+    for (signature, change, after, agrees, separates) in [
+        (
+            "(a: P, b: P) -> P",
+            ("a + b", "P { x: a.x + b.x, y: a.y }"),
+            "",
+            "assert_eq!(value(P { x: 1, y: 1 }, P { x: 1, y: 0 }), P { x: 2, y: 1 });",
+            "assert_eq!(value(P { x: 1, y: 1 }, P { x: 1, y: 2 }), P { x: 2, y: 1 });",
+        ),
+        (
+            "(a: P) -> i32",
+            ("a.twice()", "a.area() + 4"),
+            "",
+            "assert_eq!(value(P { x: 2, y: 2 }), 8);",
+            "assert_eq!(value(P { x: 1, y: 2 }), 6);",
+        ),
+        (
+            "(a: &dyn Area) -> i32",
+            ("a.area() * 2", "a.area() + 4"),
+            "",
+            "assert_eq!(value(&P { x: 2, y: 2 }), 8);",
+            "assert_eq!(value(&P { x: 1, y: 2 }), 6);",
+        ),
+        // No square has the area at which these differ.
+        (
+            "(a: &dyn Area) -> bool",
+            ("a.large()", "a.area() >= 10"),
+            "",
+            "assert!(value(&Square(4)));",
+            "assert!(value(&P { x: 5, y: 2 }));",
+        ),
+        (
+            "(a: i32) -> P",
+            ("P { x: a, ..Default::default() }", "P { x: a, y: a }"),
+            "",
+            "assert_eq!(value(0), P { x: 0, y: 0 });",
+            "assert_eq!(value(1), P { x: 1, y: 1 });",
+        ),
+        (
+            "(a: Level) -> i32",
+            ("a as i32 * 2", "a as i32 + 5"),
+            "",
+            "assert_eq!(value(Level::High), 10);",
+            "assert_eq!(value(Level::Low), 6);",
+        ),
+        (
+            "(mut a: Vec<P>) -> Vec<P>",
+            ("a.sort_by_key(|p| p.x);", "a.sort_by_key(|p| p.y);"),
+            "a",
+            "assert_eq!(value(vec![P { x: 1, y: 2 }]), vec![P { x: 1, y: 2 }]);",
+            "assert_eq!(value(vec![P { x: 1, y: 2 }, P { x: 2, y: 1 }]), vec![P { x: 2, y: 1 }, P { x: 1, y: 2 }]);",
+        ),
+    ] {
+        let lib = format!(
+            "{TYPES}pub fn value{signature} {{\n    {}\n    {after}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+// #21691: what is taken out of its place, and `into()` in a field.
+#[test]
+fn a_value_taken_out_of_its_place_is_evaluated() -> Result<(), String> {
+    let types = "#[derive(Debug, Default)]
+pub struct T {
+    pub name: Option<String>,
+    pub items: Vec<i32>,
+}
+";
+    for (signature, change, agrees, separates) in [
+        (
+            "(&mut self) -> Option<String>",
+            ("self.name.take()", "self.name.clone()"),
+            "let mut t = T { name: Some(\"a\".into()), ..T::default() };
+assert_eq!(t.value(), Some(\"a\".to_string()));",
+            "let mut t = T { name: Some(\"a\".into()), ..T::default() };
+t.value();
+assert_eq!(t.value(), Some(\"a\".to_string()));",
+        ),
+        (
+            "(&mut self) -> Vec<i32>",
+            ("std::mem::take(&mut self.items)", "self.items.clone()"),
+            "let mut t = T { items: vec![1], ..T::default() };
+assert_eq!(t.value(), vec![1]);",
+            "let mut t = T { items: vec![1], ..T::default() };
+t.value();
+assert_eq!(t.value(), vec![1]);",
+        ),
+        (
+            "(&mut self) -> Option<String>",
+            (
+                "std::mem::replace(&mut self.name, None)",
+                "std::mem::replace(&mut self.name, Some(String::new()))",
+            ),
+            "assert_eq!(T::default().value(), None);",
+            "let mut t = T::default();
+t.value();
+assert_eq!(t.value(), Some(String::new()));",
+        ),
+    ] {
+        let lib = format!(
+            "{types}impl T {{\n    pub fn value{signature} {{\n        {}\n    }}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+// #21691: a method right below the changed one, which stands on one line.
+#[test]
+fn a_method_beside_a_one_line_function_is_evaluated() -> Result<(), String> {
+    let line = "    pub fn new(url: &str) -> Self { R { url: url.into(), tries: 3 } }";
+    let lib = |new: &str| {
+        format!(
+            "pub struct R {{ url: String, pub tries: u32 }}\nimpl R {{\n{new}\n    pub fn tries(mut self, n: u32) -> Self {{ self.tries = n; self }}\n    pub fn get(&self) -> u32 {{ self.tries }}\n}}\n"
+        )
+    };
+    let set = "assert_eq!(R::new(\"a\").tries(5).get(), 5);";
+    let change = ("tries: 1", "tries: 3");
+    assert!(!exposed(&lib(line), change, set)?);
+    assert!(exposed(
+        &lib(line),
+        change,
+        "assert_eq!(R::new(\"a\").tries, 3);"
+    )?);
+    Ok(())
+}
+
 const PRICE: &str = "pub fn price(n: i32) -> i32 {
     let base = n;
     base * 3
@@ -1304,6 +1627,138 @@ pub fn cut(n: i32) -> i32 {
         ("part * 3 / 5", "part / 5 * 3"),
         "assert_eq!(cut(0), 0);"
     )?);
+    Ok(())
+}
+
+// #21754: a second test that calls the function and checks nothing.
+#[test]
+fn a_test_that_checks_nothing_gives_no_credit() -> Result<(), String> {
+    let lib = "pub fn area(w: u32) -> u32 {\n    w + 2\n}\n";
+    let beside = |second: &str| {
+        let test = format!("assert_eq!(area(2), 4);\n}}\n{second}\n");
+        // The harness closes the last test.
+        exposed(
+            lib,
+            ("w * 2", "w + 2"),
+            test.trim_end().trim_end_matches('}'),
+        )
+    };
+    for call in [
+        "let _ = area(5);",
+        "println!(\"{}\", area(5));",
+        "for w in 0..5 { area(w); }",
+        "assert_ne!(area(5), 99);",
+        "assert_eq!(area(5), area(5));",
+        "let v = area(5); drop(v);",
+        "std::hint::black_box(area(std::hint::black_box(5)));",
+        "assert!(std::panic::catch_unwind(|| area(5)).is_ok());",
+        "let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| area(5)));",
+    ] {
+        let second = format!("#[test]\nfn runs_too() {{\n    {call}\n}}");
+        assert!(!beside(&second)?, "{call}");
+    }
+    for second in [
+        "#[test]\nfn also() {\n    assert_eq!(area(5), 7);\n}",
+        // A helper, or a `drop` of the test's own, may check the value.
+        "fn check(v: u32) {\n    assert_eq!(v, 7);\n}\n#[test]\nfn also() {\n    check(area(5));\n}",
+        "fn drop(v: u32) {\n    assert_eq!(v, 7);\n}\n#[test]\nfn also() {\n    drop(area(5));\n}",
+    ] {
+        assert!(beside(second)?, "{second}");
+    }
+    Ok(())
+}
+
+/// Whether `price` reads `exposed` when one test calls it where both versions
+/// agree and a second one, `seen`, tells them apart.
+fn told_apart(beside: &str, top: &str, seen: &str) -> Result<bool, String> {
+    let lib = format!("pub fn price(n: i32) -> i32 {{\n    n * 3\n}}\n{beside}");
+    let test = format!("assert_eq!(price(0), 0);\n}}\n{top}\n#[test]\nfn seen() {{\n    {seen}");
+    exposed(&lib, ("n * 2", "n * 3"), &test)
+}
+
+// #21754: a `return` in the closure of `catch_unwind` ends the closure.
+#[test]
+fn a_return_in_catch_unwind_does_not_end_the_test() -> Result<(), String> {
+    for run in [
+        "|| { return price(0); }",
+        "|| { let n: Option<i32> = None; let k = n?; Some(price(k)) }",
+        "std::panic::AssertUnwindSafe(|| { if price(0) == 0 { return; } price(0); })",
+    ] {
+        for (check, seen) in [("price(2), 6", true), ("price(0), 0", false)] {
+            let test = format!("let _ = std::panic::catch_unwind({run}); assert_eq!({check});");
+            assert_eq!(told_apart("", "", &test)?, seen, "{test}");
+        }
+    }
+    Ok(())
+}
+
+// #21754: a `drop` or `black_box` that checks the value.
+#[test]
+fn a_drop_with_another_meaning_keeps_the_credit() -> Result<(), String> {
+    let guard = "pub struct Want(pub i32);\nimpl Drop for Want {\n    fn drop(&mut self) {\n        assert_eq!(self.0, 6);\n    }\n}\n";
+    let library =
+        "pub mod check {\n    pub fn drop(got: i32) {\n        assert_eq!(got, 6);\n    }\n}\n";
+    let own_std = "mod std {\n    pub mod hint {\n        pub fn black_box(got: i32) {\n            assert_eq!(got, 6);\n        }\n    }\n}";
+    for (beside, top, seen) in [
+        (
+            "",
+            "",
+            "let drop = |got: i32| assert_eq!(got, 6); drop(price(2));",
+        ),
+        (guard, "", "drop(Want(price(2)));"),
+        (guard, "", "let _want = Want(price(2));"),
+        (library, "use app::check::*;", "drop(price(2));"),
+        ("", own_std, "std::hint::black_box(price(2));"),
+        (
+            "",
+            "macro_rules! check {\n    ($name:ident) => {\n        fn $name(got: i32) {\n            assert_eq!(got, 6);\n        }\n    };\n}\ncheck!(drop);",
+            "drop(price(2));",
+        ),
+    ] {
+        assert!(told_apart(beside, top, seen)?, "{beside}{top}{seen}");
+    }
+    assert!(!told_apart("", "", "drop(price(2));")?);
+    Ok(())
+}
+
+// #21686: a comparison that never says `Equal` leaves equal keys in an order
+// that depends on the sort.
+#[test]
+fn a_sort_without_equal_gives_no_answer() -> Result<(), String> {
+    let less = "if a.0 < b.0 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }";
+    let lib = format!(
+        "pub fn first(mut v: Vec<(i32, i32)>) -> i32 {{\n    v.sort_by(|a, b| {less});\n    v[0].1 * 3\n}}\n"
+    );
+    let change = ("v[0].1 * 2", "v[0].1 * 3");
+    let equal = "assert_eq!(first(vec![(1, 1), (1, 5)]), 3);";
+    assert!(exposed(&lib, change, equal)?);
+    assert!(!exposed(
+        &lib,
+        change,
+        "assert_eq!(first(vec![(2, 7), (1, 0)]), 0);"
+    )?);
+    Ok(())
+}
+
+// #21691: an array keeps its length when its values are taken, and `mem` may
+// be a module of the file.
+#[test]
+fn a_take_that_is_not_read_gives_no_answer() -> Result<(), String> {
+    let array = "pub fn len(n: usize) -> usize {\n    let mut a = [n, n];\n    let old = std::mem::take(&mut a);\n    a.len() * old[0]\n}\n";
+    let change = ("a.len() + old[0]", "a.len() * old[0]");
+    assert!(exposed(array, change, "assert_eq!(len(3), 6);")?);
+    let own = "pub mod mem {\n    pub fn take(n: &mut i32) -> i32 {\n        *n += 1;\n        *n\n    }\n}\npub fn next(mut n: i32) -> i32 {\n    let old = mem::take(&mut n);\n    old * 3\n}\n";
+    let change = ("old * 2", "old * 3");
+    assert!(exposed(own, change, "assert_eq!(next(0), 3);")?);
+    Ok(())
+}
+
+// #21686: an operator written for a type and for a reference to it.
+#[test]
+fn an_operator_of_a_reference_gives_no_answer() -> Result<(), String> {
+    let lib = "#[derive(Clone, Copy)]\npub struct M(pub i32);\nimpl std::ops::Add for M {\n    type Output = i32;\n    fn add(self, _o: M) -> i32 {\n        0\n    }\n}\nimpl std::ops::Add for &M {\n    type Output = i32;\n    fn add(self, o: &M) -> i32 {\n        self.0 + o.0\n    }\n}\npub fn sum(a: M, b: M) -> i32 {\n    (&a + &b) * 3\n}\n";
+    let change = ("(&a + &b) * 2", "(&a + &b) * 3");
+    assert!(exposed(lib, change, "assert_eq!(sum(M(1), M(2)), 9);")?);
     Ok(())
 }
 

@@ -6126,7 +6126,16 @@ type), a type with lifetimes, a constant of the body,
 type's own `impl`, an `into()` inside `Ok`, `Err` or `Some`, and an
 integer's `try_from` (#21675), `cmp` and `Ordering`, `try_into`, `splitn`,
 `split_at`, `windows` and `chunks`, and a function named where a closure can
-stand, as in `map(ToString::to_string)` (#21680). It
+stand, as in `map(ToString::to_string)` (#21680), and `collect()` into a `Result` or an
+`Option`, and an `into()` that makes a `Box<dyn Error>` (#21682). A closure
+that a local holds is run where it is called, if nothing it reads is written or
+bound twice, and so is the one function that a body declares (#21683). An
+operator that a type of the file implements, the default method of a trait,
+`..Default::default()`, the number of a variant and the sorts that take a
+closure are read too (#21686), and so are `Option::take`, `std::mem::take`,
+`std::mem::replace` and an `into()` that fills a field of a struct (#21691). A
+second test that only calls the owner is run like the first, also through
+`drop`, `std::hint::black_box` or `std::panic::catch_unwind` (#21754). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct
@@ -6168,7 +6177,7 @@ What a function leaves in `&mut self` or a `&mut` argument goes back to the
 test and is compared with the returned value (#21653), so a changed call that
 writes an object is run too. Where a call is still made with other arguments
 and another finding asks what it writes, the finding that asks whether the call
-is made keeps its reading (RIPR-SPEC-0351).
+is made (RIPR-SPEC-0351) is read from a run without the call (#21686).
 
 A changed condition is run the same way as a returned value (#21597), and so
 is a changed match arm or error path (#21660). Another

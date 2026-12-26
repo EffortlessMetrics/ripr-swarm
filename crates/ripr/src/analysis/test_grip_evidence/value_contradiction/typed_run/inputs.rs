@@ -7,7 +7,7 @@ use super::durations;
 use super::grid::separation_grid;
 use super::lists::{MAX_PARTS, example_lists};
 use super::machine::Machine;
-use super::reader::{Program, Type, declared};
+use super::reader::{Program, Type, declared, type_of_the_file};
 use super::texts::example_texts;
 use super::values::{Data, optional};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -34,8 +34,7 @@ pub(super) fn versions_differ(
     (baseline_text, baseline): &(&str, Program),
     context: &Context<'_>,
 ) -> bool {
-    let differ = || {
-        let parameters = &current.functions.first()?.parameters;
+    let differ = |parameters: &[(Option<String>, Type)]| {
         let start = parameters
             .iter()
             .map(|(_, ty)| example(ty, context, false, MAX_DEPTH))
@@ -68,7 +67,27 @@ pub(super) fn versions_differ(
         }
         None
     };
-    differ().is_some()
+    let Some(owner) = current.functions.first() else {
+        return false;
+    };
+    // A parameter with a trait is tried as each type that has it.
+    let implementers = |ty: &Type| match ty {
+        Type::Implementer(name) => context.implementers(name),
+        _ => Vec::new(),
+    };
+    let parameters = owner.parameters.iter();
+    let ways = parameters.map(|(_, ty)| implementers(ty).len()).max();
+    (0..ways.unwrap_or(0).max(1)).any(|way| {
+        let parameters = owner.parameters.iter().map(|(name, ty)| {
+            let found = implementers(ty);
+            let ty = match found.get(way % found.len().max(1)) {
+                Some(found) => type_of_the_file(found, context),
+                None => ty.clone(),
+            };
+            (name.clone(), ty)
+        });
+        differ(&parameters.collect::<Vec<_>>()).is_some()
+    })
 }
 
 struct Examples<'a, 'c> {
@@ -122,6 +141,8 @@ impl Examples<'_, '_> {
                     self.add_inputs(part, named, inputs)?;
                 }
             }
+            // Only a parameter itself stands for each type with the trait.
+            Type::Implementer(_) => return None,
             ty => inputs.push((ty.clone(), named)),
         }
         Some(())
@@ -152,6 +173,17 @@ impl Examples<'_, '_> {
                 let some = parts.map(|part| optional(Some(part)));
                 std::iter::once(optional(None)).chain(some).collect()
             }
+            Type::Result(parts) => {
+                let [value, error] = &**parts;
+                let made = |variant, parts: Vec<Data>| {
+                    let parts = parts.into_iter();
+                    parts.map(move |part| Data::Variant(variant, Some(Box::new(part))))
+                };
+                let failed = self.of_type(error, depth).into_iter().take(1);
+                made("Err", failed.collect())
+                    .chain(made("Ok", self.of_type(value, depth)))
+                    .collect()
+            }
             Type::List(part) => {
                 // As many as for one input: they all stand in one list.
                 let alone = Examples { varied: 1, ..*self };
@@ -166,6 +198,11 @@ impl Examples<'_, '_> {
                     return Vec::new();
                 };
                 self.of_fields(&record, depth)
+            }
+            Type::Implementer(name) => {
+                let records = self.context.implementers(name).into_iter();
+                let types = records.map(|name| type_of_the_file(&name, self.context));
+                types.flat_map(|ty| self.of_type(&ty, depth)).collect()
             }
             Type::Array(part, length) => {
                 let part = self.of_type(part, depth);
@@ -274,13 +311,17 @@ fn wholes(parts: Vec<Vec<Data>>, whole: impl Fn(Vec<Data>) -> Data) -> Vec<Data>
     let most = parts.iter().map(Vec::len).max().unwrap_or(0);
     let mut found = Vec::new();
     for at in 0..most.min(MAX_WHOLES) {
-        // Each part goes through its values at another pace, so that two of
-        // one type are not always alike.
+        // Each part goes through its values at another pace, and every second
+        // one now and then from their end, so that two of one type are not
+        // always alike or in one order.
         let chosen = parts.iter().enumerate();
         let chosen = chosen.filter_map(|(place, values)| {
-            values
-                .get((at * (place + 1) + place) % values.len())
-                .cloned()
+            let steps = (at * (place + 1) + place) % values.len();
+            if place % 2 == 1 && at % 2 == 1 {
+                values.iter().rev().nth(steps).cloned()
+            } else {
+                values.get(steps).cloned()
+            }
         });
         found.push(whole(chosen.collect()));
     }
@@ -328,7 +369,7 @@ fn example(ty: &Type, context: &Context<'_>, derived: bool, depth: usize) -> Opt
             let part = example(part, context, derived, depth)?;
             (*length <= MAX_PARTS).then(|| Data::Array(vec![part; *length]))?
         }
-        Type::Other => return None,
+        Type::Implementer(_) | Type::Result(_) | Type::Other => return None,
     })
 }
 

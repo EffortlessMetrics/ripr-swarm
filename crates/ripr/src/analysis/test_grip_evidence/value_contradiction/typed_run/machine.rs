@@ -215,6 +215,7 @@ impl<'p> Machine<'p> {
             | Expression::Or(..)
             | Expression::Compare(..)
             | Expression::Arithmetic(..)
+            | Expression::Operator(..)
             | Expression::Assign(..) => self.operation(expression),
             Expression::If(..) | Expression::Match(..) | Expression::Block(_) => {
                 self.branch(expression)
@@ -230,6 +231,7 @@ impl<'p> Machine<'p> {
             | Expression::Variant(..) => self.composite(expression),
             Expression::Call(..)
             | Expression::Method(..)
+            | Expression::Apply(..)
             | Expression::Total(..)
             | Expression::Lent(_)
             | Expression::Change(..) => self.invocation(expression),
@@ -255,6 +257,10 @@ impl<'p> Machine<'p> {
                 integers::fitted(&value_of!(self.expression(inner)), *ty)?
             }
             Expression::Parse(ty, inner) => parsing::parse(&value_of!(self.expression(inner)), ty)?,
+            Expression::Digits(ty, text, radix) => {
+                let text = value_of!(self.expression(text));
+                parsing::digits(&text, &value_of!(self.expression(radix)), *ty)?
+            }
             Expression::Negate(inner) => {
                 values::negate(&value_of!(self.expression(inner)), unlinked)?
             }
@@ -348,6 +354,17 @@ impl<'p> Machine<'p> {
                 let left = value_of!(self.expression(left));
                 let right = value_of!(self.expression(right));
                 values::arithmetic(*op, &left, &right, unlinked)?
+            }
+            Expression::Operator(op, left, right, places) => {
+                let left = value_of!(self.expression(left));
+                let right = value_of!(self.expression(right));
+                match &left {
+                    Data::Record(shape, _) => {
+                        let (_, place) = places.iter().find(|(ty, _)| shape.ty() == ty)?;
+                        self.at((*place)?, vec![left, right], &[None, None])?
+                    }
+                    _ => values::arithmetic(*op, &left, &right, unlinked)?,
+                }
             }
             Expression::Assign(place, op, right) => {
                 let right = value_of!(self.expression(right));
@@ -518,7 +535,9 @@ impl<'p> Machine<'p> {
                     return None;
                 }
                 let (closure, arguments) = match arguments.split_last() {
-                    Some((closure @ Expression::Closure(..), before)) => (Some(closure), before),
+                    Some((closure @ (Expression::Closure(..) | Expression::Held(_)), before)) => {
+                        (Some(closure), before)
+                    }
                     _ => (None, arguments.as_slice()),
                 };
                 for argument in arguments {
@@ -532,9 +551,23 @@ impl<'p> Machine<'p> {
                 match (place, closure) {
                     (Some(_), Some(_)) => return None,
                     (Some((_, place)), None) => {
-                        let mut lent = vec![stands.as_ref()];
+                        // `T::new().take()`: nothing reads what is left there.
+                        let made = matches!(
+                            **receiver,
+                            Expression::Call(..) | Expression::Record(..) | Expression::Constant(_)
+                        );
+                        let dropped = Place {
+                            local: String::new(),
+                            steps: Vec::new(),
+                        };
+                        let outer = self.locals.len();
+                        self.locals.push((String::new(), Data::Unit));
+                        let stands = stands.as_ref().or(made.then_some(&dropped));
+                        let mut lent = vec![stands];
                         lent.extend(arguments.iter().map(lent_place));
-                        self.at((*place)?, found, &lent)?
+                        let value = self.at((*place)?, found, &lent)?;
+                        self.locals.truncate(outer);
+                        value
                     }
                     // What the standard library would write is not read.
                     (None, _) if arguments.iter().any(|lent| lent_place(lent).is_some()) => {
@@ -545,6 +578,16 @@ impl<'p> Machine<'p> {
                     }
                     (None, None) => values::method(name, found.first()?, found.get(1..)?)?,
                 }
+            }
+            Expression::Apply(closure, arguments) => {
+                let mut found = Vec::new();
+                for argument in arguments {
+                    if lent_place(argument).is_some() {
+                        return None;
+                    }
+                    found.push(value_of!(self.expression(argument)));
+                }
+                self.apply(closure, found)?
             }
             // An empty list has no part to take the type from.
             Expression::Total(op, ty, list) => {
@@ -567,6 +610,16 @@ impl<'p> Machine<'p> {
             }
             Expression::Change(place, method, arguments) => {
                 let path = self.path_to(place)?;
+                if let [closure @ (Expression::Closure(..) | Expression::Held(_))] =
+                    arguments.as_slice()
+                {
+                    let Data::Array(parts) = self.at_place(&place.local, &path)?.clone() else {
+                        return None;
+                    };
+                    let parts = self.rearranged(method, parts, closure)?;
+                    *self.at_place(&place.local, &path)? = Data::Array(parts);
+                    return Some(Outcome::Value(Data::Unit));
+                }
                 let mut found = Vec::new();
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
@@ -579,8 +632,10 @@ impl<'p> Machine<'p> {
 
     /// What `closure` gives for `arguments`.
     pub(super) fn apply(&mut self, closure: &Expression, arguments: Vec<Data>) -> Option<Data> {
-        let Expression::Closure(parameters, body) = closure else {
-            return None;
+        let (parameters, body) = match closure {
+            Expression::Closure(parameters, body) => (parameters, body),
+            Expression::Held(closure) => return self.apply(closure, arguments),
+            _ => return None,
         };
         if parameters.len() != arguments.len() {
             return None;
@@ -693,13 +748,7 @@ impl<'p> Machine<'p> {
         let place = self.at_place(name, path)?;
         let value = match op {
             Some(op) => values::arithmetic(op, place, &right, unlinked)?,
-            // The place keeps the type its value had.
-            None => match (&*place, right) {
-                (Data::Int(_, Some(ty)), Data::Int(value, None)) if ty.holds(value) => {
-                    Data::Int(value, Some(*ty))
-                }
-                (_, right) => right,
-            },
+            None => right.in_place_of(place),
         };
         *place = value;
         Some(())
@@ -866,6 +915,32 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
         (Type::Option(ty), Data::Variant("Some", Some(payload))) => {
             Some(values::optional(Some(typed(ty, (**payload).clone())?)))
         }
+        (Type::Result(parts), Data::Variant(variant @ ("Ok" | "Err"), Some(payload))) => {
+            let [value, error] = &**parts;
+            let ty = if *variant == "Ok" { value } else { error };
+            let payload = typed(ty, (**payload).clone())?;
+            Some(Data::Variant(variant, Some(Box::new(payload))))
+        }
+        // The first `None` or `Err` is the answer.
+        (Type::Option(_) | Type::Result(_), Data::Gathered(parts)) => {
+            let mut held = Vec::new();
+            for part in parts {
+                match part {
+                    Data::Variant("Some" | "Ok", Some(payload)) => held.push((**payload).clone()),
+                    Data::Variant("None" | "Err", _) => return typed(ty, part.clone()),
+                    _ => return None,
+                }
+            }
+            let variant = if matches!(ty, Type::Option(_)) {
+                "Some"
+            } else {
+                "Ok"
+            };
+            typed(
+                ty,
+                Data::Variant(variant, Some(Box::new(Data::Gathered(held)))),
+            )
+        }
         (Type::Text, Data::Gathered(parts)) => lists::gathered_text(parts).map(Data::Text),
         (Type::Duration, Data::Duration(_))
         | (Type::Bool, Data::Bool(_))
@@ -877,7 +952,7 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
             let parts = parts.iter().map(|part| typed(ty, part.clone()));
             Some(Data::Array(parts.collect::<Option<_>>()?))
         }
-        (Type::Other, _) => value.settled().then_some(value),
+        (Type::Other | Type::Implementer(_), _) => value.settled().then_some(value),
         _ => None,
     }
 }

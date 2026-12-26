@@ -2,12 +2,34 @@
 
 use super::decimals::{self, FloatType};
 use super::reader::Type;
-use super::values::Data;
+use super::values::{Data, IntType};
 use ra_ap_syntax::ast::{self, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, SyntaxNode};
 use std::fmt::Debug;
 use std::num::{IntErrorKind, ParseIntError};
 use std::str::FromStr;
+
+/// `ty::from_str_radix(text, radix)`.
+pub(super) fn digits(text: &Data, radix: &Data, ty: IntType) -> Option<Data> {
+    let (Data::Text(text), Data::Int(radix @ 2..=36, _)) = (text, radix) else {
+        return None;
+    };
+    let radix = u32::try_from(*radix).ok()?;
+    let spelled = text.strip_prefix('+').unwrap_or(text);
+    let unsigned = spelled.strip_prefix('-').filter(|_| ty.signed());
+    let plain = !spelled.is_empty()
+        && unsigned
+            .unwrap_or(spelled)
+            .chars()
+            .all(|c| c.is_digit(radix));
+    if plain {
+        // A number past the type is an error of one kind or the other.
+        let value = i128::from_str_radix(text, radix).ok()?;
+        return super::integers::fitted(&Data::Int(value, IntType::named("i64")), ty);
+    }
+    let refused = Data::Refusal("no number".to_string());
+    Some(Data::Variant("Err", Some(Box::new(refused))))
+}
 
 /// `Ok(..)` or `Err(..)` for a text read as the type.
 pub(super) fn parse(text: &Data, ty: &Type) -> Option<Data> {
@@ -90,8 +112,11 @@ enum Held {
 }
 
 /// The type that a `parse()` or an `into()` without one takes from the declared
-/// type of the `let` or the function that its value goes to.
-pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
+/// type of the `let`, the field or the function that its value goes to.
+pub(super) fn wanted_type(
+    call: &ast::MethodCallExpr,
+    of_a_field: impl Fn(&ast::RecordExprField) -> Option<ast::Type>,
+) -> Option<ast::Type> {
     let mut held = if matches!(call.name_ref()?.text(), "parse" | "try_into") {
         Held::Result
     } else {
@@ -137,6 +162,8 @@ pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
             }
             node = parent.parent()?;
             continue;
+        } else if let Some(field) = ast::RecordExprField::cast(parent.clone()) {
+            break of_a_field(&field)?;
         } else if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
             break statement.ty()?;
         } else if ast::ReturnExpr::can_cast(parent.kind()) {

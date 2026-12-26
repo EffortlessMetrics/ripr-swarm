@@ -69,6 +69,11 @@ pub(super) fn method(name: &str, text: &str, arguments: &[Data]) -> Option<Data>
                 "trim_start_matches" => part(text.trim_start_matches(pattern)),
                 "trim_end_matches" => part(text.trim_end_matches(pattern)),
                 "split" => Data::Array(text.split(pattern).map(part).collect()),
+                "matches" => Data::Array(text.matches(pattern).map(part).collect()),
+                "split_inclusive" => Data::Array(text.split_inclusive(pattern).map(part).collect()),
+                "split_terminator" => {
+                    Data::Array(text.split_terminator(pattern).map(part).collect())
+                }
                 "rsplit" => Data::Array(text.rsplit(pattern).map(part).collect()),
                 "split_once" => optional(text.split_once(pattern).map(pair)),
                 "rsplit_once" => optional(text.rsplit_once(pattern).map(pair)),
@@ -81,8 +86,32 @@ pub(super) fn method(name: &str, text: &str, arguments: &[Data]) -> Option<Data>
             let replaced = text.replace(&pattern.as_pattern()?, other);
             bounded(&replaced).then_some(Data::Text(replaced))
         }
+        [pattern, Data::Text(other), Data::Int(most, _)] if name == "replacen" => {
+            let most = usize::try_from(*most).ok()?;
+            let replaced = text.replacen(&pattern.as_pattern()?, other, most);
+            bounded(&replaced).then_some(Data::Text(replaced))
+        }
         _ => None,
     }
+}
+
+/// `text.name(pattern)` for a closure that holds for each of `characters`, and
+/// for no other character of the text.
+pub(super) fn by_character(name: &str, text: &str, characters: &[char]) -> Option<Data> {
+    let part = |part: &str| Data::Text(part.to_string());
+    Some(match name {
+        "split" => Data::Array(text.split(characters).map(part).collect()),
+        "matches" => Data::Array(text.matches(characters).map(part).collect()),
+        "trim_matches" => part(text.trim_matches(characters)),
+        "trim_start_matches" => part(text.trim_start_matches(characters)),
+        "trim_end_matches" => part(text.trim_end_matches(characters)),
+        "starts_with" => Data::Bool(text.starts_with(characters)),
+        "ends_with" => Data::Bool(text.ends_with(characters)),
+        "contains" => Data::Bool(text.contains(characters)),
+        "find" => optional(position(text.find(characters))?),
+        "rfind" => optional(position(text.rfind(characters))?),
+        _ => return None,
+    })
 }
 
 /// Whether a text is short enough to go on with.
@@ -131,8 +160,16 @@ pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
         texts.truncate(1);
         texts.extend([" 7 ", "12", "-3.5", "true", "-4", "0"].map(str::to_string));
     }
+    let asks = |word: &str| versions.iter().any(|version| version.contains(word));
+    if asks("numeric") || asks("digit") {
+        texts.push("7z8".to_string());
+    }
+    // Another number, or none, in each other radix.
+    if asks("from_str_radix") {
+        texts.push("12".to_string());
+    }
     // One that another of these equals in all but its case.
-    if versions.iter().any(|version| version.contains("case")) {
+    if asks("case") {
         texts.push("A".to_string());
     }
     let spelled: Vec<String> = versions.into_iter().flat_map(spelled_texts).collect();

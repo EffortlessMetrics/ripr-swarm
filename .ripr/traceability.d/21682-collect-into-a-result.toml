@@ -1,0 +1,6 @@
+# `collect()` into a `Result` in a whole test run (#21682).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_result_that_holds_a_list_or_any_error_is_evaluated",
+]

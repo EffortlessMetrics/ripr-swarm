@@ -5,9 +5,10 @@ use super::closures;
 use super::context::{Context, Record, function_in, without_lifetimes};
 use super::decimals::{self, FloatType};
 use super::durations;
-use super::imports::{Imports, declared_name, imported_in_a_block};
+use super::imports::{Imports, declared_name, imported_in_a_block, means_another, of_the_library};
 use super::inputs::default_value;
 use super::lists;
+use super::locals;
 use super::parsing::wanted_type;
 use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
 use crate::analysis::syntax::{
@@ -73,6 +74,8 @@ pub(super) enum Type {
     Text,
     Tuple(Vec<Type>),
     Option(Box<Type>),
+    /// `Result<T, E>`, or a `Result<T>` whose error is not known.
+    Result(Box<[Type; 2]>),
     /// A slice or a `Vec`.
     List(Box<Type>),
     /// `[T; 3]`.
@@ -80,6 +83,8 @@ pub(super) enum Type {
     Record(String),
     /// An enum of the file.
     Enum(String),
+    /// A type of the file that implements this trait of the file.
+    Implementer(String),
     /// Any other type: a value keeps what is known of it.
     Other,
 }
@@ -118,6 +123,14 @@ pub(super) enum Expression {
     Or(Box<Expression>, Box<Expression>),
     Compare(CmpOp, Box<Expression>, Box<Expression>),
     Arithmetic(ArithOp, Box<Expression>, Box<Expression>),
+    /// The same where a type of the file implements the operator: the places
+    /// of the functions, by the type on the left.
+    Operator(
+        ArithOp,
+        Box<Expression>,
+        Box<Expression>,
+        Vec<(String, Option<usize>)>,
+    ),
     /// A place, and the value it takes.
     Assign(Place, Option<ArithOp>, Box<Expression>),
     /// `let pattern = value` as a condition.
@@ -166,6 +179,12 @@ pub(super) enum Expression {
     Total(ArithOp, Type, Box<Expression>),
     /// Only as the last argument of a method.
     Closure(Vec<(Pattern, Type)>, Box<Expression>),
+    /// A closure that a local holds, in the place of one.
+    Held(Rc<Expression>),
+    /// A call of one.
+    Apply(Rc<Expression>, Vec<Expression>),
+    /// `u32::from_str_radix(..)`.
+    Digits(IntType, Box<Expression>, Box<Expression>),
     /// The operands of `println!` or `log::debug!`.
     Dropped(Vec<Expression>),
     /// `panic!` and the like.
@@ -264,6 +283,9 @@ impl Program {
         };
         let (mutable, _) = bound_names(test.syntax());
         let body = Reader {
+            function: test.syntax().clone(),
+            closures: Vec::new(),
+            inner: None,
             context,
             self_type: None,
             mutable,
@@ -302,10 +324,24 @@ fn read_function(
     }
     let place = library.names.len();
     let name = function.name()?.text().to_string();
-    library.names.push(match self_type {
+    let name = match self_type {
         Some(ty) if place > 0 => format!("{ty}::{name}"),
         _ => name,
-    });
+    };
+    read_function_as(name, function, self_type, context, library, depth)
+}
+
+/// Reads `function` under a name that finds it in the library.
+fn read_function_as(
+    name: String,
+    function: &ast::Fn,
+    self_type: Option<&str>,
+    context: &Context<'_>,
+    library: &mut Library,
+    depth: usize,
+) -> Option<usize> {
+    let place = library.names.len();
+    library.names.push(name);
     library.functions.push(None);
     let list = function.param_list()?;
     let (mut mutable, names) = bound_names(function.syntax());
@@ -333,6 +369,9 @@ fn read_function(
         writes.push(by_reference);
     }
     let mut reader = Reader {
+        function: function.syntax().clone(),
+        closures: Vec::new(),
+        inner: locals::inner_function(&function.body()?).map(|inner| (inner, None)),
         context,
         self_type,
         mutable,
@@ -426,7 +465,7 @@ fn only_lifetimes(parameters: Option<ast::GenericParamList>) -> bool {
 /// The names that `node` binds with `mut`, and every name it binds. A name that
 /// a `match` or the like binds without it as well is none of the first: there
 /// it may stand for a part of what it is taken from, and a write goes there.
-fn bound_names(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
+pub(super) fn bound_names(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
     let mut mutable = Vec::new();
     let mut parts = Vec::new();
     let mut all = Vec::new();
@@ -480,6 +519,10 @@ pub(super) fn declared(
             if let Some(part) = part_of(&path.path()?, "Option") {
                 return Some(Type::Option(Box::new(within(&part))));
             }
+            if let Some((value, error)) = parts_of_a_result(&path.path()?) {
+                let error = error.map_or(Type::Other, |error| within(&error));
+                return Some(Type::Result(Box::new([within(&value), error])));
+            }
             let name = without_lifetimes(&path.syntax().text().to_string());
             // Whether it is borrowed or owned is not kept: `==` does not see it.
             if ["Cow", "std::borrow::Cow"]
@@ -513,9 +556,10 @@ pub(super) fn declared(
             let text = ty.syntax().text().to_string();
             match text.as_str() {
                 "impl Into<String>" | "impl AsRef<str>" => Type::Text,
-                _ => Type::Other,
+                _ => implementer(ty, context),
             }
         }
+        ast::Type::DynTraitType(_) => implementer(ty, context),
         ast::Type::TupleType(parts) if parts.fields().next().is_some() => {
             Type::Tuple(parts.fields().map(|part| within(&part)).collect())
         }
@@ -529,6 +573,11 @@ fn holder<'n>(path: &'n str, self_type: Option<&'n str>) -> Option<&'n str> {
         "Self" => self_type,
         last => Some(last),
     }
+}
+
+fn of_a_character(named: &ast::PathExpr) -> bool {
+    let qualifier = named.path().and_then(|path| path.qualifier());
+    qualifier.is_some_and(|holder| holder.syntax().text() == "char")
 }
 
 /// What names a method of the library in `map(str::len)`.
@@ -548,6 +597,33 @@ fn ordering_variant(holder: &str, name: &str) -> Option<&'static str> {
         .find(|variant| *variant == name && holds.contains(&holder))
 }
 
+/// `impl Shape` or `dyn Shape`, for a trait of the file.
+fn implementer(ty: &ast::Type, context: &Context<'_>) -> Type {
+    let text = ty.syntax().text().to_string();
+    match text.split_once(' ') {
+        Some((_, name)) if !context.implementers(name).is_empty() => {
+            Type::Implementer(name.to_string())
+        }
+        _ => Type::Other,
+    }
+}
+
+/// The method that an operator calls on a type of the file.
+fn operator_method(op: ArithOp) -> &'static str {
+    match op {
+        ArithOp::Add => "add",
+        ArithOp::Sub => "sub",
+        ArithOp::Mul => "mul",
+        ArithOp::Div => "div",
+        ArithOp::Rem => "rem",
+        ArithOp::Shl => "shl",
+        ArithOp::Shr => "shr",
+        ArithOp::BitXor => "bitxor",
+        ArithOp::BitOr => "bitor",
+        ArithOp::BitAnd => "bitand",
+    }
+}
+
 /// `Rc` for `std::rc::Rc`.
 fn without_the_library(path: &str) -> &str {
     [
@@ -565,7 +641,7 @@ fn without_the_library(path: &str) -> &str {
 }
 
 /// A struct or an enum; a value of a type that is not read fits neither.
-fn type_of_the_file(name: &str, context: &Context<'_>) -> Type {
+pub(super) fn type_of_the_file(name: &str, context: &Context<'_>) -> Type {
     if context.variants(name).is_some() {
         Type::Enum(name.to_string())
     } else {
@@ -589,7 +665,41 @@ fn part_of(path: &ast::Path, name: &str) -> Option<ast::Type> {
     arguments.next().is_none().then(|| part.ty()).flatten()
 }
 
+/// `Box<dyn Error>`. Only its text can be read, which is the text of what was
+/// boxed.
+fn is_any_error(ty: &ast::Type) -> bool {
+    let text = ty.syntax().text().to_string();
+    let inside = text.strip_prefix("Box<dyn ").unwrap_or_default();
+    ["Error", "std::error::Error"].iter().any(|error| {
+        let rest = inside.strip_prefix(error);
+        rest.is_some_and(|rest| rest.starts_with(['>', ' ']))
+    })
+}
+
+/// The two parts of `Result<T, E>`. An alias that a file or a library gives the
+/// same name takes `T` alone.
+fn parts_of_a_result(path: &ast::Path) -> Option<(ast::Type, Option<ast::Type>)> {
+    let segment = path.segment()?;
+    if path.qualifier().is_some() || segment.name_ref()?.text() != "Result" {
+        return None;
+    }
+    let arguments = segment.generic_arg_list()?.generic_args();
+    let arguments = arguments.map(|argument| match argument {
+        ast::GenericArg::TypeArg(part) => part.ty(),
+        _ => None,
+    });
+    let mut parts = arguments.collect::<Option<Vec<_>>>()?.into_iter();
+    let found = (parts.next()?, parts.next());
+    parts.next().is_none().then_some(found)
+}
+
 struct Reader<'a, 'c> {
+    /// The whole function that is read.
+    function: SyntaxNode,
+    /// The closures that the locals of the blocks around hold.
+    closures: Vec<(String, Rc<Expression>)>,
+    /// The function that the body declares, and its place once it is read.
+    inner: Option<(ast::Fn, Option<usize>)>,
     context: &'a Context<'c>,
     /// The type of the `impl` around the function.
     self_type: Option<&'a str>,
@@ -619,6 +729,13 @@ impl Reader<'_, '_> {
     }
 
     fn block(&mut self, block: &ast::BlockExpr, depth: usize) -> Option<Block> {
+        let outer = self.closures.len();
+        let read = self.statements(block, depth);
+        self.closures.truncate(outer);
+        read
+    }
+
+    fn statements(&mut self, block: &ast::BlockExpr, depth: usize) -> Option<Block> {
         let depth = depth.checked_sub(1)?;
         if block.modifier().is_some() {
             return None;
@@ -630,6 +747,10 @@ impl Reader<'_, '_> {
                 ast::Stmt::LetStmt(statement) => {
                     if has_attribute(statement.syntax()) {
                         return None;
+                    }
+                    if let Some(ast::Expr::ClosureExpr(closure)) = statement.initializer() {
+                        self.hold(&statement, &closure, depth)?;
+                        continue;
                     }
                     let otherwise = match statement.let_else() {
                         Some(otherwise) => Some(self.block(&otherwise.block_expr()?, depth)?),
@@ -653,6 +774,11 @@ impl Reader<'_, '_> {
                 }
                 // Its value is read where its name is.
                 ast::Stmt::Item(ast::Item::Const(item)) if self.holds_constant(&item) => continue,
+                ast::Stmt::Item(ast::Item::Fn(item))
+                    if (self.inner.as_ref()).is_some_and(|(inner, _)| *inner == item) =>
+                {
+                    continue;
+                }
                 ast::Stmt::Item(_) => return None,
             });
         }
@@ -661,6 +787,31 @@ impl Reader<'_, '_> {
             None => None,
         };
         Some(Block { statements, tail })
+    }
+
+    /// `let name = |..| ..;`, which is read again where the name is called.
+    fn hold(
+        &mut self,
+        statement: &ast::LetStmt,
+        closure: &ast::ClosureExpr,
+        depth: usize,
+    ) -> Option<()> {
+        let ast::Pat::IdentPat(name) = statement.pat()? else {
+            return None;
+        };
+        let name = name.name()?.text().to_string();
+        if statement.ty().is_some() || !locals::stands_still(&self.function, &name, closure) {
+            return None;
+        }
+        let read = self.closure(closure, depth)?;
+        self.closures.push((name, Rc::new(read)));
+        Some(())
+    }
+
+    fn held(&self, name: &str) -> Option<Rc<Expression>> {
+        let mut held = self.closures.iter();
+        let (_, closure) = held.find(|(held, _)| held == name)?;
+        Some(Rc::clone(closure))
     }
 
     fn holds_constant(&self, item: &ast::Const) -> bool {
@@ -986,7 +1137,23 @@ impl Reader<'_, '_> {
             BinaryOp::LogicOp(LogicOp::And) => Expression::And(left, right),
             BinaryOp::LogicOp(LogicOp::Or) => Expression::Or(left, right),
             BinaryOp::CmpOp(op) => Expression::Compare(op, left, right),
-            BinaryOp::ArithOp(op) => Expression::Arithmetic(op, left, right),
+            BinaryOp::ArithOp(op) => {
+                let places = self.places(operator_method(op), depth);
+                // `&a + &b` calls another function than `a + b`, and a value
+                // here does not say whether it is behind a reference.
+                let by_reference = |(ty, _): &(String, Option<usize>)| {
+                    ty.strip_prefix('&')
+                        .is_some_and(|ty| places.iter().any(|(other, _)| other == ty.trim()))
+                };
+                if places.iter().any(by_reference) {
+                    return None;
+                }
+                if places.is_empty() {
+                    Expression::Arithmetic(op, left, right)
+                } else {
+                    Expression::Operator(op, left, right, places)
+                }
+            }
             BinaryOp::Assignment { .. } => return None,
         })
     }
@@ -1058,15 +1225,43 @@ impl Reader<'_, '_> {
             }
             let name = field.field_name()?;
             let name = name.text().trim_start_matches("r#").to_string();
-            let value = self.expression(&field.expr()?, depth)?;
+            let value = field.expr()?;
+            let value = if value.syntax().text() == "Default::default()" {
+                let (_, ty) = declaration
+                    .fields()
+                    .iter()
+                    .find(|(held, _)| *held == name)?;
+                self.default_of(&self.declared(ty)?, depth)?
+            } else {
+                self.expression(&value, depth)?
+            };
             fields.push((name.clone(), self.field(&declaration, &name, value)?));
         }
         let rest = match (list.spread(), list.dotdot_token()) {
+            (Some(rest), _) if rest.syntax().text() == "Default::default()" => {
+                let shape = declaration.shape();
+                if shape.variant_of.is_some() {
+                    return None;
+                }
+                let call = self.default_of(&Type::Record(shape.name.clone()), depth)?;
+                Some(Box::new(call))
+            }
             (Some(rest), _) => Some(self.boxed(Some(rest), depth)?),
             (None, Some(_)) => return None,
             (None, None) => None,
         };
         Some(Expression::Record(declaration.shape(), fields, rest))
+    }
+
+    /// What `Default` gives for the type: by its own function, or derived.
+    fn default_of(&mut self, ty: &Type, depth: usize) -> Option<Expression> {
+        if let Type::Record(name) | Type::Enum(name) = ty
+            && let Some(function) = self.context.associated(name, "default")
+        {
+            let place = self.member(name, &function, depth)?;
+            return Some(Expression::Call(place, Vec::new()));
+        }
+        Some(Expression::Constant(default_value(ty, self.context)?))
     }
 
     /// `value` held to the type that `declaration` gives `field`.
@@ -1096,6 +1291,9 @@ impl Reader<'_, '_> {
             return None;
         };
         let path = callee.path()?;
+        if let Some(value) = self.kept_from_view(&path, call, depth) {
+            return Some(value);
+        }
         let arguments = call.arg_list()?.args();
         let mut arguments = arguments
             .map(|argument| self.argument(&argument, depth))
@@ -1108,6 +1306,11 @@ impl Reader<'_, '_> {
         let qualifier = path
             .qualifier()
             .map(|qualifier| qualifier.syntax().text().to_string());
+        if qualifier.is_none()
+            && let Some(closure) = self.held(&name)
+        {
+            return Some(Expression::Apply(closure, arguments));
+        }
         let lends = arguments
             .iter()
             .any(|held| matches!(held, Expression::Lent(_)));
@@ -1126,6 +1329,12 @@ impl Reader<'_, '_> {
                 && let Some(ty) = IntType::named(qualifier)
             {
                 return Some(Expression::Fit(ty, argument(&mut arguments)?));
+            }
+            if name == "from_str_radix"
+                && let Some(ty) = IntType::named(qualifier)
+            {
+                let radix = Box::new(arguments.pop()?);
+                return Some(Expression::Digits(ty, argument(&mut arguments)?, radix));
             }
             if name == "from" {
                 if let Some(ty) = IntType::named(qualifier) {
@@ -1149,9 +1358,27 @@ impl Reader<'_, '_> {
                 let unit = durations::UNITS.into_iter().find(|unit| *unit == name)?;
                 return Some(Expression::Duration(unit, argument(&mut arguments)?));
             }
+            if ["std::mem", "core::mem", "mem"].contains(&pointer)
+                && matches!(name.as_str(), "take" | "replace")
+            {
+                // An array keeps its length, which a list here does not say.
+                if self.is_shadowed(qualifier)
+                    || name == "take" && self.context.may_hold_an_array(&self.function)
+                {
+                    return None;
+                }
+                let mut arguments = arguments.into_iter();
+                let Expression::Lent(place) = arguments.next()? else {
+                    return None;
+                };
+                return Some(Expression::Change(place, name, arguments.collect()));
+            }
             if ["std::cmp", "core::cmp", "cmp"].contains(&pointer)
                 && matches!(name.as_str(), "max" | "min")
             {
+                if self.is_shadowed(qualifier) {
+                    return None;
+                }
                 let other = arguments.pop()?;
                 let receiver = argument(&mut arguments)?;
                 return Some(Expression::Method(
@@ -1166,8 +1393,19 @@ impl Reader<'_, '_> {
             if borrowed || name == "new" && ["Box", "Rc", "Arc"].contains(&pointer) {
                 return Some(*argument(&mut arguments)?);
             }
+            // `Vec::from([1, 2])`.
+            if name == "from"
+                && qualifier == "Vec"
+                && matches!(arguments.as_slice(), [Expression::Array(_)])
+            {
+                return arguments.pop();
+            }
             if arguments.is_empty() && name == "new" {
                 match qualifier.as_str() {
+                    // `Vec::<String>::new()`.
+                    _ if qualifier.starts_with("Vec::<") => {
+                        return Some(Expression::Array(Vec::new()));
+                    }
                     "Vec" => return Some(Expression::Array(Vec::new())),
                     "String" => return Some(Expression::Constant(Data::Text(String::new()))),
                     _ => {}
@@ -1208,8 +1446,74 @@ impl Reader<'_, '_> {
         Some(Expression::Call(place, arguments))
     }
 
+    /// `drop(value)`, `black_box(value)` and `catch_unwind(|| value)`. A panic
+    /// ends the reading, so the last one is `Ok`.
+    fn kept_from_view(
+        &mut self,
+        path: &ast::Path,
+        call: &ast::CallExpr,
+        depth: usize,
+    ) -> Option<Expression> {
+        if let Some(name) = path.as_single_name_ref()
+            && bound_names(&self.function)
+                .1
+                .iter()
+                .any(|bound| bound == name.text())
+        {
+            return None;
+        }
+        let meant = of_the_library(path, &self.function)?;
+        let mut arguments = call.arg_list()?.args();
+        let (argument, None) = (arguments.next()?, arguments.next()) else {
+            return None;
+        };
+        match meant.as_str() {
+            "mem::drop" if !self.context.has_a_function("drop") => Some(Expression::Dropped(vec![
+                self.expression(&argument, depth)?,
+            ])),
+            "hint::black_box" => self.expression(&argument, depth),
+            "panic::catch_unwind" => {
+                let run = match &argument {
+                    ast::Expr::CallExpr(wrapped) => {
+                        let ast::Expr::PathExpr(wrapper) = wrapped.expr()? else {
+                            return None;
+                        };
+                        let wrapper = of_the_library(&wrapper.path()?, &self.function)?;
+                        (wrapper == "panic::AssertUnwindSafe")
+                            .then(|| wrapped.arg_list()?.args().next())??
+                    }
+                    _ => argument,
+                };
+                let ast::Expr::ClosureExpr(run) = run else {
+                    return None;
+                };
+                let closure = self.closure(&run, depth)?;
+                // A `return` in it leaves the closure, not the test.
+                run.param_list()?.params().next().is_none().then(|| {
+                    let run = Expression::Apply(Rc::new(closure), Vec::new());
+                    Expression::Variant("Ok", Some(Box::new(run)))
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// The place of `crate::m::f`, or of `Row::f` for an associated function.
     fn place_of(&mut self, qualifier: Option<&str>, name: &str, depth: usize) -> Option<usize> {
+        if qualifier.is_none()
+            && let Some((inner, place)) = self.inner.clone()
+            && inner.name().is_some_and(|inner| inner.text() == name)
+        {
+            if place.is_some() {
+                return place;
+            }
+            // No path of the file is spelled like this.
+            let key = format!("fn {name} {}", self.library.names.len());
+            let (context, library) = (self.context, &mut *self.library);
+            let place = read_function_as(key, &inner, None, context, library, depth);
+            self.inner = Some((inner, place));
+            return place;
+        }
         let holder = match qualifier {
             Some(path) => Some(holder(path, self.self_type)?),
             None => None,
@@ -1240,6 +1544,20 @@ impl Reader<'_, '_> {
         }
     }
 
+    /// The type that `call` takes from where its value goes.
+    fn wanted(&self, call: &ast::MethodCallExpr) -> Option<ast::Type> {
+        wanted_type(call, |field| {
+            let record = field.syntax().ancestors().find_map(ast::RecordExpr::cast)?;
+            let name = field.field_name()?;
+            let name = name.text().trim_start_matches("r#").to_string();
+            let declaration = self.declaration(&record.path()?)?;
+            let mut fields = declaration.fields().iter();
+            fields
+                .find(|(held, _)| *held == name)
+                .map(|(_, ty)| ty.clone())
+        })
+    }
+
     /// `ToString::to_string`, `Some` or the name of a function as the closure
     /// that calls it with the `taken` parts it is given.
     fn named_closure(
@@ -1250,6 +1568,11 @@ impl Reader<'_, '_> {
     ) -> Option<Expression> {
         let path = named.path()?;
         let segment = path.segment()?;
+        if let Some(name) = path.as_single_name_ref()
+            && let Some(closure) = self.held(name.text())
+        {
+            return Some(Expression::Held(closure));
+        }
         if segment.generic_arg_list().is_some() {
             return None;
         }
@@ -1303,10 +1626,12 @@ impl Reader<'_, '_> {
             return None;
         }
         // One of a type or trait of the file is read below.
-        if lists::changes(&name) && self.context.leaves_to_the_library(&name) {
+        // Of an `Option`; an iterator is told how many to take.
+        let emptied = name == "take" && call.arg_list()?.args().next().is_none();
+        if (emptied || lists::changes(&name)) && self.context.leaves_to_the_library(&name) {
             match self.place(call.receiver()?, depth) {
                 Some(place) => {
-                    let arguments = self.all(call.arg_list()?.args(), depth)?;
+                    let arguments = self.arguments(&name, call, depth)?;
                     return Some(Expression::Change(place, name, arguments));
                 }
                 // Of an `Ordering`, which it leaves as it is.
@@ -1318,18 +1643,7 @@ impl Reader<'_, '_> {
         if lists::advances(&name) && !matches!(receiver, Expression::Method(..)) {
             return None;
         }
-        let mut arguments = Vec::new();
-        let mut given = call.arg_list()?.args().peekable();
-        while let Some(argument) = given.next() {
-            let taken = closures::taken(&name).filter(|_| given.peek().is_none());
-            arguments.push(match (&argument, taken) {
-                (ast::Expr::ClosureExpr(closure), _) => self.closure(closure, depth)?,
-                (ast::Expr::PathExpr(named), Some(taken)) => {
-                    self.named_closure(named, taken, depth)?
-                }
-                (other, _) => self.argument(other, depth)?,
-            });
-        }
+        let mut arguments = self.arguments(&name, call, depth)?;
         let total = match name.as_str() {
             "sum" => Some(ArithOp::Add),
             "product" => Some(ArithOp::Mul),
@@ -1346,18 +1660,22 @@ impl Reader<'_, '_> {
         if name == "parse" && of_the_library {
             let ty = match spelled {
                 Some(ty) => ty,
-                None => self.declared(&wanted_type(call)?)?,
+                None => self.declared(&self.wanted(call)?)?,
             };
             return Some(Expression::Parse(ty, Box::new(receiver)));
         }
         if name == "try_into" && of_the_library {
-            let Type::Int(ty) = self.declared(&wanted_type(call)?)? else {
+            let Type::Int(ty) = self.declared(&self.wanted(call)?)? else {
                 return None;
             };
             return Some(Expression::Fit(ty, Box::new(receiver)));
         }
         if name == "into" && of_the_library {
-            let ty = self.declared(&wanted_type(call)?)?;
+            let wanted = self.wanted(call)?;
+            if is_any_error(&wanted) {
+                return Some(receiver);
+            }
+            let ty = self.declared(&wanted)?;
             let receiver = Box::new(receiver);
             return Some(match ty {
                 Type::Int(_) | Type::Float(_) | Type::Char => Expression::Convert(ty, receiver),
@@ -1368,9 +1686,14 @@ impl Reader<'_, '_> {
         }
         if name == "unwrap_or_default"
             && of_the_library
-            && let Expression::Parse(ty, _) = &receiver
+            && let Some(empty) = match &receiver {
+                Expression::Parse(ty, _) => default_value(ty, self.context),
+                _ => (self.wanted(call))
+                    .and_then(|wanted| self.declared(&wanted))
+                    .and_then(|ty| default_value(&ty, self.context)),
+            }
         {
-            arguments.push(Expression::Constant(default_value(ty, self.context)?));
+            arguments.push(Expression::Constant(empty));
             let name = "unwrap_or".to_string();
             return Some(Expression::Method(
                 name,
@@ -1380,16 +1703,62 @@ impl Reader<'_, '_> {
                 None,
             ));
         }
-        let names = self.context.names();
+        let places = self.places(&name, depth);
+        let place = self.place(call.receiver()?, depth);
+        let called = Expression::Method(name, Box::new(receiver), arguments, places, place);
+        Some(match spelled {
+            Some(ty) => Expression::Typed(ty, Box::new(called)),
+            None => called,
+        })
+    }
+
+    /// What the method is called with. The last argument may be a closure.
+    fn arguments(
+        &mut self,
+        name: &str,
+        call: &ast::MethodCallExpr,
+        depth: usize,
+    ) -> Option<Vec<Expression>> {
+        let mut arguments = Vec::new();
+        let mut given = call.arg_list()?.args().peekable();
+        while let Some(argument) = given.next() {
+            let mut taken = closures::taken(name).filter(|_| given.peek().is_none());
+            // `text.split(char::is_whitespace)`.
+            if matches!(&argument, ast::Expr::PathExpr(named) if of_a_character(named)) {
+                taken = Some(1);
+            }
+            arguments.push(match (&argument, taken) {
+                (ast::Expr::ClosureExpr(closure), _) => self.closure(closure, depth)?,
+                (ast::Expr::PathExpr(named), Some(taken)) => {
+                    self.named_closure(named, taken, depth)?
+                }
+                (other, _) => self.argument(other, depth)?,
+            });
+        }
+        Some(arguments)
+    }
+
+    /// Whether the first name of `path` means something else than the module of
+    /// the standard library.
+    fn is_shadowed(&self, path: &str) -> bool {
+        let first = path.split("::").next().unwrap_or(path);
+        let file = self.function.ancestors().last();
+        file.is_some_and(|file| means_another(&file, first)) || self.context.means_another(first)
+    }
+
+    /// The places of the functions called `name`, by the type of the file that
+    /// has them. An empty type stands for all others.
+    fn places(&mut self, name: &str, depth: usize) -> Vec<(String, Option<usize>)> {
         // The first entry of a type is the one that counts.
+        let names = self.context.names();
         let mut places: Vec<_> = names
-            .holders(&name)
+            .holders(name)
             .map(|ty| (ty.to_string(), None))
             .collect();
-        if names.is_hidden(&name) {
+        if names.is_hidden(name) {
             places.push((String::new(), None));
         }
-        for member in self.context.members(&name) {
+        for member in self.context.members(name) {
             let owners = name == self.context.owner()
                 && self.context.self_type() == Some(member.ty.as_str());
             let place = if owners {
@@ -1406,12 +1775,7 @@ impl Reader<'_, '_> {
                 places.push((String::new(), None));
             }
         }
-        let place = self.place(call.receiver()?, depth);
-        let called = Expression::Method(name, Box::new(receiver), arguments, places, place);
-        Some(match spelled {
-            Some(ty) => Expression::Typed(ty, Box::new(called)),
-            None => called,
-        })
+        places
     }
 
     /// An argument, which may lend a place to the function.
@@ -1735,7 +2099,7 @@ fn literal_pattern(literal: &ast::LiteralPat) -> Option<Data> {
     }
 }
 
-fn constant(literal: &ast::Literal) -> Option<Data> {
+pub(super) fn constant(literal: &ast::Literal) -> Option<Data> {
     match literal.kind() {
         ast::LiteralKind::Bool(value) => Some(Data::Bool(value)),
         ast::LiteralKind::String(text) => Some(Data::Text(text.value().ok()?.into_owned())),
