@@ -396,6 +396,38 @@ argument of a builtin that cannot change it (`len`, `print`, `sum`, `min`,
 `max`, `any`, `all`, `bool`, `repr`, `str`, `sorted`). A module that binds
 one of those names, or `enumerate` in the loop header, refuses it too.
 
+## Added conditions no observed input makes true (#21599)
+
+The header of a newly added arm hides an edit the same way its body does.
+When a diff adds `if X:` together with its whole body, and `X` is provably
+false for every strong related call, each observed input runs the code it
+ran before the change, so a strong assertion passes on any condition that
+is false for those calls. The header reads `weakly_exposed` and names `X`
+as the missing input (`added_condition.rs`).
+
+The reading engages only when the header is a one-line `if X:` with no
+counterpart in the old file and no `elif` or `else` arm; every line of its
+body was added by the same diff, pairs with no removed line, and carries a
+text no removed line carries; every strong related call binds readable
+inputs; the owner is a module-level function that does not call itself
+(a base class or a protocol calls a method under no name this reads); and the workspace names the owner
+only on its own `def` line, on import lines that keep its name, and in test
+calls a call row was read for. A helper, a fixture, another caller, an
+alias, a renamed import, `partial`, `getattr` or a test with a weaker
+assertion may pass an input no row holds, so each of them keeps the
+existing verdict. Every operand Python evaluates must be read, in its
+short-circuit order: an operand that cannot be read may raise, which a test
+notices. A grouped `and` / `or` inside an operand is not read. An added body that holds a `yield`, an `import` or a compound statement, or binds a name the function spells elsewhere that is not a parameter, changes the function for every input and keeps the existing verdict. `X` is read with the guard
+rule's own condition reader, so a parameter rebound before the header, a
+call, or a non-literal row leaves it undecided.
+
+Everything else keeps the existing verdict: a header that replaces an old
+line, a body of moved old code (it stops running for the observed inputs,
+which a test can notice), an `elif` or `else` arm (it starts running for
+them), a multi-line header, an `elif` header, a recursive owner, and a call
+whose arguments are not read. A condition every observed input makes true
+is not read either.
+
 ## Unentered `if` arms inside a loop body (#17965)
 
 The same all-rows-excluded rule covers a changed line inside an `if` arm
@@ -740,6 +772,12 @@ text is display only and never feeds a decision:
   `python_len_guard_unentered_weakly_exposed` and
   `python_len_guard_entered_control` pin the pairs end to end.
 
+- `crates/ripr/tests/python_added_condition.rs` (#21599) covers an added
+  condition that is false for every observed input, and the controls: an
+  input that makes it true, a body of moved old code, an `else` arm and a
+  recursive owner. Fixtures `python_added_condition_never_true` and
+  `python_added_condition_true_control` pin the pair end to end.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/python/guard_atoms.rs` owns the
@@ -750,6 +788,9 @@ text is display only and never feeds a decision:
   `classify.rs`.
 - `crates/ripr/src/analysis/language/python/handler_entry.rs` owns the
   `except` handler and `try ... else` entry reading, chained last.
+- `crates/ripr/src/analysis/language/python/added_condition.rs` owns the
+  added-header reading; `python.rs` supplies the all-new-arm fact from the
+  diff.
 - `crates/ripr/src/analysis/language/python/guard_activation.rs` owns the
   guard reading, row exclusion, and fail-open shapes.
 - `crates/ripr/src/analysis/language/python/boundary.rs::strong_owner_call_rows_with_gaps`

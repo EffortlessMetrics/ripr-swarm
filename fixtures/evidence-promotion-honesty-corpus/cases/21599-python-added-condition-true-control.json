@@ -1,0 +1,22 @@
+{
+  "id": "python_added_condition_true_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_added_condition_true_control",
+  "vector": "an_input_that_makes_the_added_condition_true_keeps_credit",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

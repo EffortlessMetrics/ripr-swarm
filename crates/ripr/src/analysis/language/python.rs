@@ -25,6 +25,7 @@ use super::{
     LanguageAdapter, LanguageDiffResult, LanguageId, LanguageRepoResult, PreviewFactCacheStats,
     route,
 };
+mod added_condition;
 mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
@@ -2966,6 +2967,38 @@ impl PythonAdapter {
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
+                    added_if_arm_all_new: old_line.is_none()
+                        && added.text.trim_start().starts_with("if ")
+                        && workspace_read
+                            .sources
+                            .get(&changed.path)
+                            .is_some_and(|source| {
+                                added_condition::added_if_arm_is_all_new(
+                                    source,
+                                    added.line,
+                                    |line| {
+                                        changed.added_lines.iter().any(|other| other.line == line)
+                                            && !counterparts.contains_key(&line)
+                                    },
+                                    |text| {
+                                        changed
+                                            .removed_lines
+                                            .iter()
+                                            .any(|removed| removed.text.trim() == text)
+                                    },
+                                )
+                            })
+                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                            .is_some_and(|owner| {
+                                added_condition::owner_named_only_in_tests(
+                                    owner,
+                                    workspace_read
+                                        .sources
+                                        .iter()
+                                        .map(|(file, source)| (file.as_path(), source.as_str())),
+                                    &all_tests,
+                                )
+                            }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
                     entry_test_indices: entry
