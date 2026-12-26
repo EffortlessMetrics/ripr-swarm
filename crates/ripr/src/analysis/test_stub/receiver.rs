@@ -361,6 +361,20 @@ pub(super) fn scope_shadows(scope: &StubScope<'_>, base_name: &str) -> bool {
                     .and_then(|segment| segment.name_ref())
                     .is_some_and(|name| unraw(name.text()) == unraw(base_name));
                 let glob = tree.star_token().is_some();
+                // `use other::Type::{self};` binds `Type` through the group's
+                // own path, which the `self` leaf does not spell.
+                let names_self = |leaf: &ast::UseTree| {
+                    leaf.use_tree_list().is_none()
+                        && leaf.rename().is_none()
+                        && leaf.syntax().text().to_string().trim() == "self"
+                };
+                if names_base
+                    && tree
+                        .use_tree_list()
+                        .is_some_and(|list| list.use_trees().any(|leaf| names_self(&leaf)))
+                {
+                    return true;
+                }
                 if tree.use_tree_list().is_some() || !(names_base || glob) {
                     return false;
                 }

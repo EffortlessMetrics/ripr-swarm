@@ -5283,7 +5283,70 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
     let renamed = format!("{owner}use self::Till as Cash;\nimpl Levy for Cash {{}}\n");
     // An alias hides which type a trait impl is for.
     let aliased = format!("{owner}pub type Cash = Till;\nimpl Levy for Cash {{}}\n");
+    // A glob nested in a group is a glob too (#21645 review).
+    let nested_glob = format!("{owner}use crate::levy::{{self, *}};\nimpl Display for Till {{}}\n");
+    let grouped_glob =
+        format!("{owner}use crate::levy::{{prelude::*}};\nimpl Display for Till {{}}\n");
+    // `std` or `core` may itself be another crate or module.
+    let shim = format!("{owner}use crate::levy as core;\nimpl core::Display for Till {{}}\n");
+    // A trait the file declares under a standard name.
+    let declared = format!("{owner}pub trait Display {{}}\nimpl Display for Till {{}}\n");
+    // The standard trait imported from `std` stays harmless.
+    let standard = format!(
+        "{owner}use std::fmt::Display;\nimpl Display for Till {{\n    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        Ok(())\n    }}\n}}\n"
+    );
+    // An attribute macro on the impl may rewrite the owner.
+    let attributed = owner.replace("impl Till {", "#[instrumented]\nimpl Till {");
     let cases: Vec<(&str, &str, &str, Option<&str>)> = vec![
+        (
+            &nested_glob,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &grouped_glob,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &shim,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &declared,
+            "        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            &standard,
+            "        let till = Till::new();\n        let _ = till.tax(3, 5);",
+            "rate >= 10_000",
+            Some("3"),
+        ),
+        (
+            &attributed,
+            "        assert_eq!(Till::fee(4, 25), 4);",
+            "rate >= 500",
+            None,
+        ),
+        // `use other::Till::{self};` binds another `Till` in the test.
+        (
+            owner,
+            "        use crate::other::Till::{self};\n        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        (
+            owner,
+            "        use crate::other::Till::{self};\n        let _ = Till::fee(77, 25);",
+            "rate >= 500",
+            None,
+        ),
         (
             &generic,
             "        assert_eq!(Till { unit: 1u16 }.tax(77, 5), 154);",
@@ -5475,6 +5538,8 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
             Some("7"),
         ),
     ];
+    // Every case is read before the test fails, so one run names them all.
+    let mut wrong = Vec::new();
     for (source, body, needle, copied) in cases {
         let source = module(source, body);
         let seam = seam_at(
@@ -5486,18 +5551,14 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
         )?;
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-        match copied {
-            Some(value) => assert!(
-                stub.text.contains(&format!("let amount: i64 = {value};")),
-                "{body}\n{}",
-                stub.text
-            ),
-            None => assert!(
-                stub.text.contains("ripr: choose `amount`"),
-                "{body}\n{}",
-                stub.text
-            ),
+        let holds = match copied {
+            Some(value) => stub.text.contains(&format!("let amount: i64 = {value};")),
+            None => stub.text.contains("ripr: choose `amount`"),
+        };
+        if !holds {
+            wrong.push(format!("want {copied:?} for:\n{source}\ngot:\n{}", stub.text));
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n----\n"));
     Ok(())
 }

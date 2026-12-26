@@ -843,8 +843,10 @@ the expected value stays a `todo!()`. The values are copied only when:
   not read, since an alias or a rename can make it the owner's). Those names
   count only when written bare or from `std`/`core` (so `fmt::Display` after
   `use std::fmt;` takes no copy), and the file neither declares a trait of
-  that name nor imports the name, or a glob, from outside `std`/`core`; only
-  a `super::*` or `self::*` glob inside an inline module is exempt. One case
+  that name nor imports the name, or a glob at any depth of a `use` group,
+  from outside `std`/`core`; only a `super::*` or `self::*` glob inside an
+  inline module is exempt. A file that itself binds the name `std` or `core`
+  (a module, or a `use` or `extern crate` rename) takes no such copy. One case
   stays unverified: a by-value trait method of the same name whose impl sits
   in another file or comes from a macro or derive. It needs a name clash with
   the inherent method, and the stub's own call resolves the same way the

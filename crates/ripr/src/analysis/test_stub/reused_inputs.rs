@@ -721,6 +721,15 @@ fn declared_without_type_parameters(owner_impl: &ast::Impl, base: &str) -> bool 
 /// type an impl is for is not read: an alias, a `use .. as` rename or a
 /// blanket impl can each make it the owner's type.
 fn implements_other_trait(file: &SourceFile) -> bool {
+    // The names a bare trait name may resolve to other than the standard
+    // trait, read once for the whole file. `None` means any name may.
+    let Some(local_names) = local_trait_names(file) else {
+        return file
+            .syntax()
+            .descendants()
+            .filter_map(ast::Impl::cast)
+            .any(|item| item.trait_().is_some());
+    };
     file.syntax()
         .descendants()
         .filter_map(ast::Impl::cast)
@@ -740,7 +749,7 @@ fn implements_other_trait(file: &SourceFile) -> bool {
                             .is_some_and(|name| {
                                 let name = unraw(name.text()).to_string();
                                 HARMLESS_TRAITS.contains(&name.as_str())
-                                    && !names_local_trait(file, &name)
+                                    && !local_names.iter().any(|local| unraw(local) == name)
                             })
                 }),
                 _ => false,
@@ -762,48 +771,67 @@ fn standard_path(path: &ast::Path) -> bool {
         .any(|prefix| spelled.starts_with(prefix))
 }
 
-/// Whether `node` holds an identifier token spelled `name`.
-fn mentions_ident(node: &SyntaxNode, name: &str) -> bool {
-    node.descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .any(|token| token.kind() == SyntaxKind::IDENT && unraw(token.text()) == unraw(name))
-}
-
-/// Whether the file declares a trait called `name`, or a `use` outside
-/// `std`/`core` brings that name in, so a bare `name` may not be the
-/// standard trait.
-fn names_local_trait(file: &SourceFile, name: &str) -> bool {
-    file.syntax().descendants().any(|node| {
-        if let Some(item) = ast::Trait::cast(node.clone()) {
-            return item
-                .name()
-                .is_some_and(|declared| unraw(declared.text()) == unraw(name));
+/// Every name the file declares as a trait or brings in with a `use`
+/// outside `std`/`core`, so a bare trait of that name may not be the
+/// standard one. `None` when any name may be another trait: the file has a
+/// glob import from elsewhere (at any depth of a `use` group), or binds the
+/// name `std` or `core` itself (a module, a rename or an `extern crate`).
+fn local_trait_names(file: &SourceFile) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for node in file.syntax().descendants() {
+        let rebinds_standard_root = ast::Rename::cast(node.clone())
+            .and_then(|rename| rename.name())
+            .or_else(|| ast::Module::cast(node.clone()).and_then(|module| module.name()))
+            .is_some_and(|name| matches!(unraw(name.text()), "std" | "core"));
+        if rebinds_standard_root {
+            return None;
         }
-        ast::Use::cast(node).is_some_and(|item| {
-            let Some(tree) = item.use_tree() else {
-                return false;
-            };
-            let spelled: String = tree
-                .syntax()
-                .text()
-                .to_string()
-                .split_whitespace()
-                .collect();
-            let standard = ["std::", "core::", "::std::", "::core::"]
-                .iter()
-                .any(|prefix| spelled.starts_with(prefix));
-            // `super::*` in an inline module brings in this file's own
-            // names, which the checks here read; at the top of the file it
-            // brings in another file's.
-            let inline = item
-                .syntax()
-                .ancestors()
-                .any(|ancestor| ast::Module::can_cast(ancestor.kind()));
-            let local_glob = inline && (spelled == "super::*" || spelled == "self::*");
-            !standard
-                && (mentions_ident(tree.syntax(), name) || (spelled.ends_with('*') && !local_glob))
-        })
-    })
+        if let Some(item) = ast::Trait::cast(node.clone()) {
+            if let Some(declared) = item.name() {
+                names.push(declared.text().to_string());
+            }
+            continue;
+        }
+        let Some(tree) = ast::Use::cast(node.clone()).and_then(|item| item.use_tree()) else {
+            continue;
+        };
+        let spelled: String = tree
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        let standard = ["std::", "core::", "::std::", "::core::"]
+            .iter()
+            .any(|prefix| spelled.starts_with(prefix));
+        if standard {
+            continue;
+        }
+        // `super::*` in an inline module brings in this file's own names,
+        // which the checks here read; at the top of the file it brings in
+        // another file's. A glob nested in a group (`use a::{self, *};`)
+        // is a glob too.
+        let inline = node
+            .ancestors()
+            .any(|ancestor| ast::Module::can_cast(ancestor.kind()));
+        let local_glob = inline && (spelled == "super::*" || spelled == "self::*");
+        let glob = tree
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| token.kind() == SyntaxKind::STAR);
+        if glob && !local_glob {
+            return None;
+        }
+        names.extend(
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| token.kind() == SyntaxKind::IDENT)
+                .map(|token| token.text().to_string()),
+        );
+    }
+    Some(names)
 }
 
 /// Whether a trait declared or implemented in the file has a function of
