@@ -297,7 +297,8 @@ is enforced and verified. Never emit unconditional/skipped required success or
 allow cheap admission to authorize a direct merge. Recheck current review and
 eligibility before G's final required result; unchanged H can acquire a blocker.
 
-The queue (ruleset `main`) builds up to 5 entries, squashes and requires all
+The queue (ruleset `main`) builds up to 15 entries (read on December 26, 2026;
+the depth was 5 from December 5, 2026), squashes and requires all
 entries to pass. Merge limits do not batch builds. Tune from measured first-G
 pass rate, invalidations, queue age, capacity and cost per accepted change.
 
@@ -462,6 +463,60 @@ first page of a busy PR does not hold recent events. If the PR shows auto-merge
 armed without that event, a requirement
 was not met: disarm it with `-X DELETE` on the same path, verify the readback,
 and reconcile before trying again.
+
+Withdrawing a queued PR is not free. Queue groups are cumulative: each group
+is built on top of every entry ahead of it, so removing an entry that is
+already building cancels and rebuilds every group behind it, exactly as a
+failed group does. Between 08:00Z on December 25, 2026 and 00:36Z on
+December 26, 2026 the queue recorded 127 successful merge-group runs and 436
+cancelled ones, and restarts, not runners, limited merge speed (#20587). No
+restart in that window followed a withdrawal; the ones whose cause was read
+followed failed groups. The rules below keep withdrawals from becoming another
+cause.
+
+A queued PR counts as building once its current queue entry has a merge-group
+run in any state, queued, running or finished: a group that has passed and is
+waiting for the entries ahead of it is still what the groups behind it are
+built on. Over REST, list `actions/runs?event=merge_group` and look for a run
+created after the PR's latest `added_to_merge_queue` event whose `head_branch`
+starts with `gh-readonly-queue/main/pr-<n>-`. The list is paged and busy, so
+bound it by that event's time and read every page:
+
+```bash
+gh api -X GET repos/EffortlessMetrics/ripr-swarm/actions/runs \
+  -f event=merge_group -f 'created=>=<added_to_merge_queue time>' \
+  -f per_page=100 -f page=<k>
+```
+
+Only a complete read that finds no such run shows the PR is not building. The
+queue position itself is a GraphQL field; when the run list cannot be read in
+full, or the answer is unclear, treat the PR as building.
+
+- Withdraw a building PR when it will fail its queue run or is very likely to,
+  when it would break `main` (a red required check, or a crash or regression
+  a user of the landed commit would meet, tested or not), or when the finding is one that must not land at all: a false
+  promotion of static evidence, a wrong actionable repair signal, a security
+  or data-loss defect, or anything the product contract in `CLAUDE.md` refuses.
+  That such a defect passes every test is not a reason to let it land.
+- For any other valid finding on a building PR, such as a missed case, a
+  wording fault or a test gap, let the entry land and repair it in a follow-up
+  PR. This is the one exception to "a material finding withdraws readiness",
+  and it has to be made visible, because an unresolved thread or a refusing
+  review still fails the queue run's own recheck and would eject the entry
+  anyway. First open the follow-up PR or issue; it states the finding, links
+  the thread and stays open until the repair lands. Then reply on the thread
+  with its link, resolve the thread, and say in a Conversation comment what
+  was deferred and why. Do not post a refusing review for a finding handled
+  this way; if one is already posted, supersede it with a later admitting
+  review that names the follow-up.
+- A PR that is queued and not yet building can be withdrawn at the cost of its
+  own place.
+- A PR the queue removed for a failure it did not cause, such as a runner that
+  ran out of disk or lost its connection, or a failure in a group ahead of it,
+  needs no repair. Read the failing job's log first, quote what failed in a PR
+  comment, and enqueue it again only after reading back all of the enqueue
+  conditions above on the current head. If it is removed a second time, stop
+  and find the cause before a third attempt.
 
 To withdraw a PR that is already in the queue, for example when a material
 finding arrives after enqueue, a REST-only session has no dequeue mutation. Use
