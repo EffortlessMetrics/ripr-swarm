@@ -36,7 +36,7 @@ use super::{
 use crate::analysis::classify::custom_eq::compares_by_hand;
 use crate::analysis::classify::disjunction_boundary::calls_may_be_unseen;
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
+use crate::analysis::facts::{FunctionImplContext, FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
@@ -118,7 +118,9 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
 /// compared with the value that the test expects: a call whose old branch
 /// returns it shows the edit only when the new branch is known to return another.
 /// `Some(false)` when the test passes on both versions for all it shows of
-/// that call, and `None` when anything is not read.
+/// that call. `None` when anything is not read: a branch whose value is not
+/// evaluated (`fee(n)`), a result that the test masks, or a method whose name
+/// another type defines too.
 pub(in crate::analysis) fn condition_edit_separates_at(
     owner: &FunctionSummary,
     (before, after): (&str, &str),
@@ -129,6 +131,9 @@ pub(in crate::analysis) fn condition_edit_separates_at(
 ) -> Option<bool> {
     let current = owner.body.as_str();
     if after.is_empty() || current.matches(after).count() != 1 {
+        return None;
+    }
+    if index.is_some_and(|index| another_type_defines(owner, index)) {
         return None;
     }
     let baseline = current.replacen(after, before, 1);
@@ -169,24 +174,55 @@ fn call_shows_the_edit(
     };
     let change = ChangedCondition::over(current, (&whole(new), &whole(old)), index, constant)?;
     let answers = change.answers_at(test, arguments)?;
-    let passes_on_both = || {
-        let branches = literal_branches(current, changed)?;
-        let expected = expected_of_runs(test, &owner.name, arguments, answers.len())?;
-        Some(answers.iter().zip(&expected).all(|(answer, expected)| {
-            let returned = |taken: bool| {
-                if taken {
-                    branches.taken.as_deref()
-                } else {
-                    branches.passed.as_deref()
-                }
-            };
-            answer.agrees()
-                || (returned(answer.old).is_some_and(|old| same_value(old, expected))
-                    && !returned(answer.new).is_some_and(|new| other_value(new, expected)))
-        }))
+    if answers.iter().all(Answer::agrees) {
+        return Some(false);
+    }
+    let branches = literal_branches(current, changed)?;
+    let expected = expected_of_runs(test, &owner.name, arguments, answers.len())?;
+    let returned = |taken: bool| {
+        if taken {
+            branches.taken.as_deref()
+        } else {
+            branches.passed.as_deref()
+        }
     };
-    let separated = answers.iter().any(|answer| !answer.agrees());
-    Some(separated && passes_on_both() != Some(true))
+    // Whether each version returns the expected value. A branch that computes
+    // it (`n - 50`) is evaluated with the arguments of the call.
+    let holds = |run: usize, taken: bool, expected: &str| {
+        let value = returned(taken)?;
+        if same_value(value, expected) {
+            return Some(true);
+        }
+        if other_value(value, expected) {
+            return Some(false);
+        }
+        let check = format!("({value}) == ({expected})");
+        let check = ChangedCondition::over(current, (&check, &check), index, constant)?;
+        Some(check.answers_at(test, arguments)?.get(run)?.old)
+    };
+    let mut unread = false;
+    for (run, (answer, expected)) in answers.iter().zip(&expected).enumerate() {
+        if answer.agrees() {
+            continue;
+        }
+        match holds(run, answer.old, expected) {
+            Some(false) => return Some(true),
+            Some(true) if holds(run, answer.new, expected) == Some(false) => return Some(true),
+            Some(true) => {}
+            None => unread = true,
+        }
+    }
+    (!unread).then_some(false)
+}
+
+/// Whether `owner` is a method and the workspace defines another function of
+/// its name: `Z.g(50)` in a test may then be the other one.
+fn another_type_defines(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    owner.impl_context != FunctionImplContext::Free
+        && index
+            .functions()
+            .iter()
+            .any(|other| other.name == owner.name && other.item.has_body && other.id != owner.id)
 }
 
 /// What must hold for `function` to evaluate the `if` condition at `start`:

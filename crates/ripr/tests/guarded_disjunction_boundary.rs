@@ -731,3 +731,75 @@ fn an_enum_compared_by_hand_written_code_is_not_read() -> Result<(), String> {
     assert_ne!(class, "exposed");
     Ok(())
 }
+
+/// #21394: a branch that computes its value is evaluated for the call. A clamp
+/// returns 50 for `f(Paid, 50)` on both versions; `n - 50` does not.
+#[test]
+fn a_call_whose_branches_compute_their_value_is_read_by_that_value() -> Result<(), String> {
+    const COMPUTED: &str = "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Kind {\n    Open,\n    Paid,\n}\n\nfn fee(n: u32) -> u32 {\n    n / 10\n}\n\npub fn f(kind: Kind, n: u32) -> u32 {\n    if COND {\n        TAKEN\n    } else {\n        PASSED\n    }\n}\n";
+    let (old, new) = (
+        "kind == Kind::Paid && n > 50",
+        "kind == Kind::Paid && n >= 50",
+    );
+    for (taken, passed, expected, exposed) in [
+        ("50", "n", "50", false),
+        ("n - 50", "0", "0", false),
+        ("n - 50", "n", "0", true),
+        ("n * 2", "n", "100", true),
+        // The value of the old branch is not read.
+        ("5", "fee(n)", "5", false),
+    ] {
+        let owner = COMPUTED.replace("TAKEN", taken).replace("PASSED", passed);
+        for check in [
+            format!("assert_eq!(app::f(app::Kind::Paid, 50), {expected});"),
+            format!("assert!(app::f(app::Kind::Paid, 50) == {expected});"),
+        ] {
+            let class = predicate_class(&owner, old, new, &check)?;
+            assert_eq!(class == "exposed", exposed, "{taken}/{passed}: {class}");
+        }
+    }
+    Ok(())
+}
+
+/// #21394: a check that hides the changed result shows nothing: a mask over
+/// it, or a guard in a closure whose `Err` the test drops. The plain spellings
+/// of the same check notice the edit.
+#[test]
+fn only_a_check_of_the_result_itself_separates_the_versions() -> Result<(), String> {
+    let (old, new) = (
+        "kind == Kind::Paid && n > 50",
+        "kind == Kind::Paid && n >= 50",
+    );
+    for (body, exposed) in [
+        ("assert_eq!(app::f(app::Kind::Paid, 50), 1);", true),
+        ("assert!(app::f(app::Kind::Paid, 50) == 1);", true),
+        (
+            "let got = app::f(app::Kind::Paid, 50);\n    assert_eq!(got, 1);",
+            true,
+        ),
+        ("assert_eq!(app::f(app::Kind::Paid, 50).min(1), 1);", false),
+        (
+            "let check = || -> Result<(), String> {\n        if app::f(app::Kind::Paid, 50) != 1 {\n            return Err(String::new());\n        }\n        Ok(())\n    };\n    let _ = check();",
+            false,
+        ),
+    ] {
+        let class = predicate_class(KIND_AND_COUNT, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21394: `Z.f(Paid, 50)` calls the method of another type, which never
+/// changed. The one call of the changed method passes `Free`.
+#[test]
+fn a_method_of_another_type_does_not_separate_the_versions() -> Result<(), String> {
+    const TWO_TYPES: &str = "#[derive(Clone, Copy, PartialEq)]\npub enum Kind {\n    Free,\n    Paid,\n}\npub struct A;\npub struct Z;\nimpl Z {\n    pub fn f(&self, _kind: Kind, _n: u32) -> u32 {\n        2\n    }\n}\nimpl A {\n    pub fn f(&self, kind: Kind, n: u32) -> u32 {\n        if COND {\n            1\n        } else {\n            2\n        }\n    }\n}\n";
+    let class = predicate_class(
+        TWO_TYPES,
+        "kind == Kind::Paid && n >= 50",
+        "kind == Kind::Paid && n > 50",
+        "assert_eq!(app::Z.f(app::Kind::Paid, 50), 2);\n    assert_eq!(app::A.f(app::Kind::Free, 40), 2);",
+    )?;
+    assert_ne!(class, "exposed");
+    Ok(())
+}
