@@ -916,6 +916,9 @@ fn git_command_with_filter_pins(
         // an empty value still tries to open a file, so use Git's null device.
         // #9375: match `hooksPath` and use `NUL` on native Windows git builds.
         .args(["-c", &format!("diff.orderFile={null_device}")])
+        // Keep unscoped patches and path inventories repository-wide even
+        // from a subdirectory (#21742). An explicit --relative still wins.
+        .args(["-c", "diff.relative=false"])
         // #14242: a repository's `log.showSignature=true` makes `git log` and
         // `git show` run its `gpg.program` on every signed commit they print.
         // ripr never reads signature status.
