@@ -358,38 +358,48 @@ counterexample `rust_unused_trait_effect_oracle`, and their independent
 honesty-corpus invariant. Native removal experiments are separate runtime
 evidence rather than a static mutation claim.
 
-#### A brace inside a string is text (#20707)
+#### An equality that never sees the write (#20707, #20713)
 
-An equality is a whole-object equality when a brace stands in its code (a
-struct literal operand, `Config { retries: 3 }`), when a `format!` operand
-renders with `Debug` (`format!("{:?}", inv)`, `format!("{inv:#?}")`), which a
-derive prints field by field, or when a string holds the text of such a
-rendering (`assert_eq!(text, "Config { retries: 3 }")`). Any other brace inside a string or character
-literal is text: `assert_eq!(s.name(), "{buf}")`, a `Display` rendering
-(`format!("{}", s)`) and a `{:?}` in the assertion's own message say nothing
-about the object's other fields, so none of them confirms an effect.
+A brace anywhere in an equality, also inside a string, gives it the
+whole-object kind, and that kind alone confirms an effect. So
+`assert_eq!(s.name(), "{buf}")`, a `Display` rendering that prints another
+field, and `assert_eq!("Other(3)", format!("{:?}", o))` of an unrelated object
+read as noticing `self.log.push(value)`. The kind stays; the credit is
+withheld when both compared values are read whole and the changed write
+reaches neither.
 
-One `Display` rendering does confirm an effect: a `format!` operand whose whole
-format string is one placeholder (`format!("{}", v)`, `format!("{v}")`)
-compares all of the text `v` prints. That text shows the write when `v` is a
-`String` the test passes as `&mut` to the owner or to a caller of it
-(`put(&mut s, 7)`), where a caller has to pass its own parameter on as it is,
-the call comes before the assertion and nothing in between empties or reassigns `v`,
-or when the `Display` of `v`'s type, an alias or a constant
-of it, is the owner or calls it. A rendering of any other value
-(`format!("{}", 7)`) confirms nothing. Neither does a buffer lent to another
-type's function of the owner's name (`Other::put(&mut s)`), a buffer the owner
-takes while the changed line writes only `self` (`self.log.push(1)`) or another
-parameter, a constant whose declared type is not the displayed one, or a value
-that is a part of the displayed one (`Version::parse("7").len()`). The other conditions of Part C still
-hold, so a value bound once to a literal of the type's bare name
-(`let v = Version { major: 7 };`) stays unconfirmed: the reading does not know
-whether that value runs the changed line.
+A value is read whole when every step to it is followed back to literals:
 
-Proof: `a_brace_in_a_string_is_not_a_whole_object_comparison` and
-`the_whole_receiver_still_observes_the_write` in
-`crates/ripr/tests/unobserved_change.rs`, and
-`a_rendering_of_the_written_text_observes_the_write` there.
+- the statements of the test before the assertion, in order: a binding, an
+  assignment, `clear()`, `truncate(0)`, a call that runs the owner on the
+  object, and a call that is lent the value (`run(&mut bag, &mut out)`), whose
+  body has to be straight-line code that gives that argument nothing but
+  literals and does not name it in the changed statement;
+- a function, method or constant of the workspace whose body is one
+  expression, a struct literal, a declared field, and std methods of numbers,
+  strings and vectors;
+- a `format!` whose shown values are plain, a derived `Debug`, or a
+  `Display` that is one such `write!` and is not the owner.
+
+For `self.<field>.<mutator>(args)` the written state is that one field, under
+the gates of Part D: the declared std type of the field, no user `Drop`, no
+argument that uses receiver state or may write elsewhere
+(`push(std::mem::take(pending))`), and an owner that reads the field nowhere
+else. Another field of the object, and a method that returns a constant or
+another field, are then known not to show the write.
+
+Everything else keeps the Part C reading, because an unread step may carry the
+write: a method behind `Deref`, an index, an iterator the owner advanced, a
+loop, a `format!` in a method or `Display` that shows the written field, a
+buffer lent to the owner, a value of a type the reader cannot name. The rule
+only withholds credit, and does nothing where the kind is not whole-object.
+
+Proof: `a_brace_in_a_string_is_not_a_whole_object_comparison`,
+`the_whole_receiver_still_observes_the_write`,
+`a_rendering_of_the_written_text_observes_the_write`,
+`a_rendered_buffer_is_credited_however_it_is_built_or_shown` and
+`a_written_field_read_through_another_reader_keeps_its_credit` in
+`crates/ripr/tests/unobserved_change.rs`.
 
 ## Part D: a whole-object effect observer must be able to carry the effect
 
@@ -542,26 +552,6 @@ Proof: `crates/ripr/src/analysis/classify/effect_carrier/tests.rs`
 `primitive_and_std_path_calls_do_not_count_as_fixture_helpers`) and the verdict-corpus row
 `ledger-receive-refresh-low-stock`, which moves from `false_exposed` to
 `ideal` (`weakly_exposed`, `observation_unverified`).
-
-### A write named in the changed statement (#20713)
-
-`self.log.push(value);` names the field it writes, so no callee is resolved:
-the written state is that one field. The changed expression must be exactly
-`self.<field>.<mutator>(args)` with a known collection mutator, and its
-arguments may use no receiver state and nothing opaque. A path call other than
-a constructor or `min`/`max` counts as opaque, because
-`push(std::mem::take(pending))` also empties `pending`. Every other gate
-above applies unchanged, including the declared std type of the field, the
-absence of a user `Drop`, and an owner that reads the field nowhere else.
-Until this section such a probe had no carrier, so a rendering of an
-unrelated object (`assert_eq!("Other(3)", format!("{:?}", o))`) confirmed it.
-A nested place (`self.a.b.push(..)`), an assignment and a write behind a
-handle keep the Part C reading.
-
-Proof: `a_debug_rendering_of_another_object_observes_no_write` and
-`the_whole_receiver_still_observes_the_write` in
-`crates/ripr/tests/unobserved_change.rs`, and
-`a_rendering_of_the_written_text_observes_the_write` there.
 
 ### A free function that takes the receiver (#6753)
 
@@ -975,20 +965,23 @@ verdict-corpus rows.
 ### One owner value on both sides (#20712)
 
 `assert_eq!(Size::mib(4).scaled(1_000_000), Size::mib(4).as_mb())` writes no
-expected value: both sides start from the same call of the changed owner, so
-a wrong value reaches both. The assertion is weak and unconfirmed when each
-side is a chain of fields and method calls on the same owner call with the
-same arguments, the owner is named once in each side, and the owner is an
-associated function without a receiver that returns its own type, declared
-once in the workspace with exactly one field of a primitive number type.
+expected value: both sides are the same reading of one value the changed owner
+built, so a wrong value reaches both and they stay equal. The assertion is
+weak and unconfirmed when each side starts from the same call of the owner
+with the same arguments, the owner is an associated function without a
+receiver that returns its own type, and the rest of the two chains is the same
+code: fields, and one method of the type whose body is one expression, written
+out with its arguments (`scaled(1_000_000)` and `as_mb()` both read
+`self.0 / 1_000_000`).
 
-A type with two fields keeps its reading: `Pair::even(4).left()` against
-`Pair::even(4).right()` pins one field against the other. So do different
-arguments, an operator beside the chain, and a value written on one side.
-The reading withholds credit only. Two methods that round differently could
-tell some wrong values apart, which this relation does not show.
+Two readings that differ keep their credit, because they can tell a wrong
+value apart: `Deg::new(370).norm()` against `Deg::new(370)`,
+`Size::kib(3).ceil()` against `.floor()`, `Pair::even(4).left()` against
+`.right()`. So do different arguments, an operator beside the chain, a value
+written on one side, and a chain with a step that is not read.
 
-Proof: `one_owner_value_on_both_sides_pins_nothing` and
+Proof: `one_owner_value_on_both_sides_pins_nothing`,
+`two_different_readings_of_one_owner_value_pin_it` and
 `a_written_value_or_a_second_field_still_pins_the_owner` in
 `crates/ripr/tests/unobserved_change.rs`.
 

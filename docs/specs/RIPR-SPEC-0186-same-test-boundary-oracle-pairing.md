@@ -351,7 +351,9 @@ infection is unknown. When the two comparisons agree for every integer (`CAP`
 from 10 to 11), the edit is an equivalent rewrite and keeps its reading
 (#17309), as `n > 10` to `n >= 11` does. A call that separates them, a call that is not read
 (also when one `#[case(..)]` row of its test is not), a
-test that names the constant (it may feed the moved value to the owner), a
+test that names the constant (it may feed the moved value to the owner), a test
+that names the owner without calling it (`any(over)`, `let f = over;`), an owner
+that uses the constant a second time (`n - CAP` in the branch), a
 constant in another file, a second declaration of the name in the owner's file,
 a constant declared in another module of the file or on another type than the
 owner's `Self`, a `use` in the owner's body and a receiver field keep the reading they had. The

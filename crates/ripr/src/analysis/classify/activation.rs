@@ -4364,6 +4364,11 @@ impl MovedConstant {
                 return None;
             }
             let (before, after) = changed.moved_integer(&owner.file, name)?;
+            // The branch value may use it as well (`n - CAP`).
+            let body = crate::analysis::extract::mask_comments_and_strings(&owner.body);
+            if words_named(&body, name) != 1 {
+                return None;
+            }
             // Another item or local of the name may be the one compared.
             let source = &index.files().get(&owner.file)?.source;
             if !declared_once(source, name)
@@ -4404,9 +4409,12 @@ impl MovedConstant {
         };
         if old_left != new_left
             || old_right != new_right
-            || related_tests
-                .iter()
-                .any(|test| super::contains_as_whole_word(&test.body, name))
+            || related_tests.iter().any(|test| {
+                // `any(over)` and `let f = over;` pass values no call shows.
+                let body = crate::analysis::extract::mask_comments_and_strings(&test.body);
+                super::contains_as_whole_word(&test.body, name)
+                    || words_named(&body, &owner.name) != owner_calls_written(&body, &owner.name)
+            })
         {
             return false;
         }
@@ -4506,6 +4514,13 @@ impl MovedConstant {
                     })
             })
     }
+}
+
+/// How often the masked source `text` writes the word `name`.
+fn words_named(text: &str, name: &str) -> usize {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| *word == name)
+        .count()
 }
 
 /// How many calls of a function named `name` the line `text` writes.

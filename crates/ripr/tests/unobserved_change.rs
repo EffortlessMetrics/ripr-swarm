@@ -2,9 +2,9 @@
 //! it. Each reads `weakly_exposed`; the row beside it that does tell the
 //! versions apart keeps `exposed`.
 //!
-//! - a brace inside a string is text, not a struct literal (#20707)
+//! - a brace in a string beside values the write never reaches (#20707)
 //! - a `{:?}` rendering of an object the write never touches (#20713)
-//! - one owner value on both sides (#20712)
+//! - one reading of one owner value on both sides (#20712)
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -458,6 +458,122 @@ fn the_whole_receiver_still_observes_the_write() -> Result<(), String> {
     Ok(())
 }
 
+/// The text the owner wrote, in a buffer built or shown in ways that are not
+/// followed: each row is red when the change is undone.
+#[test]
+fn a_rendered_buffer_is_credited_however_it_is_built_or_shown() -> Result<(), String> {
+    const PUT: &str = "\
+pub fn put(out: &mut String, n: u32) {
+«    out.push_str(\"a\");
+||»    out.push_str(&n.to_string());
+}
+";
+    assert_rows(
+        PUT,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let mut s: String = Default::default();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", s), \"7\");",
+            "let mut s: String = \"x\".into();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", s), \"x7\");",
+            "let mut s = format!(\"x\");\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", s), \"x7\");",
+            "let mut s;\n        s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", s), \"7\");",
+            "let mut s = String::new();\n        let o = &mut s;\n        put(o, 7);\n        assert_eq!(format!(\"{}\", s), \"7\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"[{}]\", s), \"[7]\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{:>4}\", s), \"   7\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}{}\", s, 1), \"71\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", s.trim()), \"7\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", s.clone()), \"7\");",
+        ],
+    )
+}
+
+/// The written field read through `Deref`, `Index`, a rendering in a method
+/// or in `Display`, and an iterator the owner drained.
+#[test]
+fn a_written_field_read_through_another_reader_keeps_its_credit() -> Result<(), String> {
+    const BAG: &str = "\
+#[derive(Default, Debug, PartialEq)]
+pub struct Bag { pub n: u32, pub log: Vec<u32> }
+#[derive(Debug, PartialEq)]
+pub struct Item { pub v: u32 }
+impl Bag {
+    pub fn add(&mut self, v: u32) {
+        self.n += 1;
+«||        self.log.push(v);
+»    }
+    pub fn json(&self) -> String { format!(\"{{\\\"log\\\":{:?}}}\", self.log) }
+}
+impl std::ops::Deref for Bag {
+    type Target = Vec<u32>;
+    fn deref(&self) -> &Vec<u32> { &self.log }
+}
+impl std::fmt::Display for Bag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{:?}\", self.log) }
+}
+";
+    const INDEXED: &str = "\
+#[derive(Default)]
+pub struct Bag { log: Vec<u32> }
+#[derive(Debug, PartialEq)]
+pub struct Item { pub v: u32 }
+impl Bag {
+    pub fn add(&mut self, v: u32) {
+«||        self.log.push(v);
+»    }
+}
+impl std::ops::Index<usize> for Bag {
+    type Output = u32;
+    fn index(&self, i: usize) -> &u32 { self.log.get(i).unwrap_or(&0) }
+}
+";
+    const DRAINED: &str = "\
+#[derive(Default)]
+pub struct Bag { log: Vec<u32> }
+#[derive(Debug, PartialEq)]
+pub struct Rest { pub next: Option<u32> }
+impl Bag {
+    pub fn add(&mut self, it: &mut std::vec::IntoIter<u32>) {
+«||        self.log.extend(it);
+»    }
+}
+";
+    assert_rows(
+        BAG,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let mut b = Bag::default();\n        b.add(7);\n        assert_eq!(Item { v: b.len() as u32 }, Item { v: 1 });",
+            "let mut b = Bag::default();\n        b.add(7);\n        assert_eq!(b.json(), \"{\\\"log\\\":[7]}\");",
+            "let mut b = Bag::default();\n        b.add(7);\n        assert_eq!(format!(\"{}\", b), \"[7]\");",
+        ],
+    )?;
+    // The other field does not show the push.
+    assert_rows(
+        BAG,
+        ProbeFamily::CallDeletion,
+        ExposureClass::WeaklyExposed,
+        &[
+            "let mut b = Bag::default();\n        b.add(7);\n        assert_eq!(Item { v: b.n }, Item { v: 1 });",
+        ],
+    )?;
+    assert_rows(
+        INDEXED,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let mut b = Bag::default();\n        b.add(7);\n        assert_eq!(Item { v: b[0] }, Item { v: 7 });",
+        ],
+    )?;
+    assert_rows(
+        DRAINED,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let mut b = Bag::default();\n        let mut it = vec![1u32].into_iter();\n        b.add(&mut it);\n        assert_eq!(Rest { next: it.next() }, Rest { next: None });",
+        ],
+    )
+}
+
 const MIB: &str = "\
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct Size(pub u64);
@@ -514,4 +630,50 @@ fn a_written_value_or_a_second_field_still_pins_the_owner() -> Result<(), String
         ExposureClass::Exposed,
         &["assert_eq!(Pair::even(4).left(), Pair::even(4).right());"],
     )
+}
+
+/// The two sides start from one owner value and compute different things from
+/// it, so they part when the owner is wrong.
+#[test]
+fn two_different_readings_of_one_owner_value_pin_it() -> Result<(), String> {
+    const TYPE: &str = "\
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Num(pub u64);
+impl Num {
+    pub fn get(self) -> u64 { self.0 }
+    pub fn norm(self) -> Self { Num(self.0 % 360) }
+    pub fn ceil(self) -> u64 { self.0.div_ceil(1024) }
+    pub fn floor(self) -> u64 { self.0 / 1024 }
+    pub fn clamped(self) -> u64 { self.0.min(100) }
+}
+";
+    for (made, body) in [
+        (
+            "«n % 360||n»",
+            "assert_eq!(Num::new(370).norm(), Num::new(370));",
+        ),
+        (
+            "«n % 360||n»",
+            "assert_eq!(Num::new(370).norm().get(), Num::new(370).get());",
+        ),
+        (
+            "n * «1024||1000»",
+            "assert_eq!(Num::new(3).ceil(), Num::new(3).floor());",
+        ),
+        (
+            "«n.min(100)||n»",
+            "assert_eq!(Num::new(200).get(), Num::new(200).clamped());",
+        ),
+    ] {
+        let lib = format!(
+            "{TYPE}impl Num {{\n    pub fn new(n: u64) -> Self {{\n        Num({made})\n    }}\n}}\n"
+        );
+        assert_rows(
+            &lib,
+            ProbeFamily::ReturnValue,
+            ExposureClass::Exposed,
+            &[body],
+        )?;
+    }
+    Ok(())
 }

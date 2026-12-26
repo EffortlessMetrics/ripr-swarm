@@ -1566,6 +1566,15 @@ impl ClassifiedProbeEvidence {
                 )
             })
         });
+        let directly_written_field = context.owner_fn.and_then(|owner| {
+            EffectStateCarrier::directly_written_field(
+                context.probe,
+                owner,
+                context.index,
+                context.workspace_complete,
+                &proximity_reach.effect_methods,
+            )
+        });
         let package_defeats_by_file = FileDefeatMemo::default();
         // The run-level graph is lazy and shared with reach-limit disclosure
         // (#6778). Keep this owner walk local to the probe; unused proximity
@@ -2442,28 +2451,29 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    if assertion.kind != OracleKind::WholeObjectEquality {
-                        let shown = context.owner_fn.is_some_and(|owner| {
-                            assertion.text.contains("format")
-                                && owner_reach
-                                    .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                                    .assertion_compares_written_text(
-                                        test,
-                                        assertion,
-                                        owner,
-                                        &context.probe.expression,
-                                    )
-                        });
-                        return if shown {
-                            crate::analysis::classify::EffectObservation::WrittenText
-                        } else {
-                            crate::analysis::classify::EffectObservation::Unconfirmed
-                        };
-                    }
-                    effect_carrier.as_ref().map_or(
+                    let observation = effect_carrier.as_ref().map_or(
                         crate::analysis::classify::EffectObservation::Possible,
                         |carrier| carrier.observation(test, assertion, context.index, pin_syntax),
-                    )
+                    );
+                    let is_absent = || {
+                        context.owner_fn.is_some_and(|owner| {
+                            crate::analysis::classify::ChangedWrite {
+                                probe: context.probe,
+                                owner,
+                                index: context.index,
+                                field: directly_written_field.as_deref(),
+                            }
+                            .is_absent_from(test, assertion)
+                        })
+                    };
+                    if observation == crate::analysis::classify::EffectObservation::Possible
+                        && is_absent()
+                    {
+                        // #20707, #20713: neither side can show the write.
+                        crate::analysis::classify::EffectObservation::Unconfirmed
+                    } else {
+                        observation
+                    }
                 },
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)

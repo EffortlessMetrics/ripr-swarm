@@ -10,4 +10,5 @@ tests = [
   "crates/ripr/tests/moved_constant_boundary_20541.rs::an_unread_call_beside_a_read_one_leaves_the_reading_alone",
   "crates/ripr/tests/moved_constant_boundary_20541.rs::an_imported_constant_is_not_the_moved_one",
   "crates/ripr/tests/moved_constant_boundary_20541.rs::a_constant_of_the_same_type_is_the_moved_one",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_constant_the_branch_value_also_uses_leaves_the_reading_alone",
 ]

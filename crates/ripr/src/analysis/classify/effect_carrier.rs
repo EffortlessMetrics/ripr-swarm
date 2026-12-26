@@ -918,8 +918,6 @@ pub(in crate::analysis) enum EffectObservation {
     Possible,
     Unconfirmed,
     ConstantReceipt,
-    /// The assertion compares the whole text the owner wrote (#20707).
-    WrittenText,
 }
 
 type TestBodyCacheKey = (PathBuf, usize, u64);
@@ -1004,6 +1002,35 @@ impl<'a> EffectStateCarrier<'a> {
             effect_methods,
             false,
         )
+        // #20713: a write the statement names keeps the Part C reading.
+        // [`Self::directly_written_field`] lends it to the one refusal.
+        .filter(|_| directly_mutated_field(&probe.expression).is_none())
+    }
+
+    /// #20713: the field `self.log.push(value)` writes, when the gates of a
+    /// carrier hold: no other state of the object depends on it.
+    pub(in crate::analysis) fn directly_written_field(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &'a RustIndex,
+        workspace_complete: bool,
+        effect_methods: &EffectMethods<'_>,
+    ) -> Option<String> {
+        let field = directly_mutated_field(&probe.expression)?;
+        if let Some(before) = &probe.before
+            && directly_mutated_field(before).as_ref() != Some(&field)
+        {
+            return None;
+        }
+        Self::establish_inner(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+            effect_methods,
+            false,
+        )
+        .map(|_| field)
     }
 
     /// `relaxed` skips the gates whose failure only means "the state this

@@ -116,6 +116,17 @@ fn an_input_that_separates_the_versions_keeps_its_credit() -> Result<(), String>
         (20, 10, "assert!(over(10));"),
         // One call is not read.
         (10, 20, "assert!(!over(7 + 8));\n    assert!(over(20));"),
+        // The owner is also run without a call that shows its input.
+        (
+            10,
+            20,
+            "assert!(!vec![15].into_iter().any(over));\n    assert!(over(20));",
+        ),
+        (
+            10,
+            20,
+            "let f = over;\n    assert!(!f(15));\n    assert!(over(20));",
+        ),
         // The test feeds the moved value itself, which the old code refuses.
         (10, 20, "assert!(over(CAP));"),
         // `n > 10` and `n >= 11` agree for every integer: an equivalent
@@ -248,5 +259,26 @@ fn a_constant_of_another_module_is_not_the_moved_one() -> Result<(), String> {
         !summary.contains("also moves the constant"),
         "the moved value must not be used: {summary}"
     );
+    Ok(())
+}
+
+/// The branch value uses the moved constant too, so 20 tells the versions
+/// apart there.
+#[test]
+fn a_constant_the_branch_value_also_uses_leaves_the_reading_alone() -> Result<(), String> {
+    for (value, moved) in [("n - CAP", false), ("1", true)] {
+        let hunks = "@@ -1,3 +1,3 @@\n-pub const CAP: u64 = 10;\n+pub const CAP: u64 = 20;\n pub fn over(n: u64) -> u64 {\n-    if n > CAP {\n+    if n >= CAP {\n";
+        let lib = format!(
+            "pub const CAP: u64 = 20;\npub fn over(n: u64) -> u64 {{\n    if n >= CAP {{\n        {value}\n    }} else {{\n        0\n    }}\n}}\n"
+        );
+        let test = "use app::*;\n#[test]\nfn pins() {\n    assert_eq!(over(20), 0);\n}\n";
+        let finding = finding_of(hunks, &lib, test)?;
+        let summary = &finding.ripr.infect.summary;
+        assert_eq!(
+            summary.contains("also moves the constant"),
+            moved,
+            "{value}: {summary}"
+        );
+    }
     Ok(())
 }
