@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an expected side that is a hand-written matcher object shown permissive in the test file (a module-level class whose single `__eq__` returns `True` or only an `isinstance` check, used directly or through a module-bound instance) now grades as a weak relational check instead of exact, so it no longer credits `exposed`. Value-comparing, rebound or imported matchers keep the exact reading (#17967).

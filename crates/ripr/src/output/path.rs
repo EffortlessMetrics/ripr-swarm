@@ -396,7 +396,7 @@ fn strip_case_insensitive_root(root: &Path, file: &Path) -> Option<PathBuf> {
 ///
 /// Case drift is ASCII-only by design (it only decides whether a display
 /// prefix is stripped; a miss keeps the full spelling).
-fn strip_windows_root_prefix_text(root_text: &str, file_text: &str) -> Option<String> {
+pub(crate) fn strip_windows_root_prefix_text(root_text: &str, file_text: &str) -> Option<String> {
     // Both sides must be absolute: a relative file whose first segments
     // happen to equal a UNC server/share (or a drive-relative `C:foo`
     // shape) must keep its spelling, not lose real components.
@@ -460,7 +460,7 @@ pub(crate) fn strip_windows_verbatim_prefix(unified: &str) -> Option<String> {
 
 /// Whether the path text is absolute on the named host. Lossy conversion is
 /// safe here: rootedness depends on ASCII separators and drive letters only.
-fn is_absolute_on(root_text: &str, windows: bool) -> bool {
+pub(crate) fn is_absolute_on(root_text: &str, windows: bool) -> bool {
     if !windows {
         return root_text.starts_with('/');
     }
