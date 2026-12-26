@@ -1,0 +1,201 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/typescript_added_guard_strict_bound/input",
+  "config_path": "<cwd>/fixtures/typescript_added_guard_strict_bound/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"typescript","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:48d84ea994c8821b","base_revision":null,"input_identity":"sha256:565207b4cd36a1b67ba3d3a121eda88ffd477ae61241ab76e67209b58f4b9fb0","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":1,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_f.ts:typescript_preview:360b98a6",
+      "canonical_gap_id": "gap:typescript:typescript_preview:360b98a6",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_f.ts:typescript_preview:360b98a6",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/f.ts",
+        "line": 2,
+        "expression": "  if (v > 100) return 0;",
+        "owner": "typescript:src/f.ts::f"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `f`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"An exact assertion separating the guarded and previous results is unconfirmed. An example input is `v == 101`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `f`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: An exact assertion separating the guarded and previous results is unconfirmed. An example input is `v == 101`.", "related test test/f.test.ts:3 checks the result uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator v == 101: This input enters the guard at line 2 and separates the guarded and previous returns."],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: f", "missing_discriminator: v == 101", "typescript_boundary_input: parameter=v;index=0;operand=101;value=101", "typescript_oracle_observed: f(100)", "typescript_oracle_expected: 200", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/f.test.ts:4", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `v == 101` in the related test, shaped like `expect(f(101)).toBe(expected)`", "raw_evidence_ref: file=src/f.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_f.ts:typescript_preview:360b98a6;owner=f", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/f.test.ts"],
+      "missing": ["No exact assertion on `f` is shown to separate the added guard from the previous return. For example, `v == 101` enters the guard and gives different results."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "v == 101",
+            "reason": "This input enters the guard at line 2 and separates the guarded and previous returns.",
+            "flow_sink": null
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "v == 101",
+          "reason": "This input enters the guard at line 2 and separates the guarded and previous returns.",
+          "flow_sink": null
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "checks the result",
+          "file": "test/f.test.ts",
+          "line": 3,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "expect(...).toBe(...)",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "the preview adapter could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "typescript_preview_card": {
+        "authority_boundary": "preview_advisory_only",
+        "bun_cross_language_grip": null,
+        "card_version": "typescript_preview_card.v1",
+        "changed_behavior": "predicate changed at src/f.ts:2: `if (v > 100) return 0;`",
+        "language": "typescript",
+        "language_status": "preview",
+        "limits": [
+          "Syntax-first TypeScript/JavaScript preview evidence only.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
+        ],
+        "missing_discriminator": "v == 101",
+        "oracle_kind": "exact_value",
+        "oracle_strength": "strong",
+        "owner": "f",
+        "owner_kind": "function",
+        "probe_family": "predicate",
+        "related_test": {
+          "file": "test/f.test.ts",
+          "line": 3,
+          "name": "checks the result"
+        },
+        "repair_packet_ready": true,
+        "repair_route": "add a focused assertion for the missing check `v == 101` in the related test, shaped like `expect(f(101)).toBe(expected)`",
+        "source": "check_typescript_preview",
+        "static_limits": [],
+        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "verify": {
+          "command": "npx --no-install vitest run test/f.test.ts"
+        },
+        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+      },
+      "typescript_repair_packet": {
+        "allowed_edit_surface": [
+          "test/f.test.ts"
+        ],
+        "assertion_shape": "expect(f(101)).toBe(expected)",
+        "authority_boundary": "preview_advisory_only",
+        "canonical_gap_id": "gap:typescript:typescript_preview:360b98a6",
+        "file": "src/f.ts",
+        "forbidden_files": [
+          "src/f.ts"
+        ],
+        "gap_id": "probe:src_f.ts:typescript_preview:360b98a6",
+        "language": "typescript",
+        "language_status": "preview",
+        "line": 2,
+        "missing_discriminator": "v == 101",
+        "must_not_change": [
+          "Do not edit production code unless the focused proof exposes a real product defect.",
+          "Do not broaden the change beyond this GapRecord and its repair route.",
+          "Do not treat static evidence as runtime mutation, coverage, or correctness proof.",
+          "Do not generate tests or call external providers from this packet.",
+          "Do not treat preview-language evidence as gate authority."
+        ],
+        "owner": "f",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:360b98a6 --verify-command 'npx --no-install vitest run test/f.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A360b98a6.json'",
+        "repair_kind": "AddBoundaryAssertion",
+        "schema_version": "0.5",
+        "source": "typescript_preview_projection",
+        "target_test": "test/f.test.ts::checks the result",
+        "verify_command": "npx --no-install vitest run test/f.test.ts"
+      },
+      "preview_actionability": {
+        "actionability_category": "complete_repair_packet",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "",
+        "gap_state": "actionable",
+        "missing_actionability_fields": [],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/f.ts",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 2,
+            "owner": "f",
+            "raw": "file=src/f.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_f.ts:typescript_preview:360b98a6;owner=f",
+            "sample": null,
+            "source_id": "probe:src_f.ts:typescript_preview:360b98a6"
+          }
+        ],
+        "repair_packet_ready": true,
+        "repair_route": "add a focused assertion for the missing check `v == 101` in the related test, shaped like `expect(f(101)).toBe(expected)`",
+        "unlock_condition": null,
+        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `v == 101`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `v == 101`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "language": "typescript",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "typescript",
+      "file_count": 1,
+      "sample_paths": ["src/f.ts"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/f.ts","digest":"sha256:aec044ed4ab471be69080082b58deb2198ad44bc7bc9a17391894ff9b98520f5"},{"path":"test/f.test.ts","digest":"sha256:bd2a1c7e1db3c19f1cdb6994d339161844012d2f2976df9a85459305756120b3"}]}
+}
