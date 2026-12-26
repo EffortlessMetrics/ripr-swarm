@@ -1757,6 +1757,14 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
     };
     let mut note = if let Some(first) = no_path_note::shared_first_test(&output.findings) {
         format!("Note: {lead} {scope_summary} {}.", first.no_tests)
+    } else if output
+        .findings
+        .iter()
+        .any(crate::output::next_step::partial_reach_search)
+    {
+        format!(
+            "Note: {lead} {scope_summary} Some files were outside the search. Follow each finding's next step and rerun with a wider index before deciding whether a test is missing."
+        )
     } else {
         format!(
             "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
