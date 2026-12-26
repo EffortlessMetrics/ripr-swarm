@@ -3280,6 +3280,9 @@ mod literal_fixture_tests;
 mod param_fixture_tests;
 
 #[cfg(test)]
+mod case_keywords_tests;
+
+#[cfg(test)]
 mod dunder_class_method_relation_tests;
 #[cfg(test)]
 mod dunder_entry_tests;

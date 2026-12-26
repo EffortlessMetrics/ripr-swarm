@@ -1,0 +1,128 @@
+//! Keywords a parametrized test passes as `**NAME`, where `NAME` is a
+//! parametrize argname and every case spells its keywords as a dict literal
+//! (#21647):
+//!
+//! ```python
+//! @pytest.mark.parametrize("items, kwargs, expected", [
+//!     (["a", "b"], {"max_items": 1}, "a"),
+//! ])
+//! def test_opts(items, kwargs, expected):
+//!     assert natural(items, **kwargs) == expected
+//! ```
+//!
+//! Each case then runs the call its dict spells (`natural(items,
+//! max_items=1)`), so the call is read once per case with the keywords
+//! written out. Any other unpack stays undecidable.
+
+use rustpython_parser::ast::{Constant, Expr, Mod, Ranged};
+use rustpython_parser::{Mode, parse};
+
+use super::super::PythonTest;
+use super::{
+    call_segment_keyword_name, case_name_may_be_rebound, length_boundary, literal_value,
+    split_top_level_args, test_body_binds_local,
+};
+
+/// The call's argument list once per parametrize case, with the `**NAME`
+/// segment replaced by that case's keywords. None unless:
+///
+/// - the list holds exactly one unpack and it is `**NAME`;
+/// - `NAME` is an argname of every case, and the test body binds it nowhere
+///   and names it nowhere else (so nothing can change the dict in place);
+/// - every case's value is a dict display whose keys are distinct string
+///   literals spelling identifiers, none repeating a keyword written at the
+///   call (Python refuses that call), and whose values are scalar literals
+///   (a name in the decorator is read in module scope, not at the call).
+pub(super) fn case_keyword_arglists(test: &PythonTest, arglist: &str) -> Option<Vec<String>> {
+    let parametrize = test.parametrize.as_ref()?;
+    let segments: Vec<&str> = split_top_level_args(arglist)
+        .into_iter()
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.iter().any(|segment| segment.contains('#')) {
+        return None;
+    }
+    let mut unpacks = segments.iter().filter(|segment| segment.starts_with('*'));
+    let name = unpacks.next()?.strip_prefix("**")?.trim();
+    if unpacks.next().is_some()
+        || name.is_empty()
+        || name.starts_with(|ch: char| ch.is_ascii_digit())
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        || !parametrize.binds(name)
+        || test_body_binds_local(test, name)
+        || case_name_may_be_rebound(&test.body_text, name)
+        || !length_boundary::named_once(&test.body_text, name)
+    {
+        return None;
+    }
+    let written: Vec<&str> = segments
+        .iter()
+        .filter_map(|segment| call_segment_keyword_name(segment))
+        .collect();
+    parametrize
+        .cases
+        .iter()
+        .map(|case| {
+            let keywords = literal_keywords(case.get(name)?)?;
+            if keywords
+                .iter()
+                .any(|(keyword, _)| written.contains(&keyword.as_str()))
+            {
+                return None;
+            }
+            let spelled: Vec<String> = segments
+                .iter()
+                .flat_map(|segment| {
+                    if segment.starts_with("**") {
+                        keywords
+                            .iter()
+                            .map(|(keyword, value)| format!("{keyword}={value}"))
+                            .collect()
+                    } else {
+                        vec![(*segment).to_string()]
+                    }
+                })
+                .collect();
+            Some(spelled.join(", "))
+        })
+        .collect()
+}
+
+/// The `(keyword, value text)` pairs of a dict display fit to stand at a call
+/// as `keyword=value`.
+fn literal_keywords(text: &str) -> Option<Vec<(String, String)>> {
+    let text = text.trim();
+    let Mod::Expression(expression) = parse(text, Mode::Expression, "<case>").ok()? else {
+        return None;
+    };
+    let Expr::Dict(dict) = expression.body.as_ref() else {
+        return None;
+    };
+    let mut keywords: Vec<(String, String)> = Vec::new();
+    for (key, value) in dict.keys.iter().zip(&dict.values) {
+        // A `**other` entry has no key.
+        let Some(Expr::Constant(key)) = key.as_ref() else {
+            return None;
+        };
+        let Constant::Str(keyword) = &key.value else {
+            return None;
+        };
+        if keyword.is_empty()
+            || keyword.starts_with(|ch: char| ch.is_ascii_digit())
+            || !keyword
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            || keywords.iter().any(|(seen, _)| seen == keyword)
+        {
+            return None;
+        }
+        let value =
+            text.get(usize::from(value.range().start())..usize::from(value.range().end()))?;
+        literal_value(value)?;
+        keywords.push((keyword.clone(), value.to_string()));
+    }
+    Some(keywords)
+}
