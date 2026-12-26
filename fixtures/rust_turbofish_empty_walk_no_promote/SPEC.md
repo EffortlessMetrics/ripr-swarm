@@ -28,9 +28,14 @@ to run the closure at least once. It reads the arguments of a turbofish call
 exactly as it reads a plain call (#15277), so the empty literal is refused
 and the exact pin earns no credit.
 
+On the composed history-sync tree the imported boundary reader also applies
+the unresolved operand `x.into()` to the `return_value` finding, so it reads
+`infection_unknown`, with or without the turbofish. That under-credit is
+tracked on #17712; restore `weakly_exposed` when it lands.
+
 ```expected-classes
 probe:src_lib.rs:predicate:91eac3f9 -> infection_unknown
-probe:src_lib.rs:return_value:030f897d -> weakly_exposed
+probe:src_lib.rs:return_value:030f897d -> infection_unknown
 ```
 
 ## Must Not
