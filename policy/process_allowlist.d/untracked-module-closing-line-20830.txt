@@ -1,0 +1,2 @@
+crates/ripr/tests/untracked_module_closing_line.rs|Command::new|1|doctor-census-tests|#20830: one helper runs `git` and the built CLI `ripr check` inside an isolated temporary repository to prove the closing line over untracked source and to replay the command it prints. No shell, network, descendants, or user-repository mutation.
+crates/ripr/tests/untracked_module_closing_line.rs|use std::process::Command|1|doctor-census-tests|#20830: the import for that single spawn site, kept beside the row above.
