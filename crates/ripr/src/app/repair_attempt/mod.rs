@@ -427,7 +427,7 @@ pub(crate) fn receipt_binding_from(
     let root_display = bound_root(&root.to_string_lossy());
     let store = resolve_store(root, store, RepairAttemptStoreAccess::Open)?;
     let root = store.canonical_root().to_path_buf();
-    let packet = std::fs::read(packet_path).map_err(|error| {
+    let packet = crate::bounded_input::read_regular_bytes(packet_path).map_err(|error| {
         format!(
             "read repair packet {} failed: {error}",
             packet_path.display()
@@ -543,7 +543,7 @@ pub(crate) fn receipt_binding_from(
         return Err(ReceiptBindingError::Other("repair attempt receipt is stale relative to repository HEAD; start a new attempt with `ripr agent repair` on the current HEAD".to_string()));
     }
     let packet_artifact = find_manifest_artifact(&manifest, "agent_packet")?;
-    let packet_artifact_bytes = std::fs::read(root.join(&packet_artifact.path))
+    let packet_artifact_bytes = crate::bounded_input::read_regular_bytes(root.join(&packet_artifact.path))
         .map_err(|error| format!("read staged agent packet failed: {error}; restore the attempt's staged packet, or start a new attempt with `ripr agent repair`"))?;
     if sha256_bytes(&packet_artifact_bytes) != packet_artifact.sha256
         || packet_artifact.sha256 != packet_sha256
@@ -695,7 +695,7 @@ fn recompute_after_verdict_binding_of_delta(
         return Err("repair attempt has no post-change path identity binding; currentness cannot be established, so start a new attempt with `ripr agent repair`".to_string());
     }
     let baseline_artifact = find_manifest_artifact(manifest, "edit_cage_baseline")?;
-    let baseline_bytes = std::fs::read(root.join(&baseline_artifact.path))
+    let baseline_bytes = crate::bounded_input::read_regular_bytes(root.join(&baseline_artifact.path))
         .map_err(|error| format!("read staged edit-cage baseline failed: {error}; restore the attempt's staged baseline file, or start a new attempt with `ripr agent repair`"))?;
     if sha256_bytes(&baseline_bytes) != baseline_artifact.sha256 {
         return Err("repair attempt edit-cage baseline binding is tampered".to_string());
@@ -1072,7 +1072,7 @@ fn read_retained_before_snapshot(
             attempt_id
         ));
     }
-    std::fs::read_to_string(&expected_path).map_err(|error| {
+    crate::bounded_input::read_regular_input(&expected_path).map_err(|error| {
         format!(
             "read retained before snapshot {} failed: {error}",
             crate::output::path::human_path(&expected_path)
@@ -1971,7 +1971,7 @@ fn complete_repair_attempt(
                 .iter()
                 .find(|artifact| artifact.role == "edit_cage_baseline")
                 .map(|artifact| {
-                    let bytes = std::fs::read(canonical_root.join(&artifact.path)).map_err(
+                    let bytes = crate::bounded_input::read_regular_bytes(canonical_root.join(&artifact.path)).map_err(
                         |error| {
                             format!(
                                 "read staged edit-cage baseline {} failed: {error}",
@@ -2890,7 +2890,7 @@ pub(crate) fn complete_pending_terminal_retention_authorized_from(
     if !receipt_path.is_file() || !verify_path.is_file() {
         return Ok(false);
     }
-    let receipt_text = std::fs::read_to_string(&receipt_path)
+    let receipt_text = crate::bounded_input::read_regular_input(&receipt_path)
         .map_err(|error| format!("read {} failed: {error}", receipt_path.display()))?;
     let receipt: serde_json::Value = match serde_json::from_str(&receipt_text) {
         Ok(value) => value,
@@ -2916,7 +2916,7 @@ pub(crate) fn complete_pending_terminal_retention_authorized_from(
     {
         return Ok(false);
     }
-    let verify_bytes = std::fs::read(&verify_path)
+    let verify_bytes = crate::bounded_input::read_regular_bytes(&verify_path)
         .map_err(|error| format!("read {} failed: {error}", verify_path.display()))?;
     if let Some(FocusedReceiptEvaluation::Accepted { verify_sha256, .. }) =
         &manifest.focused_receipt_evaluation
@@ -3126,7 +3126,7 @@ pub(crate) fn write_repair_attempt_manifest(
             .join(REPAIR_ATTEMPT_COMMITMENT);
         let commitment = sha256_bytes(&manifest_before_bytes(manifest)?);
         if commitment_path.exists() {
-            let existing = std::fs::read_to_string(&commitment_path)
+            let existing = crate::bounded_input::read_regular_input(&commitment_path)
                 .map_err(|error| format!("read {} failed: {error}", commitment_path.display()))?;
             if existing.trim() != commitment {
                 return Err("repair attempt before commitment mismatch".to_string());
@@ -4106,12 +4106,13 @@ pub(crate) fn finish_repair_attempt_with_workflow_backups_from(
             attempt_id.as_str()
         ));
     }
-    let packet = std::fs::read(&retained_packet_path).map_err(|error| {
-        format!(
-            "read repair packet {} failed: {error}",
-            crate::output::path::human_path(&retained_packet_path)
-        )
-    })?;
+    let packet =
+        crate::bounded_input::read_regular_bytes(&retained_packet_path).map_err(|error| {
+            format!(
+                "read repair packet {} failed: {error}",
+                crate::output::path::human_path(&retained_packet_path)
+            )
+        })?;
     let packet_sha256 = sha256_bytes(&packet);
     if u64::try_from(packet.len()).map_err(|error| error.to_string())? != packet_artifact.bytes
         || packet_sha256 != packet_artifact.sha256
@@ -4120,7 +4121,7 @@ pub(crate) fn finish_repair_attempt_with_workflow_backups_from(
     }
     let baseline_artifact = find_manifest_artifact(&manifest, "edit_cage_baseline")?;
     let baseline_path = root.join(&baseline_artifact.path);
-    let baseline_bytes = std::fs::read(&baseline_path)
+    let baseline_bytes = crate::bounded_input::read_regular_bytes(&baseline_path)
         .map_err(|error| format!("read {} failed: {error}", baseline_path.display()))?;
     if u64::try_from(baseline_bytes.len()).map_err(|error| error.to_string())?
         != baseline_artifact.bytes
@@ -4777,7 +4778,7 @@ pub(crate) fn analysis_input_changes_from(
     let (store, _, manifest) = open_attempt(root, store, attempt_id)?;
     let root = store.canonical_root().to_path_buf();
     let baseline_artifact = find_manifest_artifact(&manifest, "edit_cage_baseline")?;
-    let baseline_bytes = std::fs::read(root.join(&baseline_artifact.path))
+    let baseline_bytes = crate::bounded_input::read_regular_bytes(root.join(&baseline_artifact.path))
         .map_err(|error| format!("read staged edit-cage baseline failed: {error}; restore the attempt's staged baseline file, or start a new attempt with `ripr agent repair`"))?;
     if sha256_bytes(&baseline_bytes) != baseline_artifact.sha256 {
         return Err("repair attempt edit-cage baseline binding failed".to_string());
@@ -4935,8 +4936,8 @@ fn load_repair_attempt_snapshot_by_id(
     if !path.is_file() {
         return Err(missing_manifest_refusal(attempt_id, &path));
     }
-    let raw =
-        std::fs::read(&path).map_err(|error| format!("read {} failed: {error}", path.display()))?;
+    let raw = crate::bounded_input::read_regular_bytes(&path)
+        .map_err(|error| format!("read {} failed: {error}", path.display()))?;
     let manifest = decode_and_validate_repair_attempt_manifest(store, &path, &raw)?;
     if manifest.repair_attempt_id != *attempt_id {
         return Err("repair attempt manifest identity does not match its selector".to_string());
@@ -4948,7 +4949,7 @@ fn read_repair_attempt_manifest_at(
     store: &RepairAttemptStoreRef,
     path: &Path,
 ) -> Result<RepairAttemptManifest, String> {
-    let raw = std::fs::read_to_string(path)
+    let raw = crate::bounded_input::read_regular_input(path)
         .map_err(|error| format!("read {} failed: {error}", path.display()))?;
     decode_and_validate_repair_attempt_manifest(store, path, raw.as_bytes())
 }
@@ -5119,7 +5120,7 @@ fn commit_manifest_with_held_lock(
     bytes: &[u8],
     check: impl FnOnce(&RepairAttemptManifest) -> Result<(), String>,
 ) -> Result<(), String> {
-    let current_bytes = std::fs::read(manifest_path)
+    let current_bytes = crate::bounded_input::read_regular_bytes(manifest_path)
         .map_err(|error| format!("read {} failed: {error}", manifest_path.display()))?;
     let current: RepairAttemptManifest = serde_json::from_slice(&current_bytes)
         .map_err(|error| format!("decode {} failed: {error}", manifest_path.display()))?;
@@ -5250,7 +5251,7 @@ fn stage_sources(
             ));
         }
         let read_started = Instant::now();
-        let bytes = std::fs::read(&source_path).map_err(|error| {
+        let bytes = crate::bounded_input::read_regular_bytes(&source_path).map_err(|error| {
             format!(
                 "read {} failed: {error}",
                 crate::output::path::human_path(&source_path)
@@ -5584,7 +5585,7 @@ fn validate_manifest_at(
     let commitment_path = store
         .attempt_directory(&manifest.repair_attempt_id)
         .join(REPAIR_ATTEMPT_COMMITMENT);
-    let commitment = std::fs::read_to_string(&commitment_path)
+    let commitment = crate::bounded_input::read_regular_input(&commitment_path)
         .map_err(|error| format!("read before commitment failed: {error}"))?;
     if commitment.trim() != sha256_bytes(&manifest_before_bytes(manifest)?) {
         return Err("repair attempt before commitment failed".to_string());
@@ -5603,7 +5604,7 @@ fn validate_manifest_at(
                 artifact.path
             ));
         }
-        let bytes = std::fs::read(&canonical)
+        let bytes = crate::bounded_input::read_regular_bytes(&canonical)
             .map_err(|error| format!("read artifact {} failed: {error}", artifact.path))?;
         if u64::try_from(bytes.len()).map_err(|error| error.to_string())? != artifact.bytes
             || sha256_bytes(&bytes) != artifact.sha256
@@ -6182,7 +6183,7 @@ fn dirty_path_sniff(root: &Path, path: &str) -> DirtyPathSniff {
         }
         Ok(_) => {}
     }
-    match std::fs::read_to_string(&candidate_path) {
+    match crate::bounded_input::read_regular_input(&candidate_path) {
         Ok(content) if file_content_contains_plain_test_gate(&content) => {
             DirtyPathSniff::InlineTestModule
         }

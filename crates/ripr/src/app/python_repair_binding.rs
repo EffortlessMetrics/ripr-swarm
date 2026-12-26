@@ -532,7 +532,7 @@ fn canonical_selection_digest(row: &Map<String, Value>) -> Result<String, String
 fn load_selection_manifest(
     manifest_path: &Path,
 ) -> Result<(String, Vec<Map<String, Value>>), String> {
-    let bytes = std::fs::read(manifest_path).map_err(|error| {
+    let bytes = crate::bounded_input::read_regular_bytes(manifest_path).map_err(|error| {
         format!(
             "python repair-trust selection manifest {} is not readable: {error}",
             manifest_path.display()
@@ -1052,12 +1052,13 @@ pub(crate) fn prepare_binding(
     verified.selection_manifest_path = manifest_location.display().to_string();
 
     let packet_sha256 = sha256_hex(packet_bytes);
-    let before_bytes = std::fs::read(before_snapshot_path).map_err(|error| {
-        format!(
-            "python repair-trust binding requires the before snapshot {}: {error}",
-            before_snapshot_path.display()
-        )
-    })?;
+    let before_bytes =
+        crate::bounded_input::read_regular_bytes(before_snapshot_path).map_err(|error| {
+            format!(
+                "python repair-trust binding requires the before snapshot {}: {error}",
+                before_snapshot_path.display()
+            )
+        })?;
     let before_snapshot_sha256 = sha256_hex(&before_bytes);
     let record = render_record(
         root,
@@ -1104,12 +1105,13 @@ pub(crate) fn load_retained_binding_from(
     ) else {
         return Ok(None);
     };
-    let bytes = std::fs::read(root.join(&artifact.path)).map_err(|error| {
-        format!(
-            "read retained python repair-trust binding {} failed: {error}",
-            artifact.path
-        )
-    })?;
+    let bytes =
+        crate::bounded_input::read_regular_bytes(root.join(&artifact.path)).map_err(|error| {
+            format!(
+                "read retained python repair-trust binding {} failed: {error}",
+                artifact.path
+            )
+        })?;
     let text = String::from_utf8(bytes).map_err(|error| {
         new_attempt_refusal(format!(
             "retained python repair-trust binding is not UTF-8: {error}"
@@ -1548,12 +1550,13 @@ fn write_apply_record_with_mode(
     .ok_or_else(|| {
         "durable attempt is missing its retained python repair-trust binding".to_string()
     })?;
-    let binding_bytes = std::fs::read(root.join(&binding_artifact.path)).map_err(|error| {
-        format!(
-            "read retained python repair-trust binding {} failed: {error}",
-            binding_artifact.path
-        )
-    })?;
+    let binding_bytes = crate::bounded_input::read_regular_bytes(root.join(&binding_artifact.path))
+        .map_err(|error| {
+            format!(
+                "read retained python repair-trust binding {} failed: {error}",
+                binding_artifact.path
+            )
+        })?;
     if sha256_hex(&binding_bytes) != binding_artifact.sha256.trim_start_matches("sha256:") {
         return Err(new_attempt_refusal(
             "apply record refuses a retained prepare artifact whose bytes leave its digest"
