@@ -1,0 +1,24 @@
+{
+  "id": "python_stored_item_read_after_call",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_stored_item_read_after_call",
+  "vector": "stored_item_read_after_owner_call",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

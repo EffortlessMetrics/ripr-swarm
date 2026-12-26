@@ -1,0 +1,17 @@
+# An undeclared src file is no possible owner or rebinder (#18314, RIPR-SPEC-0197).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/orphan_src_file_owner_pin.rs::an_empty_undeclared_src_file_does_not_withhold_the_pin",
+  "crates/ripr/tests/orphan_src_file_owner_pin.rs::a_mounted_or_unreadably_mounted_file_stays_conservative",
+  "crates/ripr/tests/orphan_src_file_owner_pin.rs::a_file_that_claims_the_owner_type_never_gains_credit",
+  "crates/ripr/tests/orphan_src_file_owner_pin.rs::a_nested_inline_mount_reaches_its_file",
+  "crates/ripr/tests/orphan_src_file_owner_pin.rs::a_macro_mounted_file_that_reexports_the_owner_never_gains_credit",
+  "crates/ripr/tests/orphan_src_file_owner_pin.rs::an_include_or_unindexed_parent_keeps_the_file_a_possible_owner",
+  "crates/ripr/tests/orphan_src_file_owner_pin.rs::a_crate_without_a_readable_manifest_keeps_its_files_possible_owners",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/shared_target_context.rs::unmounted_src_file_belongs_to_no_crate_and_exports_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/facts/role_composition.rs",
+]
