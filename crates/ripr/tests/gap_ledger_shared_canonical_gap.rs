@@ -306,3 +306,79 @@ fn a_ledger_naming_two_seams_for_one_canonical_gap_is_still_refused() -> Result<
     }
     Ok(())
 }
+
+/// The folded ledger beside the change's guidance decides as the guidance
+/// does alone: the fold must not turn the old exit 2 into a pass for a
+/// finding the guidance blocks (#21215, #21652).
+#[test]
+fn a_folded_ledger_beside_the_guidance_decides_as_the_guidance_alone() -> Result<(), String> {
+    const GUIDANCE: &str = "target/ripr/reports/pr-guidance.json";
+    let fixture = changed_repo()?;
+    let root = fixture.0.as_path();
+    ripr_ok(
+        root,
+        &["pilot", "--root", ".", "--base", "HEAD~1", "--quiet"],
+    )?;
+    ripr_ok(
+        root,
+        &[
+            "review-comments",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--out",
+            GUIDANCE,
+        ],
+    )?;
+    ripr_ok(
+        root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--repo-exposure",
+            REPO_EXPOSURE,
+            "--root",
+            ".",
+            "--out",
+            LEDGER,
+        ],
+    )?;
+    let mut verdicts = Vec::new();
+    for inputs in [
+        &["--pr-guidance", GUIDANCE][..],
+        &["--pr-guidance", GUIDANCE, "--gap-ledger", LEDGER][..],
+    ] {
+        let mut args = vec![
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--mode",
+            "acknowledgeable",
+        ];
+        args.extend_from_slice(inputs);
+        args.extend_from_slice(&["--out", GATE_JSON]);
+        let output = ripr(root, &args)?;
+        let gate = read_json(&root.join(GATE_JSON))?;
+        verdicts.push((
+            output.status.code(),
+            gate["status"].as_str().map(str::to_string),
+        ));
+    }
+    // Fixture: the guidance alone blocks this change.
+    let blocked = (Some(3), Some("blocked".to_string()));
+    if verdicts.first() != Some(&blocked) {
+        return Err(format!(
+            "fixture: the guidance alone must block: {verdicts:?}"
+        ));
+    }
+    if verdicts.get(1) != Some(&blocked) {
+        return Err(format!(
+            "guidance plus the folded ledger must block as the guidance alone does: {verdicts:?}"
+        ));
+    }
+    Ok(())
+}
