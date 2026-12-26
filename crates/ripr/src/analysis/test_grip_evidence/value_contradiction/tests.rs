@@ -2011,7 +2011,7 @@ fn invisible_with_constants_changing(
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_with_module_constants(
         function,
-        (before, after),
+        (before, after, None),
         &tests,
         || Some(source.as_str()),
         changed_new_lines,
@@ -2106,6 +2106,7 @@ fn clamp_comparisons(
             &index,
             || Some(source.as_str()),
             changed_new_lines,
+            None,
         ),
     ))
 }
@@ -2353,4 +2354,39 @@ fn a_const_generic_parameter_of_the_const_name_stays_unread() -> Result<(), Stri
         None
     );
     Ok(())
+}
+
+#[test]
+fn immutable_let_before_the_tail_folds_at_literal_inputs() -> Result<(), String> {
+    let after = "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 6400;\n    (100 + offset + n).min(5100)\n}\n";
+    let before =
+        "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 5000;\n    100 + offset + n\n}\n";
+    assert_eq!(fold_owner_body_at(after, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(after, 50), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 50), Some(5150));
+    Ok(())
+}
+
+#[test]
+fn a_let_the_fold_cannot_type_stays_unread() {
+    for body in [
+        // A narrower annotation, a cast and a suffixed literal each give the
+        // binding a type the return range does not hold.
+        "pub fn f(n: u64) -> u64 { let k: u8 = 5; k as u64 + n }",
+        "pub fn f(n: u64) -> u64 { let k = n as u8; k as u64 + 1 }",
+        "pub fn f(n: u64) -> u64 { let k = 5u8; k as u64 + n }",
+        "pub fn f(n: u64) -> bool { let k = 5; n > k }",
+        // The bound value may change before the tail reads it.
+        "pub fn f(n: u64) -> u64 { let mut k = 5; k += 1; k + n }",
+        "pub fn f(n: u64) -> u64 { let n = n + 1; n * 2 }",
+        "pub fn f(n: u64) -> u64 { let k = 5; if n > 3 { return 0; } k + n }",
+        "pub fn f(n: u64) -> u64 { #[cfg(test)] let k = 5; k + n }",
+        "pub fn f(n: u64) -> u64 { let Some(k) = Some(5) else { return 0 }; k + n }",
+        "pub fn f(n: u64) -> u64 { let k = read(n); k + n }",
+    ] {
+        assert_eq!(fold_owner_body_at(body, 1), None, "{body}");
+    }
+    let typed = "pub fn f(n: u64) -> u64 { let k: u64 = n * 2; let j = k + 1; j * 3 }";
+    assert_eq!(fold_owner_body_at(typed, 2), Some(15));
 }

@@ -4,7 +4,8 @@
 
 use super::{
     FOLD_PLAN_READS, RangeTail, Value, admits_width_sensitive_reads, comparison_operand_width,
-    declared_integer_range, fold_block, fold_function_value, tokenize,
+    declared_integer_range, fold_block, fold_expression_with_width, fold_function_value,
+    read_let_prefix, tokenize,
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo;
@@ -71,13 +72,19 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
         .ret_type()
         .and_then(|ret| declared_integer_range(&ret.syntax().text().to_string()));
     let block = function.body()?;
+    let (lets, block) =
+        read_let_prefix(&block, &names, fold_range).unwrap_or_else(|| (Vec::new(), block));
     let declared: BTreeMap<String, (i128, i128)> = names
         .iter()
         .zip(&widths)
         .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
         .collect();
-    let environment: BTreeMap<String, i128> =
+    let mut environment: BTreeMap<String, i128> =
         names.into_iter().zip(arguments.iter().copied()).collect();
+    for (name, initializer) in &lets {
+        let value = fold_expression_with_width(initializer, &environment, fold_range)?;
+        environment.insert(name.clone(), value);
+    }
     if let Some(tail) = RangeTail::of_block(&block) {
         return tail.fold(&environment, fold_range, &declared);
     }
@@ -93,7 +100,8 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
     let has_cast = tokens
         .iter()
         .any(|token| matches!(token, super::Token::Ident(name) if name == "as"));
-    let operand_width = comparison_operand_width(fold_range, uniform, &widths, has_cast);
+    let has_other_type = has_cast || !lets.is_empty();
+    let operand_width = comparison_operand_width(fold_range, uniform, &widths, has_other_type);
     fold_block(
         &tokens,
         &environment,
@@ -118,6 +126,9 @@ const BODIES: &[&str] = &[
     "fn mixed_compare(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
     "fn early(x: i32) -> i32 { if x < 0 { return 0; } x * 2 }",
     "fn local(x: u16) -> u16 { let y = x + 4; y * 2 }",
+    "fn two_lets(x: u16) -> u16 { let y = x + 4; let z: u16 = y * 2; z - x }",
+    "fn mutable_local(x: u16) -> u16 { let mut y = x + 4; y += 1; y }",
+    "fn cast_local(x: u16) -> u16 { let y = x as u8; y as u16 }",
     "fn commented(x: u32) -> u32 { /* } */ x + 1 // { \n }",
     "fn text(x: u32) -> u32 { let _s = \"}{\"; x + 2 }",
     "fn none() -> u32 { 41 + 1 }",

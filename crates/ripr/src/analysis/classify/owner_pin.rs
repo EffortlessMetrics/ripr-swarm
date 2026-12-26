@@ -6662,6 +6662,15 @@ pub(in crate::analysis) fn returned_closure_pin_required(
             .is_some_and(|tail| tail.tail_is(&probe.expression))
 }
 
+/// What the diff shows of the owner's old text beyond its sole changed line.
+#[derive(Clone, Copy, Default)]
+pub(in crate::analysis) struct OldOwner<'a> {
+    /// The old text up to the changed line; later lines may be new.
+    pub(in crate::analysis) up_to_the_change: Option<&'a str>,
+    /// #19793: the whole old text, when the diff shows all of it.
+    pub(in crate::analysis) whole: Option<&'a str>,
+}
+
 impl OwnerReturnPin {
     /// #18860: a call a derived pin (a rendered template, an exact integer
     /// projection, a one-element `vec![call][0]`) reads through is the call's
@@ -7044,7 +7053,7 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        Self::establish_for_diff(probe, owner, index, None, None, None)
+        Self::establish_for_diff(probe, owner, index, None, None, OldOwner::default())
     }
 
     /// `owner_file_changed_lines` are the new-side lines the diff adds or
@@ -7055,8 +7064,9 @@ impl OwnerReturnPin {
         index: &RustIndex,
         paired_old_function: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
-        owner_old_body: Option<&str>,
+        old_owner: OldOwner<'_>,
     ) -> Option<Self> {
+        let owner_old_body = old_owner.up_to_the_change;
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
         if owner_trusted_macro_may_be_rebound(owner, index) {
@@ -7326,8 +7336,13 @@ impl OwnerReturnPin {
             && probe.before.as_deref().is_some_and(|before| {
                 value_collapse::changed_part_may_collapse(&probe.expression, before)
             }) {
-            let change =
-                value_collapse::both_versions_change(probe, owner, index, owner_file_changed_lines);
+            let change = value_collapse::both_versions_change(
+                probe,
+                owner,
+                index,
+                owner_file_changed_lines,
+                old_owner.whole,
+            );
             if !change
                 .as_ref()
                 .is_some_and(|change| change.folds_both_versions())

@@ -566,6 +566,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                             context.probe.before.as_deref(),
                             context.probe.after.as_deref(),
+                            context.baseline_owner(),
                             context.index,
                         ) || !contradicted_assertion_reading_is_established(
                             test,
@@ -800,6 +801,7 @@ impl ClassifiedProbeEvidence {
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
                 index: context.index,
+                old_owner: context.whole_old_owner(),
             },
             owner_has_other_callers,
             assertion_rebinding,
@@ -1386,7 +1388,10 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
-                    context.owner_old_body.as_deref(),
+                    crate::analysis::classify::OldOwner {
+                        up_to_the_change: context.owner_old_body.as_deref(),
+                        whole: context.whole_old_owner(),
+                    },
                 )?
                 .with_float_tail_sole_change(
                     context

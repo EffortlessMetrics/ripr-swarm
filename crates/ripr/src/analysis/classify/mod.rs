@@ -236,6 +236,7 @@ pub(in crate::analysis) use out_parameter::{
 pub(in crate::analysis) use owner_baseline::{
     OwnerBaseline, agreeing_inputs_infection, sole_line_owner_baseline,
 };
+pub(in crate::analysis) use owner_pin::OldOwner;
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};

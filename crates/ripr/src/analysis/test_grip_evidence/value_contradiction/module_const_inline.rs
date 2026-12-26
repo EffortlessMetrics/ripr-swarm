@@ -189,6 +189,27 @@ pub(super) fn inline_module_integer_constants<'s>(
     ))
 }
 
+/// #19793: `old_owner`, the text of `owner` before the diff, with the same
+/// consts read as their literals. A text that names no const is returned as
+/// written; `None` when it names one the reading above refuses.
+pub(super) fn inline_in_old_owner<'s>(
+    owner: &FunctionSummary,
+    old_owner: &str,
+    file_source: impl FnOnce() -> Option<&'s str>,
+    changed_new_lines: &[usize],
+) -> Option<String> {
+    if screaming_identifiers(&mask_comments_and_strings(old_owner)).is_empty() {
+        return Some(old_owner.to_string());
+    }
+    let old = FunctionSummary {
+        body: old_owner.to_string().into(),
+        ..owner.clone()
+    };
+    let (inlined, _, _) =
+        inline_module_integer_constants(&old, "", "", file_source, changed_new_lines)?;
+    Some(inlined.body.as_str().to_string())
+}
+
 /// Direct-item `const NAME: <int> = <int literal>;` bindings, as the literal
 /// text with the declared type as its suffix, the declared type, and the
 /// 1-based first and last line of the declaration in `source`.

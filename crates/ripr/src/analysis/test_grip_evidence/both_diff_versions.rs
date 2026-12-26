@@ -6,6 +6,18 @@ use super::{
     ExactValueVerdict, FunctionSummary, RustIndex, TestSummary, assertion_verdict_for_test,
 };
 
+/// Where [`test_fails_on_both_diff_versions`] reads the owner's old text.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::analysis) enum BaselineOwner<'a> {
+    /// The probe's line is the owner's only known change: swap it back.
+    ProbeLineSwapped,
+    /// The diff changes more of the owner and shows its whole old text.
+    Whole(&'a str),
+    /// The diff changes more of the owner in a shape that does not show the
+    /// old text (lines only added or only removed).
+    NotShown,
+}
+
 /// The diff-mode whole-test contradiction (#10980). A related test carries
 /// the diff surface's credit only when it passes SOMEWHERE: it is withheld
 /// when it fails on BOTH versions — some assertion row contradicts the
@@ -14,11 +26,15 @@ use super::{
 /// written for the baseline that the candidate breaks is the discriminator
 /// itself (the exact-boundary witness of the agentic b4 journey), and a
 /// row the candidate satisfies is the change's own credit; neither
-/// withholds. The baseline body is the owner's current body with the
-/// probe's `after` expression replaced by `before` exactly once (the
-/// #8659/#10916 reconstruction); a probe without a baseline expression or
-/// a body that does not reconstruct keeps the test's credit — the fold
-/// can only withhold. The repo-seam rule in the parent module stays
+/// withholds. When the probe's line is the owner's only change, the
+/// baseline body is the owner's current body with the probe's `after`
+/// expression replaced by `before` exactly once (the #8659/#10916
+/// reconstruction). When the diff changes more of the owner, that swap
+/// builds a mix of both versions that never shipped, so the baseline is
+/// the owner's whole old text as the diff shows it ([`BaselineOwner`],
+/// #19793). A probe without a baseline expression, a body that does not
+/// reconstruct or an old text the diff does not show keeps the test's
+/// credit — the fold can only withhold. The repo-seam rule in the parent module stays
 /// current-fold-only:
 /// there the current body is the shipped code and a contradicted row is
 /// a wrong-way discriminator, while on the diff surface the current body
@@ -37,6 +53,7 @@ pub(in crate::analysis) fn test_fails_on_both_diff_versions(
     owner: &FunctionSummary,
     before: Option<&str>,
     after: Option<&str>,
+    baseline: BaselineOwner<'_>,
     index: &RustIndex,
 ) -> bool {
     let (Some(before), Some(after)) = (before, after) else {
@@ -56,9 +73,13 @@ pub(in crate::analysis) fn test_fails_on_both_diff_versions(
     if !contradicts(owner) {
         return false;
     }
+    let baseline_body = match baseline {
+        BaselineOwner::ProbeLineSwapped => owner.body.as_str().replacen(after, before, 1),
+        BaselineOwner::Whole(old) => old.to_string(),
+        BaselineOwner::NotShown => return false,
+    };
     let mut baseline_owner = owner.clone();
-    baseline_owner.body =
-        crate::analysis::facts::SourceText::from(owner.body.as_str().replacen(after, before, 1));
+    baseline_owner.body = crate::analysis::facts::SourceText::from(baseline_body);
     contradicts(&baseline_owner)
 }
 

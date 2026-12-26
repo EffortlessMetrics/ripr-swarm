@@ -132,6 +132,10 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// added line with no positional replacement or a removed line that
     /// replaces nothing, so its old text is not shown.
     pub owner_old_body: Option<String>,
+    /// #19793: the owner's whole text before the diff, rebuilt the same way
+    /// through its last line, when the diff changes more than the probe's
+    /// line. The inner `None` means the diff does not show all of it.
+    pub owner_whole_old_body: Option<Option<String>>,
     /// #19572: no diff line after the probe's field line changed inside the
     /// owner, so the rebuilt old owner's suffix matches the new one.
     pub owner_suffix_unchanged: bool,
@@ -158,6 +162,28 @@ pub(in crate::analysis) struct ProbeContext<'a> {
 }
 
 impl<'a> ProbeContext<'a> {
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line: the rebuilt text
+    /// up to that line ([`Self::owner_old_body`]) with nothing changed after
+    /// it. `None` otherwise.
+    pub(in crate::analysis) fn whole_old_owner(&self) -> Option<&str> {
+        self.owner_old_body
+            .as_deref()
+            .filter(|_| self.owner_suffix_unchanged)
+    }
+
+    /// #19793: the old owner a baseline fold may read.
+    pub(in crate::analysis) fn baseline_owner(
+        &self,
+    ) -> crate::analysis::test_grip_evidence::BaselineOwner<'_> {
+        use crate::analysis::test_grip_evidence::BaselineOwner;
+        match &self.owner_whole_old_body {
+            None => BaselineOwner::ProbeLineSwapped,
+            Some(Some(old)) => BaselineOwner::Whole(old),
+            Some(None) => BaselineOwner::NotShown,
+        }
+    }
+
     pub(in crate::analysis) fn new(
         probe: &'a Probe,
         owner_fn: Option<&'a FunctionSummary>,
@@ -206,6 +232,7 @@ impl<'a> ProbeContext<'a> {
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
             owner_old_body: None,
+            owner_whole_old_body: None,
             owner_suffix_unchanged: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,

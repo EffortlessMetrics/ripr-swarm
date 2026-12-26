@@ -321,6 +321,7 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
             discriminants: None,
             constructors: constructors.as_ref(),
             helpers: None,
+            old_owner: None,
         };
         assert_eq!(
             change_is_invisible_at_receiver(
