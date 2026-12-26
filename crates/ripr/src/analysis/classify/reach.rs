@@ -1520,7 +1520,7 @@ pub(in crate::analysis) fn invokes_unestablished_macro(
 /// identifier, then `!`, then an opening delimiter, with comments and
 /// whitespace between tokens skipped. The name is the identifier's whole
 /// text (a raw `r#cfg` keeps its prefix, so it matches no listed name), and
-/// the flag says whether `::` precedes it. Invocations inside another
+/// the flag says whether a `::` path precedes it. Invocations inside another
 /// macro's token tree are read too.
 fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
     use ra_ap_syntax::{SyntaxKind, T};
@@ -1545,11 +1545,15 @@ fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
             if !opens || *name_kind != SyntaxKind::IDENT {
                 return None;
             }
-            let qualified = at >= 2
-                && matches!(
-                    tokens[at - 2].0,
-                    T![::] | T![:] | T![#] | T![$] | T![.] | T![>]
-                );
+            // Inside another macro's arguments `::` arrives as two `:` tokens
+            // (`assert!(dep:: /* c */ cfg!(unix))`). One `:` is a field value
+            // or a type (`on: cfg!(unix)`), so it qualifies nothing (#21613).
+            let before = |back: usize| at.checked_sub(back).map(|at| tokens[at].0);
+            let qualified = match before(2) {
+                Some(T![:]) => before(3) == Some(T![:]),
+                Some(kind) => matches!(kind, T![::] | T![#] | T![$] | T![.]),
+                None => false,
+            };
             Some((name.clone(), qualified))
         })
         .collect();

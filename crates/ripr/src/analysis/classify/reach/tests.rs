@@ -1859,6 +1859,11 @@ fn a_literal_builtin_name_is_read_from_lexed_tokens_not_from_the_bytes_before_it
         "let b = x\u{203f}line!();",
         "let b = cfg!(big); other !(x);",
         "assert!(dep::cfg!(big));",
+        // A comment hides these paths from the text scan, and the parser
+        // leaves `::` as two `:` tokens inside a macro's arguments (#21613).
+        "assert!(dep:: /* c */ cfg!(big));",
+        "assert!(at(C { on: :: dep:: /* c */ cfg!(big) }));",
+        "let c = C { on: dep:: /* c */ cfg!(big) };",
     ] {
         assert!(invokes_unestablished_macro(body, &none), "{body:?}");
     }
@@ -1867,6 +1872,11 @@ fn a_literal_builtin_name_is_read_from_lexed_tokens_not_from_the_bytes_before_it
         "assert!(cfg!(test));",
         "let at = (line!(), /* c */ column!());",
         "let v = vec![file!(), module_path!()]; let s = \"r#cfg!(x)\";",
+        // A field value or a comparison names no path (#21613).
+        "let c = C { on: cfg!(unix) };",
+        "assert!(at(C { on: cfg!(unix) }));",
+        "assert!(x > line!());",
+        "let after = x > line!();",
     ] {
         assert!(!invokes_unestablished_macro(body, &none), "{body}");
     }
