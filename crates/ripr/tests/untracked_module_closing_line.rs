@@ -226,7 +226,11 @@ fn the_printed_rerun_keeps_an_explicit_base_and_the_file_scope() -> Result<(), S
     scoped.git(&["branch", "-m", "trunk"])?;
     scoped.add_untracked_module()?;
     let scoped_report = scoped.check(&["--base", "HEAD", "--path", "src/lib.rs"])?;
-    let scoped_rerun = replay(&scoped, closing_line(&scoped_report)?, false)?;
+    let scoped_line = closing_line(&scoped_report)?;
+    assert!(scoped_line.contains("--path src/lib.rs"), "{scoped_report}");
+    let scoped_rerun = replay(&scoped, scoped_line, false)?;
+    // The requested scope held: the new file's code is not reported.
+    assert!(!scoped_rerun.contains("x < 0"), "{scoped_rerun}");
     assert!(!scoped_rerun.contains("not analyzed"), "{scoped_rerun}");
     assert!(!scoped_rerun.contains("add -N"), "{scoped_rerun}");
 

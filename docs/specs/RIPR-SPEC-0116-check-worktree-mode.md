@@ -100,10 +100,11 @@ head it analyzed.
   `untracked_source_excluded` (the fact `--format agent` stops on), the
   closing line does not read as an all-clear: it says the result is not clean
   and names `git --literal-pathspecs add -N --` with the left-out files of the
-  enabled languages (literal, so a name like `app/[id]/page.ts` matches only
-  itself), then the rerun. The refusal covers the whole root, so the files
+  enabled languages (literal, so a name holding `[`, `*` or `?` is never read
+  as a pattern), then the rerun. The refusal covers the whole root, so the files
   are named even when the run's `--path` or `--exclude` leaves them out; the
-  rerun keeps the requested scope and no longer carries the refusal. The CLI rerun is `ripr check` with the run's bound `--root`,
+  rerun keeps the requested scope and no longer carries the refusal. The CLI
+  rerun is `ripr check` with the run's bound `--root`,
   its explicit `--base` (none when the default base was resolved),
   `--worktree`, and its `--path`, `--exclude` and mode flags; `git -C <root>`
   binds the same root. Library rendering, which has no run inputs, binds the

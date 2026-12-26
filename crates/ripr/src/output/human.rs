@@ -484,8 +484,8 @@ fn untracked_closing_repair(
         }
         (rerun, root)
     });
-    // `--literal-pathspecs` keeps a name like `app/[id]/page.ts` from
-    // matching other files (the commit prerequisite spells it the same way).
+    // `--literal-pathspecs`: a name holding `[`, `*` or `?` is never read as
+    // a pattern, as in `app::navigation::commit_prerequisite_command`.
     let git = root.map_or_else(
         || "git --literal-pathspecs".to_string(),
         |root| format!("git -C {root} --literal-pathspecs"),
