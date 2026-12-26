@@ -865,6 +865,25 @@ fn review_comments_with_admission(
     if let Some(warning) = &worktree_head_warning {
         eprintln!("ripr: warning: {warning}");
     }
+    // #21182: a root inside a Cargo project (`repo/src`, `repo/docs`, or a
+    // run from there) reads that project's changed Rust files as loose files
+    // no package owns, or does not see them at all, so a gate over the
+    // guidance would read `pass` for a change that blocks from the project
+    // root. The project's own diff decides, and a diff that cannot be read
+    // refuses the run too.
+    let root_refusal = analysis::cancellation::with_token(&cancellation, || {
+        root_inside_changed_project_refusal(&input.root, |project| {
+            load_diff(project, &options.base, &options.head).map_err(|error| error.to_string())
+        })
+    });
+    if let Some(refusal) = root_refusal {
+        return Err(record_review_comments_error(
+            &mut receipt,
+            &receipt_path,
+            "diff_discovery",
+            refusal,
+        ));
+    }
     enforce_review_comments_deadline(
         &mut receipt,
         &receipt_path,
@@ -1310,6 +1329,93 @@ fn preview_language_changed_files(
         })
         .map(|path| path.display().to_string().replace('\\', "/"))
         .collect()
+}
+
+/// Changed or deleted Rust paths of a diff, relative to the root the diff
+/// was loaded for. A deleted path counts only while its directory still
+/// exists: a wholly removed crate takes its manifest with it, and reading
+/// its files as another package's would refuse a legitimate root.
+fn changed_rust_paths(root: &Path, diff_text: &str) -> Vec<PathBuf> {
+    let parsed = analysis::parse_unified_diff_with_metadata(diff_text);
+    let is_rust = |path: &PathBuf| path.extension().is_some_and(|extension| extension == "rs");
+    let deleted = parsed
+        .deleted_paths
+        .into_iter()
+        .filter(|path| root.join(path).parent().is_some_and(Path::is_dir));
+    parsed
+        .changed_files
+        .into_iter()
+        .map(|file| file.path)
+        .chain(deleted)
+        .filter(is_rust)
+        .collect()
+}
+
+/// Manifests that make a directory a project root of its own. A root that
+/// holds one is the scope its caller chose (a Python or TypeScript project
+/// inside a Rust repository), not a stray directory of the Cargo project.
+const OWN_PROJECT_MANIFESTS: [&str; 11] = [
+    "ripr.toml",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "pytest.ini",
+    "package.json",
+    "tsconfig.json",
+    "pnpm-workspace.yaml",
+    "nx.json",
+    "deno.json",
+    "deno.jsonc",
+];
+
+/// The refusal for a root that sits inside the Cargo project owning the
+/// change's Rust files (#21182), or `None` when the root reads them all.
+///
+/// The rule applies when the root holds no `Cargo.toml` and a directory above
+/// it, up to the Git top level, does (the enclosing project). That project's
+/// own diff is read, and the root is refused when it changes a Rust file the
+/// root does not read as package code: a file outside the root (`--root
+/// docs`, `--root tests`), or a file under it that no manifest at or below
+/// the root owns (`--root src`). A root with another project manifest of its
+/// own is refused only for the second kind: Rust changed outside a Python
+/// project is not its concern, but a `ripr.toml` written into `src` does not
+/// make the loose reading of `src/lib.rs` sound.
+/// A project diff that cannot be read refuses the run with its own error.
+///
+/// A root that holds packages below it (`--root crates`) keeps working while
+/// every changed Rust file of the project belongs to one of those packages.
+fn root_inside_changed_project_refusal(
+    root: &Path,
+    load_project_diff: impl FnOnce(&Path) -> Result<String, String>,
+) -> Option<String> {
+    let project = super::check::enclosing_cargo_package_above(root)?;
+    let own_project = OWN_PROJECT_MANIFESTS
+        .iter()
+        .any(|manifest| root.join(manifest).is_file());
+    let root_abs = std::fs::canonicalize(root).ok()?;
+    let project_diff = match load_project_diff(&project) {
+        Ok(diff) => diff,
+        Err(error) => return Some(error),
+    };
+    let read_as_package_code = |file: &Path| {
+        file.starts_with(&root_abs)
+            && file.parent().is_some_and(|dir| {
+                super::check::owning_manifest_dir(dir, &project).starts_with(&root_abs)
+            })
+    };
+    let unread = changed_rust_paths(&project, &project_diff)
+        .into_iter()
+        .find(|path| {
+            let file = project.join(path);
+            !read_as_package_code(&file) && (!own_project || file.starts_with(&root_abs))
+        })?;
+    let project_text = crate::output::path::human_path(&project);
+    Some(format!(
+        "review-comments root {} holds no Cargo.toml and sits inside the Cargo project at {project_text}, where this change touches the Rust file {}; from this root that file is not read as a package's code, so the gate would not see it: re-run with `--root {}`, or from that directory",
+        crate::output::path::human_path(root),
+        crate::output::path::human_path(&unread),
+        crate::agent::loop_commands::shell_arg(&project_text),
+    ))
 }
 
 fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOptions, String> {

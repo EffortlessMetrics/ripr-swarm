@@ -52,6 +52,35 @@ before evaluating, because an errored run never feeds the gate. A guidance docum
 incomplete, partial, bounded or refused producer run is a config_error through
 the gate's existing checks.
 
+A root inside the Cargo project that the change's Rust files belong to is
+refused (#21182). The rule applies when the root (`--root <dir>`, or the
+invoking directory) holds no `Cargo.toml` and a directory above it, up to
+the Git top level, holds one. Review-comments then reads
+that upper directory's own diff and stops before analysis, naming that
+directory as the `--root` to use, when the diff changes a Rust file the root
+does not read as package code:
+
+- a file outside the root (`--root docs`, `--root tests`, also when the root
+  holds an unrelated fixture or example crate): the root-relative diff does
+  not list it;
+- a file under the root that no `Cargo.toml` at or below the root owns
+  (`--root src`): it would be read as a loose `lib.rs`.
+
+Without the refusal the gate could read `pass` for a change the project root
+blocks. The refusal does not depend on what the project root would decide, so
+a test-only, rename-only or deletion-only Rust change from such a root is
+refused too. A project diff that cannot be read refuses the run with its own
+error. Gate check then exits `2` with a config_error report, like any other
+producer failure. A root that holds another project manifest of its own
+(`ripr.toml`, a Python or TypeScript project file) is a scope its caller
+chose: it is refused only for the second kind of file, so a Python project
+inside the repository is not refused because Rust changed elsewhere, while a
+`ripr.toml` in `src` does not lift the refusal. Not refused: a root that
+holds its own `Cargo.toml`; a root that holds packages below it (`--root
+crates`) while every changed Rust file of the project belongs to one of
+them; a root that is its own Git top level; a root with no manifest above
+it; and a change with no Rust file.
+
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct
 files (a guidance path ending in `.md` is refused). `--pr-guidance`,
@@ -81,6 +110,15 @@ same as for `gate evaluate`. `--timeout-ms` and `--suppression-policy` (#13895) 
   boundary-discriminating test passes.
 - A plan test pins that `--suppression-policy` goes only to the
   review-comments argv and that a bare flag is a usage error (#13895).
+- An end-to-end test runs gate check from `src`, `tests` (holding a fixture
+  crate) and `docs` and with `--root src` on a fixture that blocks at the
+  package root, and asserts exit `2`, a config_error report, the package
+  root as the `--root` named on stderr, no guidance document, and exit `2`
+  when the project diff cannot be read. A workspace control asserts `--root
+  crates` and the member root still block (exit `3`), the member's `src` is
+  refused, and a directory with its own `pyproject.toml` is not. Two more
+  tests assert the refusal for `review-comments` and that a repository with
+  no package is not refused and writes guidance (#21182).
 - Command metadata binds `cmd:gate.check` to the gate exit contract.
 
 ## Known Limits
