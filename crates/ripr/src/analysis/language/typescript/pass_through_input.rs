@@ -68,6 +68,7 @@ pub(super) struct EnvironmentLayer {
     initializers: HashMap<String, InputInitializer>,
     member_writes: HashMap<String, HashSet<Option<String>>>,
     intrinsic_mutations: HashSet<String>,
+    intrinsic_namespace_mutated: bool,
     identity_aliases: HashMap<String, HashSet<String>>,
 }
 
@@ -78,6 +79,8 @@ struct InputEnvironment {
     file: Option<Rc<EnvironmentLayer>>,
     body: EnvironmentLayer,
 }
+
+const UNKNOWN_MUTATION_ROOT: &str = "<unknown-mutation-target>";
 
 impl InputEnvironment {
     fn any_layer(&self, mut predicate: impl FnMut(&EnvironmentLayer) -> bool) -> bool {
@@ -135,7 +138,7 @@ impl InputEnvironment {
             layer
                 .intrinsic_mutations
                 .iter()
-                .any(|root| self.bindings_may_alias(name, root))
+                .any(|root| root == UNKNOWN_MUTATION_ROOT || self.bindings_may_alias(name, root))
                 || layer.member_writes.iter().any(|(root, writes)| {
                     self.bindings_may_alias(name, root)
                         && Self::writes_can_override(writes, member_name)
@@ -225,7 +228,7 @@ pub(super) fn scan_file_environment(file: &Path, source: &str) -> Option<Environ
         for statement in &parsed.program.body {
             collect_declaration_candidate(statement, source, &mut candidates);
         }
-        Some(scan.finish(source_owned, candidates))
+        Some(scan.finish(source_owned, candidates, false))
     })
     .ok()
     .flatten()
@@ -245,10 +248,27 @@ fn scan_body_environment(file: &Path, source: &str) -> Option<EnvironmentLayer> 
             collect_declaration_candidate(statement, source, &mut candidates);
             collect_loop_candidates(statement, source, &mut candidates);
         }
-        Some(scan.finish(source_owned, candidates))
+        Some(scan.finish(source_owned, candidates, false))
     })
     .ok()
     .flatten()
+}
+
+/// Whether any mutation intrinsic in this already parsed module may write an
+/// `Object`/`Reflect` namespace object. Class-heritage analysis uses that
+/// fact to avoid trusting a freezing intrinsic after the namespace that owns
+/// it may have been rewritten. The input facts collected by the scan are not
+/// needed here; alias resolution is part of the scan itself.
+pub(super) fn mutation_intrinsics_may_write_intrinsic_roots(
+    body: &oxc_allocator::Vec<'_, Statement<'_>>,
+    source: &str,
+) -> bool {
+    let mut scan = BindingScan::default();
+    for statement in body {
+        scan.visit_statement(statement);
+    }
+    scan.finish(source.to_string(), Vec::new(), true)
+        .intrinsic_namespace_mutated
 }
 
 /// The direct statements of the first function or arrow argument of the first
@@ -397,6 +417,91 @@ fn array_element_texts(array: &ArrayExpression<'_>, source: &str) -> Option<Vec<
         .collect()
 }
 
+/// The object root a mutation intrinsic writes, or a wildcard when a spread
+/// means the target cannot be spelled. A statically spread array still uses
+/// its first element when that element names an object root.
+fn mutation_target_root_name(argument: &Argument<'_>) -> Option<String> {
+    if let Argument::SpreadElement(spread) = argument {
+        return Some(spread_mutation_target_root_name(&spread.argument));
+    }
+    argument
+        .as_expression()
+        .and_then(|expression| super::owners::member_root_name(expression))
+        .map(str::to_string)
+}
+
+fn spread_mutation_target_root_name(expression: &Expression<'_>) -> String {
+    if let Expression::ArrayExpression(array) = transparent_expression(expression)
+        && let Some(target) = array
+            .elements
+            .first()
+            .and_then(|element| element.as_expression())
+        && let Some(root) = super::owners::member_root_name(target)
+    {
+        return root.to_string();
+    }
+    UNKNOWN_MUTATION_ROOT.to_string()
+}
+
+fn apply_mutation_target_root_name(argument: &Argument<'_>) -> Option<String> {
+    if let Argument::SpreadElement(_) = argument {
+        return Some(UNKNOWN_MUTATION_ROOT.to_string());
+    }
+    argument
+        .as_expression()
+        .map(|expression| spread_mutation_target_root_name(expression))
+}
+
+fn higher_order_function_reads(function: &Expression<'_>) -> (Vec<String>, Vec<String>) {
+    let (_, namespace_reads) = expression_binding_reads(function);
+    let intrinsic_reads = match transparent_expression(function) {
+        Expression::Identifier(identifier) => vec![identifier.name.to_string()],
+        _ => Vec::new(),
+    };
+    (intrinsic_reads, namespace_reads)
+}
+
+/// A mutation intrinsic invoked through `call`/`apply`, or a bound intrinsic
+/// invoked immediately. Direct namespace reads and function-value aliases are
+/// resolved separately later: a namespace-shaped `Reflect.get` alias must not
+/// become a mutation merely because it reads `Reflect`.
+fn higher_order_mutation_invocation(
+    call: &oxc_ast::ast::CallExpression<'_>,
+) -> Option<(Vec<String>, Vec<String>, String)> {
+    let callee = call.callee.get_inner_expression();
+    if let Some((function, Some(method))) = member_access_parts(callee) {
+        let (intrinsic_reads, namespace_reads) = higher_order_function_reads(function);
+        if !intrinsic_reads.is_empty() || !namespace_reads.is_empty() {
+            let root = match method.as_str() {
+                "call" => call.arguments.get(1).and_then(mutation_target_root_name),
+                "apply" => call
+                    .arguments
+                    .get(1)
+                    .and_then(apply_mutation_target_root_name),
+                _ => None,
+            };
+            if let Some(root) = root {
+                return Some((intrinsic_reads, namespace_reads, root));
+            }
+        }
+    }
+
+    if let Expression::CallExpression(binding_call) = transparent_expression(callee) {
+        let bind_callee = binding_call.callee.get_inner_expression();
+        if let Some((function, Some(method))) = member_access_parts(bind_callee)
+            && method == "bind"
+        {
+            let (intrinsic_reads, namespace_reads) = higher_order_function_reads(function);
+            if (!intrinsic_reads.is_empty() || !namespace_reads.is_empty())
+                && let Some(root) = call.arguments.first().and_then(mutation_target_root_name)
+            {
+                return Some((intrinsic_reads, namespace_reads, root));
+            }
+        }
+    }
+    None
+}
+
 #[derive(Default)]
 struct BindingScan {
     bindings: HashMap<String, usize>,
@@ -404,19 +509,28 @@ struct BindingScan {
     member_writes: HashMap<String, HashSet<Option<String>>>,
     intrinsic_mutations: HashSet<String>,
     potential_intrinsic_mutations: Vec<(String, String)>,
+    potential_namespace_intrinsic_mutations: Vec<(Vec<String>, Option<String>, String)>,
+    potential_higher_order_intrinsic_mutations: Vec<(Vec<String>, Vec<String>, String)>,
     destructured_intrinsic_candidates: Vec<(String, String, String)>,
     identity_aliases: HashMap<String, HashSet<String>>,
     binding_expression_spans: HashMap<String, Vec<(u32, u32)>>,
 }
 
 impl BindingScan {
-    fn finish(self, source: String, candidates: Vec<Candidate>) -> EnvironmentLayer {
+    fn finish(
+        self,
+        source: String,
+        candidates: Vec<Candidate>,
+        resolve_direct_mutation_roots: bool,
+    ) -> EnvironmentLayer {
         let BindingScan {
             bindings,
             writes,
             member_writes,
             intrinsic_mutations,
             potential_intrinsic_mutations,
+            potential_namespace_intrinsic_mutations,
+            potential_higher_order_intrinsic_mutations,
             destructured_intrinsic_candidates,
             identity_aliases,
             binding_expression_spans,
@@ -447,6 +561,9 @@ impl BindingScan {
             })
             .collect();
         let needs_mutation_binding_resolution = !destructured_intrinsic_candidates.is_empty()
+            || !potential_namespace_intrinsic_mutations.is_empty()
+            || !potential_higher_order_intrinsic_mutations.is_empty()
+            || (resolve_direct_mutation_roots && !intrinsic_mutations.is_empty())
             || potential_intrinsic_mutations
                 .iter()
                 .any(|(callee, _)| binding_expressions.contains_key(callee));
@@ -482,10 +599,37 @@ impl BindingScan {
                 intrinsic_mutations.insert(root);
             }
         }
+        for (object_reads, method, root) in potential_namespace_intrinsic_mutations {
+            if method.as_deref().is_none_or(mutation_method_name)
+                && object_reads
+                    .iter()
+                    .any(|object| namespace_bindings.contains(object))
+            {
+                intrinsic_mutations.insert(root);
+            }
+        }
+        for (intrinsic_reads, namespace_reads, root) in potential_higher_order_intrinsic_mutations {
+            if intrinsic_reads
+                .iter()
+                .any(|object| intrinsic_bindings.contains(object))
+                || namespace_reads
+                    .iter()
+                    .any(|object| namespace_bindings.contains(object))
+            {
+                intrinsic_mutations.insert(root);
+            }
+        }
+        let intrinsic_namespace_mutated = intrinsic_mutations.iter().any(|root| {
+            root == UNKNOWN_MUTATION_ROOT
+                || root == "Object"
+                || root == "Reflect"
+                || namespace_bindings.contains(root)
+        });
         EnvironmentLayer {
             initializers,
             member_writes,
             intrinsic_mutations,
+            intrinsic_namespace_mutated,
             identity_aliases,
         }
     }
@@ -533,12 +677,16 @@ impl BindingScan {
     /// deliberately narrower; these broad facts exist so a mutation through a
     /// local alias cannot escape the object-identity check merely because the
     /// alias is mutable or assigned after its declaration.
-    fn record_binding_expression(&mut self, name: &str, expression: &Expression<'_>) {
+    fn record_binding_value(&mut self, name: &str, expression: &Expression<'_>) {
         let span = expression.span();
         self.binding_expression_spans
             .entry(name.to_string())
             .or_default()
             .push((span.start, span.end));
+    }
+
+    fn record_binding_expression(&mut self, name: &str, expression: &Expression<'_>) {
+        self.record_binding_value(name, expression);
         if let Expression::Identifier(target) = transparent_expression(expression) {
             self.identity_aliases
                 .entry(name.to_string())
@@ -562,47 +710,59 @@ impl<'a> Visit<'a> for BindingScan {
 
     fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
         if let Some(init) = &declarator.init {
-            match &declarator.id {
-                BindingPattern::BindingIdentifier(identifier) => {
-                    self.record_binding_expression(identifier.name.as_str(), init);
+            if let Some(name) = super::owners::binding_identifier_name(&declarator.id) {
+                self.record_binding_expression(name, init);
+            } else {
+                for name in super::owners::binding_pattern_names(&declarator.id) {
+                    self.record_binding_value(&name, init);
                 }
-                BindingPattern::ObjectPattern(pattern) => {
-                    if let Expression::Identifier(object) = transparent_expression(init) {
-                        self.record_destructured_intrinsic_candidates(
-                            pattern,
-                            object.name.as_str(),
-                        );
-                    }
-                }
-                _ => {}
+            }
+            if let BindingPattern::ObjectPattern(pattern) = &declarator.id
+                && let Expression::Identifier(object) = transparent_expression(init)
+            {
+                self.record_destructured_intrinsic_candidates(pattern, object.name.as_str());
             }
         }
         walk::walk_variable_declarator(self, declarator);
     }
 
     fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
-        if assignment.operator == oxc_ast::ast::AssignmentOperator::Assign
-            && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(identifier) =
+        if assignment.operator == oxc_ast::ast::AssignmentOperator::Assign {
+            if let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(identifier) =
                 &assignment.left
-        {
-            self.record_binding_expression(identifier.name.as_str(), &assignment.right);
+            {
+                self.record_binding_expression(identifier.name.as_str(), &assignment.right);
+            } else {
+                for name in super::owners::assignment_target_names(&assignment.left) {
+                    self.record_binding_value(&name, &assignment.right);
+                }
+            }
         }
         walk::walk_assignment_expression(self, assignment);
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-        let callee = call.callee.get_inner_expression();
-        if let Some(target) = call
-            .arguments
-            .first()
-            .and_then(|argument| argument.as_expression())
-            && let Some(root) = super::owners::member_root_name(target)
+        if let Some((intrinsic_reads, namespace_reads, root)) =
+            higher_order_mutation_invocation(call)
         {
+            self.potential_higher_order_intrinsic_mutations.push((
+                intrinsic_reads,
+                namespace_reads,
+                root,
+            ));
+        }
+        let callee = call.callee.get_inner_expression();
+        if let Some(root) = call.arguments.first().and_then(mutation_target_root_name) {
             if is_mutation_intrinsic_expression(callee) {
-                self.intrinsic_mutations.insert(root.to_string());
+                self.intrinsic_mutations.insert(root);
             } else if let Expression::Identifier(identifier) = callee {
                 self.potential_intrinsic_mutations
-                    .push((identifier.name.to_string(), root.to_string()));
+                    .push((identifier.name.to_string(), root));
+            } else if let Some((object_reads, method)) = mutation_member_access(callee)
+                && method.as_deref().is_none_or(mutation_method_name)
+            {
+                self.potential_namespace_intrinsic_mutations
+                    .push((object_reads, method, root));
             }
         }
         walk::walk_call_expression(self, call);
@@ -673,53 +833,167 @@ fn is_mutation_intrinsic_expression(expression: &Expression<'_>) -> bool {
         .any(|(object, method)| expression.is_specific_member_access(object, method))
 }
 
+fn expression_identifier_reads(expression: &Expression<'_>) -> Vec<String> {
+    #[derive(Default)]
+    struct Visitor {
+        identifiers: Vec<String>,
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_identifier_reference(
+            &mut self,
+            identifier: &oxc_ast::ast::IdentifierReference<'a>,
+        ) {
+            self.identifiers.push(identifier.name.to_string());
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_expression(expression);
+    visitor.identifiers
+}
+
+fn member_access_parts<'a>(
+    expression: &'a Expression<'a>,
+) -> Option<(&'a Expression<'a>, Option<String>)> {
+    match transparent_expression(expression) {
+        Expression::StaticMemberExpression(member) => {
+            Some((&member.object, Some(member.property.name.to_string())))
+        }
+        Expression::ComputedMemberExpression(member) => Some((
+            &member.object,
+            member.static_property_name().map(|name| name.to_string()),
+        )),
+        Expression::ChainExpression(chain) => match &chain.expression {
+            oxc_ast::ast::ChainElement::StaticMemberExpression(member) => {
+                Some((&member.object, Some(member.property.name.to_string())))
+            }
+            oxc_ast::ast::ChainElement::ComputedMemberExpression(member) => Some((
+                &member.object,
+                member.static_property_name().map(|name| name.to_string()),
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The identifiers read while reaching the object of a member access, plus
+/// its statically spelled property. A dynamic computed property is `None`:
+/// on a namespace-capable object it may name a mutation intrinsic, so the
+/// fail-closed scan treats it as mutation capability rather than guessing.
+fn mutation_member_access(expression: &Expression<'_>) -> Option<(Vec<String>, Option<String>)> {
+    let (object, method) = member_access_parts(expression)?;
+    Some((expression_identifier_reads(object), method))
+}
+
 fn mutation_method_name(name: &str) -> bool {
     MUTATION_INTRINSICS
         .iter()
         .any(|(_, method)| *method == name)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum BindingValue {
     Identifier(String),
-    MutationMethod { object: String },
+    MutationMethod {
+        object_reads: Vec<String>,
+    },
+    Reads {
+        identifiers: Vec<String>,
+        mutation_objects: Vec<String>,
+    },
     Unparseable,
     Other,
 }
 
-/// Parse one possible binding value once. Only the shapes needed for
-/// mutation-intrinsic aliasing are retained; everything else is opaque data.
+fn expression_binding_reads(expression: &Expression<'_>) -> (Vec<String>, Vec<String>) {
+    #[derive(Default)]
+    struct Visitor {
+        identifiers: Vec<String>,
+        mutation_objects: Vec<String>,
+    }
+
+    impl Visitor {
+        fn record_mutation_object(&mut self, object: &Expression<'_>, method: Option<&str>) {
+            if method.is_some_and(|method| !mutation_method_name(method)) {
+                return;
+            }
+            self.mutation_objects
+                .extend(expression_identifier_reads(object));
+        }
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_identifier_reference(
+            &mut self,
+            identifier: &oxc_ast::ast::IdentifierReference<'a>,
+        ) {
+            self.identifiers.push(identifier.name.to_string());
+        }
+
+        fn visit_static_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::StaticMemberExpression<'a>,
+        ) {
+            self.record_mutation_object(&member.object, Some(member.property.name.as_str()));
+            walk::walk_static_member_expression(self, member);
+        }
+
+        fn visit_computed_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+        ) {
+            let method = member.static_property_name().map(|name| name.to_string());
+            self.record_mutation_object(&member.object, method.as_deref());
+            walk::walk_computed_member_expression(self, member);
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_expression(expression);
+    (visitor.identifiers, visitor.mutation_objects)
+}
+
+/// Parse one possible binding value once. Exact namespace/mutation aliases are
+/// retained; every other expression contributes the identifiers it reads, so a
+/// destructuring container can still propagate capability conservatively.
 fn binding_value(text: &str) -> BindingValue {
     let allocator = Allocator::default();
     let Ok(expression) = Parser::new(&allocator, text.trim(), SourceType::ts()).parse_expression()
     else {
         return BindingValue::Unparseable;
     };
-    match transparent_expression(&expression) {
-        Expression::Identifier(identifier) => BindingValue::Identifier(identifier.name.to_string()),
-        Expression::StaticMemberExpression(member)
-            if mutation_method_name(member.property.name.as_str()) =>
-        {
-            match transparent_expression(&member.object) {
-                Expression::Identifier(object) => BindingValue::MutationMethod {
-                    object: object.name.to_string(),
-                },
-                _ => BindingValue::Other,
-            }
+    let inner = transparent_expression(&expression);
+    if let Expression::Identifier(identifier) = inner {
+        return BindingValue::Identifier(identifier.name.to_string());
+    }
+    if let Some((object_reads, method)) = mutation_member_access(inner)
+        && method.as_deref().is_none_or(mutation_method_name)
+    {
+        return BindingValue::MutationMethod { object_reads };
+    }
+    let (identifiers, mutation_objects) = expression_binding_reads(inner);
+    if identifiers.is_empty() && mutation_objects.is_empty() {
+        BindingValue::Other
+    } else {
+        BindingValue::Reads {
+            identifiers,
+            mutation_objects,
         }
-        _ => BindingValue::Other,
     }
 }
 
 /// Resolve the bindings that may be the `Object`/`Reflect` namespaces or one
-/// of their mutation intrinsics. Every possible initializer is parsed once,
-/// then both answers grow to a fixed point. Repeating one name in many tests
+/// of their mutation intrinsics. Every distinct initializer text is parsed
+/// once, then both answers grow to a fixed point. Repeating one name in many tests
 /// therefore costs once per initializer in the file rather than once per call
 /// times every same-named binding. Unparseable values and shadowed intrinsic
 /// roots stay fail-closed.
 fn mutation_binding_sets(
     binding_expressions: &HashMap<String, Vec<String>>,
 ) -> (HashSet<String>, HashSet<String>) {
+    let mut parsed_values: HashMap<&str, BindingValue> = HashMap::new();
     let parsed: HashMap<&str, Vec<BindingValue>> = binding_expressions
         .iter()
         .map(|(name, expressions)| {
@@ -727,14 +1001,23 @@ fn mutation_binding_sets(
                 name.as_str(),
                 expressions
                     .iter()
-                    .map(|expression| binding_value(expression))
+                    .map(|expression| {
+                        parsed_values
+                            .entry(expression.as_str())
+                            .or_insert_with(|| binding_value(expression))
+                            .clone()
+                    })
                     .collect(),
             )
         })
         .collect();
-    let mut namespace_bindings: HashSet<String> = ["Object".to_string(), "Reflect".to_string()]
-        .into_iter()
-        .collect();
+    let mut namespace_bindings: HashSet<String> = [
+        "Object".to_string(),
+        "Reflect".to_string(),
+        "globalThis".to_string(),
+    ]
+    .into_iter()
+    .collect();
     let mut intrinsic_bindings = HashSet::new();
     loop {
         let new_namespaces: Vec<String> = parsed
@@ -743,6 +1026,9 @@ fn mutation_binding_sets(
                 !namespace_bindings.contains(**name)
                     && values.iter().any(|value| match value {
                         BindingValue::Identifier(target) => namespace_bindings.contains(target),
+                        BindingValue::Reads { identifiers, .. } => identifiers
+                            .iter()
+                            .any(|identifier| namespace_bindings.contains(identifier)),
                         BindingValue::Unparseable => true,
                         BindingValue::MutationMethod { .. } | BindingValue::Other => false,
                     })
@@ -755,8 +1041,19 @@ fn mutation_binding_sets(
                 !intrinsic_bindings.contains(**name)
                     && values.iter().any(|value| match value {
                         BindingValue::Identifier(target) => intrinsic_bindings.contains(target),
-                        BindingValue::MutationMethod { object } => {
-                            namespace_bindings.contains(object)
+                        BindingValue::MutationMethod { object_reads } => object_reads
+                            .iter()
+                            .any(|object| namespace_bindings.contains(object)),
+                        BindingValue::Reads {
+                            identifiers,
+                            mutation_objects,
+                        } => {
+                            identifiers
+                                .iter()
+                                .any(|identifier| intrinsic_bindings.contains(identifier))
+                                || mutation_objects
+                                    .iter()
+                                    .any(|object| namespace_bindings.contains(object))
                         }
                         BindingValue::Unparseable => true,
                         BindingValue::Other => false,

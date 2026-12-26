@@ -2134,6 +2134,82 @@ pub(crate) fn binding_identifier_name<'a>(pattern: &'a BindingPattern<'a>) -> Op
     }
 }
 
+/// Every value binding a pattern introduces, however deeply it destructures.
+pub(crate) fn binding_pattern_names(pattern: &BindingPattern<'_>) -> Vec<String> {
+    use oxc_ast_visit::Visit;
+
+    #[derive(Default)]
+    struct Visitor {
+        names: Vec<String>,
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.names.push(identifier.name.to_string());
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_binding_pattern(pattern);
+    visitor.names
+}
+
+fn array_assignment_names(target: &oxc_ast::ast::ArrayAssignmentTarget<'_>) -> Vec<String> {
+    let mut names: Vec<String> = target
+        .elements
+        .iter()
+        .flatten()
+        .flat_map(assignment_maybe_default_names)
+        .collect();
+    if let Some(rest) = &target.rest {
+        names.extend(assignment_target_names(&rest.target));
+    }
+    names
+}
+
+fn object_assignment_names(target: &oxc_ast::ast::ObjectAssignmentTarget<'_>) -> Vec<String> {
+    let mut names = Vec::new();
+    for property in &target.properties {
+        match property {
+            oxc_ast::ast::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(
+                identifier,
+            ) => names.push(identifier.binding.name.to_string()),
+            oxc_ast::ast::AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                names.extend(assignment_maybe_default_names(&property.binding));
+            }
+        }
+    }
+    if let Some(rest) = &target.rest {
+        names.extend(assignment_target_names(&rest.target));
+    }
+    names
+}
+
+fn assignment_maybe_default_names(
+    target: &oxc_ast::ast::AssignmentTargetMaybeDefault<'_>,
+) -> Vec<String> {
+    use oxc_ast::ast::AssignmentTargetMaybeDefault as Maybe;
+    match target {
+        Maybe::AssignmentTargetWithDefault(default) => assignment_target_names(&default.binding),
+        Maybe::AssignmentTargetIdentifier(identifier) => vec![identifier.name.to_string()],
+        Maybe::ArrayAssignmentTarget(array) => array_assignment_names(array),
+        Maybe::ObjectAssignmentTarget(object) => object_assignment_names(object),
+        _ => Vec::new(),
+    }
+}
+
+/// Every value binding an assignment target writes, however deeply it
+/// destructures. Member targets write no local binding and return empty.
+pub(crate) fn assignment_target_names(target: &AssignmentTarget<'_>) -> Vec<String> {
+    use oxc_ast::ast::AssignmentTarget as Target;
+    match target {
+        Target::AssignmentTargetIdentifier(identifier) => vec![identifier.name.to_string()],
+        Target::ArrayAssignmentTarget(array) => array_assignment_names(array),
+        Target::ObjectAssignmentTarget(object) => object_assignment_names(object),
+        _ => Vec::new(),
+    }
+}
+
 /// A class method's owner name: a plain identifier, or a `#private` name kept
 /// with its `#` so it can never collide with a public member of the same name
 /// and cannot match a test's `receiver.name(` needle (#10440).

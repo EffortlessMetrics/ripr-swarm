@@ -4497,17 +4497,26 @@ the masker.
     resolved the same way. A resolved constant whose object is written at the
     asserted member or `__proto__`, through a computed member, or through a
     reflective/object mutation intrinsic, whether the write names the constant
-    or an identity alias and whether the intrinsic is direct, destructured or
-    reached through a small namespace alias, is not an immutable control and
-    refuses. A top-level
+    or an identity alias, whether the intrinsic is direct, destructured,
+    dynamically spelled or reached through the global object or a small
+    namespace/member alias, and whether it is invoked directly, through
+    `call`/`apply` or an immediate `bind`, or with a statically spread
+    target, is not an immutable
+    control and refuses. A top-level
     test-file `extends` chain is followed
     under the same member and opacity rules as a source-file subclass, so
     `class Quiet extends Colord {}` keeps credit while `class Loud extends
-    Colord { isBig() { ... } }` refuses. A constructor that passes `this`,
-    or a small local alias of it, as a call argument is opaque unless
-    the callee is an unshadowed and unrewritten `Object.freeze`, `Object.seal`,
-    `Object.preventExtensions` or `Reflect.preventExtensions`; an unresolved
-    helper can install the member wherever that helper is declared. A logical
+    Colord { isBig() { ... } }` refuses. A constructor that hands `this`,
+    or any value that can carry it, to an unproven call, construction or
+    tagged template is opaque, whether the instance is a direct argument,
+    nested inside another expression, or followed through a small local
+    destructuring or identifier alias chain. Freezing intrinsics are the
+    narrow exception only when their `Object`/`Reflect` root is unshadowed,
+    their exact member spelling is used, no assignment in the file writes a
+    `freeze`/`seal`/`preventExtensions` member through any object spelling,
+    and no mutation intrinsic in the file may write either intrinsic
+    namespace: an unresolved helper can install the member wherever that
+    helper is declared. A logical
     or conditional branch that can yield an overriding or unresolved object
     refuses; `Object.create`, `Object.assign`, `Object.setPrototypeOf`, a
     chained construction and a spread that makes the pass-through position

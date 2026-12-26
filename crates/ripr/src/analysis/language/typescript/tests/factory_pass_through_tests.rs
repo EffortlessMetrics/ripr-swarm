@@ -454,6 +454,76 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
                 .to_string(),
         ),
         (
+            "constant-exact-direct-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const R = Reflect;\n  R.set(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-computed-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const write = Reflect['set'];\n  write(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-destructured-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const [R] = [Reflect];\n  R.set(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-container-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const [write] = [Reflect.set];\n  write(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-object-container-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const { R } = { R: Reflect };\n  R.set(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-spread-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  Reflect.set(...[q, 'isBig', () => true]);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-call-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  Reflect.set.call(null, q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-aliased-call-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const write = Reflect.set;\n  write.call(null, q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-apply-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  Reflect.set.apply(null, [q, 'isBig', () => true]);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-bound-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  Reflect.set.bind(null)(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-dynamic-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const key = 'set' as string;\n  Reflect[key](q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-dynamic-intrinsic-alias-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const key = 'set' as string;\n  const write = Reflect[key];\n  write(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-member-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const ns = { R: Reflect };\n  ns.R.set(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-global-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  globalThis.Reflect.set(q, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
             "namespace-reflect-constructor",
             "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    const R = Reflect;\n    const write = R.set;\n    write(this, 'isBig', () => true);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
                 .to_string(),
@@ -481,6 +551,21 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
         (
             "rewritten-freeze-constructor",
             "import { colord, Colord } from '../src/colord';\n\nObject.freeze = (value: object) => {\n  Reflect.set(value, 'isBig', () => true);\n  return value;\n};\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "aliased-freeze-rewrite-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nconst O = Object;\nO.freeze = (value: object) => {\n  installBig(value);\n  return value;\n};\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "intrinsic-rewritten-freeze-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nReflect.set(Object, 'freeze', (value: object) => value);\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "aliased-intrinsic-rewritten-freeze-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nconst write = Reflect.set;\nwrite(Object, 'freeze', (value: object) => value);\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
                 .to_string(),
         ),
         (
@@ -544,6 +629,45 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
         ExposureClass::NoStaticPath,
         "imported-helper: {finding:?}"
     );
+    Ok(())
+}
+
+/// Constructor `this` escapes are not limited to a direct argument or a plain
+/// identifier alias: any value handed to an unproven call can carry the
+/// instance through a nested expression, a destructuring pattern, or a small
+/// alias chain.
+#[test]
+fn constructor_this_escapes_fail_closed_wherever_they_are_nested() -> Result<(), String> {
+    let prefix = "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    ";
+    let suffix = "\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n";
+    for (label, body) in [
+        (
+            "destructured-array-alias",
+            "const [self] = [this];\n    Reflect.set(self, 'isBig', () => true);",
+        ),
+        (
+            "destructured-object-alias",
+            "const { self } = { self: this };\n    Reflect.set(self, 'isBig', () => true);",
+        ),
+        ("array-hole", "helper([this]);"),
+        ("object-hole", "helper({ value: this });"),
+        ("new-target", "new Helper(this);"),
+        ("spread-hole", "helper(...[this]);"),
+        ("tagged-template-hole", "helper`${this}`;"),
+        ("conditional-hole", "helper(cond ? this : this);"),
+    ] {
+        let test = format!("{prefix}{body}{suffix}");
+        let finding = finding(
+            &format!("factory-pass-through-this-escape-{label}"),
+            COLORD,
+            &test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+    }
     Ok(())
 }
 

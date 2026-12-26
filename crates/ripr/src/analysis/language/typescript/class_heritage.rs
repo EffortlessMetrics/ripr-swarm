@@ -172,14 +172,13 @@ pub(crate) fn class_heritage_facts(
     // read like their unspaced forms.
     let compact_source: String = source.chars().filter(|ch| !ch.is_whitespace()).collect();
     let freezing_intrinsics_uncertain = intrinsic_roots_shadowed(body)
-        || [
-            "Object.freeze=",
-            "Object.seal=",
-            "Object.preventExtensions=",
-            "Reflect.preventExtensions=",
-        ]
-        .iter()
-        .any(|write| compact_source.contains(write));
+        || freezing_member_rewritten(body)
+        || (["freeze", "seal", "preventExtensions"]
+            .iter()
+            .any(|member| source.contains(member))
+            && super::pass_through_input::mutation_intrinsics_may_write_intrinsic_roots(
+                body, source,
+            ));
     let mut facts = Vec::new();
     for (class, exported, default_export) in classes {
         let (Some(id), Some(base)) = (class.id.as_ref(), class.super_class.as_ref()) else {
@@ -278,66 +277,126 @@ pub(crate) fn class_heritage_facts(
     facts
 }
 
-/// `true` when a call inside the class passes `this`, or a small local alias
-/// of it, to a callee whose treatment of the object is not established. A
-/// helper can install or replace members wherever it is declared, so resolving
-/// only class-local reflective aliases is not enough. Freezing intrinsics are
-/// the narrow exception: they change extensibility but do not supply or
-/// replace a member.
-fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: bool) -> bool {
+#[derive(Default)]
+struct EscapeFacts {
+    contains_this: bool,
+    identifiers: HashSet<String>,
+}
+
+/// Whether an expression mentions `this`, plus every identifier it reads.
+/// The scan is deliberately value-flow conservative: arrays, objects, spreads,
+/// conditionals, closures and tagged-template holes all count, because handing
+/// any of those values to an unknown callee can hand on the captured instance.
+fn expression_escape_facts(expression: &Expression<'_>) -> EscapeFacts {
     use oxc_ast_visit::Visit;
 
     #[derive(Default)]
     struct Visitor {
+        facts: EscapeFacts,
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_this_expression(&mut self, _expression: &oxc_ast::ast::ThisExpression) {
+            self.facts.contains_this = true;
+        }
+
+        fn visit_identifier_reference(
+            &mut self,
+            identifier: &oxc_ast::ast::IdentifierReference<'a>,
+        ) {
+            self.facts.identifiers.insert(identifier.name.to_string());
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_expression(expression);
+    visitor.facts
+}
+
+/// `true` when a call inside the class can expose `this` to a callee whose
+/// treatment of the object is not established. A helper can install or replace
+/// members wherever it is declared, so resolving only direct reflective calls
+/// is not enough. Freezing intrinsics are the narrow exception: they change
+/// extensibility but do not supply or replace a member.
+fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: bool) -> bool {
+    use oxc_ast_visit::Visit;
+
+    struct BindingFact {
+        names: Vec<String>,
+        contains_this: bool,
+        identifiers: HashSet<String>,
+    }
+
+    #[derive(Default)]
+    struct Visitor {
         freezing_intrinsics_uncertain: bool,
-        identifier_aliases: Vec<(String, String)>,
-        this_aliases: HashSet<String>,
-        aliased_this_calls: Vec<String>,
-        found: bool,
+        binding_facts: Vec<BindingFact>,
+        escape_uses: Vec<EscapeFacts>,
     }
 
     impl Visitor {
-        fn record_alias_initializer(&mut self, name: &str, expression: &Expression<'_>) {
-            match expression.get_inner_expression() {
-                Expression::ThisExpression(_) => {
-                    self.this_aliases.insert(name.to_string());
-                }
-                Expression::Identifier(identifier) => {
-                    self.identifier_aliases
-                        .push((name.to_string(), identifier.name.to_string()));
-                }
-                _ => {}
+        fn record_binding(&mut self, names: Vec<String>, expression: &Expression<'_>) {
+            if names.is_empty() {
+                return;
+            }
+            let facts = expression_escape_facts(expression);
+            self.binding_facts.push(BindingFact {
+                names,
+                contains_this: facts.contains_this,
+                identifiers: facts.identifiers,
+            });
+        }
+
+        fn record_argument(&mut self, expression: &Expression<'_>) {
+            self.escape_uses.push(expression_escape_facts(expression));
+        }
+
+        fn record_call_argument(&mut self, argument: &oxc_ast::ast::Argument<'_>) {
+            if let oxc_ast::ast::Argument::SpreadElement(spread) = argument {
+                self.record_argument(&spread.argument);
+            } else if let Some(expression) = argument.as_expression() {
+                self.record_argument(expression);
             }
         }
 
-        fn resolve_aliases(&mut self) {
+        fn exposes_this(&self) -> bool {
+            let mut this_carriers = HashSet::new();
+            for fact in &self.binding_facts {
+                if fact.contains_this {
+                    this_carriers.extend(fact.names.iter().cloned());
+                }
+            }
             loop {
                 let newly_resolved: Vec<String> = self
-                    .identifier_aliases
+                    .binding_facts
                     .iter()
-                    .filter(|(name, target)| {
-                        !self.this_aliases.contains(name) && self.this_aliases.contains(target)
+                    .filter(|fact| {
+                        fact.identifiers
+                            .iter()
+                            .any(|identifier| this_carriers.contains(identifier))
                     })
-                    .map(|(name, _)| name.clone())
+                    .flat_map(|fact| fact.names.clone())
+                    .filter(|name| !this_carriers.contains(name))
                     .collect();
                 if newly_resolved.is_empty() {
                     break;
                 }
-                self.this_aliases.extend(newly_resolved);
+                this_carriers.extend(newly_resolved);
             }
-            self.found |= self
-                .aliased_this_calls
-                .iter()
-                .any(|name| self.this_aliases.contains(name));
+            self.escape_uses.iter().any(|facts| {
+                facts.contains_this
+                    || facts
+                        .identifiers
+                        .iter()
+                        .any(|identifier| this_carriers.contains(identifier))
+            })
         }
     }
 
     impl<'a> Visit<'a> for Visitor {
         fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
-            if let Some(init) = &declarator.init
-                && let oxc_ast::ast::BindingPattern::BindingIdentifier(identifier) = &declarator.id
-            {
-                self.record_alias_initializer(identifier.name.as_str(), init);
+            if let Some(init) = &declarator.init {
+                self.record_binding(super::owners::binding_pattern_names(&declarator.id), init);
             }
             oxc_ast_visit::walk::walk_variable_declarator(self, declarator);
         }
@@ -346,11 +405,11 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
             &mut self,
             assignment: &oxc_ast::ast::AssignmentExpression<'a>,
         ) {
-            if assignment.operator == oxc_ast::ast::AssignmentOperator::Assign
-                && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(identifier) =
-                    &assignment.left
-            {
-                self.record_alias_initializer(identifier.name.as_str(), &assignment.right);
+            if assignment.operator == oxc_ast::ast::AssignmentOperator::Assign {
+                self.record_binding(
+                    super::owners::assignment_target_names(&assignment.left),
+                    &assignment.right,
+                );
             }
             oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
         }
@@ -359,21 +418,28 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
             if self.freezing_intrinsics_uncertain
                 || !non_overwriting_intrinsic_access(call.callee.get_inner_expression())
             {
-                for target in call
-                    .arguments
-                    .iter()
-                    .filter_map(|argument| argument.as_expression())
-                {
-                    match target.get_inner_expression() {
-                        Expression::ThisExpression(_) => self.found = true,
-                        Expression::Identifier(identifier) => {
-                            self.aliased_this_calls.push(identifier.name.to_string())
-                        }
-                        _ => {}
-                    }
+                for argument in &call.arguments {
+                    self.record_call_argument(argument);
                 }
             }
             oxc_ast_visit::walk::walk_call_expression(self, call);
+        }
+
+        fn visit_new_expression(&mut self, new: &oxc_ast::ast::NewExpression<'a>) {
+            for argument in &new.arguments {
+                self.record_call_argument(argument);
+            }
+            oxc_ast_visit::walk::walk_new_expression(self, new);
+        }
+
+        fn visit_tagged_template_expression(
+            &mut self,
+            tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+        ) {
+            for expression in &tagged.quasi.expressions {
+                self.record_argument(expression);
+            }
+            oxc_ast_visit::walk::walk_tagged_template_expression(self, tagged);
         }
     }
 
@@ -382,7 +448,52 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
         ..Visitor::default()
     };
     visitor.visit_class(class);
-    visitor.resolve_aliases();
+    visitor.exposes_this()
+}
+
+/// `true` when the file writes a freezing member through any object spelling.
+/// The object does not need to be established as an `Object`/`Reflect` alias: an
+/// unproven target may be either namespace, and a dynamic computed key may be
+/// one of the freezing members. This only withholds the narrow freezing
+/// exception, never grants credit.
+fn freezing_member_rewritten(body: &oxc_allocator::Vec<'_, Statement<'_>>) -> bool {
+    use oxc_ast_visit::Visit;
+
+    fn freezing_name(name: &str) -> bool {
+        matches!(name, "freeze" | "seal" | "preventExtensions")
+    }
+
+    #[derive(Default)]
+    struct Visitor {
+        found: bool,
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_simple_assignment_target(
+            &mut self,
+            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+        ) {
+            use oxc_ast::ast::SimpleAssignmentTarget as Target;
+            match target {
+                Target::StaticMemberExpression(member) => {
+                    self.found |= freezing_name(member.property.name.as_str());
+                }
+                Target::ComputedMemberExpression(member) => {
+                    self.found |= member
+                        .static_property_name()
+                        .map(|name| freezing_name(name.as_ref()))
+                        .unwrap_or(true);
+                }
+                _ => {}
+            }
+            oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    for statement in body {
+        visitor.visit_statement(statement);
+    }
     visitor.found
 }
 
