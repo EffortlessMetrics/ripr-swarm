@@ -3208,9 +3208,10 @@ exit 0
     /// The stub exits right after its reply, so the probe sees one of two
     /// things first: the reply (it then ends the trial, "handshake complete")
     /// or the exit (no termination note). Both are correct and both must keep
-    /// the reply; requiring the first failed about 1 run in 800 here and one
-    /// merge group on 2026-12-25 (#21233). The termination note itself is
-    /// pinned by `held_probe_reply_ends_the_trial_and_is_retained`.
+    /// the reply; requiring the first failed about 1 local run in 800 and one
+    /// merge group on 2026-12-25 (#21576). The termination note itself is
+    /// pinned, on Unix only, by
+    /// `held_probe_reply_ends_the_trial_and_is_retained`.
     #[test]
     fn fast_probe_reply_is_retained_for_classification() -> Result<(), String> {
         let root = temp_root("probe-reply")?;
@@ -3250,8 +3251,10 @@ exit 0
 
     /// A probe peer that answers and then stays up, as a real MCP server
     /// does. The probe must read the reply while the peer is live, end the
-    /// trial by terminating the contained tree, and keep the reply bytes. No
-    /// exit races the reader here, so the termination note is exact.
+    /// trial by terminating the peer, and keep the reply bytes. No exit races
+    /// the reader here, so the termination note is exact. The peer is a
+    /// single process (`exec sleep`), so this observes that the replying
+    /// process is terminated, not that its descendants are.
     #[cfg(unix)]
     #[test]
     fn held_probe_reply_ends_the_trial_and_is_retained() -> Result<(), String> {
