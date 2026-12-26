@@ -22777,6 +22777,7 @@ mod mock_call_count_tests;
 mod mock_form_tests;
 mod mock_object_argument_tests;
 mod mock_spread_source_tests;
+mod measure_named_field_tests;
 mod mocked_callee_tests;
 mod module_const_tests;
 mod module_entry_tests;
