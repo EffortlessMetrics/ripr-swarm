@@ -1,4 +1,4 @@
-//! One literal-owned byte-length operand, not general expression evaluation.
+//! Closed string length operands over literal call rows.
 //! Typed rows, rather than rendered ValueFact text, authorize both infection
 //! and the oracle paired to the exact call occurrence.
 
@@ -20,7 +20,7 @@ use ra_ap_syntax::{
     AstNode, AstToken,
     ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName},
 };
-use std::{ops::Range, path::PathBuf};
+use std::{collections::BTreeSet, ops::Range, path::PathBuf};
 
 const MAX_ROWS: usize = 64;
 const MAX_LITERAL_BYTES: usize = 512;
@@ -30,7 +30,32 @@ pub(in crate::analysis) struct LiteralLengthBoundary {
     expression: String,
     predicate_line: usize,
     local: String,
+    measure: LengthMeasure,
     rows: Vec<LiteralLengthRow>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LengthMeasure {
+    StringBytes,
+    FirstCharBytes,
+}
+
+impl LengthMeasure {
+    fn value(self, input: &str) -> usize {
+        match self {
+            Self::StringBytes => input.len(),
+            Self::FirstCharBytes => input.chars().next().map_or(0, char::len_utf8),
+        }
+    }
+
+    fn evidence(self, length: usize) -> String {
+        match self {
+            Self::StringBytes => format!("has byte length {length} via as_bytes().len()"),
+            Self::FirstCharBytes => {
+                format!("has leading character width {length} via first char len_utf8()")
+            }
+        }
+    }
 }
 
 struct LiteralLengthRow {
@@ -64,7 +89,10 @@ impl LiteralLengthBoundary {
                 StageEvidence::new(
                     StageState::Yes,
                     Confidence::Medium,
-                    "A literal-owned call row reaches the string byte-length boundary",
+                    match self.measure {
+                        LengthMeasure::StringBytes => "A literal-owned call row reaches the string byte-length boundary",
+                        LengthMeasure::FirstCharBytes => "Literal calls exercise both sides of the leading character width equality",
+                    },
                 )
             })
     }
@@ -78,22 +106,31 @@ impl LiteralLengthBoundary {
         assertion_admitted: &dyn Fn(&TestSummary, &OracleFact) -> bool,
         owner_pinned: &dyn Fn(&TestSummary, &OracleFact) -> bool,
     ) -> bool {
-        self.valid_for(probe, owner)
-            && self.rows.iter().any(|row| {
-                row.byte_length == row.width
-                    && tests.iter().any(|test| {
-                        test.file == row.test_file
-                            && test.name == row.test_name
-                            && test.start_line == row.test_start
-                            && index.files().get(&test.file).is_some_and(|file| {
-                                test.assertions.iter().any(|assertion| {
-                                    assertion_admitted(test, assertion)
-                                        && owner_pinned(test, assertion)
-                                        && row_is_asserted(row, assertion, &file.source)
-                                })
-                            })
+        if !self.valid_for(probe, owner) {
+            return false;
+        }
+        let admitted = |row: &&LiteralLengthRow| {
+            tests.iter().any(|test| {
+                test.file == row.test_file
+                    && test.name == row.test_name
+                    && test.start_line == row.test_start
+                    && index.files().get(&test.file).is_some_and(|file| {
+                        test.assertions.iter().any(|assertion| {
+                            assertion_admitted(test, assertion)
+                                && owner_pinned(test, assertion)
+                                && row_is_asserted(row, assertion, &file.source)
+                        })
                     })
             })
+        };
+        match self.measure {
+            LengthMeasure::StringBytes => self
+                .rows
+                .iter()
+                .any(|row| row.byte_length == row.width && admitted(&row)),
+            // Every row the reading rests on is admitted, not only one.
+            LengthMeasure::FirstCharBytes => pins_leading_width(self.rows.iter().filter(admitted)),
+        }
     }
 }
 
@@ -126,8 +163,10 @@ pub(in crate::analysis) fn refine_literal_length_boundary(
             file: Some(row.test_file.clone()),
             line: row.call_line,
             text: format!(
-                "{} | immutable string literal {:?} has byte length {} via as_bytes().len()",
-                row.call_text, row.input, row.byte_length
+                "{} | immutable string literal {:?} {}",
+                row.call_text,
+                row.input,
+                boundary.measure.evidence(row.byte_length)
             ),
             value: format!("{} = {}", boundary.local, row.byte_length),
             // A derived local is not an owner-call input or an equality
@@ -151,7 +190,7 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Liter
             .probe
             .after
             .as_deref()
-            .is_none_or(|after| !compact(after).ends_with(".as_bytes().len()"))
+            .is_none_or(|after| !after.contains("as_bytes") && !after.contains("len_utf8"))
     {
         return None;
     }
@@ -201,14 +240,58 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Liter
     if local == text_name || local == width_name {
         return None;
     }
-    let initializer = binding.initializer()?;
-    if compact(&initializer.syntax().text().to_string()) != format!("{text_name}.as_bytes().len()")
+    let initializer = binding.initializer()?.syntax().text().to_string();
+    let before = context.probe.before.as_deref()?;
+    let after = context.probe.after.as_deref()?;
+    let (measure, comparison) = if compact(&initializer) == format!("{text_name}.as_bytes().len()")
+        && compact(after) == compact(&initializer)
+        && compact(before) == format!("{text_name}.len()")
     {
+        (LengthMeasure::StringBytes, "<=")
+    } else if initializer == after
+        && leading_width_parameter(before, &text_name)
+            .zip(leading_width_parameter(after, &text_name))
+            .is_some_and(|(old, new)| old != new)
+    {
+        // `next` is a trait method. Restrict its scope to a file-level free
+        // function with no file-level trait imports. owner_reference_count
+        // below already refuses local traits, impls, macros and aliases.
+        let source = &context.index.files().get(&owner.file)?.source;
+        let file = parse_clean_source_file(source)?.tree();
+        if file
+            .syntax()
+            .children()
+            .any(|node| ast::Use::can_cast(node.kind()))
+            || !file
+                .syntax()
+                .children()
+                .filter_map(ast::Fn::cast)
+                .any(|item| {
+                    item.attrs().next().is_none()
+                        && item.async_token().is_none()
+                        && item.const_token().is_none()
+                        && item.unsafe_token().is_none()
+                        && item.abi().is_none()
+                        && item.fn_token().is_some_and(|token| {
+                            let start = usize::from(token.text_range().start());
+                            let end = usize::from(item.syntax().text_range().end());
+                            // The index stores the span starting at fn, after visibility.
+                            source.get(start..end) == Some(owner.body.as_str())
+                                && source[..start].bytes().filter(|b| *b == b'\n').count() + 1
+                                    == owner.start_line
+                        })
+                })
+        {
+            return None;
+        }
+        (LengthMeasure::FirstCharBytes, "==")
+    } else {
         return None;
-    }
+    };
+    let predicate = format!("{local}{comparison}{width_name}");
     let tail = statements.tail_expr()?;
-    if compact(&tail.syntax().text().to_string()) != format!("{local}<={width_name}")
-        || compact(&context.probe.expression) != format!("{local}<={width_name}")
+    if compact(&tail.syntax().text().to_string()) != predicate
+        || compact(&context.probe.expression) != predicate
         || context.probe.location.line
             != owner.start_line
                 + owner
@@ -217,14 +300,6 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Liter
                     .bytes()
                     .filter(|b| *b == b'\n')
                     .count()
-        || context.probe.after.as_deref().map(compact)
-            != Some(format!("{text_name}.as_bytes().len()"))
-        // Only the `len()` spelling is a known no-op rewrite. Any other old
-        // initializer (`chars().count()`, a trimmed length) may have computed
-        // a different value, so the edit could change behavior and the rows
-        // were never evaluated against it.
-        || context.probe.before.as_deref().map(compact)
-            != Some(format!("{text_name}.len()"))
     {
         return None;
     }
@@ -261,21 +336,40 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Liter
                 return None;
             }
             let (input, width) = literal_arguments(&site.text)?;
-            rows.push(LiteralLengthRow {
+            let row = LiteralLengthRow {
                 test_file: test.file.clone(),
                 test_name: test.name.clone(),
                 test_start: test.start_line,
                 call_range: range,
                 call_line: site.line,
                 call_text: site.text,
-                byte_length: input.len(),
+                byte_length: measure.value(&input),
                 input,
                 width,
-            });
+            };
+            if measure == LengthMeasure::FirstCharBytes {
+                let file = context.index.files().get(&test.file)?;
+                let negation = if row.byte_length == row.width {
+                    ""
+                } else {
+                    "!"
+                };
+                let expected = format!("{negation}{}", row.call_text);
+                if !test.assertions.iter().any(|assertion| {
+                    sole_assert_argument(&assertion.text) == Some(expected.as_str())
+                        && row_is_asserted(&row, assertion, &file.source)
+                }) {
+                    return None;
+                }
+            }
+            rows.push(row);
             if rows.len() > MAX_ROWS {
                 return None;
             }
         }
+    }
+    if measure == LengthMeasure::FirstCharBytes && !pins_leading_width(rows.iter()) {
+        return None;
     }
     let references = context
         .index
@@ -310,8 +404,45 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Liter
         expression: context.probe.expression.clone(),
         predicate_line: context.probe.location.line,
         local,
+        measure,
         rows,
     })
+}
+
+/// The rows a leading-character width reading rests on: zero on empty input,
+/// equality at two different nonzero widths (one width alone cannot tell the
+/// width from a constant), and an unequal row (equal rows alone cannot tell
+/// the equality from `true`).
+fn pins_leading_width<'a>(rows: impl Iterator<Item = &'a LiteralLengthRow>) -> bool {
+    let mut empty = false;
+    let mut unequal = false;
+    let mut widths = BTreeSet::new();
+    for row in rows {
+        if row.byte_length != row.width {
+            unequal = true;
+        } else if row.input.is_empty() {
+            empty = true;
+        } else {
+            widths.insert(row.width);
+        }
+    }
+    empty && unequal && widths.len() >= 2
+}
+
+/// Only the closure parameter spelling may vary between the two initializers.
+/// Keep token boundaries intact: `|mut c| mutc.len_utf8()` refers to another name.
+fn leading_width_parameter<'a>(initializer: &'a str, text: &str) -> Option<&'a str> {
+    let closure = initializer
+        .strip_prefix(text)?
+        .strip_prefix(".chars().next().map_or(0,")?
+        .trim_start()
+        .strip_prefix('|')?;
+    let (name, body) = closure.split_once('|')?;
+    let name = name.trim();
+    (name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && body.trim() == format!("{name}.len_utf8())"))
+    .then_some(name)
 }
 
 fn plain_parameter(parameter: &ast::Param, ty: &str) -> Option<String> {
@@ -492,6 +623,19 @@ fn has_closure_head(body: &str) -> bool {
             .find(|b| !b.is_ascii_whitespace())
             .is_none_or(|prev| matches!(prev, b'=' | b'(' | b',' | b'{' | b';' | b':' | b'&'))
     })
+}
+
+/// The one argument of `assert!(..)`, allowing its optional trailing comma. A
+/// message, format argument or second predicate stays part of the returned
+/// text, so it cannot equal the row's bare call.
+fn sole_assert_argument(assertion: &str) -> Option<&str> {
+    let inner = assertion
+        .trim()
+        .trim_end_matches(';')
+        .strip_prefix("assert!(")?
+        .strip_suffix(')')?
+        .trim();
+    Some(inner.strip_suffix(',').unwrap_or(inner).trim_end())
 }
 
 fn row_is_asserted(row: &LiteralLengthRow, assertion: &OracleFact, source: &str) -> bool {
