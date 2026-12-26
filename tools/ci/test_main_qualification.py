@@ -783,7 +783,7 @@ print(json.dumps(value))
                 self.assertIn("queue resolution deadline", result.stderr)
                 self.assertFalse(path.exists())
 
-    def test_three_real_heads_share_one_deadline_without_resetting_it_per_fetch(self):
+    def test_three_real_heads_cannot_reset_the_shared_deadline(self):
         env, path = self.admission_fixture()
         # Advance the same clock after each real pull-ref transfer. Each 130s
         # operation fits a fresh 300s allowance. Together they cannot fit.
