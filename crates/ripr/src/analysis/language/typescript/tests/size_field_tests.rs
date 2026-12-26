@@ -128,6 +128,13 @@ fn a_flush_that_can_write_the_asserted_state_stays_exposed() -> Result<(), Strin
             "Object.defineProperty(this, 'size', { value: 0 });",
             "expect(box.size).toBe(1)",
         ),
+        // A measure of another member, read through an index.
+        (
+            "indexed-member-length",
+            "size = 0;\n  length = 0;",
+            "this.items = [];",
+            "expect(box['items'].length).toBe(1)",
+        ),
         // No declaration: `size` may measure the instance.
         (
             "undeclared",

@@ -178,9 +178,21 @@ fn state_path_segments(observed: &str) -> Option<Vec<String>> {
 /// [`state_path_segments`] drops as a collection measure.
 fn measured_member(observed: &str) -> Option<&'static str> {
     let masked = ts_mask_literals_and_comments(observed.trim());
-    match identifiers(&masked).as_slice() {
-        [_, "size"] => Some("size"),
-        [_, "length"] => Some("length"),
+    // Exactly `root.name`: an index, a call or an optional chain between
+    // the two reads something else.
+    let (root, name) = masked.split_once('.')?;
+    let is_name = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    };
+    if !is_name(root.trim()) {
+        return None;
+    }
+    match name.trim() {
+        "size" => Some("size"),
+        "length" => Some("length"),
         _ => None,
     }
 }

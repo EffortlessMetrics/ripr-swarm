@@ -2008,6 +2008,33 @@ fn ts_built_owner_class(
     if name.is_empty() || !after.starts_with(['(', '<']) {
         return None;
     }
+    // The whole initializer is the construction: `new Box().items` is a
+    // member of the instance, not the instance.
+    let arguments = after.get(after.find('(')?..)?;
+    let mut depth = 0usize;
+    let mut close = None;
+    for (at, c) in arguments.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close = Some(at);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !arguments
+        .get(close? + 1..)?
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .is_empty()
+    {
+        return None;
+    }
     test.imports_in_file
         .iter()
         .any(|import| {
