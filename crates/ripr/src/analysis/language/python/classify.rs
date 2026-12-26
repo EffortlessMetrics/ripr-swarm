@@ -2291,8 +2291,9 @@ fn classify_change_for_owner_inner<'a>(
         // A strong test that calls a pure forwarder of the owner hands it an
         // input no row holds (#19203), so the reading is taken again with
         // those calls as owner rows.
-        let forwarded =
-            super::caller_rows::forwarded_caller_candidates(owner, owners, all_tests, source, &focus);
+        let forwarded = super::caller_rows::forwarded_caller_candidates(
+            owner, owners, all_tests, source, &focus,
+        );
         if forwarded.is_empty() {
             return Some(gap);
         }

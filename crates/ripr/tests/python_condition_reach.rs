@@ -422,3 +422,109 @@ fn an_owner_used_other_than_by_a_read_call_keeps_the_verdict() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn an_arm_no_number_enters_asks_for_no_input() -> Result<(), String> {
+    let without = ARMS.replace("    elif n > 5:\n        return 'big'\n", "");
+    let test = test_of(&["assert f(5) == 'mid'", "assert f(6) == 'mid'"]);
+    let body = finding(&without, ARMS, "'big'", &test)?;
+    let missing = body["missing"][0].as_str().unwrap_or("");
+    if body["classification"] != "weakly_exposed"
+        || !missing.contains("no test input can run the changed line")
+        || body["missing_discriminators"]
+            .as_array()
+            .is_some_and(|facts| !facts.is_empty())
+        || !body["python_repair_card"].is_null()
+    {
+        return Err(format!(
+            "an unreachable arm has no input to ask for: {body}"
+        ));
+    }
+    // An arm a number can enter names the whole way in, its own condition too.
+    let new = ROUTED.replace("'big'", "'bigger'");
+    let body = finding(
+        ROUTED,
+        &new,
+        "'bigger'",
+        &test_of(&["assert f(10) == 'huge'"]),
+    )?;
+    if body["classification"] != "weakly_exposed"
+        || body["missing_discriminators"][0]["value"] != "not (n > 9) and n > 3"
+    {
+        return Err(format!("expected the whole way into the arm: {body}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_forwarder_call_that_enters_the_arm_keeps_credit() -> Result<(), String> {
+    let old = format!("{ROUTED}\n\ndef wrap(n):\n    return f(n)\n");
+    let new = old.replace("'big'", "'bigger'");
+    let head = "from size import f, wrap\n\n\ndef test_f():\n    assert f(10) == 'huge'\n\n\ndef test_wrap():\n";
+    let body = finding(
+        &old,
+        &new,
+        "'bigger'",
+        &format!("{head}    assert wrap(5) == 'bigger'\n"),
+    )?;
+    if body["classification"] != "exposed" {
+        return Err(format!("`wrap(5)` runs the changed arm: {body}"));
+    }
+    // Control: the forwarded input is taken by the earlier arm as well.
+    let body = finding(
+        &old,
+        &new,
+        "'bigger'",
+        &format!("{head}    assert wrap(11) == 'huge'\n"),
+    )?;
+    if body["classification"] != "weakly_exposed" {
+        return Err(format!("no call enters the changed arm: {body}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_nested_function_of_the_owners_name_excludes_no_call() -> Result<(), String> {
+    let old = "def f(n):\n    def f(n):\n        if n == 5:\n            return 'inner'\n        return 'x'\n    if n > 5:\n        return 'big'\n    return 'small'\n";
+    let new = old.replace("n > 5", "n >= 5");
+    credited(old, &new, "n >= 5", &["assert f(5) == 'big'"])
+}
+
+const BETWEEN: &str = "def f(n):\n    if n == 99.5:\n        return 'special'\n    if n >= 100:\n        return 'big'\n    return 'small'\n";
+
+#[test]
+fn a_call_that_leaves_early_is_no_witness_between_moved_bounds() -> Result<(), String> {
+    let new = BETWEEN.replace("n >= 100", "n > 99");
+    let pins = ["assert f(99) == 'small'", "assert f(100) == 'big'"];
+    let alone = finding(BETWEEN, &new, "n > 99", &test_of(&pins))?;
+    let with_early = finding(
+        BETWEEN,
+        &new,
+        "n > 99",
+        &test_of(&[pins[0], pins[1], "assert f(99.5) == 'special'"]),
+    )?;
+    if alone["classification"] != with_early["classification"]
+        || alone["missing"] != with_early["missing"]
+    {
+        return Err(format!(
+            "`f(99.5)` never reaches the line, so it changes nothing: {alone} vs {with_early}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shifted_bound_an_earlier_exit_takes_is_no_target() -> Result<(), String> {
+    let old = "def f(n):\n    if n > 99:\n        return 'big'\n    if n >= 100:\n        return 'b2'\n    return 'small'\n";
+    let new = old.replace("n >= 100", "n > 99 ");
+    let body = finding(
+        old,
+        &new,
+        "n > 99 ",
+        &test_of(&["assert f(99) == 'small'", "assert f(100) == 'big'"]),
+    )?;
+    if body.to_string().contains("n == 100") {
+        return Err(format!("no call can place 100 on the line: {body}"));
+    }
+    Ok(())
+}
