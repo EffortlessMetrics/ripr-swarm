@@ -16,6 +16,8 @@ mod sarif_uri_identity;
 mod scanner_path_states;
 #[path = "scoped_drill_in.rs"]
 mod scoped_drill_in;
+#[path = "second_glob_21773.rs"]
+mod second_glob_21773;
 #[path = "self_type_respelling.rs"]
 mod self_type_respelling;
 #[path = "shared_cfg_gate_owner_pin.rs"]
