@@ -436,11 +436,11 @@ holds any Rust source. Other inputs to the analysis (for example
 re-read, and neither is a change that only moves `HEAD` without changing a
 checked file: run `ripr_refresh` after such a change.
 
-An item with a file that no read compares is served, and its gap and limitation
-documents say `source_currentness: "not_checked"`, never `candidate_current`.
+An item with a file that no read compares is served, and its gap document says
+`source_currentness: "not_checked"`, never `candidate_current`.
 The files looked at are the item's own file, the existing file its fix site
-names and, for a Python, TypeScript or JavaScript item, its related test files;
-the Rust related tests of an item are not looked at here. A file has nothing to
+names and its related test files, except that the Rust related tests of an item
+in a Rust file are not looked at here. A file has nothing to
 compare with when a committed refresh found it different on disk from the
 `HEAD` content it analyzed (or it changed during that refresh), and for a Rust
 item when the snapshot bound no Rust custody (for example a committed refresh
@@ -448,9 +448,10 @@ with any uncommitted or untracked Rust source or test file, related to the item
 or not; no file of a Rust item is compared then). For a Python, TypeScript or
 JavaScript item the other files are still compared and can still refuse.
 `not_checked` is an MCP read-time value: it only ever replaces
-`candidate_current`, so these documents carry `candidate_current`,
-`not_checked`, `base_deleted`, `moved_or_renamed` or `unresolved_subject`. `ripr_prepare_repair` names
-the first such file in `limitations`: commit your edits and run `ripr_refresh`,
+`candidate_current`, so a gap document carries `candidate_current`,
+`not_checked`, `base_deleted`, `moved_or_renamed` or `unresolved_subject`.
+`ripr_get_top_limitation` and `ripr_prepare_repair` name the first such file in
+`limitations`: commit your edits and run `ripr_refresh`,
 or refresh with `source: "worktree"`, to compare it.
 
 A ready Rust item whose own file, or an

@@ -10549,9 +10549,16 @@ fn require_not_checked(
         PREVIEW_TIMEOUT,
     )?;
     let limitation = structured_tool_success(&reply, call_id)?;
-    if limitation["source_currentness"] != "not_checked" {
+    // The limitation schema is closed: the disclosure is a `limitations`
+    // line and no property the schema does not declare.
+    let disclosed = limitation["limitations"].as_array().is_some_and(|all| {
+        all.iter()
+            .filter_map(Value::as_str)
+            .any(|text| text.contains(&format!("source custody is not checked for `{path}`")))
+    });
+    if !disclosed || limitation.get("source_currentness").is_some() {
         return Err(format!(
-            "{call_id}: limitation lacks the marker: {limitation}"
+            "{call_id}: limitation lacks the custody line: {limitation}"
         ));
     }
     let reply = session.call_tool(

@@ -1425,17 +1425,24 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
             {
                 paths.truncate(1);
             }
-            if paths[0]
-                .extension()
-                .is_none_or(|extension| extension != "rs")
-            {
-                paths.extend(related_test_paths(root, snapshot, item));
-            }
+            // A Rust item's Rust related tests are not looked at here. Its
+            // related tests in another language are: a cross-language item
+            // sits on a Rust line and is pinned by tests an adapter read.
+            let rust_item = is_rust_path(&paths[0]);
+            paths.extend(
+                related_test_paths(root, snapshot, item)
+                    .into_iter()
+                    .filter(|path| !(rust_item && is_rust_path(path))),
+            );
             let path = paths.into_iter().find(|path| !compared(path))?;
             Some((item.canonical_id.clone(), path))
         })
         .collect();
     snapshot.uncompared_sources = uncompared;
+}
+
+fn is_rust_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "rs")
 }
 
 /// The drift half of [`prepare_custody`], shared by the evidence reads
@@ -1495,6 +1502,15 @@ pub(super) fn verify_item_sources_unchanged(
     )
 }
 
+/// The limitation line an item with an uncompared file carries on
+/// `ripr_prepare_repair` and `ripr_get_top_limitation` (#20432).
+pub(super) fn uncompared_source_note(path: &Path) -> String {
+    format!(
+        "source custody is not checked for `{}`, so a later change to it is not detected; to compare it, commit your edits and run ripr_refresh, or run ripr_refresh with source: \"worktree\"",
+        path.display()
+    )
+}
+
 /// #15240: never mint (or replay) a ready transaction over source that
 /// changed after the snapshot captured it, as observed when this check
 /// reads the files (a point-in-time check, like the card's; the server does
@@ -1518,10 +1534,7 @@ fn prepare_custody(
     super::repair_card::refuse_source_moved_during_refresh(snapshot, item, "repair preparation")?;
     let uncompared = snapshot.uncompared_source(item);
     if let Some(path) = uncompared {
-        custody_notes.push(format!(
-            "source custody is not checked for `{}`, so a later change to it is not detected; to compare it, commit your edits and run ripr_refresh, or run ripr_refresh with source: \"worktree\"",
-            path.display()
-        ));
+        custody_notes.push(uncompared_source_note(path));
     }
     // A workspace with no card producers still compares preview sources.
     if snapshot.card_producers.is_none()

@@ -1897,11 +1897,13 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.limitation_document(&snapshot.snapshot_id);
-        // Present only when `ripr_get_gap` would say the same.
-        if snapshot.uncompared_source(item).is_some()
+        // Said where `ripr_get_gap` reads `not_checked`. The limitation
+        // schema is closed, so the disclosure is a `limitations` line.
+        if let Some(path) = snapshot.uncompared_source(item)
             && item.evidence_core["source_currentness"] == "candidate_current"
+            && let Some(limitations) = document["limitations"].as_array_mut()
         {
-            document["source_currentness"] = Value::from(SOURCE_CURRENTNESS_NOT_CHECKED);
+            limitations.push(Value::from(super::repair::uncompared_source_note(path)));
         }
         mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)

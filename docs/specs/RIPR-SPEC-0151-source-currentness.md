@@ -35,7 +35,7 @@ unresolved_subject  the producing surface does not resolve currentness;
                      artifacts written before this field existed
 ```
 
-The MCP gap and limitation documents add one read-time value that no producer
+The MCP gap document adds one read-time value that no producer
 or stored artifact carries: `not_checked` replaces `candidate_current` where the
 server has no recorded bytes to compare one of the item's files with
 (RIPR-SPEC-0211, #20432). It never replaces another value.
