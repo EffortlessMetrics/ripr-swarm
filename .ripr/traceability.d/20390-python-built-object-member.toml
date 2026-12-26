@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/src/analysis/language/python/built_object_member_tests.rs::a_member_that_never_reads_the_argument_is_no_read_of_it",
   "crates/ripr/src/analysis/language/python/built_object_member_tests.rs::a_member_that_may_read_the_argument_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/built_object_member_tests.rs::a_position_counts_only_the_fields_that_take_an_argument",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/built_object_member.rs",

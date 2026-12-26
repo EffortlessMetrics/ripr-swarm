@@ -95,6 +95,55 @@ fn a_member_that_may_read_the_argument_keeps_the_credit() -> Result<(), String> 
     Ok(())
 }
 
+#[test]
+fn a_position_counts_only_the_fields_that_take_an_argument() -> Result<(), String> {
+    // `first` stands above `name` and `role`; the call passes both by position.
+    let class = |first: &str| {
+        DATACLASS
+            .replace("    name: str\n", &format!("{first}    name: str\n"))
+            .replace("role: str = 'user'", "role: str")
+    };
+    let read = |first: &str, body: &str| {
+        let edited = format!(
+            "{}\n\ndef build(name):\n    return User(name, 'user')\n",
+            class(first)
+        );
+        let line = edited.lines().count();
+        let owners = extract_owners(Path::new("src/users.py"), &edited);
+        let tests = extract_tests(
+            Path::new("tests/test_users.py"),
+            &format!("from src.users import build\n\n\ndef test_build():\n    {body}\n"),
+        );
+        classify_change_with_source(
+            Path::new("src/users.py"),
+            line,
+            "    return User(name, 'user')",
+            Some("    return User(name, 'admin')"),
+            &owners,
+            &tests,
+            Some(&edited),
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| "an argument change should classify".to_string())
+    };
+    let label = "assert build('ann').label() == 'Ann'";
+    let role = "assert build('ann').role == 'user'";
+    assert_eq!(read("", label)?, ExposureClass::WeaklyExposed);
+    assert_eq!(read("", role)?, ExposureClass::Exposed);
+    for first in [
+        "    KIND: ClassVar[str] = 'k'\n",
+        "    KIND: ClassVar = 'k'\n",
+        "    KIND: typing.ClassVar[str] = 'k'\n",
+        "    KIND: 'ClassVar[str]' = 'k'\n",
+        "    KIND: InitVar[str] = 'k'\n",
+        "    seq: int = field(init=False, default=0)\n",
+    ] {
+        assert_eq!(read(first, role)?, ExposureClass::Exposed, "{first}");
+        assert_eq!(read(first, label)?, ExposureClass::Exposed, "{first}");
+    }
+    Ok(())
+}
+
 /// Whether the read parses anything for one changed line of `source`'s function.
 fn parses_for(source: &str, line: &str, old: &str) -> Result<bool, String> {
     let at = source

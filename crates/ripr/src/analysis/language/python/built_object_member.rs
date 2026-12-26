@@ -351,7 +351,18 @@ fn stored_attributes(
         .collect();
     let (name, annotation) = match slot {
         Slot::Keyword(name) => *fields.iter().find(|(field, _)| field == name)?,
-        Slot::Position(at) if build == Build::Dataclass => *fields.get(*at)?,
+        // A `ClassVar`, under any spelling, takes no argument, so a position
+        // counts only among fields that surely take one.
+        Slot::Position(at) if build == Build::Dataclass => {
+            if !fields
+                .iter()
+                .take(at + 1)
+                .all(|(_, kind)| is_data_type(kind))
+            {
+                return None;
+            }
+            *fields.get(*at)?
+        }
         Slot::Position(_) => return None,
     };
     // A model refuses a value of another type, which every test that builds
@@ -360,6 +371,19 @@ fn stored_attributes(
         return None;
     }
     Some(BTreeSet::from([name.to_string()]))
+}
+
+/// Whether an annotation is made of built-in data types alone.
+fn is_data_type(annotation: &Expr) -> bool {
+    match annotation {
+        Expr::Name(name) => matches!(
+            name.id.as_str(),
+            "str" | "int" | "float" | "bool" | "bytes" | "list" | "dict" | "set" | "tuple"
+        ),
+        Expr::Subscript(container) => is_data_type(&container.value),
+        Expr::BinOp(union) => is_data_type(&union.left),
+        _ => false,
+    }
 }
 
 fn literal_fits(annotation: &Expr, value: &Expr) -> bool {
