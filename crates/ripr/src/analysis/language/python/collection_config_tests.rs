@@ -448,6 +448,10 @@ fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String>
             "decorated-hook",
             "import pytest\n\n\n@pytest.hookimpl(specname='pytest_ignore_collect')\ndef platform_skip(collection_path, config):\n    return True\n",
         ),
+        (
+            "hook-beside-named-plugin",
+            "pytest_plugins = ['plug']\n\n\ndef pytest_ignore_collect(collection_path):\n    return False\n",
+        ),
         ("name-in-guard", "if collect_ignore:\n    pass\n"),
         (
             "branch-remove",
@@ -795,6 +799,12 @@ fn a_path_in_addopts_is_a_collection_root() -> Result<(), String> {
         "--cov other",
         "--tb short",
         "--pdb --setup-show tests",
+        // A selection that names another file only.
+        "-k \"not smoke/test_smoke.py\"",
+        "-k \"not test_smoke.py\" tests",
+        "-m \"not a/b\"",
+        "-k test_ok",
+        "-q \"\"",
     ] {
         let files = files(addopts);
         let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
@@ -825,6 +835,29 @@ fn a_path_in_addopts_is_a_collection_root() -> Result<(), String> {
             "pytest.collection(unevaluated config)",
         ),
         ("-Z tests/", "pytest.collection(unevaluated config)"),
+        // A selection that drops the test, or may.
+        (
+            "-k \"smoke/test_smoke.py or test_x\"",
+            "pytest.collection(unevaluated config)",
+        ),
+        (
+            "-k smoke/test_smoke.py",
+            "pytest.collection(unevaluated config)",
+        ),
+        (
+            "-ksmoke/test_smoke.py",
+            "pytest.collection(unevaluated config)",
+        ),
+        ("-qk smoke/x tests", "pytest.collection(unevaluated config)"),
+        ("-m a/b", "pytest.collection(unevaluated config)"),
+        (
+            "-k \"not calc.py\"",
+            "pytest.collection(unevaluated config)",
+        ),
+        (
+            "-k \"not a/b and test_x\"",
+            "pytest.collection(unevaluated config)",
+        ),
     ] {
         let files = files(addopts);
         let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();

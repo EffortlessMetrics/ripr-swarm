@@ -115,24 +115,39 @@ fn ignore_kind(name: &str) -> Option<IgnoreKind> {
     }
 }
 
+/// The one word `X` of a selection that is only `not X`, which keeps every
+/// test that no part of its name matches.
+fn negated_word(expression: &str) -> Option<&str> {
+    let mut words = expression.split_whitespace();
+    let (Some("not"), Some(word), None) = (words.next(), words.next(), words.next()) else {
+        return None;
+    };
+    word.chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/'))
+        .then_some(word)
+}
+
 /// What a `-x` style word does with the word after it.
-enum ShortWord {
+enum ShortWord<'a> {
     /// It takes nothing more.
     Complete,
-    /// The next word is its value.
-    TakesNext,
+    /// It is an option with its value written inline.
+    Inline(char, &'a str),
+    /// The next word is the value of this option.
+    TakesNext(char),
     /// It holds a letter this pass does not know.
     Unknown,
 }
 
-fn short_word(word: &str) -> ShortWord {
+fn short_word(word: &str) -> ShortWord<'_> {
     let letters = word.trim_start_matches('-');
     for (index, letter) in letters.char_indices() {
         if SHORT_VALUES.contains(&letter) {
-            return if index + letter.len_utf8() == letters.len() {
-                ShortWord::TakesNext
+            let value = &letters[index + letter.len_utf8()..];
+            return if value.is_empty() {
+                ShortWord::TakesNext(letter)
             } else {
-                ShortWord::Complete
+                ShortWord::Inline(letter, value)
             };
         }
         if !SHORT_FLAGS.contains(&letter) {
@@ -215,8 +230,16 @@ impl IniRules {
                 }
                 settled = match short_word(word) {
                     ShortWord::Complete => true,
-                    ShortWord::TakesNext => {
-                        index = skip_value(words, index);
+                    ShortWord::Inline(option, value) => {
+                        self.scan_selection(option, value);
+                        true
+                    }
+                    ShortWord::TakesNext(option) => {
+                        let after = skip_value(words, index);
+                        if after > index {
+                            self.scan_selection(option, &words[index]);
+                        }
+                        index = after;
                         true
                     }
                     ShortWord::Unknown => false,
@@ -234,6 +257,27 @@ impl IniRules {
         }
     }
 
+    /// Read the value of `-k` or `-m`. A path in it (`-k "smoke/test_a.py or
+    /// test_ok"`) selects some tests and drops the others, which this pass
+    /// does not work out. `not X` alone drops only what `X` names.
+    fn scan_selection(&mut self, option: char, expression: &str) {
+        if !matches!(option, 'k' | 'm') || !(expression.contains('/') || expression.contains(".py"))
+        {
+            return;
+        }
+        match negated_word(expression) {
+            Some(word) => self.deselected.push(word.to_lowercase()),
+            None => self.unevaluated = true,
+        }
+    }
+
+    /// Whether a `not X` selection may name the file at `relative`. Pytest
+    /// matches any part of a name and ignores case.
+    pub(super) fn may_deselect(&self, relative: &str) -> bool {
+        let relative = relative.to_lowercase();
+        self.deselected.iter().any(|word| relative.contains(word))
+    }
+
     /// pytest stops with a usage error, and runs nothing, when a path it was
     /// given does not exist. `directory` holds the configuration file.
     pub(super) fn require_positional_paths(&mut self, directory: &Path) {
@@ -248,7 +292,8 @@ impl IniRules {
     pub(super) fn positional_exclusion(&self, all: &[&str]) -> Option<&'static str> {
         let mut selected = false;
         for entry in &self.positional {
-            if matches!(entry.as_str(), "." | "./") {
+            // An empty word is the directory pytest runs in.
+            if matches!(entry.as_str(), "" | "." | "./") {
                 selected = true;
                 continue;
             }

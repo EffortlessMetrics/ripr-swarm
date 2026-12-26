@@ -2628,7 +2628,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     A path-like word after an option the adapter does not know, a node id
     (`test_a.py::test_b`), a path that does not exist, `--pyargs` and an option
     that runs no test (`--collect-only`, `--setup-only`, `--setup-plan`)
-    withhold credit.
+    withhold credit. So does a `-k` or `-m` value that holds a `/` or `.py`,
+    which selects some tests and drops the others, unless it is only `not X`
+    and `X` is no part of the test file's path.
     An undecorated `def pytest_ignore_collect` in a conftest is run on the
     names of the test file and of each directory between it and the conftest
     (#20476). The evaluation knows the path's name, stem, suffix and text
@@ -2637,7 +2639,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     and `if`, assignment and `return`. An option, environment, platform or
     version check is read both ways. When every answer is `False` or `None`,
     the hook does not withhold credit; a true answer, or any form outside
-    this list, takes `pytest.collection(pytest_ignore_collect hook)`.
+    this list, takes `pytest.collection(pytest_ignore_collect hook)`. In a
+    conftest that names `pytest_plugins` the hook is not read, because a named
+    plugin may hold another one.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of

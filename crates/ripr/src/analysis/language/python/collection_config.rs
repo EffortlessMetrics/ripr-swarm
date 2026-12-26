@@ -681,7 +681,9 @@ impl ConftestRules {
     /// a collection switch in a form not understood marks the conftest
     /// unevaluated.
     fn visit(&mut self, stmt: &Stmt, module: &[Stmt], source: &str, branch: bool) {
-        if let Some(hook) = IgnoreHook::read(stmt, module, source)
+        // A plugin that the conftest names may hold a hook of its own.
+        if !source.contains("pytest_plugins")
+            && let Some(hook) = IgnoreHook::read(stmt, module, source)
             && collection_name_count(source, stmt.range()) == 1
         {
             self.hooks.push(hook);
@@ -1238,6 +1240,8 @@ struct IniRules {
     ignore_glob: Vec<String>,
     /// The paths `addopts` gives to every run. They replace `testpaths`.
     positional: Vec<String>,
+    /// The path-like words that `-k "not X"` in `addopts` deselects.
+    deselected: Vec<String>,
     unevaluated: bool,
     /// `addopts` contains `-c` / `--rootdir` / `--config-file`, so pytest may
     /// not be using this file as the inifile.
@@ -1350,7 +1354,7 @@ impl IniRules {
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
-        if self.unevaluated {
+        if self.unevaluated || self.may_deselect(relative) {
             return Some(UNEVALUATED_CONFIG);
         }
         let all = prefixes(relative);
