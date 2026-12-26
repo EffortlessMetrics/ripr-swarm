@@ -39,6 +39,7 @@ include = [
   "!src/**/kani_proofs.rs",
   "!src/**/*_kani.rs",
   "!src/kani_smoke.rs",
+  "!src/proof_domains.rs",
   "!src/app/kani_import/fixtures/**",
   "!src/analysis/classification_properties.rs",
   "!src/analysis/classify/activation/method_hop_rows.rs",
