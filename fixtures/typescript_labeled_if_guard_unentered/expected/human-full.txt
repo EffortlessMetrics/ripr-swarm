@@ -52,7 +52,7 @@ Evidence
   - reach yes: 1 related test(s) found for owner `tier`
   - infection no: No related test call enters `vip`: observed `tier` calls: `(5, false)`, `(6, false)`
   - propagation unknown: TypeScript preview adapter does not yet model propagation
-  - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)
   - local flow reaches returned value: return "VIP"; (line 3)
   - related test test/m.test.ts:4 tier uses strong exact value oracle: expect(...).toBe(...)
@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_labeled_if_guard_unentered/input --diff <cwd>/fixtures/typescript_labeled_if_guard_unentered/diff.patch --mode fast probe:src_m.ts:typescript_preview:37de22e7
   ripr context --root <cwd>/fixtures/typescript_labeled_if_guard_unentered/input --diff <cwd>/fixtures/typescript_labeled_if_guard_unentered/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:37de22e7
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
