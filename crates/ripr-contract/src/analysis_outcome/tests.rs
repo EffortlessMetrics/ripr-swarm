@@ -290,10 +290,11 @@ fn exhaustive_limitation_wire_token(kind: AnalysisLimitationKind) -> &'static st
         AnalysisLimitationKind::UnevaluatedCondition => "unevaluated_condition",
         AnalysisLimitationKind::RequestedScopeExcluded => "requested_scope_excluded",
         AnalysisLimitationKind::EvidenceOnlyChange => "evidence_only_change",
+        AnalysisLimitationKind::DeletedSourceFiles => "deleted_source_files",
     }
 }
 
-const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 14] = [
+const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 15] = [
     AnalysisLimitationKind::CombinedHunkUnsupported,
     AnalysisLimitationKind::UnresolvedConflictMarkers,
     AnalysisLimitationKind::MalformedDiff,
@@ -308,6 +309,7 @@ const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 14] = [
     AnalysisLimitationKind::UnevaluatedCondition,
     AnalysisLimitationKind::RequestedScopeExcluded,
     AnalysisLimitationKind::EvidenceOnlyChange,
+    AnalysisLimitationKind::DeletedSourceFiles,
 ];
 
 /// Fails to compile when an ordinal has no slot in
@@ -338,6 +340,7 @@ fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
         AnalysisLimitationKind::UnevaluatedCondition => const { listed_limitation_ordinal(11) },
         AnalysisLimitationKind::RequestedScopeExcluded => const { listed_limitation_ordinal(12) },
         AnalysisLimitationKind::EvidenceOnlyChange => const { listed_limitation_ordinal(13) },
+        AnalysisLimitationKind::DeletedSourceFiles => const { listed_limitation_ordinal(14) },
     }
 }
 
@@ -345,7 +348,7 @@ fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
 fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
     use std::collections::BTreeSet;
 
-    const LIMITATION_KIND_COUNT: usize = 14;
+    const LIMITATION_KIND_COUNT: usize = 15;
     assert_eq!(ALL_ANALYSIS_LIMITATION_KINDS.len(), LIMITATION_KIND_COUNT);
     let ordinals: Vec<usize> = ALL_ANALYSIS_LIMITATION_KINDS
         .iter()
@@ -416,6 +419,7 @@ fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
                 | AnalysisLimitationKind::VerificationOnlyChange
                 | AnalysisLimitationKind::RequestedScopeExcluded
                 | AnalysisLimitationKind::EvidenceOnlyChange
+                | AnalysisLimitationKind::DeletedSourceFiles
         );
         assert_eq!(kind.is_advisory_disclosure(), advisory, "{kind:?}");
     }

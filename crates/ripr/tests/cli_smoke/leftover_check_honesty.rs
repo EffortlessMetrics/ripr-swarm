@@ -211,7 +211,7 @@ fn discarded_last_commit_retry_prints_no_deletion_note() -> Result<(), Box<dyn s
         "fixture must reach the empty diff: {bare_out}"
     );
     assert!(
-        !bare_err.contains("diff deleted"),
+        !bare_err.contains("diff deleted") && !bare_err.contains("non-source file(s)"),
         "a discarded retry must not print its deletion note: {bare_err}"
     );
     assert!(
@@ -219,7 +219,8 @@ fn discarded_last_commit_retry_prints_no_deletion_note() -> Result<(), Box<dyn s
         "the deletion-only retry must be discarded, not adopted: {bare_err}"
     );
     assert!(
-        explicit_err.contains("diff deleted 1 file(s)"),
+        // #21609: a deleted `.yml` counts with the non-source files.
+        explicit_err.contains("diff contained 1 non-source file(s) (.yml)"),
         "a reported deletion-only diff keeps its note: {explicit_err}"
     );
     Ok(())
