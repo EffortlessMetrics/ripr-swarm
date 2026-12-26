@@ -63,16 +63,72 @@ fn a_single_odd_branch_is_told_to_use_head_not_main() -> Result<(), String> {
     Ok(())
 }
 
-/// Before the first commit no ref resolves, so no base setting can help.
+/// Whether the saved files can be compared with `base`, as a refresh does.
+fn refresh_works(root: &Path, base: Option<&str>) -> bool {
+    super::super::load_worktree_diff_with_effective_base_core(root, base, None).is_ok()
+}
+
+/// Before the first commit, a commit is enough only where it creates the
+/// default base. `HEAD` works at once everywhere.
 #[test]
-fn a_repository_without_commits_is_told_to_commit() -> Result<(), String> {
-    let root = repository("next-step-unborn", "main")?;
-    for requested in [None, Some("no-such-ref")] {
+fn a_repository_without_commits_is_told_what_makes_the_refresh_work() -> Result<(), String> {
+    for (label, branch, requested, config, commit_is_enough) in [
+        ("main", "main", None, "", true),
+        ("master", "master", None, "", true),
+        ("trunk", "trunk", None, "", false),
+        ("wrong-base", "main", Some("origin/main"), "", false),
+        (
+            "config",
+            "main",
+            None,
+            "[analysis]\nbase_ref = \"no-such-ref\"\n",
+            false,
+        ),
+    ] {
+        let root = repository(&format!("next-step-unborn-{label}"), branch)?;
+        std::fs::write(root.path().join("ripr.toml"), config)
+            .map_err(|error| format!("write ripr.toml: {error}"))?;
         let step = editor_next_step_for_unresolved_base(root.path(), requested, None)
             .ok_or("an unborn HEAD must give a step")?;
-        assert!(step.starts_with("Commit once"), "{requested:?}: {step}");
-        assert!(!step.contains("baseRef"), "{requested:?}: {step}");
+        assert_eq!(
+            step.starts_with("Commit once"),
+            commit_is_enough,
+            "{label}: {step}"
+        );
+        assert_eq!(
+            step.contains("`HEAD`"),
+            !commit_is_enough,
+            "{label}: {step}"
+        );
+        git(root.path(), &["add", "-A"])?;
+        assert!(refresh_works(root.path(), Some("HEAD")), "{label}");
+        commit(root.path())?;
+        assert_eq!(
+            refresh_works(root.path(), requested),
+            commit_is_enough,
+            "{label}"
+        );
     }
+    Ok(())
+}
+
+/// The default base resolves but shares no history with `HEAD`, as in a
+/// shallow clone. Clearing the setting would fail again, so `HEAD` is named.
+#[test]
+fn a_default_base_without_common_history_is_not_offered() -> Result<(), String> {
+    let root = repository("next-step-no-history", "main")?;
+    commit(root.path())?;
+    git(root.path(), &["checkout", "-q", "--orphan", "feature"])?;
+    // Another tree: the same one could give the very same commit again.
+    std::fs::write(root.path().join("feature.txt"), "feature\n")
+        .map_err(|error| format!("write feature.txt: {error}"))?;
+    git(root.path(), &["add", "-A"])?;
+    commit(root.path())?;
+    let step = editor_next_step_for_unresolved_base(root.path(), Some("no-such-ref"), None)
+        .ok_or("a resolvable HEAD must give a step")?;
+    assert!(step.starts_with("Set `ripr.baseRef` to `HEAD`"), "{step}");
+    assert!(!refresh_works(root.path(), None));
+    assert!(refresh_works(root.path(), Some("HEAD")));
     Ok(())
 }
 

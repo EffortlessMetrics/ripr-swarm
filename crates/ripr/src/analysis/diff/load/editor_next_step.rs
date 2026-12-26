@@ -9,7 +9,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::{HeadRefState, probe_head_ref_state, resolve_default_base, root_is_outside_git};
+use super::{
+    HeadRefState, default_base_probe, probe_head_ref_state, resolve_default_base,
+    root_is_outside_git, worktree_diff_origin,
+};
 
 /// The step for a root outside Git. A damaged or refused repository has its
 /// own repair in the failure message, so it gets no step here.
@@ -26,8 +29,9 @@ pub(crate) fn editor_next_step_outside_git(
 /// The step for a base that names no commit. `requested` is the base the
 /// editor asked for; `None` means the default base was searched.
 ///
-/// `HEAD` is offered only when it resolves: compared with the saved files, it
-/// answers for uncommitted edits in every repository that has a commit.
+/// `HEAD` answers for uncommitted edits in every repository, whatever its
+/// branches are called. Before the first commit it compares the files that
+/// `git add` named with an empty tree.
 pub(crate) fn editor_next_step_for_unresolved_base(
     root: &Path,
     requested: Option<&str>,
@@ -35,16 +39,22 @@ pub(crate) fn editor_next_step_for_unresolved_base(
 ) -> Option<String> {
     match probe_head_ref_state(root, git_timeout) {
         HeadRefState::Unborn => {
-            return Some(
+            let step = if requested.is_none() && first_commit_gives_a_base(root, git_timeout) {
                 "Commit once: this repository has no commits yet, so there is nothing to compare with."
-                    .to_string(),
-            );
+            } else {
+                "This repository has no commits yet: `git add` your files and set `ripr.baseRef` to `HEAD`."
+            };
+            return Some(step.to_string());
         }
         HeadRefState::Unreadable(_) | HeadRefState::Unknown => return None,
         HeadRefState::Resolved => {}
     }
     if requested.is_some() {
-        if let Ok(default_base) = resolve_default_base(root, git_timeout) {
+        // A default base without common history (a shallow clone) would only
+        // fail in another way.
+        if let Ok(default_base) = resolve_default_base(root, git_timeout)
+            && worktree_diff_origin(root, &default_base, git_timeout).is_ok()
+        {
             return Some(format!(
                 "Clear `ripr.baseRef` to compare with `{}`, or set it to a ref this repository has.",
                 crate::terminal_text::terminal_safe(default_base)
@@ -60,6 +70,19 @@ pub(crate) fn editor_next_step_for_unresolved_base(
         "Set `ripr.baseRef` to `HEAD` to check uncommitted edits, or to the branch you want to compare with."
             .to_string(),
     )
+}
+
+/// Whether the first commit creates the default base: the search takes a local
+/// `main` or `master`, unless ripr.toml names another ref.
+fn first_commit_gives_a_base(root: &Path, git_timeout: Option<Duration>) -> bool {
+    matches!(crate::config::configured_base_ref(root), Ok(None))
+        && matches!(
+            default_base_probe(root, &["symbolic-ref", "--quiet", "HEAD"], git_timeout),
+            Ok(Some(output)) if matches!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                "refs/heads/main" | "refs/heads/master"
+            )
+        )
 }
 
 #[cfg(test)]
