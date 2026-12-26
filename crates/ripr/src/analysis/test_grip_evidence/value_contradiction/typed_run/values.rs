@@ -594,7 +594,7 @@ fn variant_method(
         }
         ("copied" | "as_ref" | "as_deref", []) => Some(whole()),
         ("cloned", []) => whole().clones_by_part().then(whole),
-        ("unwrap", []) | ("expect", [_]) if holds => payload,
+        ("unwrap" | "unwrap_or_default", []) | ("expect", [_]) if holds => payload,
         ("unwrap_err", []) | ("expect_err", [_]) if variant == "Err" => payload,
         ("unwrap_or", [other]) => {
             if holds {
@@ -635,6 +635,11 @@ fn integer_method(name: &str, value: i128, ty: IntType, arguments: &[Data]) -> O
     match arguments.as_slice() {
         [] => match name {
             "abs" if ty.signed() => exact(value.checked_abs()?),
+            // The least `isize` depends on the target.
+            "checked_abs" if ty.signed() && !ty.pointer_sized() => {
+                Some(optional(exact(value.checked_abs()?)))
+            }
+            "checked_neg" if !ty.pointer_sized() => Some(optional(exact(value.checked_neg()?))),
             _ => None,
         },
         [other] => {

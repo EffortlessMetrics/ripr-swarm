@@ -1024,6 +1024,27 @@ fn a_list_collects_into_a_result_or_an_option() {
             holds("Some", Data::Int(3, None)),
         ),
         (
+            "1,2",
+            "Vec<i32>",
+            "s.split(',').map(|s| s.parse::<i32>().ok()).collect::<Option<Vec<i32>>>().unwrap_or_default()",
+            numbers(&[1, 2]),
+        ),
+        (
+            "1,x",
+            "Vec<i32>",
+            "s.split(',').map(|s| s.parse::<i32>().ok()).collect::<Option<Vec<i32>>>().unwrap_or_default()",
+            numbers(&[]),
+        ),
+        ("", "Vec<i32>", "Vec::<i32>::new()", numbers(&[])),
+        ("", "Vec<i32>", "Vec::from([1, 2])", numbers(&[1, 2])),
+        // What makes the empty value of an unknown type is not known.
+        (
+            "x",
+            "usize",
+            "{ let n = s.parse::<i32>().ok().unwrap_or_default(); 1 }",
+            Data::Unit,
+        ),
+        (
             "1,x",
             "Option<Vec<i32>>",
             "s.split(',').map(|s| s.parse::<i32>().ok()).collect()",
@@ -1133,6 +1154,10 @@ fn an_integer_turned_rounded_or_read_from_digits_gives_what_rust_gives() {
     let pair = |(value, past): (i8, bool)| {
         Data::Tuple(vec![Data::Int(value.into(), None), Data::Bool(past)])
     };
+    let maybe = |value: Option<i8>| match value {
+        Some(value) => Data::Variant("Some", Some(Box::new(Data::Int(value.into(), None)))),
+        None => Data::Variant("None", None),
+    };
     for value in [-128i8, -7, -1, 0, 1, 5, 127] {
         let int = |value: i8| Data::Int(value.into(), None);
         for (returns, body, expected) in [
@@ -1156,6 +1181,8 @@ fn an_integer_turned_rounded_or_read_from_digits_gives_what_rust_gives() {
                 "a.overflowing_mul(-3)",
                 pair(value.overflowing_mul(-3)),
             ),
+            ("Option<i8>", "a.checked_abs()", maybe(value.checked_abs())),
+            ("Option<i8>", "a.checked_neg()", maybe(value.checked_neg())),
         ] {
             let owner = format!("fn f(a: i8) -> {returns} {{ {body} }}");
             let found = answer(&owner, Data::Int(value.into(), IntType::named("i8")));

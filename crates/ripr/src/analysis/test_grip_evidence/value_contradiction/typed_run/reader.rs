@@ -1315,8 +1315,19 @@ impl Reader<'_, '_> {
             if borrowed || name == "new" && ["Box", "Rc", "Arc"].contains(&pointer) {
                 return Some(*argument(&mut arguments)?);
             }
+            // `Vec::from([1, 2])`.
+            if name == "from"
+                && qualifier == "Vec"
+                && matches!(arguments.as_slice(), [Expression::Array(_)])
+            {
+                return arguments.pop();
+            }
             if arguments.is_empty() && name == "new" {
                 match qualifier.as_str() {
+                    // `Vec::<String>::new()`.
+                    _ if qualifier.starts_with("Vec::<") => {
+                        return Some(Expression::Array(Vec::new()));
+                    }
                     "Vec" => return Some(Expression::Array(Vec::new())),
                     "String" => return Some(Expression::Constant(Data::Text(String::new()))),
                     _ => {}
@@ -1581,9 +1592,14 @@ impl Reader<'_, '_> {
         }
         if name == "unwrap_or_default"
             && of_the_library
-            && let Expression::Parse(ty, _) = &receiver
+            && let Some(empty) = match &receiver {
+                Expression::Parse(ty, _) => default_value(ty, self.context),
+                _ => (self.wanted(call))
+                    .and_then(|wanted| self.declared(&wanted))
+                    .and_then(|ty| default_value(&ty, self.context)),
+            }
         {
-            arguments.push(Expression::Constant(default_value(ty, self.context)?));
+            arguments.push(Expression::Constant(empty));
             let name = "unwrap_or".to_string();
             return Some(Expression::Method(
                 name,
