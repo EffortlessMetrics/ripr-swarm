@@ -4189,7 +4189,9 @@ fn header_names_untracked_test_files_the_worktree_read_related() {
 
     // An examined test with no path to the change decided nothing: its file
     // is not called read.
-    output.findings[0].related_tests[0].miss = Some(crate::domain::RelatedTestMiss::NoCallPath);
+    let new_test = output.findings[0].related_tests.len() - 1;
+    output.findings[0].related_tests[new_test].miss =
+        Some(crate::domain::RelatedTestMiss::NoCallPath);
     let rendered = render(&output);
     assert!(
         rendered.contains("untracked: 1 file not analyzed (tests/new.rs); run"),
@@ -4208,7 +4210,7 @@ fn header_names_untracked_test_files_the_worktree_read_related() {
         "{rendered}"
     );
     output.findings[0].related_tests_matched_total = None;
-    output.findings[0].related_tests[0].miss = None;
+    output.findings[0].related_tests[new_test].miss = None;
 
     // Control: a committed read did not read the file, whatever a finding names.
     if let Some(revisions) = output.analyzed_revisions.as_mut() {
