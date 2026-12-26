@@ -4040,6 +4040,9 @@ fn classify_change_for_owner_inner<'a>(
 
     let repair_family = if module_read.is_some() {
         ProbeFamily::ReturnValue
+    } else if focus.feeds_only_a_raise() {
+        // The card asks for the exception the value ends up in (#20284).
+        ProbeFamily::ErrorPath
     } else {
         family.clone()
     };
@@ -4644,7 +4647,18 @@ fn classify_change_for_owner_inner<'a>(
         source_currentness,
         base_line: None,
     };
-    if presentation_allowed && finding.canonical_gap.is_some() {
+    if focus.feeds_only_a_raise() && finding.canonical_gap.is_some() {
+        // One name whether or not a check is missing. A gap that changes its
+        // name once a test closes it can never be verified as closed.
+        finding.canonical_gap = Some(canonical_python_gap_for(
+            file,
+            owner,
+            &ProbeFamily::ErrorPath,
+            line_text,
+        ));
+        finding.probe.family = ProbeFamily::ErrorPath;
+        finding.probe.delta = crate::domain::DeltaKind::Control;
+    } else if presentation_allowed && finding.canonical_gap.is_some() {
         let (presented_family, presented_delta) = super::probe_shape::presented_python_shape(
             owner,
             &finding.probe.family,

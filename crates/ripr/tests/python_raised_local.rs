@@ -375,6 +375,16 @@ fn a_message_off_the_raise_line_is_named_and_closes_the_row() -> Result<(), Stri
             "NEW size must be positive",
         ),
         (
+            "a long text, cut at a word end",
+            "    raise ValueError(\n        \"OLD size must be positive, or zero for no limit at all here\"\n    )\n",
+            "NEW size must be positive, or zero for no limit at",
+        ),
+        (
+            "a long text whose change is past the cut",
+            "    raise ValueError(\n        \"size must be positive, or zero for no limit at all when OLD\"\n    )\n",
+            "size must be positive, or zero for no limit at all when NEW",
+        ),
+        (
             "the changed line of a longer message",
             "    raise ValueError(\n        f\"unchanged leading text: {size} \"\n        \"OLD size must be positive\"\n    )\n",
             "NEW size must be positive",

@@ -6,11 +6,14 @@
 //! nothing. A test that already checks the type then reads the same request
 //! again after every rerun, although a message check is what closes the row.
 //!
-//! The named text is part of the message as the program builds it, holds no
-//! regular-expression metacharacter except `.`, and comes from the changed
-//! line when that line holds message text. So the suggested check passes on
-//! the changed code and does not rest on text the edit kept. Every other
-//! shape keeps the caller's own wording.
+//! The named text is part of the argument the program passes to the class. It
+//! holds no regular-expression metacharacter except `.`, comes from the
+//! changed line when that line holds message text, and is short enough for a
+//! one-line record. So `match=` with it finds the changed argument and does
+//! not rest on text the edit kept. As for a one-line raise, a class that
+//! rewrites its message, or an owner that catches the raise itself, can still
+//! show a caller something else. Every other shape keeps the caller's own
+//! wording.
 
 use super::admission::nested_blocks;
 use super::discriminators::first_python_string_literal;
@@ -23,6 +26,10 @@ use std::path::Path;
 
 /// Shorter text could sit in many messages, so it is not worth naming.
 const SHORTEST_NAMED_TEXT: usize = 8;
+
+/// Longer text is cut at a word end, so `explain --format agent` prints the
+/// whole check on its record line.
+const LONGEST_NAMED_TEXT: usize = 50;
 
 /// `raises E matching "text"` for the raise that carries the changed line's
 /// message.
@@ -123,11 +130,33 @@ fn named_text<'a>(
         .as_deref()
         .map(|literal| literal.trim_matches(['"', '\'']).trim())
         .filter(|text| !text.is_empty());
-    runs.iter()
+    let kept = |text: &str| old_line_text.is_some_and(|old| old.contains(text));
+    let run = runs
+        .iter()
         .map(|run| run.trim())
-        .filter(|run| run.len() >= SHORTEST_NAMED_TEXT)
-        .find(|run| {
-            on_line.is_none_or(|text| line_text.contains(run) || run.contains(text))
-                && !old_line_text.is_some_and(|old| old.contains(run))
-        })
+        .filter(|run| run.len() >= SHORTEST_NAMED_TEXT && !kept(run))
+        .find(|run| on_line.is_none_or(|text| line_text.contains(run) || run.contains(text)))?;
+    // A run built from several lines is cut from the changed line's own text.
+    let start = on_line
+        .filter(|_| !line_text.contains(run))
+        .and_then(|text| run.find(text))
+        .unwrap_or(0);
+    let short = shortened(run.get(start..)?);
+    Some(if short.len() >= SHORTEST_NAMED_TEXT && !kept(short) {
+        short
+    } else {
+        run
+    })
+}
+
+/// `text`, cut after its last whole word within [`LONGEST_NAMED_TEXT`].
+fn shortened(text: &str) -> &str {
+    if text.len() <= LONGEST_NAMED_TEXT {
+        return text;
+    }
+    text.char_indices()
+        .take_while(|(index, _)| *index <= LONGEST_NAMED_TEXT)
+        .filter(|(_, ch)| ch.is_whitespace())
+        .last()
+        .map_or(text, |(index, _)| text[..index].trim_end())
 }
