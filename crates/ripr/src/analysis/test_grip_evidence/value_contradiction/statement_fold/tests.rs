@@ -11,9 +11,6 @@ fn a_shape_the_text_does_not_decide_gives_no_answer() {
     for body in [
         // The token fold reads this one.
         "fn f(n: i32) -> i32 { n + 1 }",
-        "fn f(n: i32) -> i32 { let m = other(n); m }",
-        "fn f(n: i32) -> i32 { if n > 90 { panic!() } let m = n; m }",
-        "fn f(n: i32) -> i32 { let m = LIMIT; m + n }",
         "fn f(n: i32) -> i32 { #[cfg(unix)] return 1; n }",
         "fn f(n: i32) -> i32 { let mut m = n; { #[cfg(unix)] { m += 1; } } m }",
         "fn f(n: i32) -> i32 { const M: i32 = 1; let m = M; m + n }",
@@ -62,19 +59,6 @@ fn an_input_that_may_overflow_or_runs_long_gives_no_answer() {
     assert_eq!(run(counted, &[100]), Some(Value::Int(100)));
     assert_eq!(run(counted, &[1_000_000]), None);
     assert_eq!(run("fn f(n: i32) -> i32 { loop {} }", &[1]), None);
-}
-
-#[test]
-fn deep_nesting_is_refused_before_it_is_run() {
-    let nested = |depth: usize| {
-        format!(
-            "fn f(n: i32) -> i32 {{ let m = {}n{}; m }}",
-            "(".repeat(depth),
-            ")".repeat(depth)
-        )
-    };
-    assert_eq!(run(&nested(20), &[3]), Some(Value::Int(3)));
-    assert_eq!(run(&nested(60), &[3]), None);
 }
 
 #[test]

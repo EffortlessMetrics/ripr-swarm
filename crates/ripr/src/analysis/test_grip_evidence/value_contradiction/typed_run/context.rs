@@ -141,7 +141,22 @@ impl<'s> Context<'s> {
 
     pub(super) fn record(&self, name: &str) -> Option<Record> {
         let item = self.only::<ast::Struct>(name)?;
-        if self.touched(item.syntax()) {
+        self.settled(item.syntax(), true)?;
+        // Its own `*` or `drop` runs code that the test does not spell.
+        let mut impls = item
+            .syntax()
+            .parent()?
+            .children()
+            .filter_map(ast::Impl::cast);
+        if impls.any(|held| {
+            let part = |ty: Option<ast::Type>| {
+                ty.map_or(String::new(), |ty| ty.syntax().text().to_string())
+            };
+            ["Deref", "Drop"]
+                .iter()
+                .any(|own| part(held.trait_()).ends_with(own))
+                && part(held.self_ty()).starts_with(name)
+        }) {
             return None;
         }
         let mut derived = Vec::new();

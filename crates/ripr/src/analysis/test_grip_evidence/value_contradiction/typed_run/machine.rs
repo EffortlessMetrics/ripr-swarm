@@ -60,10 +60,13 @@ impl<'p> Machine<'p> {
     pub(super) fn passing_test(program: &'p Program, test: &Block) -> Option<(Vec<Data>, bool)> {
         let mut machine = Self::new(program);
         match machine.block(test)? {
-            Outcome::Value(value) | Outcome::Return(value)
-                if !matches!(value, Data::Variant("Err", _)) =>
-            {
-                Some((machine.returned, machine.asserted))
+            Outcome::Value(value) | Outcome::Return(value) => {
+                // `Ok(Err(..))` fails too, and another type may.
+                let passes = match &value {
+                    Data::Variant("Ok", Some(held)) => matches!(**held, Data::Unit),
+                    other => matches!(other, Data::Unit),
+                };
+                passes.then_some((machine.returned, machine.asserted))
             }
             _ => None,
         }

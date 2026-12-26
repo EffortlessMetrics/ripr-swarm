@@ -808,7 +808,7 @@ impl ClassifiedProbeEvidence {
                         .any(|body| mentions_identifier(body, &owner.name))
                 }) || crate::analysis::test_grip_evidence::is_statement_body(
                     &owner.body,
-                ) && an_item_holds_owner(context.index, &owner.name)))
+                ) && a_test_may_go_unseen(context.index, owner)))
         });
         // A rebound assertion can discard its owner call or check a value
         // hidden in its expansion. Only readings that withhold credit follow
@@ -3923,7 +3923,7 @@ impl ClassifiedProbeEvidence {
             && !assertion_rebinding.after_module_resolution
             && classified.classify(context.probe) == ExposureClass::Exposed
             && let Some(owner) = context.owner_fn
-            && !an_item_holds_owner(context.index, &owner.name)
+            && !a_test_may_go_unseen(context.index, owner)
             && let Some(before) = context.probe.before.as_deref()
             && let Some(changed_lines) = context.owner_file_changed_lines.as_deref()
             && let Some(file) = context.index.files().get(&owner.file)
@@ -5248,6 +5248,14 @@ fn mentions_identifier(text: &str, name: &str) -> bool {
     mask_comments_and_strings(text)
         .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
         .any(|token| token == name)
+}
+
+/// Whether a test can reach `owner` without being among the related ones.
+fn a_test_may_go_unseen(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    let mut folders = owner.file.ancestors().skip_while(|it| !it.ends_with("src"));
+    let package = folders.nth(1).unwrap_or(Path::new(""));
+    an_item_holds_owner(index, &owner.name)
+        || crate::analysis::facts::a_source_file_is_unread(index, package)
 }
 
 /// Whether an item outside every function body uses `name` as a value, renames

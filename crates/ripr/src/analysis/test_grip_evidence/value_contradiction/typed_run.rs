@@ -1,12 +1,5 @@
 //! A whole test run on both versions of an owner (#21085).
 //!
-//! The other readings here compare the two versions at the calls an assertion
-//! spells, and each of them reads a few spellings of an owner and of an
-//! operand. A record taken apart by a `let`, unwrapped, written to, or passed
-//! back to the owner, and an owner that calls a helper, names a constant,
-//! casts or takes a record were left unread, so such a test kept its credit
-//! on inputs where both versions return the same thing.
-//!
 //! This evaluates the test body itself, once with each version: integers with
 //! the type Rust gives them, booleans, strings, records, tuples, arrays,
 //! `Option` and `Result`. When every test that names the owner is evaluated

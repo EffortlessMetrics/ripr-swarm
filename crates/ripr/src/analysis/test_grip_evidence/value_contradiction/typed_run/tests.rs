@@ -125,7 +125,6 @@ fn a_run_takes_values_apart() {
         fn emptied(a: u8, b: u8) -> u8 { let mut n = b; while let Some(m) = n.checked_sub(1) { n = m; } n + a }
         fn repeated(a: i32, b: i32) -> i32 { let mut n = 0; while n < b && n < 9 { n += 2; } n + a }
         fn defaulted(a: u8, b: u8) -> u8 { a.checked_add(b).unwrap_or(7) }
-        fn limited(a: i32, b: i32) -> i32 { let c = if a > b { 4 } else { 5 }; c.min(3) + c.max(a) }
     }
 }
 

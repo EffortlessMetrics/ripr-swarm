@@ -1,11 +1,7 @@
 //! One owner version run statement by statement (#21486).
 //!
-//! The token fold evaluates a body that is one expression. A body with a
-//! `let`, an assignment, an early `return` or a loop stopped it, so the two
-//! versions of such an owner were never compared and a test on which both
-//! agree kept its credit.
-//!
-//! This reads a free function whose parameters all have one primitive integer
+//! The token fold stops at a `let`, an assignment, a `return` or a loop. This
+//! reads a free function whose parameters all have one primitive integer
 //! type and whose result is that type or `bool`, from its own text alone: a
 //! name that the function does not bind gives no answer. The [typed
 //! run](super::typed_run) evaluates it.

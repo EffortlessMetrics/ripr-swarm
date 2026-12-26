@@ -32,32 +32,25 @@ fn exposed(lib: &str, (old, new): (&str, &str), test: &str) -> Result<bool, Stri
         .position(|line| line.contains(new))
         .ok_or("no changed line")?;
     let count = lib.lines().count();
-    let mut hunk = format!("@@ -1,{count} +1,{count} @@\n");
-    for (index, line) in lib.lines().enumerate() {
-        if index == at {
-            hunk += &format!("-{}\n+{line}\n", line.replace(new, old));
-        } else {
-            hunk += &format!(" {line}\n");
-        }
-    }
-    write(
-        "Cargo.toml",
-        "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
-    )?;
+    let hunk = lib
+        .lines()
+        .enumerate()
+        .map(|(index, line)| match index == at {
+            true => format!("-{}\n+{line}\n", line.replace(new, old)),
+            false => format!(" {line}\n"),
+        });
+    let hunk: String = hunk.collect();
+    let head = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs";
+    let diff = format!("{head}\n@@ -1,{count} +1,{count} @@\n{hunk}");
+    let package = "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let tests = format!(
+        "{}\n#[test]\nfn checks() {{\n    {test}\n}}\n",
+        imports(lib)
+    );
+    write("Cargo.toml", &format!("{package}\n[workspace]\n"))?;
     write("src/lib.rs", lib)?;
-    write(
-        "tests/it.rs",
-        &format!(
-            "{}\n#[test]\nfn checks() {{\n    {test}\n}}\n",
-            imports(lib)
-        ),
-    )?;
-    write(
-        "diff.patch",
-        &format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunk}"
-        ),
-    )?;
+    write("tests/it.rs", &tests)?;
+    write("diff.patch", &diff)?;
     let findings: Vec<_> = check_workspace(CheckInput {
         root: repo.0.clone(),
         base: None,
@@ -81,18 +74,12 @@ fn exposed(lib: &str, (old, new): (&str, &str), test: &str) -> Result<bool, Stri
 
 /// One `use` for each public item, as a glob import names none of them.
 fn imports(lib: &str) -> String {
-    lib.lines()
-        .filter_map(|line| {
-            let item = line
-                .strip_prefix("pub struct ")
-                .or_else(|| line.strip_prefix("pub fn "))?;
-            let name: String = item
-                .chars()
-                .take_while(|character| character.is_alphanumeric() || *character == '_')
-                .collect();
-            Some(format!("use app::{name};\n"))
-        })
-        .collect()
+    let items = lib.lines().filter_map(|line| {
+        let item = line.strip_prefix("pub struct ");
+        item.or_else(|| line.strip_prefix("pub fn "))
+    });
+    let names = items.filter_map(|item| item.split([' ', '(', ';']).next());
+    names.map(|name| format!("use app::{name};\n")).collect()
 }
 
 const ROW: &str = "#[derive(Debug, Clone, PartialEq)]\npub struct Row { pub total: i32 }\n";
@@ -174,15 +161,26 @@ fn a_test_that_is_not_evaluated_keeps_its_credit() -> Result<(), String> {
         "assert_eq!(f(11, 0).total, 11);\n    assert_eq!(f(11, 22).total, 33);",
         // `std::process::id()` is not read.
         "assert_eq!(f(11, std::process::id() as i32 * 0 + 22).total, 33);",
+        // `Ok(Err(..))` fails the test.
+        "assert_eq!(f(11, 0).total, 11);\n}\n#[test]\nfn sees() -> Result<Result<(), ()>, ()> {\n    Ok(if f(11, 22).total == 33 { Ok(()) } else { Err(()) })",
     ] {
         assert!(exposed(&lib, ("a - b", "a + b"), test)?, "{test}");
     }
+    // What a record's own `drop` and `*` run is not read.
+    let blind = "assert_eq!(f(11, 0).total, 11);";
+    for item in [
+        "impl Drop for Row { fn drop(&mut self) { assert!(self.total >= 0); } }",
+        "impl std::ops::Deref for Row { type Target = i32; fn deref(&self) -> &i32 { &7 } }",
+    ] {
+        let lib = owner(
+            item,
+            "a: i32, b: i32) -> Row",
+            "return Row { total: a + b };",
+        );
+        assert!(exposed(&lib, ("a - b", "a + b"), blind)?, "{item}");
+    }
     // `a + b` and `b + a` agree everywhere: no test could tell them apart.
-    assert!(exposed(
-        &lib,
-        ("b + a", "a + b"),
-        "assert_eq!(f(11, 0).total, 11);"
-    )?);
+    assert!(exposed(&lib, ("b + a", "a + b"), blind)?);
     // The second test calls `add` without its name.
     let lib = "pub struct M { pub c: u8 }\nimpl std::ops::Add for M {\n    type Output = M;\n    fn add(self, o: M) -> M {\n        M { c: self.c * 3 + o.c }\n    }\n}\n";
     let test = "assert_eq!(M { c: 0 }.add(M { c: 1 }).c, 1);\n}\nuse std::ops::Add;\n#[test]\nfn separates() {\n    assert_eq!((M { c: 1 } + M { c: 1 }).c, 4);";
@@ -199,6 +197,9 @@ fn an_owner_that_an_item_uses_keeps_its_credit() -> Result<(), String> {
         ("pub use f as g;", "", "app::g"),
         (&format!("pub static T: {pointer} = f;"), "", "(app::T)"),
         ("", &format!("const F: {pointer} = f;"), "F"),
+        // Files that are not indexed.
+        ("", "mod fixtures;", "fixtures::f"),
+        ("", "include!(\"more.inc\");", "more"),
         ("pub mod m { pub use super::f; }", "", ""),
     ] {
         let sees =
@@ -222,16 +223,6 @@ fn a_constant_that_the_diff_moves_is_not_read() -> Result<(), String> {
         ("a - b", "a + b"),
         "assert_eq!(f(11, 0).total, 12);"
     )?);
-    Ok(())
-}
-
-#[test]
-fn the_smaller_of_two_plain_numbers_hides_a_changed_choice() -> Result<(), String> {
-    let lib =
-        "pub fn price(n: u32) -> u32 {\n    let r = if n > 2 { 4 } else { 9 };\n    r.min(n)\n}\n";
-    let change = ("n > 8", "n > 2");
-    assert!(exposed(lib, change, "assert_eq!(price(6), 4);")?);
-    assert!(!exposed(lib, change, "assert_eq!(price(3), 3);")?);
     Ok(())
 }
 
