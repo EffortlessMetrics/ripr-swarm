@@ -379,6 +379,8 @@ pub(crate) fn parse_pr_review_front_panel_options(
         out_md,
     })
 }
+/// [`read_report_input_plain`] with the not-found case kept separate, so the
+/// front panel can say "missing" only when the path is really absent (#14553).
 fn read_report_input_plain_typed(
     label: &str,
     path: &Path,
