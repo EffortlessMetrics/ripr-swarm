@@ -56,7 +56,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `total`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `scaled = result * 3`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: scaled = result * 3 (line 5)", "related test tests/test_lib.py:10 test_wrong_type uses no oracle", "related test tests/test_lib.py:6 test_ok uses smoke only oracle: assert total(1, 2)"],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `total`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `scaled = result * 3`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: scaled = result * 3 (line 5)", "related test tests/test_lib.py:10 test_wrong_type uses exact error variant oracle, not graded against this probe: pytest.raises(TypeError, match=\"Expected an int\")", "related test tests/test_lib.py:6 test_ok uses smoke only oracle: assert total(1, 2)"],
       "flow_sinks": [
         {"kind":"unknown","text":"scaled = result * 3","line":5}
       ],
@@ -81,8 +81,10 @@
           "file": "tests/test_lib.py",
           "line": 10,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_error_variant",
+          "oracle": "pytest.raises(TypeError, match=\"Expected an int\")",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "test_ok",

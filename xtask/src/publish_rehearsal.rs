@@ -14,7 +14,8 @@
 //!    crate it just packaged.
 //! 3. Compile the packaged `ripr` against the packaged `ripr-contract`
 //!    via a `[patch.crates-io]` path entry, after a fresh
-//!    `cargo generate-lockfile` (the unlocked-install resolution).
+//!    `cargo generate-lockfile` (the unlocked-install resolution), then
+//!    build both packaged crates' documentation as docs.rs will.
 //!
 //! `ripr` is packaged from the publish stage (`publish_stage`, #14198): a
 //! copy of the workspace whose `crates/ripr/src` has its inline
@@ -161,7 +162,7 @@ fn staged_crates_with_report(
     let stage = scratch.join("stage");
     let report = crate::publish_stage::stage_rehearsal_workspace(&workspace, &stage)?;
     println!(
-        "publish stage: HEAD {} checked out; {} inline #[cfg(test)] modules ({} bytes) stripped from {} ripr source files",
+        "publish stage: HEAD {} checked out; {} inline #[cfg(test)] modules stripped and unpublished comments blanked ({} bytes) in {} ripr source files",
         report.commit, report.stripped_modules, report.stripped_bytes, report.stripped_files
     );
     // `cargo package` re-resolves and may rewrite Cargo.lock; restore the
@@ -297,6 +298,19 @@ fn verify_packaged_pair_with(
     for args in [
         vec!["generate-lockfile"],
         vec!["check", "--target-dir", "check-target"],
+        // docs.rs builds the uploaded crate, and its manifest carries the
+        // `deny` rustdoc lints, so one bad doc link would leave the release
+        // without a documentation page (#20582).
+        vec![
+            "doc",
+            "--no-deps",
+            "-p",
+            "ripr",
+            "-p",
+            "ripr-contract",
+            "--target-dir",
+            "check-target",
+        ],
     ] {
         run(ripr_dir, &args)?;
     }
@@ -1043,6 +1057,17 @@ mod tests {
             "a failed verification must leave no receipt for the gate to trust"
         );
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_packaged_crate_whose_docs_do_not_build_is_not_verified() -> Result<(), String> {
+        let dir = Path::new("unused");
+        let outcome = verify_packaged_pair_with(dir, |_, args| match args[0] {
+            "doc" => Err("private_intra_doc_links".to_string()),
+            _ => Ok(()),
+        });
+        assert_eq!(outcome, Err("private_intra_doc_links".to_string()));
         Ok(())
     }
 

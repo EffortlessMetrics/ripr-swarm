@@ -15,6 +15,8 @@ use crate::output::path::human_path;
 use crate::output::suppressions::load_suppressions_for_root_at;
 use std::path::{Path, PathBuf};
 
+#[path = "config/show_sections.rs"]
+mod show_sections;
 #[path = "config/spelling.rs"]
 mod spelling;
 
@@ -33,7 +35,11 @@ pub(in crate::cli) fn config(args: &[String]) -> Result<(), String> {
                 help::print_config_help();
                 return Ok(());
             }
-            println!("{}", validate_config(&parse_validate_root(rest)?)?);
+            let (mut root, root_explicit) = parse_validate_root(rest)?;
+            // #20508: without a typed `--root`, validate the file `ripr
+            // check` and `config show` load, not a closer one they skip.
+            let _ = super::check::resolve_implicit_command_root(&mut root, root_explicit)?;
+            println!("{}", validate_config(&root)?);
             Ok(())
         }
         "show" => {
@@ -205,6 +211,7 @@ fn render_config_show_human(root: &Path, config: &RiprConfig, detected: &[&'stat
     lines.push(format!(
         "  include_unchanged_tests: {include_unchanged_line}"
     ));
+    lines.extend(show_sections::human_analysis_rows(config));
     lines.push("Oracles:".to_string());
     lines.push(format!(
         "  snapshot_strength: {}",
@@ -253,6 +260,7 @@ fn render_config_show_human(root: &Path, config: &RiprConfig, detected: &[&'stat
     ));
     lines.push("Suppressions:".to_string());
     lines.push(format!("  path: {suppressions_path}{suppressions_suffix}"));
+    lines.extend(show_sections::human_optional_sections(config));
     for warning in &config.load_warnings {
         lines.push(format!("Warning: {warning}"));
     }
@@ -288,6 +296,7 @@ fn render_config_show_json(
         .unwrap_or(LspDiagnosticProfile::Actionable)
         .as_str();
 
+    let extra = show_sections::json_sections(config);
     let document = serde_json::json!({
         "schema_version": "0.1",
         "kind": "config_show",
@@ -300,12 +309,16 @@ fn render_config_show_json(
             "enabled": enabled,
             "provenance": languages_provenance(config),
             "detected": detected,
+            "settings": extra.language_settings,
         },
         "analysis": {
             "mode": effective_mode,
             "mode_explicit": config.analysis().mode().is_some(),
             "include_unchanged_tests": effective_include_unchanged_tests(config),
             "include_unchanged_tests_explicit": config.analysis().include_unchanged_tests().is_some(),
+            "base_ref": extra.base_ref,
+            "production_like_targets": extra.production_like_targets,
+            "test_harnesses": extra.test_harnesses,
         },
         "oracles": {
             "snapshot_strength": oracles.snapshot_strength.as_str(),
@@ -347,6 +360,10 @@ fn render_config_show_json(
             "path": config.suppressions().display_path(),
             "is_default": config.suppressions().is_default(),
         },
+        "typescript": extra.typescript,
+        "perl": extra.perl,
+        "profiles": extra.profiles,
+        "overrides": extra.overrides,
         "warnings": &config.load_warnings,
     });
     serde_json::to_string_pretty(&document)
@@ -358,7 +375,7 @@ fn render_config_show_json(
         })
 }
 
-fn parse_validate_root(args: &[String]) -> Result<PathBuf, String> {
+fn parse_validate_root(args: &[String]) -> Result<(PathBuf, bool), String> {
     let mut root: Option<PathBuf> = None;
     let mut rest = args;
     while let Some((flag, tail)) = rest.split_first() {
@@ -384,7 +401,8 @@ fn parse_validate_root(args: &[String]) -> Result<PathBuf, String> {
         root = Some(reconciled);
         rest = after_value;
     }
-    Ok(root.unwrap_or_else(|| PathBuf::from(".")))
+    let root_explicit = root.is_some();
+    Ok((root.unwrap_or_else(|| PathBuf::from(".")), root_explicit))
 }
 
 fn validate_config(root: &Path) -> Result<String, String> {
