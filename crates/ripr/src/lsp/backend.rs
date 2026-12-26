@@ -21,7 +21,8 @@ use super::diagnostics::{
     WorkspaceAnalysisFailure, WorkspaceDiagnostics, analysis_pending_diagnostics,
     analysis_pending_withdrawal_diagnostics, delivered_diagnostics_for_uri,
     delivery_omission_diagnostic, empty_scope_marker_payload, is_empty_scope_marker,
-    snapshot_serves_empty_scope_marker, take_all_uris, withdrawn_quarantine_diagnostics,
+    open_untracked_path, paused_document_diagnostics, read_open_untracked_paths,
+    snapshot_serves_empty_scope_marker, take_all_uris,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -3614,7 +3615,22 @@ impl Backend {
                 root.display()
             ));
         }
-        if let Some((_, reason)) = self.document_quarantine(uri) {
+        let quarantine = self.document_quarantine(uri);
+        // #20388: an open untracked file is not in the diff, and neither
+        // saving nor a refresh alone changes that. An unsaved edit or another
+        // pause reason is named first.
+        if quarantine
+            .as_ref()
+            .is_none_or(|(_, reason)| *reason == DocumentStalenessReason::NoAnalyzedSavedContent)
+            && let Some(snapshot) = self.latest_analysis.lock().ok().and_then(|v| v.clone())
+            && let Some(path) = open_untracked_path(&snapshot, uri)
+        {
+            return markdown_hover(format!(
+                "**ripr** {}",
+                crate::output::analyzed_revisions::open_untracked_file_message(path)
+            ));
+        }
+        if let Some((_, reason)) = quarantine {
             // Only a divergent buffer is fixed by saving; a file with no
             // analyzed saved content needs an analysis run.
             let route = match reason {
@@ -3907,7 +3923,10 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|value| value.clone())
-            .is_some_and(|snapshot| snapshot_serves_empty_scope_marker(&snapshot));
+            .is_some_and(|snapshot| {
+                snapshot_serves_empty_scope_marker(&snapshot)
+                    || open_untracked_path(&snapshot, uri).is_some()
+            });
         if !marker_snapshot {
             return;
         }
@@ -3928,6 +3947,139 @@ impl Backend {
             self.negotiated_version(version.flatten()),
         )
         .await;
+    }
+
+    pub(super) fn open_document_uris(&self) -> Vec<Uri> {
+        self.quarantine
+            .documents
+            .lock()
+            .map(|documents| documents.open_uris())
+            .unwrap_or_default()
+    }
+
+    /// The open documents Git reports as untracked (#20388), or only `uri`'s
+    /// answer when one is given. Runs off the async runtime. `None` when Git
+    /// could not answer.
+    pub(super) async fn open_untracked_paths(
+        &self,
+        root: &Path,
+        config: &LspAnalysisConfig,
+        uri: Option<&Uri>,
+    ) -> Option<BTreeSet<String>> {
+        let uris = match uri {
+            Some(uri) => vec![uri.clone()],
+            None => self.open_document_uris(),
+        };
+        if uris.is_empty() {
+            return Some(BTreeSet::new());
+        }
+        let root = root.to_path_buf();
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || read_open_untracked_paths(&root, &config, &uris))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The items a paused document is served against the committed snapshot.
+    pub(super) fn paused_diagnostics_for_uri(
+        &self,
+        uri: &Uri,
+        reason: DocumentStalenessReason,
+    ) -> Vec<Diagnostic> {
+        let snapshot = self.latest_analysis.lock().ok().and_then(|v| v.clone());
+        paused_document_diagnostics(snapshot.as_deref(), uri, reason)
+    }
+
+    /// Publish one open document's current state after its untracked marker
+    /// appeared or went away (#20388). The caller holds the root-transition
+    /// guard. A document paused for another reason keeps what it shows.
+    pub(super) async fn publish_untracked_marker_state(&self, uri: &Uri) {
+        let (reason, raw_version) = self
+            .with_document_state(uri, |state| {
+                let reason = quarantine_from_state(state).map(|(_, reason)| reason);
+                let version = if state.buffer_authority_unknown {
+                    None
+                } else {
+                    state.version
+                };
+                (reason, version)
+            })
+            .unwrap_or((None, None));
+        let items = match reason {
+            Some(reason @ DocumentStalenessReason::NoAnalyzedSavedContent) => {
+                self.paused_diagnostics_for_uri(uri, reason)
+            }
+            Some(_) => return,
+            None => self.committed_served_diagnostics_for_uri(uri),
+        };
+        let version = if items.is_empty() {
+            Self::clear_version()
+        } else {
+            self.negotiated_version(raw_version)
+        };
+        self.publish_diagnostics(uri.clone(), items, version).await;
+    }
+
+    /// Ask Git about a document opened after the committed analysis (#20388).
+    /// The analysis input is unchanged, so no analysis runs: only the
+    /// snapshot's list of open untracked documents gains the entry. Returns
+    /// whether the open needs a refresh after all: the document was marked
+    /// and Git now tracks it, or another refresh is replacing the snapshot
+    /// and may not have seen this document.
+    async fn mark_untracked_on_open(&self, uri: &Uri) -> bool {
+        let Some((snapshot, _)) = self.latest_pull_snapshot() else {
+            return false;
+        };
+        let Some(config) = self.analysis_config() else {
+            return false;
+        };
+        let Some(answer) = self
+            .open_untracked_paths(&snapshot.root, &config, Some(uri))
+            .await
+        else {
+            return false;
+        };
+        let Some(path) = answer.into_iter().next() else {
+            return open_untracked_path(&snapshot, uri).is_some();
+        };
+        {
+            let _transition = self.workspace_root_transition.lock().await;
+            if self.refresh.scheduler.has_active_or_pending() {
+                return true;
+            }
+            if !snapshot.open_untracked_paths.contains(&path) {
+                let mut marked = (*snapshot).clone();
+                marked.open_untracked_paths.insert(path);
+                let marked = Arc::new(marked);
+                let ids = Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&marked)));
+                let Ok(mut latest) = self.latest_analysis.lock() else {
+                    return false;
+                };
+                let Ok(mut result_ids) = self.diagnostic_result_ids.lock() else {
+                    return false;
+                };
+                if !latest
+                    .as_ref()
+                    .is_some_and(|latest| Arc::ptr_eq(latest, &snapshot))
+                {
+                    return true;
+                }
+                *latest = Some(marked);
+                *result_ids = Some(ids);
+            }
+            if !self.pull_diagnostics_enabled() {
+                self.publish_untracked_marker_state(uri).await;
+                return false;
+            }
+        }
+        // A pull client may have asked for this document before Git answered.
+        if self.diagnostic_refresh_support_enabled() {
+            let _ = self
+                .bounded_client_request(self.client.workspace_diagnostic_refresh())
+                .await;
+        }
+        false
     }
 
     fn last_diagnostics_has_any(&self, uri: &Uri) -> bool {
@@ -4098,7 +4250,7 @@ impl Backend {
         self.disclose_withdrawal_once(uri).await;
         let items = self
             .document_quarantine(uri)
-            .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
+            .map(|(_, reason)| self.paused_diagnostics_for_uri(uri, reason))
             .unwrap_or_default();
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
@@ -6679,6 +6831,7 @@ impl LanguageServer for Backend {
             // be the first event advertising a newly persisted example.
             && !self.opened_python_doctest(&uri)
             && self.configuration_failure().is_none()
+            && !self.mark_untracked_on_open(&uri).await
         {
             return;
         }
@@ -7178,7 +7331,11 @@ impl Backend {
                     full_document_diagnostic_report:
                         tower_lsp_server::ls_types::FullDocumentDiagnosticReport {
                             result_id: Some(result_id),
-                            items: withdrawn_quarantine_diagnostics(marker.reason),
+                            items: paused_document_diagnostics(
+                                Some(&snapshot),
+                                &uri,
+                                marker.reason,
+                            ),
                         },
                 })
                 .into(),
@@ -7337,7 +7494,7 @@ impl Backend {
             let diagnostics = if let Some(marker) = quarantine {
                 self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
                     .await;
-                withdrawn_quarantine_diagnostics(marker.reason)
+                paused_document_diagnostics(Some(&snapshot), &uri, marker.reason)
             } else {
                 result_ids.delivered_diagnostics_for_uri(&snapshot, &uri)
             };

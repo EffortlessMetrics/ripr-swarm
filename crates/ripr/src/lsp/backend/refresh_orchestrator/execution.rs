@@ -5,11 +5,11 @@ use super::super::{
     RefreshAttemptOutcome, RefreshLogSummary, RefreshRequest, WorkspaceAnalysisFailure,
     analysis_error_was_cancellation, cancellation_outcome, compute_delivery_selection,
     delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
-    file_uris_match, lens_view_identity, push_budget_omission_disclosure,
-    push_budget_unavailable_log_message, push_budget_zero_selection_log_message,
-    quarantine_for_pending_from_state, quarantine_from_state, quarantine_restored_log_message,
-    quarantine_withdrawal_log_message, snapshot_id_for_generation,
-    withdrawn_quarantine_diagnostics, workspace_diagnostics_are_root_contained,
+    file_uris_match, lens_view_identity, paused_document_diagnostics,
+    push_budget_omission_disclosure, push_budget_unavailable_log_message,
+    push_budget_zero_selection_log_message, quarantine_for_pending_from_state,
+    quarantine_from_state, quarantine_restored_log_message, quarantine_withdrawal_log_message,
+    snapshot_id_for_generation, workspace_diagnostics_are_root_contained,
     workspace_status_run_status,
 };
 use super::{RefreshExecution, RefreshTransaction};
@@ -186,6 +186,11 @@ impl RefreshExecution<'_> {
         if !self.refresh_request_is_current(request) {
             return cancellation_outcome(request);
         }
+        let mut diagnostics = diagnostics;
+        diagnostics.snapshot.open_untracked_paths = backend
+            .open_untracked_paths(&root, &request.config, None)
+            .await
+            .unwrap_or_default();
         if !workspace_diagnostics_are_root_contained(&root, &diagnostics) {
             backend
                 .report_refresh_failure_after(
@@ -430,7 +435,7 @@ impl RefreshExecution<'_> {
                 let version = backend.negotiated_version(raw_version);
                 let items = pending_quarantine
                     .as_ref()
-                    .map(|(_, reason)| withdrawn_quarantine_diagnostics(*reason))
+                    .map(|(_, reason)| paused_document_diagnostics(Some(&snapshot), uri, *reason))
                     .unwrap_or_default();
                 backend
                     .publish_diagnostics(uri.clone(), items, version)
@@ -467,9 +472,16 @@ impl RefreshExecution<'_> {
         // #13441: the empty-scope marker payload of the snapshot being
         // replaced, compared with the new one after commit. A payload change
         // (different base or empty-scope cause) is a marker-state change too.
-        let previous_marker = backend
-            .latest_pull_snapshot()
-            .and_then(|(previous, _)| empty_scope_marker_payload(&previous));
+        let previous = backend.latest_pull_snapshot().map(|(previous, _)| previous);
+        let previous_marker = previous.as_deref().and_then(empty_scope_marker_payload);
+        // #20388: documents whose untracked marker appears or goes away.
+        let untracked_changes = previous
+            .as_deref()
+            .map(|previous| &previous.open_untracked_paths)
+            .unwrap_or(&BTreeSet::new())
+            .symmetric_difference(&snapshot.open_untracked_paths)
+            .cloned()
+            .collect::<BTreeSet<_>>();
         let previous_marked = previous_marker.is_some();
         let new_marker = empty_scope_marker_payload(&snapshot);
         let marker_state_changed = previous_marker != new_marker;
@@ -535,9 +547,8 @@ impl RefreshExecution<'_> {
                     .unwrap_or((None, None));
                 if let Some((_, reason)) = backend.disclosed_quarantine(quarantine) {
                     let version = backend.negotiated_version(raw_version);
-                    backend
-                        .publish_diagnostics(uri, withdrawn_quarantine_diagnostics(reason), version)
-                        .await;
+                    let items = backend.paused_diagnostics_for_uri(&uri, reason);
+                    backend.publish_diagnostics(uri, items, version).await;
                     continue;
                 }
                 let diagnostics = backend.committed_served_diagnostics_for_uri(&uri);
@@ -621,6 +632,30 @@ impl RefreshExecution<'_> {
                     .publish_diagnostics(uri.clone(), items.clone(), version)
                     .await;
                 backend.set_last_diagnostics_for_uri(&uri, items);
+            }
+        }
+        // #20388: the untracked marker is served, not stored, like the scope
+        // marker, so a push client is told when a document gained or lost it.
+        if !untracked_changes.is_empty() && !backend.pull_diagnostics_enabled() {
+            for uri in backend.open_document_uris() {
+                let changed = crate::lsp::diagnostics::git_path_for_uri(&root, &uri)
+                    .is_some_and(|path| untracked_changes.contains(&path));
+                // The scope-marker pass above re-served every unpaused document.
+                let already_served = marker_state_changed
+                    && !backend
+                        .with_document_state(&uri, |state| quarantine_from_state(state).is_some())
+                        .unwrap_or(false);
+                if !changed
+                    || already_served
+                    || retracted.contains(&uri)
+                    || plan
+                        .publish_batches
+                        .iter()
+                        .any(|batch| file_uris_match(&batch.uri, &uri))
+                {
+                    continue;
+                }
+                backend.publish_untracked_marker_state(&uri).await;
             }
         }
         // Release the transition guard now that the terminal check, publish,

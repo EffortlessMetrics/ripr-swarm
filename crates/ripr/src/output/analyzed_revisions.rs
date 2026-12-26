@@ -138,6 +138,36 @@ pub(crate) fn working_tree_untracked_message_then(
     ))
 }
 
+/// What the editor says about one open untracked file (#20388): the fact is
+/// the one [`working_tree_untracked_message`] states, for a single file, with
+/// its own staging command. Tests in the file can still count as evidence for
+/// changes in tracked files, so the sentence does not say ripr ignored it.
+pub(crate) fn open_untracked_file_message(path: &str) -> String {
+    format!(
+        "this file is untracked by Git, so its own lines are not in the working-tree diff, which \
+         covers tracked files only, and their behavior was not analyzed. Tests in it can still \
+         count as evidence for changes in tracked files. {}",
+        open_untracked_file_recovery(path)
+    )
+}
+
+/// The staging step for one open untracked file. A name a shell would split
+/// or expand is single-quoted, and the code span cannot be closed by a
+/// backtick in the name: a file name is repository text.
+pub(crate) fn open_untracked_file_recovery(path: &str) -> String {
+    let shown = crate::terminal_text::terminal_safe_inline(path.to_string());
+    let plain = shown
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-'));
+    let argument = if plain {
+        shown
+    } else {
+        format!("'{}'", shown.replace('\'', "'\\''"))
+    };
+    let command = super::markdown::code_span(&format!("git add -N -- {argument}"));
+    format!("Run {command} (intent-to-add) in the analyzed folder, then run ripr.refresh.")
+}
+
 /// The disclosure for gitignored routed source files on a working-tree read
 /// (#7467). Like untracked files they are in neither diff, but plain
 /// `git add -N` refuses ignored paths, so the remedy names the force
