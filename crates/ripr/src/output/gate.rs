@@ -15,9 +15,9 @@ use input::baseline_index_from_value;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode};
 pub(crate) use presentation::{
-    gate_decision_cap_omission_notice, gate_decision_inline_detail, gate_decision_should_fail,
-    gate_decision_status, gate_decision_unavailable_inputs, markdown_path_for,
-    render_gate_decision_json, render_gate_decision_markdown,
+    gate_decision_inline_detail, gate_decision_should_fail, gate_decision_status,
+    gate_decision_unavailable_inputs, markdown_path_for, render_gate_decision_json,
+    render_gate_decision_markdown,
 };
 use repair_route::{
     GateRouteSource, build_gate_repair_route, gate_repair_route_is_complete, normalize_route_source,
@@ -1720,30 +1720,6 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
     })
 }
 
-/// The gate warning for a review-comments scope whose second stage stopped
-/// on its budget (`budget_stopped_seams`, present only when nonzero, #12940):
-/// related-test and same-file seams were not evaluated, so the absence of a
-/// gate candidate for them is not a clean result. A value that is not a
-/// non-negative integer warns too.
-fn budget_stopped_scope_warning(scope: &Value) -> Option<String> {
-    let value = scope.get("budget_stopped_seams")?;
-    Some(match value.as_u64() {
-        Some(0) => return None,
-        Some(count) => format!(
-            "analysis_scope lists budget_stopped_seams: {count} scoped seam(s) were not \
-             evaluated because the review budget ran out; only seams on changed lines and in \
-             changed owner functions were judged, so the absence of a gate candidate for \
-             related-test or same-file seams is not evidence that the changes are tested; \
-             rerun `ripr review-comments` with a longer `--timeout-ms` to evaluate them"
-        ),
-        None => "analysis_scope has a malformed budget_stopped_seams, so how many scoped \
-                 seams the review budget left unevaluated is not established and the \
-                 absence of a gate candidate is not evidence that the changes are tested; \
-                 regenerate the gate input, then rerun"
-            .to_string(),
-    })
-}
-
 /// The gate warning for a review-comments scope whose cap dropped seams
 /// (`cap_omitted_seams`, #21204). The gate judges only the listed seams, so a
 /// dropped seam got no decision. Silent when the key is absent (a scope that
@@ -1779,6 +1755,38 @@ fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
                  review cap left out is not established and the decisions listed here are \
                  not evidence that the whole change is tested; regenerate the gate input, \
                  then rerun"
+            .to_string(),
+    })
+}
+
+/// The warning for seams the review cap left out of the gate input (#21204),
+/// read from the report's own scope by the rule that wrote the warning. The
+/// CLI prints it on stderr, so a run that exits 0 does not keep it only in
+/// the written report.
+pub(crate) fn gate_decision_cap_omission_notice(report: &GateDecisionReport) -> Option<String> {
+    cap_omitted_scope_warning(report.analysis_scope.as_ref()?)
+}
+
+/// The gate warning for a review-comments scope whose second stage stopped
+/// on its budget (`budget_stopped_seams`, present only when nonzero, #12940):
+/// related-test and same-file seams were not evaluated, so the absence of a
+/// gate candidate for them is not a clean result. A value that is not a
+/// non-negative integer warns too.
+fn budget_stopped_scope_warning(scope: &Value) -> Option<String> {
+    let value = scope.get("budget_stopped_seams")?;
+    Some(match value.as_u64() {
+        Some(0) => return None,
+        Some(count) => format!(
+            "analysis_scope lists budget_stopped_seams: {count} scoped seam(s) were not \
+             evaluated because the review budget ran out; only seams on changed lines and in \
+             changed owner functions were judged, so the absence of a gate candidate for \
+             related-test or same-file seams is not evidence that the changes are tested; \
+             rerun `ripr review-comments` with a longer `--timeout-ms` to evaluate them"
+        ),
+        None => "analysis_scope has a malformed budget_stopped_seams, so how many scoped \
+                 seams the review budget left unevaluated is not established and the \
+                 absence of a gate candidate is not evidence that the changes are tested; \
+                 regenerate the gate input, then rerun"
             .to_string(),
     })
 }

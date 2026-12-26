@@ -13232,7 +13232,13 @@ Field contract:
   evaluated, so a nonzero or malformed value adds a gate warning and the status
   is never `pass` when that document is the candidate source. With
   `--gap-ledger` the ledger supplies the candidates and the coverage scope, so
-  the review's budget stop applies only to its own candidates. A review-comments
+  the review's budget stop applies only to its own candidates. The gate carries
+  `parser_declined_files`, `absent_changed_files`, `excluded_languages` and
+  `diff_review_file_counts` from accompanying diff guidance. These disclosures
+  qualify downstream baseline and Zero reports while the ledger retains its own
+  coverage and candidate counts. A gate decision without `analysis_scope` (a build before #9301),
+  or with a malformed one, makes every absent baseline entry `not_evaluated`.
+- `analysis_scope.cap_omitted_seams` in the gate decision: a review-comments
   document lists at most `rendering_limits.max_summary_items` seams and the gate
   judges only the listed ones, so a nonzero `cap_omitted_seams` means changed
   seams got no decision (#21204). Unless the document states
@@ -13252,12 +13258,7 @@ Field contract:
   a nested function, cannot be judged in full yet and stays blocked in that
   mode. An absent count
   is silent, and with `--gap-ledger` the ledger's candidates are not capped,
-  so the review's count is not carried over. The gate carries
-  `parser_declined_files`, `absent_changed_files`, `excluded_languages` and
-  `diff_review_file_counts` from accompanying diff guidance. These disclosures
-  qualify downstream baseline and Zero reports while the ledger retains its own
-  coverage and candidate counts. A gate decision without `analysis_scope` (a build before #9301),
-  or with a malformed one, makes every absent baseline entry `not_evaluated`.
+  so the review's count is not carried over.
 - `subject` - identity of the evaluation (#5263): `analyzer_version` (the
   writing binary's build identity, the same stamp `check --write-artifact`
   records) plus one entry per consumed input keyed by input name — every
