@@ -60,10 +60,13 @@ of that fixture's blessed outputs, then run the bless again. The steps are in
   stay as they are when a fact field is added, renamed or retyped. An entry is
   served only to a build with the same build identity. The comment on each
   constant says what does need a new number.
-- A seam-cache generation (`CACHE_SCHEMA_VERSION` and its sharded twin) still
-  moves, one pull request at a time: take the next number from current `main`
-  right before requesting qualification, and enqueue right after the final
-  review of the green head.
+- A seam-cache generation (`CACHE_SCHEMA_VERSION` and its sharded twin) moves
+  only when the on-disk shape changes, never for an extraction or
+  classification change alone
+  ([#6852](https://github.com/EffortlessMetrics/ripr-swarm/issues/6852)). When
+  it must move, it moves one pull request at a time: take the next number from
+  current `main` right before requesting qualification, and enqueue right
+  after the final review of the green head.
 
 ## Before enqueueing
 
