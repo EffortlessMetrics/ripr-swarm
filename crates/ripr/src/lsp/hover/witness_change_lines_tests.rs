@@ -34,7 +34,11 @@ fn witness(
 
 fn change_lines(witness: &DiagnosticWitness) -> Vec<String> {
     let mut lines = Vec::new();
-    push_diagnostic_witness(&mut lines, witness);
+    push_diagnostic_witness(
+        &mut lines,
+        witness,
+        crate::lsp::diagnostics::FixSiteRole::FixSite,
+    );
     lines
         .into_iter()
         .filter(|line| {

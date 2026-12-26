@@ -879,7 +879,11 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
         {
             witness.changed_expression = joined;
         }
-        push_diagnostic_witness(&mut lines, &witness);
+        push_diagnostic_witness(
+            &mut lines,
+            &witness,
+            super::diagnostics::FixSiteRole::of(finding, &witness),
+        );
         let summary = crate::domain::FixInstructionSummary::from_witness(&witness);
         // A blank line ends the witness list; without it Markdown folds this
         // line into the last bullet (#14464).
@@ -915,6 +919,9 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
                 ),
                 (Some(why), None) => format!(" {label}: {why}"),
                 (why, Some(oracle)) => {
+                    // The assertion is source text: as plain Markdown a
+                    // wrapped call ends the list row, and `__name__` or `*args`
+                    // loses its characters to emphasis.
                     let mut text = format!(
                         " \u{2014} {}: {}",
                         crate::output::related_test_miss::oracle_projection(
@@ -922,10 +929,11 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
                             &test.oracle_kind,
                             true,
                         ),
-                        oracle
+                        code_span(&crate::output::related_test_miss::checked_assertion_text(
+                            oracle
+                        ))
                     );
                     if let Some(why) = why {
-                        text.truncate(text.trim_end_matches(';').len());
                         text.push_str(&format!("; {label}: {why}"));
                     }
                     text
@@ -973,9 +981,7 @@ fn fix_instruction_label(
         // unresolved source) keeps the limitation label: pointing it at
         // related tests would offer a repair route the other surfaces
         // withhold (#11821).
-        FixInstructionState::StaticLimitation
-            if finding.static_limit_kind.is_some() || !finding.is_candidate_actionable() =>
-        {
+        state if super::diagnostics::is_static_limit_instruction(state, finding) => {
             "none — this is a limit of static analysis, so ripr offers no repair step"
         }
         FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
@@ -992,7 +998,11 @@ fn fix_instruction_label(
     .to_string()
 }
 
-fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness) {
+fn push_diagnostic_witness(
+    lines: &mut Vec<String>,
+    witness: &DiagnosticWitness,
+    role: super::diagnostics::FixSiteRole,
+) {
     lines.push(String::new());
     lines.push("## Missing check details".to_string());
     lines.push(format!("- kind: {}", code_span(&witness.kind)));
@@ -1030,7 +1040,8 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     }
     if let Some(fix_site) = &witness.fix_site {
         lines.push(format!(
-            "- fix site: {} {}",
+            "- {}: {} {}",
+            role.hover_label(),
             code_span(&format!("{}:{}", fix_site.file, fix_site.line)),
             code_span(&fix_site.test_name)
         ));
@@ -2088,3 +2099,6 @@ mod plain_hover_summary_tests;
 
 #[cfg(test)]
 mod witness_change_lines_tests;
+
+#[cfg(test)]
+mod related_test_row_tests;

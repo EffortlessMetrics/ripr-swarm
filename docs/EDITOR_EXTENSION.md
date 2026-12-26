@@ -798,8 +798,8 @@ ID: `gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:subtotal=
 **Fix instruction:** fix site ready — navigate to the test and inspect the oracle
 
 ## Related Tests
-- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: assert_eq!(discounted_total(10_001), 9_501); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
-- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: assert_eq!(discounted_total(9_999), 9_999); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: `assert_eq!(discounted_total(10_001), 9_501)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: `assert_eq!(discounted_total(9_999), 9_999)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
 
 ## Weakness
 - Missing check value: subtotal == DISCOUNT_THRESHOLD
