@@ -2736,6 +2736,9 @@ fn known_static_limit_kind(kind: &str) -> bool {
         StaticLimitKind::GoTestmainGate,
         StaticLimitKind::GoExcludedByContext,
         StaticLimitKind::GoTransitiveHelperUnresolved,
+        StaticLimitKind::GoCustomCmpOptions,
+        StaticLimitKind::GoTestVariantAmbiguous,
+        StaticLimitKind::GoTestRunnerUnavailable,
     ]
     .iter()
     .any(|known| known.as_str() == kind)

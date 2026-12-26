@@ -692,15 +692,26 @@ pub enum StaticLimitKind {
     /// The Go table row or subtest cannot be identified statically, so ripr cannot
     /// establish which case is selected.
     GoDynamicTableOrSubtest,
-    /// The package defines `TestMain`, and ripr cannot establish whether control
-    /// reaches `m.Run`.
+    /// The package has a non-transparent or unresolved `TestMain` that may skip,
+    /// filter or repeat `m.Run`.
     GoTestmainGate,
     /// The configured build context excludes the changed Go file, so ripr cannot
     /// analyze its behavior in that context.
     GoExcludedByContext,
-    /// The Go call chain exceeds the helper depth limit, so ripr cannot establish
-    /// whether it reaches the changed owner.
+    /// The Go helper or public-API chain exceeds the two-call-edge bound, or traversal
+    /// stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches
+    /// the changed owner.
     GoTransitiveHelperUnresolved,
+    /// Custom or unresolved go-cmp options, a reachable `Equal` method on a compared
+    /// or nested type, or an unresolved compared type prevent ordinary equality
+    /// semantics.
+    GoCustomCmpOptions,
+    /// Internal and external Go tests in one package directory share the selected
+    /// runtime name, so `-json` events cannot be attributed to either variant.
+    GoTestVariantAmbiguous,
+    /// The selected Go analysis target has no established compatible test runner or
+    /// execution wrapper.
+    GoTestRunnerUnavailable,
 }
 
 impl StaticLimitKind {
@@ -801,6 +812,9 @@ impl StaticLimitKind {
             StaticLimitKind::GoTestmainGate => "go_testmain_gate",
             StaticLimitKind::GoExcludedByContext => "go_excluded_by_context",
             StaticLimitKind::GoTransitiveHelperUnresolved => "go_transitive_helper_unresolved",
+            StaticLimitKind::GoCustomCmpOptions => "go_custom_cmp_options",
+            StaticLimitKind::GoTestVariantAmbiguous => "go_test_variant_ambiguous",
+            StaticLimitKind::GoTestRunnerUnavailable => "go_test_runner_unavailable",
         }
     }
 
@@ -1079,16 +1093,30 @@ impl StaticLimitKind {
                  establish which case is selected."
             }
             StaticLimitKind::GoTestmainGate => {
-                "The package defines `TestMain`, and ripr cannot establish whether control reaches \
-                 `m.Run`."
+                "The package has a non-transparent or unresolved `TestMain` that may skip, filter \
+                 or repeat `m.Run`, so ripr cannot establish how its tests run."
             }
             StaticLimitKind::GoExcludedByContext => {
                 "The configured build context excludes the changed Go file, so ripr cannot analyze \
                  its behavior in that context."
             }
             StaticLimitKind::GoTransitiveHelperUnresolved => {
-                "The Go call chain exceeds the helper depth limit, so ripr cannot establish whether \
-                 it reaches the changed owner."
+                "The Go helper or public-API chain exceeds the two-call-edge bound, or traversal \
+                 stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches \
+                 the changed owner."
+            }
+            StaticLimitKind::GoCustomCmpOptions => {
+                "Custom or unresolved go-cmp options, a reachable `Equal` method on a compared or \
+                 nested type, or an unresolved compared type prevent ordinary equality semantics."
+            }
+            StaticLimitKind::GoTestVariantAmbiguous => {
+                "Internal (`package foo`) and external (`package foo_test`) tests in one package \
+                 directory share the selected runtime name, so `-json` events cannot be attributed \
+                 to either variant."
+            }
+            StaticLimitKind::GoTestRunnerUnavailable => {
+                "The selected analysis target has no established compatible test runner or \
+                 execution wrapper, so ripr cannot establish that its tests can run."
             }
         }
     }

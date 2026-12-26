@@ -71,6 +71,9 @@ go_dynamic_table_or_subtest
 go_testmain_gate
 go_excluded_by_context
 go_transitive_helper_unresolved
+go_custom_cmp_options
+go_test_variant_ambiguous
+go_test_runner_unavailable
 ```
 
 When `static_limit_kind` is absent but stable static-limit text is present,
@@ -130,9 +133,12 @@ action.
 | `go_assembly_or_linkname` | The Go path reaches assembly or `go:linkname`, and ripr cannot trace the linked implementation. | Check the assembly symbol or the target named by the linkname directive. |
 | `go_concurrency_observer` | The observation depends on a goroutine or channel, and ripr cannot trace the changed value to the observer. | Check the goroutine and channel operations between the changed value and its observer. |
 | `go_dynamic_table_or_subtest` | The Go table row or subtest cannot be identified statically, so ripr cannot establish which case is selected. | Check the row inputs and the name passed to `t.Run` for the case in question. |
-| `go_testmain_gate` | The package defines `TestMain`, and ripr cannot establish whether control reaches `m.Run`. | Check which paths through the package's `TestMain` call `m.Run`. |
+| `go_testmain_gate` | The package has a non-transparent or unresolved `TestMain` that may skip, filter or repeat `m.Run`, so ripr cannot establish how its tests run. | Check whether the package's `TestMain` skips, filters or repeats `m.Run`. |
 | `go_excluded_by_context` | The configured build context excludes the changed Go file, so ripr cannot analyze its behavior in that context. | Check which GOOS, GOARCH and build tags select the changed file. |
-| `go_transitive_helper_unresolved` | The Go call chain exceeds the helper depth limit, so ripr cannot establish whether it reaches the changed owner. | Check the remaining calls after the last helper that ripr could trace. |
+| `go_transitive_helper_unresolved` | The Go helper or public-API chain exceeds the two-call-edge bound, or traversal stops at a cycle or dynamic edge, so ripr cannot establish whether it reaches the changed owner. | Check the calls after the last established edge for a further helper, a cycle or a dynamic call. |
+| `go_custom_cmp_options` | Custom or unresolved go-cmp options, a reachable `Equal` method on a compared or nested type, or an unresolved compared type prevent ordinary equality semantics. | Check the comparison options, the compared types and any `Equal` method they reach. |
+| `go_test_variant_ambiguous` | Internal (`package foo`) and external (`package foo_test`) tests in one package directory share the selected runtime name, so `-json` events cannot be attributed to either variant. | Rename the internal or external test so each has a distinct runtime name. |
+| `go_test_runner_unavailable` | The selected analysis target has no established compatible test runner or execution wrapper, so ripr cannot establish that its tests can run. | Check which runner or execution wrapper can run tests for the selected target. |
 
 ## Seam Readings: `opaque` and `activation_unknown`
 

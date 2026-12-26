@@ -23,12 +23,21 @@ fn go_static_limits_round_trip_with_their_stop_condition() -> Result<(), serde_j
         ("go_assembly_or_linkname", "assembly or `go:linkname`"),
         ("go_concurrency_observer", "goroutine or channel"),
         ("go_dynamic_table_or_subtest", "table row or subtest"),
-        ("go_testmain_gate", "`m.Run`"),
+        ("go_testmain_gate", "skip, filter or repeat `m.Run`"),
         (
             "go_excluded_by_context",
             "configured build context excludes",
         ),
-        ("go_transitive_helper_unresolved", "helper depth limit"),
+        ("go_transitive_helper_unresolved", "cycle or dynamic edge"),
+        ("go_custom_cmp_options", "go-cmp options"),
+        (
+            "go_test_variant_ambiguous",
+            "share the selected runtime name",
+        ),
+        (
+            "go_test_runner_unavailable",
+            "no established compatible test runner",
+        ),
     ] {
         let wire = format!(r#""{token}""#);
         let kind: StaticLimitKind = serde_json::from_str(&wire)?;

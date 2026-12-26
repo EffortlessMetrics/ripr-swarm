@@ -364,9 +364,11 @@ Use `go_module_graph_unresolved` for module or workspace membership and
 dependency identity. An unresolved source import in an identified package uses
 `missing_import_graph`. Use `go_interface_dispatch` or `go_function_value`
 when the call is known to use that Go construct. A dynamic call whose
-mechanism is unknown stays `dynamic_dispatch`. An opaque custom comparison
-helper uses `opaque_custom_assertion_helper`. A comparison form outside the
-modeled syntax uses `unsupported_syntax`.
+mechanism is unknown stays `dynamic_dispatch`. A project helper wrapping
+`t.Fatal` that stays opaque uses `opaque_custom_assertion_helper`. A go-cmp
+comparison with custom or unresolved options, a reachable `Equal` method, or an
+unresolved compared type uses `go_custom_cmp_options`. A comparison form
+outside the modeled syntax uses `unsupported_syntax`.
 
 ### Capability and authority boundary
 

@@ -145,6 +145,9 @@ static_limit_kind|go_interface_dispatch|Typed static limitation value.
 static_limit_kind|go_module_graph_unresolved|Typed static limitation value.
 static_limit_kind|go_testmain_gate|Typed static limitation value.
 static_limit_kind|go_transitive_helper_unresolved|Typed static limitation value.
+static_limit_kind|go_custom_cmp_options|Typed static limitation value.
+static_limit_kind|go_test_variant_ambiguous|Typed static limitation value.
+static_limit_kind|go_test_runner_unavailable|Typed static limitation value.
 static_limit_kind|metaprogramming|Typed static limitation value.
 static_limit_kind|missing_import_graph|Typed static limitation value.
 static_limit_kind|mocked_module|Typed static limitation value.

@@ -17,7 +17,7 @@ impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 52] = [
+    pub const ALL: [StaticLimitKind; 55] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -70,6 +70,9 @@ impl StaticLimitKind {
         StaticLimitKind::GoTestmainGate,
         StaticLimitKind::GoExcludedByContext,
         StaticLimitKind::GoTransitiveHelperUnresolved,
+        StaticLimitKind::GoCustomCmpOptions,
+        StaticLimitKind::GoTestVariantAmbiguous,
+        StaticLimitKind::GoTestRunnerUnavailable,
     ];
 
     /// What to do so ripr can settle this limitation. One imperative
@@ -283,13 +286,24 @@ impl StaticLimitKind {
                 "Check the row inputs and the name passed to `t.Run` for the case in question."
             }
             StaticLimitKind::GoTestmainGate => {
-                "Check which paths through the package's `TestMain` call `m.Run`."
+                "Check whether the package's `TestMain` skips, filters or repeats `m.Run`."
             }
             StaticLimitKind::GoExcludedByContext => {
                 "Check which GOOS, GOARCH and build tags select the changed file."
             }
             StaticLimitKind::GoTransitiveHelperUnresolved => {
-                "Check the remaining calls after the last helper that ripr could trace."
+                "Check the calls after the last established edge for a further helper, a cycle or \
+                 a dynamic call."
+            }
+            StaticLimitKind::GoCustomCmpOptions => {
+                "Check the comparison options, the compared types and any `Equal` method they \
+                 reach."
+            }
+            StaticLimitKind::GoTestVariantAmbiguous => {
+                "Rename the internal or external test so each has a distinct runtime name."
+            }
+            StaticLimitKind::GoTestRunnerUnavailable => {
+                "Check which runner or execution wrapper can run tests for the selected target."
             }
         }
     }
