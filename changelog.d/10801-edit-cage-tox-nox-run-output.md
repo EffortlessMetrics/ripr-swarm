@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- The Python repair edit cage no longer counts the step logs a reused tox environment writes, `.tox/<env>/log/*.log` at the repository root, as edits, when they are Git-ignored, untracked, regular non-executable files. Every other path under `.tox/` or `.nox/` stays observed apart from the existing interpreter and test-runner caches, so creating or reinstalling into an environment during an attempt is still refused (#10801).
