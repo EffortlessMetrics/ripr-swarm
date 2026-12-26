@@ -16,6 +16,8 @@ ACTION = ROOT / ".github/actions/queue-group-current/action.yml"
 REPOSITORY = "EffortlessMetrics/ripr-swarm"
 API = "https://api.github.com/repos/" + REPOSITORY
 SUITE = Path(tempfile.mkdtemp(prefix="ripr-queue-current-controls-"))
+# Seconds only a hung child reaches. It is not a speed limit (#11602).
+HANG_GUARD = 60
 BOUNDARIES = {
     ".github/workflows/routed-rust.yml": (
         "Doc/spec gates (full precommit table)",
@@ -201,7 +203,7 @@ class Fixture:
     def git(self, *args):
         return subprocess.run(
             ["git", *args], cwd=self.repo, env=self.env,
-            capture_output=True, text=True, check=True, timeout=10,
+            capture_output=True, text=True, check=True, timeout=HANG_GUARD,
         ).stdout
 
     def commit(self, message):
@@ -239,7 +241,7 @@ class Fixture:
         (self.root / "executed.sh").write_text(script)
         result = subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", script], cwd=self.repo,
-            env=env, capture_output=True, text=True, timeout=12,
+            env=env, capture_output=True, text=True, timeout=HANG_GUARD,
         )
         (self.root / "stdout").write_text(result.stdout)
         (self.root / "stderr").write_text(result.stderr)
@@ -250,7 +252,7 @@ class Fixture:
         env = self.env | (updates or {})
         result = subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", source], cwd=self.repo,
-            env=env, capture_output=True, text=True, timeout=12,
+            env=env, capture_output=True, text=True, timeout=HANG_GUARD,
         )
         (self.root / "stdout").write_text(result.stdout)
         (self.root / "stderr").write_text(result.stderr)
@@ -874,7 +876,7 @@ sys.exit(9)
         env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="t",
                    RUN_ID=str(self.OWN), REPO=REPOSITORY, OWN_REF=self.OWN_REF, OWN_SHA=self.OWN_SHA)
         result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", sweep_script()], env=env,
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, text=True, timeout=HANG_GUARD)
         cancelled = (root / "cancelled").read_text().split() if (root / "cancelled").exists() else []
         return result, sorted(map(int, cancelled))
 

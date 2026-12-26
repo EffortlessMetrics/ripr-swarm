@@ -15,6 +15,10 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
+/// Limit on a step that can only exceed it by hanging. It is not a speed
+/// limit: healthy steps finish in milliseconds and return at once (#11602).
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn job(name: &str) -> TestResult<&str> {
     let marker = format!("\n  {name}:\n");
     let (_, tail) = WORKFLOW
@@ -79,11 +83,8 @@ impl Fixture {
     }
 
     fn command(&self, executable: &str) -> TestResult<Command> {
-        self.command_with_deadline(executable, "15s")
-    }
-
-    fn command_with_deadline(&self, executable: &str, deadline: &str) -> TestResult<Command> {
-        self.command_with_timeout_options(executable, deadline, &[])
+        let hang_guard = format!("{}s", HANG_GUARD.as_secs());
+        self.command_with_timeout_options(executable, &hang_guard, &[])
     }
 
     fn command_with_timeout_options(
@@ -1146,7 +1147,7 @@ impl TimeoutTree {
             }
             self.signaled = true;
         }
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let end = std::time::Instant::now() + HANG_GUARD;
         loop {
             // Reap the primary through Child first, then every adopted descendant.
             if self.primary.try_wait()?.is_some() {
@@ -1175,8 +1176,26 @@ impl Drop for TimeoutTree {
     }
 }
 
+/// Whether the witness shells and GNU timeout are all ready for the expiry.
+///
+/// `child-stat` is complete once it ends in a newline, and `shell-ready` follows
+/// the primary shell's trap. timeout itself sleeps only in its final signal
+/// wait, after it has recorded the child and armed its own timer.
+fn witness_tree_is_ready(git_dir: &Path, timeout_pid: u32) -> TestResult<bool> {
+    let child_ready =
+        fs::read_to_string(git_dir.join("child-stat")).is_ok_and(|stat| stat.ends_with('\n'));
+    if !child_ready || !git_dir.join("shell-ready").exists() {
+        return Ok(false);
+    }
+    let (_, _, state) =
+        witness_identity(&fs::read_to_string(format!("/proc/{timeout_pid}/stat"))?)?;
+    Ok(state == 'S')
+}
+
 fn observe_timeout_descendant(stubborn: bool, primary_only: bool) -> TestResult {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, getpid, set_child_subreaper, waitid};
+    use rustix::process::{
+        Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process, set_child_subreaper, waitid,
+    };
     set_child_subreaper(Some(getpid()))?;
     let mut fixture = Fixture::new()?;
     rustix::fs::mkfifoat(
@@ -1188,19 +1207,23 @@ fn observe_timeout_descendant(stubborn: bool, primary_only: bool) -> TestResult 
     // Opening both FIFO ends prevents EOF. This shell has no natural expiry and
     // spawns no further children: only a signal can terminate the live witness.
     let script = format!(
-        "{trap}bash -c '{trap}exec 3<> .git/witness-lifetime; IFS= read -r stat < /proc/$BASHPID/stat; printf \"%s\\n\" \"$stat\" > .git/child-stat; while :; do IFS= read -r line <&3 || exit 93; done' </dev/null >/dev/null 2>&1 & child=$!; {}wait \"$child\"",
+        "{trap}bash -c '{trap}exec 3<> .git/witness-lifetime; IFS= read -r stat < /proc/$BASHPID/stat; printf \"%s\\n\" \"$stat\" > .git/child-stat; while :; do IFS= read -r line <&3 || exit 93; done' </dev/null >/dev/null 2>&1 & child=$!; {}: > .git/shell-ready; wait \"$child\"",
         if stubborn {
             ""
         } else {
             "trap 'wait \"$child\"; exit 0' TERM; "
         }
     );
-    let mut command = fixture.command_with_deadline("bash", "0.2s")?;
-    if primary_only {
-        // A real wrong implementation: timeout signals only the primary shell,
-        // leaving its descendant untouched, including on KILL escalation.
-        command = fixture.command_with_timeout_options("bash", "0.2s", &["--foreground"])?;
-    }
+    // The witness must exist before the deadline expires, so the expiry is an
+    // event: GNU timeout handles SIGALRM, its timer's own signal, by running the
+    // ordinary TERM and --kill-after path. A short real deadline instead raced
+    // Bash startup on a loaded runner (#11602). The nominal deadline is longer
+    // than every guard below and is never reached.
+    //
+    // Mutant: a real wrong implementation where timeout signals only the primary
+    // shell, leaving its descendant untouched, including on KILL escalation.
+    let options: &[&str] = if primary_only { &["--foreground"] } else { &[] };
+    let mut command = fixture.command_with_timeout_options("bash", "600s", options)?;
     command.args(["-c", &script]).process_group(0);
     command
         .stdout(std::process::Stdio::null())
@@ -1212,7 +1235,15 @@ fn observe_timeout_descendant(stubborn: bool, primary_only: bool) -> TestResult 
     };
     let observation = (|| -> TestResult<bool> {
         let primary = Pid::from_raw(i32::try_from(tree.primary.id())?).ok_or("primary PID")?;
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let end = std::time::Instant::now() + HANG_GUARD;
+        while !witness_tree_is_ready(&fixture.root.join(".git"), tree.primary.id())? {
+            if std::time::Instant::now() >= end {
+                return Err("timeout witness never became ready".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        kill_process(primary, Signal::ALARM)?;
+        let end = std::time::Instant::now() + HANG_GUARD;
         loop {
             // Observe without reaping: cleanup must retain group-ID custody.
             if waitid(
@@ -1231,7 +1262,14 @@ fn observe_timeout_descendant(stubborn: bool, primary_only: bool) -> TestResult 
         let original = fs::read_to_string(fixture.root.join(".git/child-stat"))?;
         let (pid, start, _) = witness_identity(&original)?;
         let process = Path::new("/proc").join(pid.to_string()).join("stat");
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // A healthy witness ends this wait by exiting. The mutant's witness never
+        // exits, so that row always spends its whole window and keeps it short.
+        let window = if primary_only {
+            std::time::Duration::from_secs(5)
+        } else {
+            HANG_GUARD
+        };
+        let end = std::time::Instant::now() + window;
         loop {
             let stat = fs::read_to_string(&process);
             if !witness_is_live(stat.as_deref(), pid, start)? {
