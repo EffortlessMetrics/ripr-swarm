@@ -1594,10 +1594,10 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
         .arg(&marker);
     let result = collect_output_with_optional_deadline_and_limit(
         command,
-        // One second, not the 200 ms its neighbours use: on a stalled runner
-        // `sh` must still get to fork the subshell before the kill, or no
-        // descendant survives. The old five-second wait still fails here,
-        // since the pipes close at three seconds, inside it.
+        // One second, not a few tens of milliseconds: it gives `sh` room to
+        // fork the subshell before the kill on a stalled runner. The old
+        // five-second wait still fails here, since the pipes close at about
+        // three seconds, inside it.
         Some(Duration::from_secs(1)),
         64 * 1024,
         "pipe-holding-descendant-test",
