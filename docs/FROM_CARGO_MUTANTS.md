@@ -165,8 +165,8 @@ ripr gate check --base origin/main
 
 It runs `ripr check` and the two steps below, defaults to `--mode
 acknowledgeable` and exits like `gate evaluate`. As in the generated CI, it
-passes the check report to `review-comments --check-output`, so an incomplete
-analysis exits `2`. If the first step fails,
+passes the check report to `review-comments --check-output`, so the gate
+names any changed file that was not judged. If the first step fails,
 gate check does not reuse an older `comments.json`; it exits `2`. Run the
 steps yourself when you want to keep the guidance from one run and
 evaluate it later:

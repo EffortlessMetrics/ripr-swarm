@@ -2888,10 +2888,10 @@ review-comments` for --base..--head as the generated CI packet does, then
 `gate evaluate` over the guidance, and exits like `gate evaluate`: 0
 pass/advisory/acknowledged, 3 blocked, 2 config_error. It defaults to --mode
 acknowledgeable, so an eligible new gap blocks unless the PR carries the waiver
-label. An incomplete analysis (for example a changed file that does not parse,
-or a language that is not enabled) is config_error (exit 2), not a pass. If
-review-comments cannot complete, the previous guidance document is not reused:
-the decision is config_error (exit 2).
+label. A changed file that was not judged is a warning, never a pass;
+calibrated-gate also blocks if its language is enabled. An unusable analysis
+is config_error. If review-comments cannot complete, the previous guidance
+document is not reused: the decision is config_error (exit 2).
 
 Check options:
   --base REV                          Required. Base revision of the change, for

@@ -464,6 +464,7 @@ fn a_side_file_that_would_overwrite_a_file_is_refused() -> Result<(), String> {
         ("--baseline", "out/g.check.json"),
         ("--exception-policy", "out/g.gap-ledger.json"),
         ("--acknowledgements", "out/g.gap-ledger.md"),
+        ("--suppression-policy", "out/g.check.json"),
         // Not an input, but not ripr's either.
         ("", "out/g.check.json"),
     ] {
@@ -483,6 +484,7 @@ fn a_side_file_that_would_overwrite_a_file_is_refused() -> Result<(), String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{flag}: {stderr}");
         assert!(stderr.contains("gate check"), "{flag}: {stderr}");
+        assert!(stderr.contains(flag), "{flag}: {stderr}");
         let kept = std::fs::read_to_string(repo.0.join(side))
             .map_err(|err| format!("read {side}: {err}"))?;
         assert_eq!(kept, "{\"mine\": true}\n", "{flag}");

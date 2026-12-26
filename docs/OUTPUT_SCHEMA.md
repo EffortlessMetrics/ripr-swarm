@@ -13364,6 +13364,12 @@ Field contract:
 - `limits_note` - static/runtime and advisory-default boundary text.
 - `new_unsuppressed` - canonical downstream-thresholding receipt (see below).
 
+A partial `analysis_outcome` in the guidance adds up to two entries to the
+gate decision's `warnings[]`, each starting `analysis_outcome lists changes`:
+one for files ripr could not analyze and one for files it does not analyze
+(#21568, RIPR-SPEC-0014 "Partial analysis"). Unanalyzed files are also left out
+of the decision's `analysis_scope.changed_production_files`.
+
 ### `new_unsuppressed` receipt field
 
 Added by RIPR-SPEC-0111. Additive — does not bump `schema_version`.

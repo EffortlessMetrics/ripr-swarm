@@ -24,7 +24,7 @@ evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
 the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `check` and
 `review-comments` as the generated CI packet does, then the same evaluation,
 with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. An incomplete analysis, such as a changed file that does not parse or one in a language that is not enabled, is a `config_error` (exit `2`) in every mode (#21568). When `gate evaluate` reads guidance written without `review-comments --check-output`, which carries no analysis outcome, a changed file the parser could not read or one missing from the working tree blocks (exit `3`) in `calibrated-gate` mode and is an `advisory` warning in the other modes (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. A changed file in a language ripr does not analyze, or a preview language that is not enabled, is a gate warning and does not block. A changed file in an enabled language that ripr could not analyze (for example one that does not parse, or is missing from the working tree) is a warning too, and also blocks (exit `3`) in `calibrated-gate` mode (#14485, #17231, #21568). An analysis with no usable result is a `config_error` (exit `2`) in every mode. Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 ## Why codes 2 and 3?
@@ -504,9 +504,11 @@ evaluates the gate, and `ripr gate evaluate` exits `3` when it blocks and
 `2` on a `config_error`; those completed decisions still write
 `gate-decision.{json,md}`. A `--root` that is missing or not a directory is
 argv-level exit `2`, names the root, and writes no report. `ripr gate evaluate`
-treats an incomplete, partial, or unsupported
-analysis outcome as a `config_error` in every mode, so a gate never passes
-on a partial denominator.
+treats an unusable analysis outcome
+(unsupported input, an oversized or bounded run, or a limitation it does not
+recognize) as a `config_error` in every mode. A partial outcome that names what
+was not judged keeps the other decisions and never reads `pass`
+(RIPR-SPEC-0014, "Partial analysis").
 
 ## Standalone Unix check interruption (#7618)
 

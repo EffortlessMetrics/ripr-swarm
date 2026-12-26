@@ -38,13 +38,19 @@ pub(super) fn side_paths(guidance: &Path) -> SidePaths {
 
 /// The side files are overwritten, so none may be a file the gate reads or a
 /// file ripr did not write (#21568).
-pub(super) fn refuse_unsafe_side_paths(side: &SidePaths, gate: &GateOptions) -> Result<(), String> {
+pub(super) fn refuse_unsafe_side_paths(
+    side: &SidePaths,
+    gate: &GateOptions,
+    review_args: &[String],
+) -> Result<(), String> {
     let input = &gate.input;
+    let suppression = flag_value(review_args, "--suppression-policy").map(PathBuf::from);
     let inputs = [
         ("--labels-json", &input.labels_json),
         ("--baseline", &input.baseline),
         ("--exception-policy", &input.exception_policy),
         ("--acknowledgements", &input.acknowledgements),
+        ("--suppression-policy", &suppression),
     ];
     for produced in [&side.check, &side.gap_ledger, &side.gap_ledger_md] {
         let produced_abs = std::path::absolute(produced).map_err(|err| {

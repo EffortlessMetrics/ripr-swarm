@@ -55,20 +55,19 @@ config_error. When review-comments fails, ripr prints the producer error to
 stderr. The gate then evaluates a missing document, so the decision is
 config_error (exit `2`), never pass. This holds even when review-comments
 wrote a document before it failed: gate check removes that document again
-before evaluating, because an errored run never feeds the gate. A guidance document that discloses an
-incomplete, partial, bounded or refused producer run is a config_error through
-the gate's existing checks.
+before evaluating, because an errored run never feeds the gate. A guidance document that discloses a bounded or refused producer run, or an
+unusable analysis, is a config_error through the gate's existing checks. A
+partial analysis whose limitations name what was not judged keeps the other
+decisions (RIPR-SPEC-0014, "Partial analysis"). Gate check and the CI packet
+reach the same answer for the same committed change (#21568). As `ripr check`
+reads the checked-out `HEAD`, a `--head` that resolves to another commit and
+whose committed diff differs is a config_error that says to check that
+revision out.
 
-Gate check and the CI packet must reach the same answer for the same committed
-change (#21568). An incomplete analysis (`partial_with_limitations` or
-`unsupported_input`: for example a changed file that does not parse, or one in a
-language that is not enabled or has no adapter) is therefore not a pass in any
-mode, including `visible-only`. The message names the incomplete outcome, says
-it is not a gate configuration mistake, and names up to three limitations with
-their recovery steps. The status stays `config_error` (exit `2`): the gate
-could not complete its evaluation. As `ripr check` reads the checked-out
-`HEAD`, a `--head` whose committed diff differs from `HEAD`'s is a
-config_error that says to check that revision out.
+The side files beside the guidance are refused before anything is removed or
+written when one is a file named by `--labels-json`, `--baseline`,
+`--exception-policy` or `--acknowledgements`, or an existing file ripr did not
+write.
 
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct
@@ -100,8 +99,8 @@ same as for `gate evaluate`. `--timeout-ms` and `--suppression-policy` (#13895) 
 - A plan test pins that `--suppression-policy` goes only to the
   review-comments argv and that a bare flag is a usage error (#13895).
 - Binary tests compare gate check with the CI packet's guidance and gate steps
-  for a language that is not enabled, a Rust parse failure, a preview-only
-  change and a complete control (#21568).
+  per mode for each partial-analysis class, a preview-only change and complete
+  and unusable controls, and pin the side-file refusals (#21568).
 - Command metadata binds `cmd:gate.check` to the gate exit contract.
 
 ## Known Limits

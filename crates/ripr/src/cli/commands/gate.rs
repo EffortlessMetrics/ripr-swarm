@@ -393,7 +393,11 @@ fn gate_check_with_producer(
 /// reports; any shared leaf would lose the guidance or feed the gate a
 /// Markdown file. Compared lexically on absolute spellings, like
 /// `parse_gate_options` compares `--out` and `--out-md`.
-fn refuse_overlapping_outputs(guidance_out: &Path, gate: &GateOptions) -> Result<(), String> {
+fn refuse_overlapping_outputs(
+    guidance_out: &Path,
+    gate: &GateOptions,
+    review_args: &[String],
+) -> Result<(), String> {
     let absolute = |path: &Path, flag: &str| {
         std::path::absolute(path).map_err(|err| {
             format!(
@@ -415,7 +419,7 @@ fn refuse_overlapping_outputs(guidance_out: &Path, gate: &GateOptions) -> Result
     let out = absolute(&gate.out, "--out")?;
     let out_md = absolute(&gate.out_md, "--out-md")?;
     let side = producer::side_paths(&guidance);
-    producer::refuse_unsafe_side_paths(&side, gate)?;
+    producer::refuse_unsafe_side_paths(&side, gate, review_args)?;
     for produced in [
         &guidance,
         &guidance_md,
@@ -606,7 +610,7 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
         mode.unwrap_or_else(|| output::gate::GateMode::Acknowledgeable.as_str().to_string()),
     ]);
     let gate = parse_gate_options_for(&gate_args, "gate check")?;
-    refuse_overlapping_outputs(&guidance_out, &gate)?;
+    refuse_overlapping_outputs(&guidance_out, &gate, &review_args)?;
     Ok(GateCheckPlan {
         review_comments_args: review_args,
         guidance_out,

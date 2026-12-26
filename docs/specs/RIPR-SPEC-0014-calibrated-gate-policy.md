@@ -328,6 +328,24 @@ Per-candidate decision values are:
 - `suppressed`
 - `not_applicable`
 
+### Partial analysis (#21568)
+
+A guidance document whose `analysis_outcome` is `partial_with_limitations` is
+read by the typed `kind` and `recovery.kind` of each limitation, never by its
+message:
+
+| Class | `kind` with `recovery.kind` | Gate |
+| --- | --- | --- |
+| Out of scope | `language_adapter_unavailable` with `enable_language` (preview language not enabled or not built in); `language_scope_unsupported` with `verify_separately` (no adapter for the language, proof harnesses) | keeps the decisions, adds a warning, never blocks for it |
+| Unanalyzed | `language_scope_unsupported` with `edit_source`, `retry`, `inspect_failure`, `inspect_unindexed_tests`, `declare_handwritten_files`, `declare_preview_excluded_patterns` or `rename_generated_marked_source`; `producer_failure` with `inspect_failure`; `language_adapter_unavailable` with `inspect_failure`; `changed_file_absent_from_worktree` with `retry`; `unevaluated_condition` | keeps the decisions, adds a warning, blocks in `calibrated-gate` as an unparsed file does (#14485) |
+| Unusable | every other combination, any unknown value, `unsupported_input`, a bounded document, a partial outcome with no limitation | `config_error` |
+
+A warning keeps the status off `pass`. Advisory disclosure kinds are ignored.
+A file in the unanalyzed class is removed from the decision's
+`analysis_scope.changed_production_files`, so a baselined gap in it is not
+evaluated, never resolved. A gap ledger or baseline that discloses an
+incomplete outcome is still refused.
+
 Top-level decision derivation order:
 
 1. `config_error` when required inputs or policy are invalid.

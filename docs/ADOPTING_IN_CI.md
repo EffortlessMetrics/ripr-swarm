@@ -184,10 +184,10 @@ acknowledge it visibly as the baseline ledger workflow describes.
 `ripr gate check` is the one-command local form of the workflow's gate: it runs
 `ripr check` and `ripr review-comments` for `--base..--head`, then
 `ripr gate evaluate` over that guidance, so a failing CI gate can be
-approximated before pushing. As in CI, an incomplete analysis (a changed file
-that does not parse, or one in a language that is not enabled) is a
-`config_error`, not a pass; the message names each limitation and its recovery
-step. It is an
+approximated before pushing. As in CI, a changed file ripr did not judge is named
+in the decision's warnings with its next step, and the status is not `pass`;
+`calibrated-gate` also blocks when the file is in an enabled language. An
+analysis with no usable result is a `config_error`. It is an
 approximation: the workflow's `gate evaluate` also reads the repo-exposure report,
 PR labels JSON, SARIF policy, agent verify/receipt evidence and calibration
 files, which `gate check` does not take. Commit your
