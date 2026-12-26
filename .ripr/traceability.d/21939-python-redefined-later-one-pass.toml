@@ -1,0 +1,6 @@
+# RIPR-SPEC-0238 rule 24: which definitions a module redefines, in one pass (#21939).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/fixture_substitution/nearest_fixture/tests.rs::only_a_later_def_takes_a_name_away",
+]
