@@ -1221,9 +1221,12 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
         }
     }
 
-    // Control: a ledger built from the same change holds the finding, so its
-    // record is the only candidate. No guidance decision is added beside it
-    // and no warning is raised.
+    // #21652: a ledger built from the same change by the real producers holds
+    // a record for the finding, but a repo-exposure record declines to be a
+    // gate candidate (`repo_scoped_not_pr_local`). That record used to be the
+    // only candidate: `not_applicable`, `pass`, exit 0. The finding is judged
+    // from the guidance instead, and the declined record is not a second
+    // decision for it.
     for args in [
         &["pilot", "--root", ".", "--base", "HEAD~1", "--quiet"][..],
         &[
@@ -1242,15 +1245,119 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
             return Err(diagnose("build the recorded ledger", &output));
         }
     }
-    let (_, recorded) = gate("acknowledgeable", true)?;
-    let records = recorded["decisions"].as_array().map_or(0, Vec::len);
-    if records == 0
-        || decisions_from_guidance(&recorded) != Some(0)
-        || unrecorded_warning(&recorded)
+    let produced = read_json(&root.join(LEDGER))?;
+    if produced["records"].as_array().map(Vec::len) != Some(1)
+        || produced["records"][0]["projection_eligibility"]["gate_candidate"]["reason"]
+            != "repo_scoped_not_pr_local"
     {
         return Err(format!(
-            "a ledger that records the finding must supply every decision, with no \
-             unrecorded-finding warning: {recorded:#}"
+            "fixture: the produced ledger must hold one record that declines the gate: {produced:#}"
+        ));
+    }
+    for mode in ["acknowledgeable", "baseline-check", "calibrated-gate"] {
+        let (alone_exit, alone) = gate(mode, false)?;
+        let (exit, declined) = gate(mode, true)?;
+        let warned = declined["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning.as_str().is_some_and(|text| {
+                    text.contains(
+                        "pr_guidance holds 1 finding(s) (first: src/lib.rs:2) whose gap ledger \
+                         record the gate does not judge: the record is not gate-candidate \
+                         eligible (`repo_scoped_not_pr_local`)",
+                    )
+                })
+            })
+        });
+        if exit != alone_exit
+            || declined["status"] != alone["status"]
+            || declined["summary"] != alone["summary"]
+            || declined["new_unsuppressed"]["count"] != alone["new_unsuppressed"]["count"]
+            || decisions_from_guidance(&declined) != Some(1)
+            || declined["decisions"].as_array().map(Vec::len) != Some(1)
+            || !warned
+            || unrecorded_warning(&declined)
+        {
+            return Err(format!(
+                "{mode}: beside a ledger record the gate does not judge, the gate must warn and \
+                 decide as the guidance alone does (exit {alone_exit:?}); got exit {exit:?}: \
+                 {declined:#}\nalone: {alone:#}"
+            ));
+        }
+    }
+
+    // Control: a record the gate does judge (PR-local, gate-candidate
+    // eligible, complete route) stays the only candidate for its finding. No
+    // guidance decision is added beside it and no warning is raised.
+    let mut judged = produced;
+    let record = &mut judged["records"][0];
+    record["scope"] = Value::from("pr_local");
+    record["projection_eligibility"]["gate_candidate"] =
+        serde_json::json!({"eligible": true, "reason": "pr_local_policy_target"});
+    record["safe_gate_predicate"] = serde_json::json!({"policy_target_enabled": true});
+    record["repair_route"]["missing_discriminator"] = Value::from("amount == 100");
+    record["repair_route"]["inspection_command"] =
+        Value::from("ripr explain --root . src/lib.rs:2");
+    std::fs::write(root.join(LEDGER), judged.to_string()).map_err(|e| e.to_string())?;
+    let (exit, recorded) = gate("acknowledgeable", true)?;
+    if exit != Some(3)
+        || recorded["decisions"].as_array().map(Vec::len) != Some(1)
+        || recorded["decisions"][0]["source"] != "gap_decision_ledger"
+        || recorded["decisions"][0]["decision"] != "blocking"
+        || recorded["warnings"]
+            .as_array()
+            .is_some_and(|w| !w.is_empty())
+    {
+        return Err(format!(
+            "a ledger record the gate judges must supply the one decision, with no warning \
+             (exit {exit:?}): {recorded:#}"
+        ));
+    }
+
+    // A record the ledger suppresses is the ledger's decision too: it stays
+    // visible as `suppressed` and does not block (RIPR-SPEC-0014), and the
+    // guidance finding is not judged beside it.
+    judged["records"][0]["policy_state"] = Value::from("suppressed");
+    std::fs::write(root.join(LEDGER), judged.to_string()).map_err(|e| e.to_string())?;
+    let (exit, suppressed) = gate("acknowledgeable", true)?;
+    if exit != Some(0)
+        || suppressed["decisions"].as_array().map(Vec::len) != Some(1)
+        || suppressed["decisions"][0]["source"] != "gap_decision_ledger"
+        || suppressed["decisions"][0]["decision"] != "suppressed"
+        || unrecorded_warning(&suppressed)
+    {
+        return Err(format!(
+            "a record the ledger suppresses must stay the one, visible, non-blocking decision \
+             (exit {exit:?}): {suppressed:#}"
+        ));
+    }
+
+    // A guidance item that names the record by gap id alone: the unjudged
+    // record is still dropped, so the finding has one decision, not two.
+    let mut by_gap_id = read_json(&root.join(COMMENTS_JSON))?;
+    let mut renamed = 0;
+    for list in ["comments", "summary_only"] {
+        for item in by_gap_id[list].as_array_mut().into_iter().flatten() {
+            if let Some(item) = item.as_object_mut() {
+                item.remove("seam_id");
+                item.remove("canonical_gap_id");
+                item.insert("gap_id".to_string(), judged["records"][0]["gap_id"].clone());
+                renamed += 1;
+            }
+        }
+    }
+    judged["records"][0]["policy_state"] = Value::from("new");
+    judged["records"][0]["scope"] = Value::from("repo_scoped");
+    std::fs::write(root.join(LEDGER), judged.to_string()).map_err(|e| e.to_string())?;
+    std::fs::write(root.join(COMMENTS_JSON), by_gap_id.to_string()).map_err(|e| e.to_string())?;
+    let (_, one) = gate("acknowledgeable", true)?;
+    if renamed != 1
+        || one["decisions"].as_array().map(Vec::len) != Some(1)
+        || decisions_from_guidance(&one) != Some(1)
+        || one["status"] == "pass"
+    {
+        return Err(format!(
+            "a finding matched by gap id alone must get one decision, from the guidance \
+             ({renamed} item(s) renamed): {one:#}"
         ));
     }
     Ok(())

@@ -54,7 +54,9 @@ The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
 either, `gate evaluate` exits 2. With both, the ledger's records are the
 candidates, and a guidance finding the ledger has no record for is judged from
 the guidance, as it is without a ledger; the gate adds a warning that counts
-those findings, so the status is never `pass`. `--mode` defaults to `visible-only`, `--out` to
+those findings, so the status is never `pass`. A finding whose only ledger
+records are ones the gate does not judge, such as the `repo_scoped_not_pr_local`
+records of a repo-exposure ledger, is handled the same way (#21652). `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
 `--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
 `--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
