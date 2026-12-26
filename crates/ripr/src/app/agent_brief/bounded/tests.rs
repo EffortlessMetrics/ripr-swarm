@@ -746,3 +746,50 @@ fn only_changed_functions_without_an_unjudged_seam_are_listed_as_judged() -> Res
     }
     Ok(())
 }
+
+/// #20502: a changed function whose seam `#[mutants::skip]` leaves out was
+/// never judged, so the brief does not list it as fully judged.
+#[test]
+fn a_function_with_an_opted_out_seam_is_not_listed_as_judged() -> Result<(), String> {
+    use crate::analysis::owner_opt_out::OwnerOptOutReason;
+    let config = RiprConfig::default();
+    let file = "src/changed.rs";
+    let judged_with = |opt_out: Option<OwnerOptOutReason>| -> Result<Vec<String>, String> {
+        let working_set =
+            AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new(file, 10)])
+                .with_enclosing_owners(vec![
+                    AgentBriefChangedOwner::new(file, 10, "changed::skipped")
+                        .with_owner_lines((8, 14)),
+                    AgentBriefChangedOwner::new(file, 32, "changed::other")
+                        .with_owner_lines((30, 40)),
+                ]);
+        let mut brief =
+            BoundedAgentBrief::new(&working_set, 10, AgentBriefPolicy::from_config(&config))?;
+        // Strongly gripped, so without the opt-out nothing is unjudged.
+        let mut entry = classified(
+            file,
+            10,
+            "changed::skipped",
+            "n > 0",
+            SeamGripClass::StronglyGripped,
+        );
+        entry.seam = entry.seam.with_owner_opt_out(opt_out);
+        brief.observe(0, entry)?;
+        Ok(brief
+            .selection()?
+            .fully_judged_changed_functions
+            .iter()
+            .map(|function| function.owner.clone())
+            .collect())
+    };
+    assert_eq!(
+        judged_with(None)?,
+        ["changed::skipped", "changed::other"],
+        "control: the same seam without the attribute is judged"
+    );
+    assert_eq!(
+        judged_with(Some(OwnerOptOutReason::MutantsSkip))?,
+        ["changed::other"]
+    );
+    Ok(())
+}
