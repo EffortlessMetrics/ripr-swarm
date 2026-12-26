@@ -213,9 +213,9 @@ remainder that does not exist:
   base-side or entirely unresolved currentness says so (`All N omitted
   finding(s) are base-side evidence, not candidate edit targets.`). Pure
   lower-priority omitted sets keep the single count clause.
-- Byte-identical hidden rows (same location, class, kind, reason and any
-  stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
-  number of findings it stands for (#8389), and same-owner rows group as
+- Byte-identical hidden rows (same location, class, kind, reason,
+  test note and any stub sub-block) collapse into one bullet ending ` (xN)`,
+  where `N` is the number of findings it stands for (#8389), and same-owner rows group as
   described below (#14299). The count line and the `… and N more`
   continuation keep counting findings, not bullets, so no finding disappears
   from the totals; the twenty-row listing cap counts rows.
@@ -232,6 +232,39 @@ after that blank line, so exactly one blank line separates them; a report
 with no trailing note keeps its final blank line (#14318).
 `--format human-full` follows the same rule: its last finding block ends
 with one blank line, and a trailing `Note:` opens directly after it.
+
+A `Hidden:` row prints its reason whole, on one line, with whitespace
+collapsed (#20248). One exception keeps the report bounded: a reason longer
+than 900 characters, which only a very long quoted source expression produces,
+prints its first and last 400 characters around
+`… (<N> characters left out) …`, so the claim and the hedge at its end still
+print. The reason is the one the row
+already named (the static limitation, else the first missing entry, else the
+class's stage summary); the row writes no reason of its own.
+
+A gap row may add one note after the reason. A gap row is a `weak`,
+`unrevealed` or `no path` finding that is current on the candidate side, has no
+static limitation, has no untraced reach witness and whose digest would not
+call its missing entry an `Analyzer limit`. No other row takes a note. A note
+follows the reason without the reason's final period:
+
+```text
+- src/lib.rs:10 (weak); kind: predicate; reason: <reason>; test file: tests/label.rs
+- src/lib.rs:21 (no path); kind: predicate; reason: <reason>; test file: tests/label.rs (no call path found)
+```
+
+The test file is the producer's suggested test file, else the related test the
+digest would name. It is noted only when the selected finding names it neither
+as its related test nor as its suggested test file. A `no path` row reads
+`test file: <file> (no call path found)`; a `weak` or `unrevealed` row
+whose reach is not established reads
+`test file: <file> (test reach not confirmed)`.
+
+A gap row with no test ripr can name takes no note.
+
+Rows group (#14299) on the whole text after `kind:`, so rows whose reasons or
+notes differ stay apart. `same as above` stands for the reason alone; the row
+keeps its own note.
 
 Hidden finding locations use the same shared location renderer as selected
 and full findings: paths under the analysis root carry `./` and a
@@ -282,8 +315,8 @@ take the first 20 omitted findings in report order and keep the ones that offer
 a stub route, so a routed stub row can fall outside the displayed `Hidden:`
 window and a row inside that window can have no stub route (#14687).
 
-Omitted findings that share file, owner, class, currentness label and reason
-(findings with no resolved owner never group)
+Omitted findings that share file, owner, class, currentness label, reason
+and test note (findings with no resolved owner never group)
 print as one row that names the members' lines, the count, the owner and the
 kinds. The lines print as their consecutive runs (`3, 5` or `10-12, 15`)
 when there are at most three runs, so such a row never names a line that no
@@ -637,7 +670,13 @@ finding. Two equally near seams of that kind whose source spans do not nest
 Concrete match arms use their parser ranges, so a long pattern cannot make
 its sibling arm on the same line appear nested. The stub then follows the
 selected classified entry's inline or integration-file placement. The block is
-printed only when the resolver produces a stub. When it refuses, the block is replaced by one line,
+printed only when the resolver produces a stub. When the repair route for the
+same selected finding refuses because its bound seam is gripped whole
+(`ripr repair` has no gap to start from; #19534 item 1, #10702), no stub
+command is printed for that finding on any check surface, human or JSON: the
+conflicting-evidence advisory and its Next step are the whole follow-up, and
+a stub beside them would offer a test for a gap repair already counts as
+noticed. Hidden rows keep their own stub routes. When it refuses, the block is replaced by one line,
 `No test stub here: <reason>`, naming the producer's refusal. When that
 finding also prints no repair start, one further line follows (#10710):
 `Write this test by hand: <what to call and assert>. ripr has no repair
@@ -960,7 +999,7 @@ literal the owner does not return are refused by name.
 
 | State | Meaning |
 | --- | --- |
-| `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line points at the instruction the digest prints (#14173): `Safe next action: follow the Next step below; this is static advisory evidence only` when the digest carries a `Next step` line, and `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only` when it carries none. |
+| `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line is the instruction itself (#14173, #20589): when the selected finding's digest carries a `Next step` line, that line (label, text and any wrapped continuation lines, unchanged) is printed directly under `State:` and is not printed again in the digest below; when the digest carries none, the line is `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only`. The static boundary for the first form is the report's opening line and the digest's `Static exposure:` field. |
 | `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, so ripr suggests no new test`; see Removed-code-only runs, whose action line asks the user to check the removal instead); when some finding left is not a removed line, the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
 | `preview_limited` | The selected finding is from a preview-language adapter; evidence is advisory until the preview contract explicitly promotes it. |
 | `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |

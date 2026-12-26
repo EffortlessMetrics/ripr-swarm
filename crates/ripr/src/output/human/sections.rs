@@ -202,6 +202,17 @@ pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
     digest_missing_entry(finding).is_some_and(|(label, _)| label.starts_with("Missing check"))
 }
 
+/// Whether the digest calls this finding's missing entry an analyzer limit.
+/// #20248: a `Hidden:` row for such a finding is not written as a test gap.
+pub(super) fn digest_names_analyzer_limit(finding: &Finding) -> bool {
+    digest_missing_entry(finding).is_some_and(|(label, _)| label == "Analyzer limit")
+}
+
+/// The test file the producer suggests for this finding's repair, if any.
+pub(super) fn suggested_test_file(finding: &Finding) -> Option<&str> {
+    repair_placement_from_evidence(finding).map(|placement| placement.test_file)
+}
+
 /// The digest's one missing-evidence line as `(label, value)`.
 fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     // #9033: the digest names the first entry the full form's Weakness list
@@ -432,10 +443,14 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             out.push('\n');
         }
     }
-    if let Some(gap) = &finding.canonical_gap {
+    // #17796: the shared accessor, so a TypeScript preview gap id that check
+    // JSON, SARIF and GitHub name is printed here too.
+    if let Some(gap_id) =
+        crate::output::typescript_packet_projection::finding_canonical_gap_id(finding)
+    {
         out.push_str(&format!(
             "  Gap ID (for scripts): {}\n",
-            crate::output::human::cap_rendered_identity(&gap.id)
+            crate::output::human::cap_rendered_identity(&gap_id)
         ));
     }
     let changed = finding
@@ -1092,10 +1107,14 @@ fn render_finding_block(
     if let Some(owner) = &finding.probe.owner {
         out.push_str(&format!("  owner:  {owner}\n"));
     }
-    if let Some(gap) = &finding.canonical_gap {
+    // #17796: the shared accessor, so a TypeScript preview gap id that check
+    // JSON, SARIF and GitHub name is printed here too.
+    if let Some(gap_id) =
+        crate::output::typescript_packet_projection::finding_canonical_gap_id(finding)
+    {
         out.push_str(&format!(
             "  gap id (for scripts): {}\n",
-            crate::output::human::cap_rendered_identity(&gap.id)
+            crate::output::human::cap_rendered_identity(&gap_id)
         ));
     }
 

@@ -137,7 +137,9 @@ Hidden:
         "one shared stub command template:
 {human}"
     );
-    within("check (default human)", &human, 3_900);
+    // #20248 raised this from 3_900: hidden rows print their reason whole, so
+    // the hedge at the end of a long one is no longer cut (4_136 measured).
+    within("check (default human)", &human, 4_200);
     within("check --format json", &json, 88_000);
     within("check --format json-terse", &terse, 38_500);
     within("check --format github", &github, 3_300);

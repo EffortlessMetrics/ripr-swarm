@@ -139,6 +139,12 @@ but retains actual missing discriminators and independent limitations. Blocked,
 unsupported, or stale-source findings retain their original missing entries.
 The projection does not infer a verdict from RIPR stage states or execute tests.
 
+The preview card's fixed `limits` line names no test runner (#19729): it
+reads "test runtime", never "Jest/Vitest runtime", so a `node:test`, Mocha
+or AVA project is not told the preview lacks a runtime it never claimed to
+run. Runner-specific wording belongs to runner-derived fields, not to the
+fixed card limits.
+
 ### Human output (explain + check human)
 
 For an **actionable** TypeScript finding (`repair_packet_ready: true`):
@@ -410,6 +416,20 @@ No new validator is introduced: `check` reads the existing
 `gap_repair_route_for` result and `first-pr` reads the shared validator and
 analysis-outcome predicate, and either one withholds the recommendation when
 its input is missing.
+
+## One canonical gap id on every check surface (#17796)
+
+A candidate-current TypeScript-family preview finding that carries a preview
+card has no producer `FindingCanonicalGap`, but its content-addressed id
+`gap:typescript:<family>:<fp8>` is the id `ripr agent repair --gap-id` and
+receipts accept. One accessor, `finding_canonical_gap_id` in
+`output/typescript_packet_projection.rs`, returns the producer gap id when
+present and this derived id otherwise. Check JSON `canonical_gap_id`, the
+human `Gap ID (for scripts)` and `gap id (for scripts)` lines, the GitHub
+annotation's `Canonical gap:` (and folded `Also canonical gap:`) text, and the
+SARIF `properties.canonical_gap_id` all read it, so the id is never named on
+one surface and silently missing on another. A base-side finding has no card
+and names no derived id on any surface.
 
 ## Implementation Mapping
 
