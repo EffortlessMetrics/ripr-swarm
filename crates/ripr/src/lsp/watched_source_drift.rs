@@ -155,9 +155,11 @@ fn paths_match_on(left: &Path, right: &Path, case_insensitive: bool) -> bool {
 ///   which tests pytest collects, so an edit can move a Python finding with
 ///   no source change, and document sync refreshes no analysis for it. A
 ///   deletion drifts once the file is confirmed gone.
-/// - An open document is skipped: document sync owns it (#1970, #11153), and
-///   the watcher echo of a save the editor already reported must not analyze
-///   the same bytes twice.
+/// - A created or changed open document is skipped: document sync owns it
+///   (#1970, #11153), and the watcher echo of a save the editor already
+///   reported must not analyze the same bytes twice. A deleted open document
+///   is judged by the rules below, like a closed one: nothing else reports
+///   that its file is gone. The backend refreshes when such a file returns.
 /// - A path with a captured commitment drifts only when its current bytes
 ///   hash differently or cannot be read, so a `touch` schedules nothing.
 /// - A path without a commitment drifts when it carries committed
@@ -213,7 +215,10 @@ fn event_drifts_committed_source(
     if let Some(drifts) = pytest_config_event_drifts(committed, &event.uri, deleted) {
         return drifts;
     }
-    if is_open(&event.uri) {
+    // Document sync owns an open document's saves and external rewrites, but
+    // it reports nothing when the file vanishes (VS Code keeps the editor open
+    // and sends no `didClose`), so a deletion is judged like any other path.
+    if !deleted && is_open(&event.uri) {
         return false;
     }
     let Some(path) = path_from_file_uri(&event.uri) else {

@@ -1,0 +1,10 @@
+# A refused other-receiver assertion does not lower the owner's weak observer (#20176).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/other_receiver_method.rs::an_assertion_on_another_receiver_does_not_lower_the_owners_unwrap",
+  "crates/ripr/tests/other_receiver_method.rs::an_assertion_on_another_receiver_raises_nothing_without_an_owner_observer",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]

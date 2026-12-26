@@ -8856,6 +8856,189 @@ fn bare_bool_credit_requires_a_proven_bool_target_in_both_modes() -> Result<(), 
     Ok(())
 }
 
+#[test]
+fn library_equality_uses_the_same_evidence_in_diff_and_repo() -> Result<(), String> {
+    for (label, imports, call, exact) in [
+        (
+            "numpy",
+            "import numpy as np",
+            "np.testing.assert_array_equal(parse(1), [2])",
+            true,
+        ),
+        (
+            "assertpy",
+            "from assertpy import assert_that",
+            "assert_that(parse(1)).is_equal_to([2])",
+            true,
+        ),
+        (
+            "lookalike",
+            "from helpers import assert_that",
+            "assert_that(parse(1)).is_equal_to([2])",
+            false,
+        ),
+        (
+            "rebound",
+            "import numpy as np\nfrom helpers import mock_numpy as np",
+            "np.testing.assert_array_equal(parse(1), [2])",
+            false,
+        ),
+        (
+            "numpy-derived",
+            "import numpy as np",
+            "np.testing.assert_array_equal(parse(1), parse(1))",
+            false,
+        ),
+        (
+            "assertpy-derived",
+            "from assertpy import assert_that",
+            "assert_that(parse(1)).is_equal_to(parse(1))",
+            false,
+        ),
+    ] {
+        let root = unique_repo_test_root(label);
+        let line = "    return [value + 1]";
+        write_repo_file(
+            &root.join("arrays.py"),
+            &format!("def parse(value):\n{line}\n"),
+        )?;
+        write_repo_file(
+            &root.join("tests/test_arrays.py"),
+            &format!("{imports}\nfrom arrays import parse\n\ndef test_parse():\n    {call}\n"),
+        )?;
+        let change = ChangedFile {
+            path: PathBuf::from("arrays.py"),
+            added_lines: vec![ChangedLine {
+                line: 2,
+                new_side_line: 2,
+                text: line.to_owned(),
+            }],
+            removed_lines: Vec::new(),
+        };
+        let options = repo_options(&root);
+        let policy = OraclePolicy::default();
+        let diff = PythonAdapter.analyze_diff(&options, &policy, &[change])?;
+        let repo = PythonAdapter.analyze_repo(&options, &policy)?;
+        assert!(repo.partial_reason.is_none(), "{label}");
+        std::fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+        let mut observations = Vec::new();
+        for (mode, findings) in [("diff", diff.findings), ("repo", repo.findings)] {
+            let finding = findings
+                .into_iter()
+                .find(|f| {
+                    f.probe.location.file == Path::new("arrays.py") && f.probe.location.line == 2
+                })
+                .ok_or_else(|| format!("{label}/{mode}: missing arrays.py:2"))?;
+            let [test] = finding.related_tests.as_slice() else {
+                return Err(format!("{label}/{mode}: expected one related test"));
+            };
+            assert_eq!(test.name, "test_parse");
+            assert_eq!(test.file, Path::new("tests/test_arrays.py"));
+            assert_eq!(
+                test.oracle_strength == OracleStrength::Strong,
+                exact,
+                "{label}/{mode}"
+            );
+            assert_eq!(
+                finding.class == ExposureClass::Exposed,
+                exact,
+                "{label}/{mode}"
+            );
+            observations.push((
+                test.oracle_kind.clone(),
+                test.oracle_strength.clone(),
+                finding.class,
+            ));
+        }
+        assert_eq!(observations[0], observations[1], "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn library_helper_requires_the_workspace_import_to_reach_the_external_library() -> Result<(), String>
+{
+    let root = unique_repo_test_root("library-helper-import-location");
+    let source = "import numpy as np\nfrom arrays import parse\n\ndef test_parse():\n    np.testing.assert_array_equal(parse(1), [2])\n";
+    let file = Path::new("tests/test_arrays.py");
+    write_repo_file(&root.join(file), source)?;
+    let line = "    return [value + 1]";
+    write_repo_file(
+        &root.join("arrays.py"),
+        &format!("def parse(value):\n{line}\n"),
+    )?;
+    let change = ChangedFile {
+        path: PathBuf::from("arrays.py"),
+        added_lines: vec![ChangedLine {
+            line: 2,
+            new_side_line: 2,
+            text: line.to_owned(),
+        }],
+        removed_lines: Vec::new(),
+    };
+    let options = repo_options(&root);
+    let policy = OraclePolicy::default();
+    let stored = serde_json::to_vec(&source_facts::extract_workspace_source_facts(file, source))
+        .map_err(|err| err.to_string())?;
+    let observe = |exact: bool| -> Result<(), String> {
+        // Reuse the same serialized per-file proof while changing only the workspace.
+        let mut facts: source_facts::PythonSourceFacts =
+            serde_json::from_slice(&stored).map_err(|err| err.to_string())?;
+        assert_eq!(
+            facts.tests[0].assertions[0]
+                .known_equality_helper
+                .as_ref()
+                .and_then(|h| h.established),
+            Some(true)
+        );
+        known_equality_helpers::credit_known_equality_helpers(
+            &mut facts.tests,
+            |_| Some(source),
+            known_equality_helpers::workspace_libraries(&root),
+        );
+        assert_eq!(
+            facts.tests[0].assertions[0].oracle_strength == OracleStrength::Strong,
+            exact
+        );
+        let diff = PythonAdapter.analyze_diff(&options, &policy, std::slice::from_ref(&change))?;
+        let repo = PythonAdapter.analyze_repo(&options, &policy)?;
+        for (mode, findings) in [("diff", diff.findings), ("repo", repo.findings)] {
+            let finding = findings
+                .iter()
+                .find(|f| {
+                    f.probe.location.file == Path::new("arrays.py") && f.probe.location.line == 2
+                })
+                .ok_or_else(|| format!("{mode}: missing return"))?;
+            let test = finding
+                .related_tests
+                .iter()
+                .find(|t| t.file == file && t.name == "test_parse")
+                .ok_or_else(|| format!("{mode}: missing helper test"))?;
+            assert_eq!(
+                test.oracle_strength == OracleStrength::Strong,
+                exact,
+                "{mode}"
+            );
+        }
+        Ok(())
+    };
+    write_repo_file(&root.join("extras/example/numpy.py"), "testing = None\n")?;
+    observe(true)?;
+    write_repo_file(&root.join("tests/numpy.py"), "testing = None\n")?;
+    observe(false)?;
+    // Once tests is a regular package, pytest prepends its parent instead.
+    write_repo_file(&root.join("tests/__init__.py"), "")?;
+    observe(true)?;
+    write_repo_file(&root.join("vendor/numpy/__init__.py"), "testing = None\n")?;
+    write_repo_file(
+        &root.join("pyproject.toml"),
+        "[tool.pytest.ini_options]\npythonpath = [\"vendor\"]\n",
+    )?;
+    observe(false)?;
+    std::fs::remove_dir_all(root).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
@@ -9770,6 +9953,116 @@ fn diff_mode_emits_no_probe_for_structural_def_header_lines() -> Result<(), Stri
     assert!(classify(4, "        key,", Some("        key=None,")).is_some());
     // The body line keeps its probe.
     assert!(classify(7, "        self.data[key] = value", None).is_some());
+    Ok(())
+}
+
+/// #20545: an annotation-only edit of one line of a multi-line header is
+/// read as the one-line header is (#1289), on the text alone; where the line
+/// sits is a separate question.
+#[test]
+fn multi_line_header_annotation_only_line_change_is_read_from_the_skeleton() {
+    use super::no_behavior::is_annotation_only_header_line_change as annotation_only;
+    for (old, new) in [
+        ("    value: float | str,", "    value: float + str,"),
+        ("    value: float | str,", "    value: float | int,"),
+        ("    value: float | str", "    value: Sequence[float]"),
+        (
+            "    floor: float | None = None,",
+            "    floor: float + None = None,",
+        ),
+        (
+            "    value: Any, *, now: dt.datetime | None = None, precise: bool = False",
+            "    value: Any, *, now: dt.datetime + None = None, precise: bool = False",
+        ),
+        ("    *args: int,", "    *args: str,"),
+        (") -> str | None:", ") -> str + None:"),
+        ("):", ") -> str:"),
+    ] {
+        assert!(annotation_only(old, new), "{old:?} -> {new:?}");
+    }
+    for (old, new) in [
+        // The same line is no change.
+        ("    value: float | str,", "    value: float | str,"),
+        // A default value is runtime behavior.
+        (
+            "    floor: float | None = None,",
+            "    floor: float | None = 0,",
+        ),
+        (
+            "    floor: float | None = None,",
+            "    floor: float | None,",
+        ),
+        // A renamed, added or reordered parameter changes how calls bind.
+        ("    value: float,", "    amount: float,"),
+        ("    value: float,", "    value: float, extra: int,"),
+        ("    a: int, b: int,", "    b: int, a: int,"),
+        // A marker move changes which arguments are keyword-only.
+        ("    a: int, *, b: int,", "    a: int, b: int, *,"),
+        ("    *args: int,", "    **args: int,"),
+        // A comment may hide the rest of the line.
+        ("    value: float,", "    value: int,  # noqa"),
+        // A closing line is not a parameter line.
+        (") -> str:", "    value: str,"),
+        // A body or default-expression line does not parse as parameters.
+        ("    return value + 1", "    return value - 1"),
+        ("        1 + 2,", "        1 - 2,"),
+    ] {
+        assert!(!annotation_only(old, new), "{old:?} -> {new:?}");
+    }
+}
+
+/// #20545: only a line directly in the parameter list counts. A dict default
+/// spanning lines holds `key: value,` lines that parse like an annotated
+/// parameter, and their edit is a changed default.
+#[test]
+fn multi_line_header_direct_parameter_lines_exclude_nested_default_lines() {
+    use super::no_behavior::line_is_direct_header_parameter as direct;
+    let source = "def build(\n    value: float | str,\n    table={\n        key: low,\n    },\n    kind: Sequence[\n        int\n    ] = (),\n) -> str:\n    return str(value)\n";
+    // `value: ...,`, `table={`, `kind: Sequence[` and the closing line.
+    for line in [2, 3, 6, 9] {
+        assert!(direct(source, 1, line), "line {line}");
+    }
+    // The `def` line itself, the dict entry and its close, the subscript
+    // lines and the body.
+    for line in [1, 4, 7] {
+        assert!(!direct(source, 1, line), "line {line}");
+    }
+    assert!(!direct(source, 0, 2));
+    let quoted = "def build(\n    text=\"\"\"\n    value: int,\n    \"\"\",\n    value: int = 0,\n):\n    return text\n";
+    assert!(!direct(quoted, 1, 3), "a line of a triple-quoted default");
+}
+
+#[test]
+fn diff_mode_emits_no_probe_for_annotation_only_header_lines() -> Result<(), String> {
+    let file = Path::new("src/sz.py");
+    let source = "def naturalsize(\n    value: float + str,\n    binary: bool = False,\n) -> str:\n    return str(value)\n";
+    let owners = extract_owners(file, source);
+    let classify = |line: usize, text: &str, old: &str, annotation_only: bool| {
+        let context = PythonNoBehaviorContext {
+            annotation_only_def_header_line: annotation_only,
+            ..PythonNoBehaviorContext::default()
+        };
+        classify_change_with_context(file, line, text, Some(old), &owners, &[], context, None)
+    };
+    assert!(
+        classify(
+            2,
+            "    value: float + str,",
+            "    value: float | str,",
+            true
+        )
+        .is_none()
+    );
+    // Without the established reading the line keeps its probe.
+    assert!(
+        classify(
+            2,
+            "    value: float + str,",
+            "    value: float | str,",
+            false
+        )
+        .is_some()
+    );
     Ok(())
 }
 
