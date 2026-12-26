@@ -249,6 +249,9 @@ fn a_test_on_which_both_versions_agree_is_not_credited() -> Result<(), String> {
         (EARLY, FIVE, "assert_eq!(f(0, 5), 0);"),
         (TOTAL, ("total > 6", "total > 5"), totals),
         (SUM, ("i > 3", "i >= 3"), "assert_eq!(f(3), 0);"),
+        // Limits above the fixed inputs that the older comparison tries.
+        (EARLY, ("n >= 50", "n > 50"), "assert_eq!(f(0, 50), 0);"),
+        (TOTAL, ("total > 51", "total > 50"), totals),
     ] {
         let lib = owner.replace("CHANGED", change.1);
         assert!(!exposed(&lib, change, assertion)?, "{lib}{assertion}");
@@ -415,6 +418,80 @@ fn a_constant_that_the_imports_leave_open_is_not_read() -> Result<(), String> {
         "assert_eq!(cut(std::primitive::u32::MIN), 0);",
     ] {
         assert!(exposed(CUT, ("x / 2", "x / 3"), test)?, "{test}");
+    }
+    Ok(())
+}
+
+// #21597: a changed condition, and another type's method of the same name.
+
+const METERS: &str = "pub trait Scaled { fn scaled(&self, x: u32) -> u32; }
+pub struct Buffer;
+pub struct Flag { k: u32 }
+
+impl Buffer {
+    pub fn new() -> Buffer {
+        Buffer
+    }
+}
+
+impl Scaled for Buffer {
+    fn scaled(&self, x: u32) -> u32 {
+        if x >= 5 { 10 } else { 20 }
+    }
+}
+
+impl Flag {
+    pub fn new(k: u32) -> Self {
+        Self { k }
+    }
+}
+
+impl Scaled for Flag {
+    fn scaled(&self, x: u32) -> u32 {
+        x + 5 + self.k
+    }
+}
+";
+
+#[test]
+fn a_method_of_another_type_does_not_check_a_changed_condition() -> Result<(), String> {
+    let inherent = METERS
+        .replace(
+            "pub trait Scaled { fn scaled(&self, x: u32) -> u32; }\n",
+            "",
+        )
+        .replace("impl Scaled for", "impl")
+        .replace("    fn scaled", "    pub fn scaled");
+    let change = ("x > 5", "x >= 5");
+    for (lib, import) in [(METERS, "use app::Scaled;\n    "), (inherent.as_str(), "")] {
+        for (test, credited) in [
+            (
+                "let _ = real.scaled(5);\n    assert_eq!(\"abc\".len(), 3);\n    let other = Flag::new(0);\n    assert_eq!(other.scaled(5), 10);",
+                false,
+            ),
+            (
+                "let _ = real.scaled(5);\n    assert_eq!(Flag::new(0).scaled(5), 10);",
+                false,
+            ),
+            // Both versions return 10 at 6.
+            ("assert_eq!(real.scaled(6), 10);", false),
+            (
+                "assert_eq!(real.scaled(5), 10);\n    assert_eq!(Flag::new(0).scaled(5), 10);",
+                true,
+            ),
+        ] {
+            let test = format!("{import}let real = Buffer::new();\n    {test}");
+            assert_eq!(exposed(lib, change, &test)?, credited, "{lib}{test}");
+        }
+    }
+    // A changed value, beside the same kind of assertion.
+    let change = ("x + x + self.k", "x + 5 + self.k");
+    for (test, credited) in [
+        ("assert_eq!(Flag::new(0).scaled(5), 10);", false),
+        ("assert_eq!(Flag::new(0).scaled(4), 9);", true),
+    ] {
+        let test = format!("{test}\n    assert_eq!(Buffer::new().scaled(5), 10);");
+        assert_eq!(exposed(&inherent, change, &test)?, credited, "{test}");
     }
     Ok(())
 }

@@ -42,6 +42,16 @@ impl Record {
     }
 }
 
+/// A function in an `impl` block.
+pub(super) struct Member {
+    pub(super) ty: String,
+    block: ast::Impl,
+    /// No other `impl` of the type in the file has the name.
+    pub(super) alone: bool,
+    /// The function, when it is there as it is written on both versions.
+    pub(super) function: Option<ast::Fn>,
+}
+
 /// The owner's file. A name is answered only for an item that the file
 /// declares once, in the owner's own module for a constant or a function, on
 /// lines the diff leaves alone: the old version then used the same item.
@@ -193,35 +203,54 @@ impl<'s> Context<'s> {
     /// The function `name` that the `impl` blocks of the record type `ty`
     /// declare once. Of the traits only `Default` is known to give no other.
     pub(super) fn associated(&self, ty: &str, name: &str) -> Option<ast::Fn> {
-        self.record(ty)?;
-        let mut found = self
-            .file
-            .as_ref()?
-            .syntax()
-            .descendants()
-            .filter_map(ast::Impl::cast)
-            .filter(|block| {
-                block
-                    .self_ty()
-                    .is_some_and(|held| held.syntax().text() == ty)
+        self.members(name)
+            .into_iter()
+            .filter(|member| member.ty == ty && self.record(ty).is_some())
+            .find_map(|member| {
+                let of_no_trait = member
+                    .block
+                    .trait_()
+                    .is_none_or(|held| held.syntax().text() == "Default");
+                member.function.filter(|_| of_no_trait)
             })
-            .filter_map(|block| Some((block.assoc_item_list()?, block)))
-            .flat_map(|(items, block)| items.assoc_items().map(move |item| (item, block.clone())))
-            .filter_map(|(item, block)| match item {
-                ast::AssocItem::Fn(function) if named(&function, name) => Some((function, block)),
-                _ => None,
-            });
-        let (function, block) = found.next()?;
-        let of_no_trait = block
-            .trait_()
-            .is_none_or(|held| held.syntax().text() == "Default");
-        let settled = found.next().is_none() && of_no_trait && block.attrs().next().is_none();
-        // The diff may change another function of the block, the owner itself.
-        (settled
-            && plain(&function)
-            && module_of(block.syntax()) == self.module
-            && !self.touched(function.syntax()))
-        .then_some(function)
+    }
+
+    /// What the `impl` blocks of the file hold under `name`, type by type.
+    pub(super) fn members(&self, name: &str) -> Vec<Member> {
+        let mut found: Vec<Member> = Vec::new();
+        let file = self.file.as_ref().map(|file| file.syntax().descendants());
+        for block in file.into_iter().flatten().filter_map(ast::Impl::cast) {
+            let Some(ty) = block.self_ty().map(|ty| ty.syntax().text().to_string()) else {
+                continue;
+            };
+            let items = block.assoc_item_list().into_iter();
+            for item in items.flat_map(|items| items.assoc_items()) {
+                let ast::AssocItem::Fn(function) = item else {
+                    continue;
+                };
+                if !named(&function, name) {
+                    continue;
+                }
+                if let Some(known) = found.iter_mut().find(|known| known.ty == ty) {
+                    known.alone = false;
+                    known.function = None;
+                    continue;
+                }
+                // The diff may change another function of the block, the
+                // owner itself.
+                let settled = block.attrs().next().is_none()
+                    && plain(&function)
+                    && module_of(block.syntax()) == self.module
+                    && !self.touched(function.syntax());
+                found.push(Member {
+                    ty: ty.clone(),
+                    block: block.clone(),
+                    alone: true,
+                    function: settled.then_some(function),
+                });
+            }
+        }
+        found
     }
 
     pub(super) fn record(&self, name: &str) -> Option<Record> {

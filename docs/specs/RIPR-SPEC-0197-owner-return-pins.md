@@ -6124,6 +6124,9 @@ attribute other than `#[test]`. No answer keeps the reading the change had. An
 equivalent rewrite keeps it too: the versions must differ at one of a grid of
 at most four integer, `bool` or string inputs.
 
+A changed condition is run the same way as a returned value (#21597). Another
+type's method of the owner's name counts as no caller of the owner.
+
 Each changed line is compared with the rest of the change in place. When one
 diff edits two lines of a function and a test notices only one of them, the
 other reads weak.
