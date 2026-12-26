@@ -1,0 +1,9 @@
+# Owner-return pins through a tuple-pattern receiver (#17397).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tuple_destructured_receiver.rs::a_typed_let_receiver_is_credited_as_the_control",
+  "crates/ripr/tests/tuple_destructured_receiver.rs::a_tuple_pattern_receiver_is_typed_by_the_factory_return",
+  "crates/ripr/tests/tuple_destructured_receiver.rs::a_same_named_method_on_the_other_tuple_element_is_not_the_owner",
+  "crates/ripr/tests/tuple_destructured_receiver.rs::unread_tuple_shapes_type_nothing",
+]

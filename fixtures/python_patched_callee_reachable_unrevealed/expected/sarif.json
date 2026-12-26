@@ -37,7 +37,7 @@
           "fingerprints": {
             "riprFingerprintV1": "ripr.finding.reachable_unrevealed|probe:pricing.py:python_preview:8d89b3b0|probe:pricing.py:python_preview:8d89b3b0|fixtures/python_patched_callee_reachable_unrevealed/input/pricing.py"
           },
-          "level": "warning",
+          "level": "note",
           "locations": [
             {
               "physicalLocation": {
@@ -128,7 +128,7 @@
                 "summary": "1 heuristic Python test link(s) found for owner `rate_for`; relation is uncertain"
               }
             },
-            "severity": "warning",
+            "severity": "note",
             "stop_reasons": [],
             "suggested_next_action": "",
             "tool": "ripr"

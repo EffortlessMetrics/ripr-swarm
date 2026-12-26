@@ -1,0 +1,2 @@
+crates/ripr/tests/python_installed_package_path_rival.rs|Command::new|1|cli-tests|#17879: runs the built ripr binary (`check --diff`) against an isolated temp workspace to show an installed package name is not credited while another workspace file's path ends with it, and keeps its credit otherwise. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_installed_package_path_rival.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

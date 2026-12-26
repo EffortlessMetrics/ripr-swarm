@@ -4,6 +4,14 @@
 //! manifest entries and parser-admitted sources. Package-name
 //! spans come from the caller's Go parser. Nothing here opens paths or invokes Go.
 
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "staged internal contract; #6352/#6358 supply the selected inventory and parser spans"
+    )
+)]
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -312,3 +320,6 @@ fn directory_names<'a>(names: &BTreeMap<&'a str, bool>) -> DirectoryNames<'a> {
         _ => DirectoryNames::Conflict,
     }
 }
+
+#[cfg(test)]
+mod tests;

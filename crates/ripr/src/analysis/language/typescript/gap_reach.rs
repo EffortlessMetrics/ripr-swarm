@@ -75,7 +75,8 @@ impl<'a> GapReach<'a> {
         root: &Path,
         cross_language_consumer: bool,
     ) -> Self {
-        let package_json = super::bounded_read::read_config_capped(&root.join("package.json")).ok();
+        let package_json =
+            super::bounded_read::read_config_capped(root, &root.join("package.json")).ok();
         let package_names = package_json
             .as_deref()
             .map(package_json_name)
@@ -210,6 +211,12 @@ impl<'a> GapReach<'a> {
             if map.workspace_package_dir_for(specifier).is_some() {
                 return Follow::MayReach;
             }
+            // A `paths` key claims the specifier but names no single file
+            // (a tie, or projects that disagree). The compiler still takes
+            // the alias, not the manifest export, so the target is unknown.
+            if map.has_tsconfig() && map.paths_key_matches(specifier) {
+                return Follow::MayReach;
+            }
         }
         let Some(exports) = &self.package_exports else {
             return Follow::MayReach;
@@ -318,6 +325,30 @@ impl ConfigHiding {
     }
 }
 
+/// Whether some config in the workspace can load a different module for an
+/// import written in `file` (relative to `root`). An affirmative claim about
+/// what a test receives through an import must not survive this (#11034).
+pub(super) fn import_may_be_remapped(
+    root: &Path,
+    alias_map: Option<&TsAliasMap>,
+    file: &Path,
+) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    let file = file.to_string_lossy().replace('\\', "/");
+    hiding.everywhere
+        || hiding.dirs.iter().any(|dir| {
+            file.strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+
+/// A positive module-identity proof cannot rely on a spelling when a runner
+/// or package config can redirect that spelling.
+pub(super) fn has_hidden_resolution(root: &Path, alias_map: Option<&TsAliasMap>) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    hiding.everywhere || !hiding.dirs.is_empty()
+}
+
 /// Config that lets a bare or relative specifier resolve somewhere the import
 /// scan cannot see. Checked over every `tsconfig*` / `jsconfig*` / `package.json`
 /// within a few levels of the root, since a package-level config is not loaded
@@ -363,7 +394,7 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
             if visited > 200 {
                 return ConfigHiding::everywhere();
             }
-            let Ok(text) = super::bounded_read::read_config_capped(&path) else {
+            let Ok(text) = super::bounded_read::read_config_capped(root, &path) else {
                 return ConfigHiding::everywhere();
             };
             if ALWAYS.iter().any(|marker| text.contains(marker)) || mentions_alias_key(&text) {
@@ -406,14 +437,17 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
                         _ => {}
                     }
                 }
-                resolves |= extends_may_remap(&config, &dir)
+                resolves |= extends_may_remap(&config, root, &dir)
                     || references_leave_the_scan(&config, &dir, root);
                 // Only the config the alias map was compiled from, and the
                 // bases it followed, are visible. A sibling such as
                 // `tsconfig.spec.json`, or the unselected `jsconfig.json`,
                 // can remap resolution without the map knowing (#12760).
-                let loaded_root =
-                    depth == 0 && alias_map.is_some_and(|map| map.models_config(&path));
+                // An inherited `baseUrl` is the exception: it resolves bare
+                // specifiers no key matches, which the map does not model.
+                let loaded_root = depth == 0
+                    && alias_map
+                        .is_some_and(|map| map.models_config(&path) && !map.base_url_in_effect());
                 if resolves && !loaded_root {
                     if depth == 0 {
                         return ConfigHiding::everywhere();
@@ -457,8 +491,8 @@ fn declares_resolution_remap(config: &serde_json::Value) -> bool {
     false
 }
 
-fn read_tsconfig(path: &Path) -> Option<serde_json::Value> {
-    let text = super::bounded_read::read_config_capped(path).ok()?;
+fn read_tsconfig(root: &Path, path: &Path) -> Option<serde_json::Value> {
+    let text = super::bounded_read::read_config_capped(root, path).ok()?;
     let normalized = super::tsconfig::strip_jsonc(&text).ok()?;
     serde_json::from_str(&normalized).ok()
 }
@@ -480,7 +514,7 @@ fn extends_specifiers(config: &serde_json::Value) -> Option<Vec<&str>> {
 /// A package base config (`@scope/tsconfig`) can carry `paths`, so it keeps
 /// the gap; a workspace-relative chain is followed and only a chain that
 /// declares `paths`, `baseUrl` or `rootDirs`, or cannot be read, does.
-fn extends_may_remap(config: &serde_json::Value, dir: &Path) -> bool {
+fn extends_may_remap(config: &serde_json::Value, root: &Path, dir: &Path) -> bool {
     const MAX_CHAIN: usize = 8;
     let mut pending: Vec<(serde_json::Value, std::path::PathBuf, usize)> =
         vec![(config.clone(), dir.to_path_buf(), 0)];
@@ -496,10 +530,13 @@ fn extends_may_remap(config: &serde_json::Value, dir: &Path) -> bool {
             let mut with_json = base.clone().into_os_string();
             with_json.push(".json");
             let with_json = std::path::PathBuf::from(with_json);
-            let Some(path) = [base, with_json].into_iter().find(|path| path.is_file()) else {
+            let Some(path) = [base, with_json]
+                .into_iter()
+                .find(|path| super::bounded_read::config_regular_file_present(root, path))
+            else {
                 return true;
             };
-            let Some(parsed) = read_tsconfig(&path) else {
+            let Some(parsed) = read_tsconfig(root, &path) else {
                 return true;
             };
             if declares_resolution_remap(&parsed) {
@@ -569,7 +606,7 @@ fn mentions_alias_key(text: &str) -> bool {
 }
 
 /// Build, transpile and test-runner configs that can alias module names.
-fn is_tool_config(name: &str) -> bool {
+pub(super) fn is_tool_config(name: &str) -> bool {
     [
         "babel.config",
         ".babelrc",
@@ -593,7 +630,7 @@ fn is_tool_config(name: &str) -> bool {
 
 /// `dir` joined with a relative `specifier`, with `.` and `..` resolved.
 /// `None` when the specifier climbs above the workspace root.
-fn join_normalized(dir: &str, specifier: &str) -> Option<String> {
+pub(super) fn join_normalized(dir: &str, specifier: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
     for part in specifier.split('/') {
         match part {

@@ -1,0 +1,65 @@
+//! Warnings for accepted `ripr.toml` sections that have no effect because
+//! their language is not in an explicit `languages.enabled` list (#17526).
+//!
+//! The file is not wrong, so the load still succeeds: a repository may keep
+//! settings ready while a language is switched off. But a user who added a
+//! `[typescript]` section and forgot the language list believes TypeScript is
+//! configured, so the loader names the section and both repairs. Without an
+//! explicit list, detection picks languages per root and the settings may
+//! apply, so nothing is said. `[perl]` is left out because `--perl-facts` can
+//! enable Perl from the command line. Text is built from fixed names only.
+
+use super::RawConfig;
+use crate::domain::LanguageId;
+
+/// Which language-scoped sections the file wrote, read before the raw
+/// config is consumed.
+pub(super) struct LanguageSections {
+    rust: bool,
+    python: bool,
+    typescript: &'static [&'static str],
+}
+
+impl LanguageSections {
+    pub(super) fn of(raw: &RawConfig) -> Self {
+        let languages = raw.languages.as_ref();
+        let typescript = match (
+            languages.is_some_and(|languages| languages.typescript.is_some()),
+            raw.typescript.is_some(),
+        ) {
+            (true, true) => &["[languages.typescript]", "[typescript]"][..],
+            (true, false) => &["[languages.typescript]"][..],
+            (false, true) => &["[typescript]"][..],
+            (false, false) => &[][..],
+        };
+        Self {
+            rust: languages.is_some_and(|languages| languages.rust.is_some()),
+            python: languages.is_some_and(|languages| languages.python.is_some()),
+            typescript,
+        }
+    }
+
+    /// One warning per inert section. `listed` holds every language the
+    /// explicit list names, including ones this binary was built without.
+    pub(super) fn warnings(&self, listed: &[LanguageId]) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.rust && !listed.contains(&LanguageId::Rust) {
+            warnings.push(inert("[languages.rust]", "rust"));
+        }
+        if self.python && !listed.contains(&LanguageId::Python) {
+            warnings.push(inert("[languages.python]", "python"));
+        }
+        if !listed.contains(&LanguageId::TypeScript) {
+            for section in self.typescript {
+                warnings.push(inert(section, "typescript"));
+            }
+        }
+        warnings
+    }
+}
+
+fn inert(section: &str, language: &str) -> String {
+    format!(
+        "{section} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled, or remove the section"
+    )
+}

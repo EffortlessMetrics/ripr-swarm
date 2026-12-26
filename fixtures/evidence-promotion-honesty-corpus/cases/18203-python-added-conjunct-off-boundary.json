@@ -1,0 +1,29 @@
+{
+  "id": "python_added_conjunct_off_boundary",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_added_conjunct_off_boundary",
+  "vector": "added_conjunct_off_boundary",
+  "probe_family": "predicate",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/fx/core.py::label"
+    }
+  ]
+}

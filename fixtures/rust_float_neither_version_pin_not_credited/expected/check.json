@@ -1,0 +1,281 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_float_neither_version_pin_not_credited/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:eb5be7e67052e0b67aa8bf06b786f5f7f9fef4869edd996ce308dde78924d168","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":4,"candidate_line_count":2,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:return_value:e4931ea2",
+      "canonical_gap_id": "gap:rust:src/lib.rs:base_rate:return_value:return_value:100.5",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:base_rate:return_value:return_value:100.5",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "base_rate",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "100.5"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:e4931ea2",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 3,
+        "expression": "100.5"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach base_rate: base_rate_is_pinned"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: 100.5"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach base_rate: base_rate_is_pinned", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: 100.5", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: 100.5 (line 3)", "related test src/lib.rs:18 base_rate_is_pinned uses strong exact value oracle: assert_eq!(base_rate(0), 7.25);", "related test src/lib.rs:23 tier_rate_is_pinned uses strong exact value oracle: assert_eq!(tier_rate(0), 100.25);", "source assertion argument value 7.25 at line 19", "source function argument value level = 0 at line 19", "source assertion argument value 0 at line 24", "source assertion argument value 100.25 at line 24"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"100.5","line":3}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: 100.5", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach base_rate: base_rate_is_pinned"],
+      "missing": ["No strong discriminator was detected"],
+      "assertion_texts": {
+        "19": "assert_eq!(base_rate(0), 7.25);",
+        "24": "assert_eq!(tier_rate(0), 100.25);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 19,
+            "value": "7.25",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 19,
+            "value": "level = 0",
+            "context": "function_argument"
+          },
+          {
+            "line": 24,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "100.25",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 19,
+          "value": "7.25",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 19,
+          "value": "level = 0",
+          "context": "function_argument"
+        },
+        {
+          "line": 24,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "100.25",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "base_rate_is_pinned",
+          "file": "src/lib.rs",
+          "line": 18,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(base_rate(0), 7.25);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "tier_rate_is_pinned",
+          "file": "src/lib.rs",
+          "line": 23,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(tier_rate(0), 100.25);",
+          "relation_reason": "same_test_file",
+          "relation_confidence": "medium",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "The related test `base_rate_is_pinned` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "suggested_next_action": "The related test `base_rate_is_pinned` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:match_arm:1c5cfdd4",
+      "canonical_gap_id": "gap:rust:src/lib.rs:tier_rate:match_arm:match_arm:0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:tier_rate:match_arm:match_arm:0",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "tier_rate",
+        "behavior_kind": "match_arm",
+        "probe_kind": "match_arm",
+        "normalized_discriminator": "0"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:match_arm:1c5cfdd4",
+        "family": "match_arm",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 8,
+        "expression": "0 =>"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach tier_rate: tier_rate_is_pinned"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence match arm result: 100.5"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion in a test that calls or otherwise reaches this function names the changed arm; a test that only shares its file or module, and calls nothing that reaches the function, cannot confirm the arm (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach tier_rate: tier_rate_is_pinned", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence match arm result: 100.5", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion in a test that calls or otherwise reaches this function names the changed arm; a test that only shares its file or module, and calls nothing that reaches the function, cannot confirm the arm (observation_unverified)", "local flow reaches match arm result: 100.5 (line 8)", "related test src/lib.rs:23 tier_rate_is_pinned uses strong exact value oracle: assert_eq!(tier_rate(0), 100.25);", "related test src/lib.rs:18 base_rate_is_pinned uses strong exact value oracle: assert_eq!(base_rate(0), 7.25);", "source assertion argument value 0 at line 19", "source assertion argument value 7.25 at line 19", "source assertion argument value 100.25 at line 24", "source function argument value level = 0 at line 24"],
+      "flow_sinks": [
+        {"kind":"match_arm","text":"100.5","line":8}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence match arm result: 100.5", "Discriminator unconfirmed: no assertion in a test that calls or otherwise reaches this function names the changed arm; a test that only shares its file or module, and calls nothing that reaches the function, cannot confirm the arm (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach tier_rate: tier_rate_is_pinned"],
+      "missing": ["No strong discriminator was detected"],
+      "assertion_texts": {
+        "19": "assert_eq!(base_rate(0), 7.25);",
+        "24": "assert_eq!(tier_rate(0), 100.25);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 19,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 19,
+            "value": "7.25",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "100.25",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 24,
+            "value": "level = 0",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 19,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 19,
+          "value": "7.25",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "100.25",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 24,
+          "value": "level = 0",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "tier_rate_is_pinned",
+          "file": "src/lib.rs",
+          "line": 23,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(tier_rate(0), 100.25);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "base_rate_is_pinned",
+          "file": "src/lib.rs",
+          "line": 18,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(base_rate(0), 7.25);",
+          "relation_reason": "same_test_file",
+          "relation_confidence": "medium",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "The related test `tier_rate_is_pinned` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts comes from the changed arm. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If an input selects the arm but its result is replaced before the assertion, assert that result where it is still observable or test the arm separately. If no related input selects the arm, add one and assert the exact value the arm produces.",
+      "suggested_next_action": "The related test `tier_rate_is_pinned` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts comes from the changed arm. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If an input selects the arm but its result is replaced before the assertion, assert that result where it is still observable or test the arm separately. If no related input selects the arm, add one and assert the exact value the arm produces.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

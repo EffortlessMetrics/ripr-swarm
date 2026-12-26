@@ -1,0 +1,2 @@
+crates/ripr/tests/check_repeated_input_flags.rs|Command::new|1|cli-tests|Runs the built ripr binary (CARGO_BIN_EXE_ripr) as `check` with repeated input flags in the system temp dir; each case is refused at argv parsing before any repository read. No shell, network, or repository mutation; bounded by `.output()`.
+crates/ripr/tests/check_repeated_input_flags.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

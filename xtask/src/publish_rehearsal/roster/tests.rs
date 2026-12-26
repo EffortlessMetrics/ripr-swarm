@@ -41,12 +41,22 @@ fn real_cargo_roster_keeps_all_publishable_members_and_exact_manifests() -> Resu
         "git='https://example.invalid/foreign/protocol-wire'",
     );
     assert_ne!(foreign, original);
-    commit_manifest(&fixture, facade, foreign.as_bytes())?;
+    // Run the stage's resets as a host with Git for Windows' default
+    // `core.autocrlf=true` would (`GIT_CONFIG_GLOBAL`, git 2.32+). Without the stage's
+    // own `core.autocrlf=false` that reset rewrites the changed manifest with CRLF, and
+    // the roster refuses those bytes instead of the foreign origin (#17052).
+    let host = fixture.root.join("autocrlf-host.gitconfig");
+    std::fs::write(&host, b"[core]\n\tautocrlf = true\n").map_err(|error| error.to_string())?;
+    let host = [(
+        "GIT_CONFIG_GLOBAL",
+        host.to_str().ok_or("fixture root is not UTF-8")?,
+    )];
+    commit_manifest(&fixture, facade, foreign.as_bytes(), &host)?;
     let error = capture(&fixture.source, &fixture.stage)
         .err()
         .unwrap_or_default();
     assert!(error.contains("bound to its workspace origin"), "{error}");
-    commit_manifest(&fixture, facade, original.as_bytes())?;
+    commit_manifest(&fixture, facade, original.as_bytes(), &host)?;
     assert_eq!(
         capture(&fixture.source, &fixture.stage)?.packages,
         roster.packages
@@ -58,6 +68,7 @@ fn commit_manifest(
     fixture: &test_fixture::Fixture,
     path: &str,
     bytes: &[u8],
+    stage_environment: &[(&str, &str)],
 ) -> Result<(), String> {
     std::fs::write(fixture.source.join(path), bytes).map_err(|error| error.to_string())?;
     git_bytes(&fixture.source, &["add", "--", path])?;
@@ -76,7 +87,11 @@ fn commit_manifest(
         ],
     )?;
     let sha = git_text(&fixture.source, &["rev-parse", "--verify", "HEAD"])?;
-    git_bytes(&fixture.stage, &["reset", "--hard", &sha])?;
+    git_bytes_with(
+        &fixture.stage,
+        &["reset", "--hard", &sha],
+        stage_environment,
+    )?;
     Ok(())
 }
 

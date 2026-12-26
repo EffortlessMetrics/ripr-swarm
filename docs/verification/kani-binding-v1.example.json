@@ -1,0 +1,45 @@
+{
+  "schema_version": "ripr_kani_binding.v1",
+  "repository": {
+    "repository_id": "kani-import-example",
+    "snapshot_id": "captured:sha256:ee5e3f72f4f3030fcbf71c9d7fe5bf7e6f1b216ed54d0133be4eba75d5bc23d4",
+    "source_view": "captured_source_set",
+    "source_digest": "sha256:ee5e3f72f4f3030fcbf71c9d7fe5bf7e6f1b216ed54d0133be4eba75d5bc23d4"
+  },
+  "run_id": "offline-failure-example",
+  "artifact_sha256": "sha256:758027df78f121d0de6116ac2a65f340cbb89e5829f2b809d574ee65b3b64ed4",
+  "source_files": [
+    {
+      "path": "proof.rs",
+      "sha256": "sha256:ce3de392ea684b2222522ca2f2a05c4de7ce9c156bbc63ce155cf8967c22876e",
+      "roles": [
+        "implementation",
+        "harness"
+      ]
+    }
+  ],
+  "context": {
+    "target": "x86_64-unknown-linux-gnu",
+    "cargo_features": [],
+    "default_features": false,
+    "toolchain": "nightly-2026-10-23-x86_64-unknown-linux-gnu",
+    "environment_sha256": "sha256:1a58a93596726b820425528ddff0df477452e1c12e2e439b8a336e46e38396d6",
+    "invocation": [
+      "kani",
+      "proof.rs",
+      "-Z",
+      "export-json",
+      "--export-json",
+      "replay.json",
+      "--harness",
+      "a_failure",
+      "--exact"
+    ]
+  },
+  "selected_harnesses": [
+    {
+      "crate_name": "proof",
+      "name": "a_failure"
+    }
+  ]
+}

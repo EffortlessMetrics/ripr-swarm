@@ -91,6 +91,13 @@ Two more shapes are in the same class:
 
 ## Behavior
 
+For a one-line tail `if` whose condition and exactly one value arm both
+change (#17440), apply the reaching-call requirement to the old and new
+owners. A pin that takes different arms may distinguish the two owners
+without isolating the changed value. Credit for the arm requires the
+same exit in both and unequal results with one equal to the expected
+value, as specified in [owner-return pins](RIPR-SPEC-0197-owner-return-pins.md).
+
 The gate is `seam_branch_reached_by_call` in
 `crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs`. It
 answers `Some(true)`, `Some(false)` or `None` for one (seam, oracle) pair.
@@ -263,6 +270,15 @@ answers no credit.
   test body declares, imports, renames or globs the library name. Any other
   qualified spelling (a rebound crate name, a longer or wrong path, a module
   child of the test crate, another package) stays unevaluated.
+- The same own-crate spelling credits a changed guard `return <expr>;`
+  (#15274), which the tail reader cannot run the owner into. There the
+  owner's closed guard reader (`closed_guard_pin_discriminates`) must show
+  that the two versions return different values for the call's literal
+  arguments and that the pinned value is the new one, under the same
+  equality, unique primitive owner, identity and shadowing checks
+  (`fixtures/guard_return_literal_crate_qualified_exact_pin`; a tail input,
+  a value neither version returns, a rewritten binding and a bare namesake
+  stay `weakly_exposed`).
 - The other compared operand is a value the test fixes itself: `true`,
   `false` or an integer expression that folds with no bindings, read through
   a `let` when it names one. An expected value computed by calling code
@@ -453,9 +469,58 @@ when all of these do:
   the other arm shares, and each call's literals fold a condition on that
   path away from the line.
 
+For a `field_construction` finding, the line may also hold the complete
+`if` and both arms. When replacing the probed record field's decimal
+integer initializer with its old decimal integer accounts for the entire
+edit, the classifier asks the branch index to locate the returned record.
+When that record belongs to one arm, a literal call selecting only the other
+arm withholds infection. A second
+edit to the guard or the sibling arm prevents this assignment.
+
 Any shape outside these keeps today's reading. A call whose literals take the
 changed branch, a second call or test that does, or an argument the reader
 cannot fold leaves the finding `exposed`.
+
+A test assertion or initializer may wrap an owner call with a bare prelude
+`Some`, `Ok` or `Err` constructor when its lexical scopes leave that name
+unshadowed. A callback from a local item, an imported alias or a function
+pointer can call the owner with a different input. Such calls keep existing
+credit, including when their names start with an uppercase letter.
+
+The branch fold can also read a bare argument from an earlier, immutable
+`let` in the test's own statement list, when the entire initializer is a
+signed or unsigned integer literal in the parameter's range. A later binding
+shadows the prior value. A mutable, attributed, explicitly typed or computed
+binding and an expression with an inner binding keep the existing fallback.
+This rule does not evaluate expressions, helpers or aliases.
+
+## Amendment (#18328): a neighbour test that never names the owner does not lift the reading
+
+A related test linked only by sharing a file or a name (`same_test_file`,
+`owner_named_test`) used to make the "every related test takes the other
+branch" readings above (#15770 and #16524) refuse, so an inert neighbour
+such as `#[test] fn zz_unrelated() { assert_eq!(1 + 1, 2); }` turned a
+`weakly_exposed` finding into a false `exposed`.
+
+Such a test is now left out of those readings
+(`classifier/evidence.rs::owner_reaching_related_tests`) only when all of
+these hold:
+
+- the owner is a free, local or inherent function (a trait method runs from
+  calls that never spell it, such as `+` in a generic helper);
+- the owner has no other caller, and every spelling of the owner outside
+  its header and plain `use` paths sits in a kept test
+  (`owner_named_outside_related_tests`), so no alias, `const`/`static`
+  table, struct field or `macro_rules!` body holds it;
+- the test's body and attributes never spell the owner's name (a spelling
+  in a comment or string keeps it), the test is not macro-generated, and it
+  calls no indexed helper that may reach the owner and invokes no macro
+  whose expansion is not read;
+- no indexed source mounts a module with `#[path]` (including through
+  `cfg_attr`), which may sit outside the index.
+
+Otherwise every related test is kept and the prior reading stands. At least
+one kept test must remain.
 
 ## Test Mapping
 
@@ -525,8 +590,10 @@ cannot fold leaves the finding `exposed`.
 - `crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_other_branch_does_not_confirm_the_changed_literal`
 - `crates/ripr/tests/changed_line_branch_16524.rs::a_call_that_takes_the_changed_branch_stays_exposed`
 - `crates/ripr/tests/changed_line_branch_16524.rs::an_else_if_chain_and_a_nested_guard_fold_every_condition_on_the_path`
+- `crates/ripr/tests/changed_line_branch_16524.rs::immutable_literal_arguments_follow_the_binding_at_the_call`
 - `crates/ripr/tests/changed_line_branch_16524.rs::an_argument_the_reader_cannot_fold_keeps_todays_credit`
 - `crates/ripr/tests/changed_line_branch_16524.rs::code_that_may_reenter_the_owner_keeps_todays_credit`
+- `crates/ripr/tests/changed_line_branch_16524.rs::a_one_line_field_initializer_is_confirmed_only_by_a_reaching_literal_call`
 - `crates/ripr/tests/changed_line_branch_16524.rs::a_line_the_reader_cannot_place_in_one_arm_keeps_todays_credit`
 
 ## Implementation Mapping

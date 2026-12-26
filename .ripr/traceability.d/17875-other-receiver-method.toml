@@ -1,0 +1,20 @@
+# An assertion on another type's same-named method is not the owner (#17875).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/other_receiver_method.rs::an_assertion_on_the_owners_own_receiver_is_credited",
+  "crates/ripr/tests/other_receiver_method.rs::an_assertion_on_another_types_same_named_method_is_not_credited",
+]
+fixtures = [
+  "fixtures/same_method_other_receiver_assertion",
+  "fixtures/same_method_other_receiver_inline_constructor",
+  "fixtures/same_method_owner_receiver_assertion",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/same_method_other_receiver_assertion",
+  "fixtures/same_method_other_receiver_inline_constructor",
+  "fixtures/same_method_owner_receiver_assertion",
+]

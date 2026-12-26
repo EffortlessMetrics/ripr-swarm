@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0085"
+code = ["crates/ripr/src/output/typescript_limitations.rs::collect_limitations_from_check_output"]
+tests = [
+  "crates/ripr/src/output/typescript_limitations/tests.rs::bounded_samples_and_renderings_are_independent_of_finding_order",
+  "crates/ripr/tests/cli_smoke/ts_limitations_boundaries.rs::ts_limitations_cli_emits_the_same_samples_when_findings_are_reversed",
+]

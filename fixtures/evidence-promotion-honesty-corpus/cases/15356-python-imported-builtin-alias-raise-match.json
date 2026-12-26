@@ -1,0 +1,28 @@
+{
+  "id": "python_imported_builtin_alias_raise_match",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_imported_builtin_alias_raise_match",
+  "vector": "raised_class_swap_to_an_imported_alias_of_the_old_builtin",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/verlib/version.py::parse_release"
+    }
+  ]
+}

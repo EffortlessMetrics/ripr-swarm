@@ -977,3 +977,10 @@ fn bash_for_round_trip(dir: &RoundTripDir) -> Option<std::path::PathBuf> {
                 })
         })
 }
+
+/// Both cleaners keep a relative leading `..` chain (#19173).
+#[test]
+fn lexical_cleaners_keep_a_leading_parent_chain() {
+    assert_eq!(lexically_clean(Path::new("../..")), PathBuf::from("../.."));
+    assert_eq!(clean_bound_path(Path::new("../..")), PathBuf::from("../.."));
+}

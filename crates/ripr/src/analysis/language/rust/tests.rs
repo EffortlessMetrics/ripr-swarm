@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 #[test]
 fn skipped_unreadable_path_keeps_the_workspace_index_incomplete() {
     use super::workspace_index_spans_workspace as spans;
@@ -17,12 +18,12 @@ use super::{
     diff_changed_rust_line_limit_from_env, diff_identity_from_changed_files,
     diff_index_file_limit_from_env, diff_narrow_index_files_from_env,
     enforce_changed_rust_line_limit, enforce_changed_rust_line_limit_on_selection,
-    is_binary_source_path, is_cargo_binary_invocation, is_diff_scope_oversized,
-    is_generated_rust_file, is_generated_rust_file_with_patterns,
-    limitations_for_absent_changed_files, partial_diff_budgets, partial_diff_budgets_from_env,
-    partition_canonical_form, replace_witnessed_no_path_infection_summary,
-    select_partial_diff_partition, select_partial_diff_partition_with_identity,
-    select_partial_diff_scope, selection_with_open_files, sha256_hex, with_forced_diff_limit_env,
+    is_binary_source_path, is_cargo_binary_invocation, is_generated_rust_file,
+    is_generated_rust_file_with_patterns, limitations_for_absent_changed_files,
+    partial_diff_budgets, partial_diff_budgets_from_env, partition_canonical_form,
+    replace_witnessed_no_path_infection_summary, select_partial_diff_partition,
+    select_partial_diff_partition_with_identity, select_partial_diff_scope,
+    selection_with_open_files, sha256_hex, with_forced_diff_limit_env,
 };
 use crate::analysis::cancellation;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
@@ -38,13 +39,9 @@ use crate::domain::{
 use std::env::VarError;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-rust-adapter-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -2152,7 +2149,7 @@ fn auto_narrows_at_the_threshold_and_refuses_at_the_guard() -> Result<(), String
         || scoped_findings(&root, DependentScopeMode::Auto),
     );
     match refused {
-        Err(error) => assert!(is_diff_scope_oversized(&error), "{error}"),
+        Err(error) => assert!(error.starts_with("diff_scope_oversized:"), "{error}"),
         Ok(_) => return Err("a 1-file guard must refuse the run".to_string()),
     }
     Ok(())
@@ -2175,10 +2172,7 @@ fn auto_refuses_a_core_over_the_guard_before_building_it() -> Result<(), String>
         scoped_findings(&root, DependentScopeMode::Auto)
     });
     match refused {
-        Err(error) => assert!(
-            is_diff_scope_oversized(&error) && error.starts_with("diff_scope_oversized: 2 "),
-            "{error}"
-        ),
+        Err(error) => assert!(error.starts_with("diff_scope_oversized: 2 "), "{error}"),
         Ok(_) => return Err("a two-file core must not fit a 1-file guard".to_string()),
     }
     assert_eq!(
@@ -3311,6 +3305,46 @@ fn changed_rust_line_count_ignores_non_rust_paths() -> Result<(), String> {
     Ok(())
 }
 
+/// #17396: within a language tier the budget reaches production files
+/// before the files the adapter names tests, so a large diff whose test
+/// paths sort first (`src/__tests__/` before `src/logic/`, `tests/` before
+/// `src/`) still analyzes the changed behavior.
+#[test]
+fn partial_selection_admits_production_before_tests_within_a_tier() -> Result<(), String> {
+    let limits = budgets(3, 40);
+    let rust = vec![
+        changed_file("tests/cli.rs", 10, 10),
+        changed_file("src/parse/tests.rs", 10, 0),
+        changed_file("src/parse.rs", 10, 10),
+    ];
+    let scope = select_partial_diff_partition(&rust, &limits, ALL_LANGUAGES)
+        .ok_or("a 50-line diff over a 40-line budget must select a partition")?;
+    assert_eq!(
+        scope.selected_files,
+        vec!["src/parse.rs", "src/parse/tests.rs"]
+    );
+    assert_eq!(scope.unselected_files, vec!["tests/cli.rs"]);
+    assert_eq!(scope.stop_reason, PartialDiffStopReason::LineBudget);
+
+    // The language tier still comes first: a Rust test file is admitted
+    // before a preview-language production file.
+    let mixed = vec![
+        changed_file("src/__tests__/form.test.ts", 15, 0),
+        changed_file("src/logic/form.ts", 15, 0),
+        changed_file("tests/cli.rs", 15, 0),
+    ];
+    let scope = select_partial_diff_partition(&mixed, &limits, ALL_LANGUAGES)
+        .ok_or("a 45-line diff over a 40-line budget must select a partition")?;
+    if cfg!(feature = "lang-typescript") {
+        assert_eq!(
+            scope.selected_files,
+            vec!["tests/cli.rs", "src/logic/form.ts"]
+        );
+        assert_eq!(scope.unselected_files, vec!["src/__tests__/form.test.ts"]);
+    }
+    Ok(())
+}
+
 #[test]
 fn changed_rust_line_guard_measures_the_selected_partition() -> Result<(), String> {
     // #13641: three 2-line files (6 lines) exceed a 4-line guard, but the
@@ -3423,15 +3457,21 @@ fn changed_rust_line_guard_measures_the_selected_partition() -> Result<(), Strin
             &clamped,
             ALL_LANGUAGES,
         );
-        let PartialSelection::NothingFits(files) = &selection else {
+        let PartialSelection::NothingFits(_) = &selection else {
             return Err(format!("{label}: expected NothingFits, got {selection:?}"));
         };
-        assert_eq!(files.len(), nothing_fits.len(), "{label}");
         let refusal = match selection.into_scope() {
             Ok(scope) => return Err(format!("{label}: must refuse, got {scope:?}")),
             Err(refusal) => refusal,
         };
-        assert!(is_diff_scope_oversized(&refusal), "{label}: {refusal}");
+        assert!(refusal.is_diff_scope_oversized(), "{label}: {refusal}");
+        let refusal = refusal.to_string();
+        if !refusal.contains(&format!(
+            "every one of the {} changed file(s)",
+            nothing_fits.len()
+        )) {
+            return Err(format!("{label}: incorrect refused file count: {refusal}"));
+        }
         for needle in [
             "exceeds its language's changed-line limit on its own",
             "over the RIPR_MAX_DIFF_CHANGED_RUST_LINES limit (4)",
@@ -3813,7 +3853,8 @@ fn changed_rust_line_limit_rejects_oversized_diff_before_probe_expansion() -> Re
 
     let message = match enforce_changed_rust_line_limit(&files, 2) {
         Ok(()) => return Err("three changed Rust lines should exceed limit two".to_string()),
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed Rust line guard: {other}")),
     };
 
     for needle in [
@@ -3834,7 +3875,7 @@ fn changed_rust_line_limit_rejects_oversized_diff_before_probe_expansion() -> Re
 #[test]
 fn changed_rust_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_file("src/lib.rs", 1, 1)];
-    enforce_changed_rust_line_limit(&files, 2)
+    Ok(enforce_changed_rust_line_limit(&files, 2)?)
 }
 
 // --- Partial diff-scope partition tests (RIPR-PROP-0019, #1999) ---
@@ -4717,7 +4758,17 @@ fn partition_identity_discriminates_budget_diff_and_version() -> Result<(), Stri
         baseline.partition_identity,
         "the identity must be the sha256 of the canonical form"
     );
-    let bumped = canonical.replacen(PARTIAL_DIFF_SELECTION_VERSION, "partial-diff-v3", 1);
+    // A test-only version string no release will use, so the replacement
+    // stays a real change whatever the production version is.
+    let bumped = canonical.replacen(
+        PARTIAL_DIFF_SELECTION_VERSION,
+        "partial-diff-test-only-bump",
+        1,
+    );
+    assert_ne!(
+        bumped, canonical,
+        "the version bump must change the canonical form"
+    );
     assert_ne!(
         sha256_hex(bumped.as_bytes()),
         baseline.partition_identity,
@@ -5053,6 +5104,8 @@ fn generated_rust_paths_use_conservative_name_and_directory_rules() {
         "src/generated/model.rs",
         "src/gen/model.rs",
         "target/out/model.rs",
+        "crates/api/src/gen/model.rs",
+        "tools/gen/src/out/model.rs",
     ] {
         assert!(
             is_generated_rust_file(Path::new(path)),
@@ -5065,6 +5118,12 @@ fn generated_rust_paths_use_conservative_name_and_directory_rules() {
         "tests/behavior.rs",
         "src/proto/generated/data.ts",
         "out/data.py",
+        // #17527: the directory names only mark generated code below `src`.
+        "regex-automata/tests/gen/dense/mod.rs",
+        "crates/a/tests/generated/main.rs",
+        "tools/gen/src/lib.rs",
+        "tools/out/src/main.rs",
+        "examples/gen/demo.rs",
     ] {
         assert!(
             !is_generated_rust_file(Path::new(path)),
@@ -5349,6 +5408,7 @@ fn no_path_finding_with_infection_summary(summary: &str, evidence: Vec<String>) 
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -7423,7 +7483,7 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         ..Default::default()
     });
     let probe = finding.probe.clone();
-    apply_probe_and_oracle_limits(&mut finding, &probe, &rust_index, None, None, None);
+    apply_probe_and_oracle_limits(&mut finding, &probe, &rust_index, None, None, None, true);
     assert_eq!(
         finding.static_limit_kind,
         Some(StaticLimitKind::WrapperErrorBindingUnresolved),
@@ -7440,7 +7500,7 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         ..Default::default()
     });
     let probe = ffi_finding.probe.clone();
-    apply_probe_and_oracle_limits(&mut ffi_finding, &probe, &ffi_index, None, None, None);
+    apply_probe_and_oracle_limits(&mut ffi_finding, &probe, &ffi_index, None, None, None, true);
     assert_eq!(
         ffi_finding.static_limit_kind,
         Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved),

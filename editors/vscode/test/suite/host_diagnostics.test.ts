@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { runFixtureProducer } from '../actionableQueueFixture';
+import { QUIET_EDITOR_SETTINGS } from '../runTest';
 import {
   HOST_DIAGNOSTICS_DIR_NAME,
   HOST_DIAGNOSTICS_IDENTITY_FILE,
@@ -663,7 +664,7 @@ suite('VS Code test host diagnostics', () => {
     const end = source.indexOf('      await runtime.runTests({', start);
     assert.ok(end > start, 'matrix setup must end before the native host launch');
     const prepare = new Function('fs', 'path', 'process', 'userDataPath', 'matrixRoot',
-      'testServerPath', 'resetHostLogDir',
+      'testServerPath', 'resetHostLogDir', 'QUIET_EDITOR_SETTINGS',
       `let matrixDiagnostics;\n${source.slice(start, end)}\nreturn matrixDiagnostics;`);
     const firstProfile = resolveUserDataDir(root);
     const matrixProfile = path.join(firstProfile, 'multiroot');
@@ -682,8 +683,12 @@ suite('VS Code test host diagnostics', () => {
     const matrixRoot = path.join(root, 'matrix-fixture');
     fs.mkdirSync(matrixRoot);
     const matrix = prepare(fs, path, { env: {} }, firstProfile, matrixRoot,
-      '/unused/test-server', resetHostLogDir) as { userDataDir: string; receiptPath: string };
+      '/unused/test-server', resetHostLogDir, QUIET_EDITOR_SETTINGS) as { userDataDir: string; receiptPath: string };
     assert.strictEqual(matrix.userDataDir, matrixProfile);
+    // #19781: the matrix profile keeps VS Code's chat session from starting.
+    const matrixSettings = JSON.parse(fs.readFileSync(path.join(matrixProfile, 'User', 'settings.json'), 'utf8'));
+    assert.strictEqual(matrixSettings['chat.disableAIFeatures'], true);
+    assert.strictEqual(matrixSettings['workbench.secondarySideBar.defaultVisibility'], 'hidden');
     fs.mkdirSync(matrixLogDir, { recursive: true });
     fs.writeFileSync(path.join(matrixLogDir, '99999999-current.log'), 'CURRENT_MATRIX_FAILURE');
     fs.writeFileSync(matrix.receiptPath, '{"outcome":"failed","phase":"select root A"}');

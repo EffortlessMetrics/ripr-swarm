@@ -8,6 +8,13 @@ import sys
 import tempfile
 import unittest
 
+if __name__ != "__main__":
+    # ROOT comes from argv, which under pytest or unittest discovery is the
+    # runner's own arguments, so every policy read would miss (#19603).
+    raise ImportError(
+        "test_trusted_bundle.py is a script, not a test module: run "
+        "`python .github/actions/pr-candidate-admission/test_trusted_bundle.py --self-test` "
+        "from the repository root, or pass the repository root as its only argument")
 ROOT = (Path(sys.argv[1]).resolve() if sys.argv[1:] != ["--self-test"]
         else Path(__file__).resolve().parents[3])
 sys.argv = sys.argv[:1]
@@ -18,6 +25,12 @@ PIN = "${{ steps.trusted.outputs.sha }}"
 # Replay it with a mocked git so the selector controls do not need a real repo.
 GIT_MOCK = ('git() { case "$1" in fetch) [ -n "$4" ] || return 1; return 0 ;; '
             'rev-list) printf "%s\\n" "$PARENTS" ;; *) return 90 ;; esac; }\n')
+# #17147: the selector compares the preview's first parent with the base branch
+# tip through the compare API. The mock answers only the exact compare path the
+# case expects (`$COMPARE_PATH`) with `$COMPARE_STATUS`; any other read fails.
+GH_COMPARE_MOCK = ('gh() { [ "$1:$2:$3" = "api:--method:GET" ] && [ "$4" = "repos/$REPOSITORY/compare/$COMPARE_PATH" ] '
+                   '&& [ -n "${COMPARE_STATUS:-}" ] || return 1; echo "$COMPARE_STATUS"; }\n')
+IDENTICAL_BASE = dict(REPOSITORY="o/r", COMPARE_PATH=f'{"b"*40}...{"b"*40}', COMPARE_STATUS="identical")
 
 
 def bash():
@@ -26,12 +39,20 @@ def bash():
     prefer Git for Windows' bash and ignore PATH, which a case may poison."""
     if os.name != "nt":
         return "bash"
+    tried = []
     for variable in ("ProgramFiles", "ProgramFiles(x86)"):
         prefix = os.environ.get(variable)
+        if not prefix:
+            tried.append(f"%{variable}% (not set)")
+            continue
         for relative in ("Git/bin/bash.exe", "Git/usr/bin/bash.exe"):
-            if prefix and (Path(prefix) / relative).is_file():
-                return str(Path(prefix) / relative)
-    raise RuntimeError("Git for Windows bash.exe not found under ProgramFiles")
+            candidate = Path(prefix) / relative
+            if candidate.is_file():
+                return str(candidate)
+            tried.append(str(candidate))
+    raise RuntimeError(
+        "Git for Windows bash.exe not found; tried " + ", ".join(tried)
+        + ". Install Git for Windows, or set ProgramFiles to the folder that holds Git")
 
 
 def shell(source):
@@ -288,8 +309,8 @@ class Bundle(unittest.TestCase):
             for collision in (False, True):
                 if collision:
                     (workspace / ".admission-trusted").mkdir()
-                result = subprocess.run([bash(), "-euo", "pipefail", "-c", GIT_MOCK + shell(check)], cwd=workspace,
-                                        env=dict(os.environ, GITHUB_WORKSPACE=str(workspace),
+                result = subprocess.run([bash(), "-euo", "pipefail", "-c", GIT_MOCK + GH_COMPARE_MOCK + shell(check)], cwd=workspace,
+                                        env=dict(os.environ, **IDENTICAL_BASE, GITHUB_WORKSPACE=str(workspace),
                                                  GITHUB_OUTPUT=str(workspace / "outputs"), EVENT_NAME="pull_request",
                                                  PARENTS=f'{"a"*40} {"b"*40} {"d"*40}',
                                                  EXPECTED_BASE="b"*40, EXPECTED_HEAD="d"*40,
@@ -351,23 +372,37 @@ class Bundle(unittest.TestCase):
                     self.assertEqual(result.returncode == 0, bool(live), result)
                     self.assertEqual(output.read_text(), f"sha={live}\n" if live else "")
 
-    def test_pr_preview_matches_current_base_and_head(self):
+    def test_pr_preview_names_the_head_and_a_base_on_the_base_branch(self):
         workflow = (ROOT / ".github/workflows/routed-rust.yml").read_text(encoding="utf-8")
         selector = shell(step(workflow, "Select trusted admission source"))
-        event_sha, current_base, head, old_base = (c * 40 for c in "abcd")
-        for first_parent in (current_base, old_base):
-            with self.subTest(first_parent=first_parent), tempfile.TemporaryDirectory() as directory:
+        event_sha, current_base, head, old_base, other = (c * 40 for c in "abcde")
+        # (first parent, second parent, compare status, admitted). GitHub does not
+        # re-mint the preview when main moves, so a former tip (compare `ahead`)
+        # is admitted (#17147); a base off the branch, an unreadable comparison
+        # or a preview naming another head is still refused.
+        cases = [(current_base, head, "identical", True),
+                 (old_base, head, "ahead", True),
+                 (old_base, head, "diverged", False),
+                 (old_base, head, "behind", False),
+                 (old_base, head, "", False),
+                 (current_base, other, "identical", False)]
+        for first_parent, second_parent, status, admitted in cases:
+            with self.subTest(first_parent=first_parent[0], second_parent=second_parent[0], status=status), \
+                    tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "outputs"
                 output.touch()
                 env = dict(os.environ, EVENT_NAME="pull_request", EVENT_SHA=event_sha,
                            EXPECTED_BASE=current_base, EXPECTED_HEAD=head,
-                           PARENTS=f"{event_sha} {first_parent} {head}",
+                           PARENTS=f"{event_sha} {first_parent} {second_parent}",
+                           REPOSITORY="o/r", COMPARE_PATH=f"{first_parent}...{current_base}",
+                           COMPARE_STATUS=status,
                            GITHUB_WORKSPACE=directory, GITHUB_OUTPUT=str(output))
-                result = subprocess.run([bash(), "-euo", "pipefail", "-c", GIT_MOCK + selector],
+                result = subprocess.run([bash(), "-euo", "pipefail", "-c", GIT_MOCK + GH_COMPARE_MOCK + selector],
                                         env=env, capture_output=True)
-                if first_parent == current_base:
+                if admitted:
                     self.assertEqual(result.returncode, 0, result)
-                    self.assertEqual(output.read_text(), f"sha={current_base}\n")
+                    # The trusted bundle follows the judged tree's own base.
+                    self.assertEqual(output.read_text(), f"sha={first_parent}\n")
                 else:
                     self.assertNotEqual(result.returncode, 0, result)
                     self.assertEqual(output.read_text(), "")
@@ -383,14 +418,14 @@ class Bundle(unittest.TestCase):
                                             ("workflow_dispatch", "EVENT_SHA", "a")]:
                 for missing in (False, True):
                     with self.subTest(event=event, missing=missing):
-                        env = dict(os.environ, GITHUB_WORKSPACE=temporary, GITHUB_OUTPUT=str(output),
+                        env = dict(os.environ, **IDENTICAL_BASE, GITHUB_WORKSPACE=temporary, GITHUB_OUTPUT=str(output),
                                    EVENT_NAME=event, PARENTS=f'{"a"*40} {"b"*40} {"d"*40}',
                                    EXPECTED_BASE="b"*40, EXPECTED_HEAD="d"*40,
                                    GROUP_BASE_SHA="c"*40, EVENT_SHA="a"*40)
                         if missing:
                             env[field] = ""
                         output.write_text("", encoding="utf-8")
-                        result = subprocess.run([bash(), "-euo", "pipefail", "-c", GIT_MOCK + shell(check)],
+                        result = subprocess.run([bash(), "-euo", "pipefail", "-c", GIT_MOCK + GH_COMPARE_MOCK + shell(check)],
                                                 env=env, capture_output=True)
                         self.assertEqual(result.returncode, int(missing), result)
                         self.assertEqual(output.read_text(encoding="utf-8"), "" if missing else "sha="+expected*40+"\n")

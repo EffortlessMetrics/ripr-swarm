@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 use crate::agent::command_specs::agent_verify_command_spec;
 

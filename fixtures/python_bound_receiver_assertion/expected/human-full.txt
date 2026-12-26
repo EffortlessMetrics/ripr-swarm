@@ -45,7 +45,7 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
   - local flow reaches returned value: return amount * 3 (line 3)
-  - related test tests/test_cart.py:4 test_total_on_the_owner_receiver uses strong exact value oracle: assert other.total(10) == 30
+  - related test tests/test_cart.py:4 test_total_on_the_owner_receiver uses strong exact value oracle: assert cart.total(10) == 30
 
 Weakness
   - Related Python test reaches `total` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check

@@ -23,7 +23,10 @@ export type RiprStatusKind =
   | 'ready'
   | 'analysisRunning'
   | 'analysisReady'
+  | 'analysisFiltered'
   | 'analysisLimited'
+  | 'analysisDeferred'
+  | 'analysisStaticLimit'
   | 'languageNotEnabled'
   | 'gapActionable'
   | 'gapNoAction'
@@ -82,7 +85,15 @@ export interface FirstUsefulActionStatus {
  *   the run but withheld evidence, #4326), the workspace is untrusted or
  *   ambiguous, or the gap-artifact validation flagged something. These are
  *   degraded-but-not-failed states. Unsaved-buffer `stale` uses the default
- *   colour (#5319).
+ *   colour (#5319). `analysisDeferred` (interactive save deferred the spot
+ *   inventory, `seams_deferred`) also uses the default colour: it is the
+ *   normal state after every save, so a warning there would be the steady
+ *   state (#17414 finding 7). Its own icon and text still disclose it.
+ *   `analysisStaticLimit` (a `limited` run whose components all completed,
+ *   so the limit comes from findings that name a static analysis limit) also
+ *   uses the default colour: a refresh re-derives the same limit, so on such a
+ *   workspace a warning would be the steady state (#19689 finding 1). Its
+ *   `$(info)` icon and text still disclose it.
  * - default: transient (analysisRunning/starting/analysisQueued), idle
  *   (ready/analysisReady/gapActionable/...), and the initial `stopped`
  *   state. Setting a colour here would cry wolf; the codicon + text already
@@ -116,7 +127,9 @@ export function shouldShowMainStatusBar(kind: RiprStatusKind): boolean {
 
 /**
  * `analysisLimited` is intentionally not projectable (#4326): the run withheld
- * evidence, so the first-useful-action report must not be projected over the
+ * evidence, `analysisDeferred` likewise lacks spot and gap evidence, and
+ * `analysisStaticLimit` has findings ripr could not trace, so the
+ * first-useful-action report must not be projected over the
  * degraded warning, and the `stale`-kind "editor evidence is stale" branch does
  * not apply to it either.
  */
@@ -138,6 +151,12 @@ export function shouldInlineFirstUsefulAction(kind: RiprStatusKind): boolean {
     && kind !== 'gapNoAction';
 }
 
+/**
+ * Status-bar text. Every state has its own words: the icon and the theme
+ * background repeat the meaning, they never carry it alone (#17835), so the
+ * state reads the same for a screen reader, a color-blind user and a theme
+ * that draws the icons differently.
+ */
 export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulActionStatus): string {
   if (firstAction && shouldInlineFirstUsefulAction(kind)) {
     if (
@@ -145,7 +164,7 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       firstAction.status === 'missing_required_artifact' ||
       firstAction.status === 'unchanged_after_attempt'
     ) {
-      return '$(warning) ripr: first action';
+      return '$(warning) ripr: first action needs attention';
     }
     if (
       firstAction.status === 'already_improved' ||
@@ -155,9 +174,9 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       firstAction.status === 'acknowledged' ||
       firstAction.status === 'waived'
     ) {
-      return '$(pass) ripr: first action';
+      return '$(pass) ripr: no repair needed';
     }
-    return '$(lightbulb) ripr: first action';
+    return '$(lightbulb) ripr: first action ready';
   }
   switch (kind) {
     case 'disabled':
@@ -175,7 +194,7 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
     case 'serverFailed':
       return '$(warning) ripr: server failed';
     case 'circuitOpen':
-      return '$(error) ripr: circuit open';
+      return '$(error) ripr: server stopped';
     case 'starting':
       return '$(sync~spin) ripr: starting';
     case 'ready':
@@ -186,8 +205,14 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       return '$(sync~spin) ripr: analyzing';
     case 'analysisReady':
       return '$(check) ripr: diagnostics';
+    case 'analysisFiltered':
+      return '$(filter) ripr: findings hidden';
     case 'analysisLimited':
       return '$(warning) ripr: limited';
+    case 'analysisDeferred':
+      return '$(history) ripr: spots deferred';
+    case 'analysisStaticLimit':
+      return '$(info) ripr: static limit';
     case 'languageNotEnabled':
       return '$(warning) ripr: language off';
     case 'gapActionable':
@@ -294,6 +319,7 @@ export function statusBarColors(kind: RiprStatusKind): StatusBarColors | undefin
         background: new vscode.ThemeColor('statusBarItem.errorBackground'),
         foreground: new vscode.ThemeColor('statusBarItem.errorForeground'),
       };
+    case 'analysisFiltered':
     case 'analysisLimited':
     case 'languageNotEnabled':
     case 'workspaceAmbiguous':

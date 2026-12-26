@@ -21,6 +21,7 @@ mod denominator_floor;
 mod editor_validators;
 mod gap_validators;
 mod general_validators;
+mod go_judged;
 mod installed_journey;
 mod installed_journey_recipe;
 mod installed_journey_refresh;
@@ -89,6 +90,15 @@ pub(crate) fn check_fixture_contracts() -> Result<(), String> {
     }
 
     let mut violations = floor.violations;
+    let go_pack = fixtures_dir.join("go-judged-corpus");
+    if go_pack.exists() {
+        match go_judged::check(&go_pack) {
+            Ok(selected) => println!(
+                "Go synthetic inputs: selected={selected}, judged=0, unjudged={selected}, inconclusive=0, invalid=0, omitted=0; quality unavailable"
+            ),
+            Err(error) => violations.push(format!("Go synthetic inputs: {error}")),
+        }
+    }
     validate_evidence_record_contract_fixture_corpus(&mut violations)?;
     validate_lane1_evidence_quality_failure_fixture_corpus(&mut violations)?;
     let benchmark_disclosure = validate_evidence_quality_benchmark_fixture_corpus(&mut violations)?;
@@ -2080,6 +2090,53 @@ pub(crate) const TYPESCRIPT_PREVIEW_FALSE_ACTIONABLE_AUDIT_REQUIRED_CASES: &[(&s
     ("mocked_module_limit", "named_static_limitation"),
     ("decorator_indirection_limit", "named_static_limitation"),
     ("dynamic_dispatch_limit", "named_static_limitation"),
+    (
+        "repair_packet_boundary_constant_unresolved",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_boundary_literal_guarded",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_boundary_parameter_written",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_boundary_unreachable",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_wrong_family_target_shape",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_wrong_family_oracle",
+        "candidate_future_support",
+    ),
+    ("private_member_reach_unknown", "candidate_future_support"),
+    ("custom_matcher_unresolved", "candidate_future_support"),
+    ("spy_fabricated_observer", "must_remain_non_actionable"),
+    (
+        "table_case_unresolved_row_binding",
+        "candidate_future_support",
+    ),
+    (
+        "javascript_exact_oracle_incomplete_packet",
+        "candidate_future_support",
+    ),
+    (
+        "javascript_push_argument_unconfirmed_effect",
+        "candidate_future_support",
+    ),
+    (
+        "javascript_missing_import_graph_limit",
+        "named_static_limitation",
+    ),
+    (
+        "javascript_metaprogramming_limit",
+        "named_static_limitation",
+    ),
 ];
 
 pub(crate) const USER_SURFACE_PROJECTION_REQUIRED_SURFACES: &[&str] =

@@ -1,0 +1,5 @@
+--- a/subject.go
++++ b/subject.go
+@@ -5,1 +5,1 @@
+-func (Impl) Value() int { return 1 }
++func (Impl) Value() int { return 2 }

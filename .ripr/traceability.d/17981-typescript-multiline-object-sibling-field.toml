@@ -1,0 +1,24 @@
+# Registers the multi-line returned-literal sibling-field rule (#17981) under
+# RIPR-SPEC-0243 rule 24 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_multiline_object_sibling_field.rs::a_sibling_field_read_does_not_witness_a_field_on_its_own_line",
+  "crates/ripr/tests/typescript_multiline_object_sibling_field.rs::a_read_of_the_changed_field_keeps_its_credit_in_every_layout",
+  "crates/ripr/tests/typescript_multiline_object_sibling_field.rs::whole_result_and_alias_reads_of_the_changed_field_keep_their_credit",
+  "crates/ripr/tests/typescript_multiline_object_sibling_field.rs::a_literal_that_is_not_plainly_the_owners_result_keeps_the_existing_reading",
+]
+fixtures = [
+  "fixtures/ts_multiline_object_sibling_field",
+  "fixtures/ts_multiline_object_changed_field",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/probe_shape.rs::ts_changed_multiline_object_fields",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/ts_multiline_object_sibling_field",
+  "fixtures/ts_multiline_object_changed_field",
+]

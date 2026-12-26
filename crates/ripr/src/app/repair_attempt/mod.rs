@@ -15,6 +15,7 @@ use crate::edit_cage::{
     AttemptBaseline, EditCagePolicy, EditCageVerdict, HeadMovement,
     evaluate_repository_edit_cage_with_head_movement,
 };
+use ripr_contract::domain::repair_attempt_wire_is_valid;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -63,16 +64,12 @@ pub(crate) struct RepairAttemptId(String);
 impl RepairAttemptId {
     pub(crate) fn parse(value: impl Into<String>) -> Result<Self, String> {
         let value = value.into();
-        let Some(suffix) = value.strip_prefix(REPAIR_ATTEMPT_ID_PREFIX) else {
+        let Some(_suffix) = value.strip_prefix(REPAIR_ATTEMPT_ID_PREFIX) else {
             return Err(format!(
                 "repair attempt ID must start with `{REPAIR_ATTEMPT_ID_PREFIX}`; copy the ID that `ripr agent repair` printed or `ripr agent status` lists"
             ));
         };
-        if suffix.len() != REPAIR_ATTEMPT_ID_HEX_LEN
-            || !suffix
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-        {
+        if !repair_attempt_wire_is_valid(&value) {
             return Err(format!(
                 "repair attempt ID suffix must contain {REPAIR_ATTEMPT_ID_HEX_LEN} lowercase hexadecimal characters; copy the ID that `ripr agent repair` printed or `ripr agent status` lists"
             ));
@@ -2365,6 +2362,23 @@ pub(crate) fn read_terminal_artifact_bytes(
         artifact,
         crate::bounded_input::MAX_CLI_INPUT_BYTES,
     )
+}
+
+/// Most bytes [`read_attempt_artifact_by_role`] reads for a display-only
+/// lookup such as the `ripr continue` selection listing (#15266).
+pub(crate) const ATTEMPT_ARTIFACT_DISPLAY_READ_LIMIT: u64 = 1024 * 1024;
+
+/// The retained artifact for `role`, read through the store's containment,
+/// regular-file, size-cap and digest checks. `None` when the manifest has no
+/// such artifact or any check refuses it.
+pub(crate) fn read_attempt_artifact_by_role(
+    root: &Path,
+    manifest: &RepairAttemptManifest,
+    role: &str,
+    limit: u64,
+) -> Option<Vec<u8>> {
+    let artifact = find_manifest_artifact_by_role(manifest, role)?;
+    read_attempt_artifact_bytes_with_limit(root, manifest, artifact, limit).ok()
 }
 
 fn read_attempt_artifact_bytes_with_limit(
@@ -4872,11 +4886,12 @@ fn missing_manifest_refusal(attempt_id: &RepairAttemptId, path: &Path) -> String
 /// First-commit advice only when Git establishes an unborn HEAD; a committed
 /// checkout whose HEAD ripr cannot use (for example a SHA-256 object ID) keeps
 /// the underlying diagnosis without being told to commit again (#16345 review).
+/// The unborn case is already diagnosed, so it states that in plain words and
+/// leaves out the failed `git rev-parse` invocation and Git's own `fatal:`
+/// text, which name nothing the user can act on.
 fn concrete_head_refusal(root: &Path, error: &str) -> String {
     match crate::analysis::probe_head_ref_state(root, None) {
-        crate::analysis::HeadRefState::Unborn => format!(
-            "repair attempt requires a concrete repository HEAD: {error}; commit the repository at least once, then rerun"
-        ),
+        crate::analysis::HeadRefState::Unborn => "a repair attempt needs a committed base, and this repository has no commits yet; commit once, then rerun".to_string(),
         _ => format!(
             "repair attempt requires a concrete repository HEAD: {error}; fix the Git problem it names, then rerun"
         ),
@@ -5148,9 +5163,13 @@ pub(crate) fn replace_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), S
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    if let Err(error) = std::fs::rename(&temporary, path) {
+    if let Err(error) = crate::atomic_file::replace_retry::rename_replacing(&temporary, path) {
         let _ = std::fs::remove_file(&temporary);
-        return Err(format!("replace {} failed: {error}", path.display()));
+        let error = crate::atomic_file::replace_retry::with_holder_hint(path, error);
+        return Err(format!(
+            "replace {} failed: {error}",
+            crate::output::path::human_path_text(&path.to_string_lossy(), cfg!(windows))
+        ));
     }
     Ok(())
 }
@@ -5781,10 +5800,29 @@ fn dirty_premise_paths(
     attempt_id: Option<&RepairAttemptId>,
     keep: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
+    dirty_premise_paths_in(
+        root,
+        &tracked_dirty_paths(root, head)?,
+        store,
+        attempt_id,
+        keep,
+    )
+}
+
+/// [`dirty_premise_paths`] over an inventory the caller already read with
+/// [`tracked_dirty_paths`].
+fn dirty_premise_paths_in(
+    root: &Path,
+    tracked: &[String],
+    store: Option<&Path>,
+    attempt_id: Option<&RepairAttemptId>,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     let operational = operational_write_rules(root, store, attempt_id)?;
-    Ok(tracked_dirty_paths(root, head)?
-        .into_iter()
+    Ok(tracked
+        .iter()
         .filter(|path| !operational.iter().any(|rule| rule.matches(path)) && keep(path))
+        .cloned()
         .collect())
 }
 
@@ -5811,12 +5849,14 @@ fn dirty_premise_paths(
 /// non-empty answer means the start refuses; an empty one does not promise
 /// it starts (a dirty test file outside the packet's surface can still
 /// refuse; [`seam_start_refused_files`] adds those files, #16519).
-pub(crate) fn seam_start_dirty_premise(
+///
+/// `tracked` is [`seam_start_tracked_dirty_paths`] for `root`.
+fn seam_start_dirty_premise(
     root: &Path,
     held_target: Option<&str>,
+    tracked: &[String],
 ) -> Result<Vec<String>, String> {
-    let head = crate::agent::artifact::current_git_head(root)?;
-    refuse_line_break_paths(dirty_premise_paths(root, &head, None, None, |path| {
+    refuse_line_break_paths(dirty_premise_paths_in(root, tracked, None, None, |path| {
         match dirty_path_sniff(root, path) {
             DirtyPathSniff::Production | DirtyPathSniff::Deleted => true,
             DirtyPathSniff::InlineTestModule => held_target != Some(path),
@@ -5838,13 +5878,22 @@ pub(crate) fn seam_start_refused_files(
     held_target: Option<&str>,
     entry: &crate::analysis::ClassifiedSeam,
 ) -> Result<Vec<String>, String> {
-    let mut files = seam_start_dirty_premise(root, held_target)?;
-    for file in seam_start_surface_refusals(root, entry)? {
+    let tracked = seam_start_tracked_dirty_paths(root)?;
+    let mut files = seam_start_dirty_premise(root, held_target, &tracked)?;
+    for file in seam_start_surface_refusals(root, entry, &tracked)? {
         if !files.contains(&file) {
             files.push(file);
         }
     }
     Ok(files)
+}
+
+/// Tracked paths that differ from the current HEAD, read once for both
+/// checks of [`seam_start_refused_files`]: one HEAD read and one inventory
+/// instead of two of each, and both checks see the same snapshot.
+fn seam_start_tracked_dirty_paths(root: &Path) -> Result<Vec<String>, String> {
+    let head = crate::agent::artifact::current_git_head(root)?;
+    tracked_dirty_paths(root, &head)
 }
 
 /// The files the before phase's exact surface check refuses a start of
@@ -5865,9 +5914,12 @@ pub(crate) fn seam_start_refused_files(
 /// prints a start folds them into its commit step. An error means the check
 /// could not run (no head, a packet with no edit target, a git failure, a
 /// line-breaking name), and callers then offer no start.
-pub(crate) fn seam_start_surface_refusals(
+///
+/// `tracked` is [`seam_start_tracked_dirty_paths`] for `root`.
+fn seam_start_surface_refusals(
     root: &Path,
     entry: &crate::analysis::ClassifiedSeam,
+    tracked: &[String],
 ) -> Result<Vec<String>, String> {
     let seam_id = entry.seam.id().as_str();
     let mut files = Vec::new();
@@ -5890,8 +5942,7 @@ pub(crate) fn seam_start_surface_refusals(
         None,
         RepairAttemptStoreAccess::Open,
     )?;
-    let head = crate::agent::artifact::current_git_head(root)?;
-    for path in trusted_head_surface_violations(root, &policy, &[], &head)? {
+    for path in trusted_head_surface_violations_in(root, &policy, &[], tracked.to_vec())? {
         if !files.contains(&path) {
             files.push(path);
         }
@@ -6142,7 +6193,22 @@ pub(crate) fn trusted_head_surface_violations(
     observed_changes: &[String],
     head: &str,
 ) -> Result<Vec<String>, String> {
-    let tracked = tracked_dirty_paths(root, head)?;
+    trusted_head_surface_violations_in(
+        root,
+        policy,
+        observed_changes,
+        tracked_dirty_paths(root, head)?,
+    )
+}
+
+/// [`trusted_head_surface_violations`] over `tracked`, an inventory the
+/// caller already read with [`tracked_dirty_paths`].
+fn trusted_head_surface_violations_in(
+    root: &Path,
+    policy: &EditCagePolicy,
+    observed_changes: &[String],
+    tracked: Vec<String>,
+) -> Result<Vec<String>, String> {
     let untracked = git_paths(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let observed = observed_changes
         .iter()

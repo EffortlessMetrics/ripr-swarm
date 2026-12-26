@@ -1,0 +1,8 @@
+diff --git a/src/is.ts b/src/is.ts
+index 1111111..2222222 100644
+--- a/src/is.ts
++++ b/src/is.ts
+@@ -1,2 +1,2 @@
+ export const isTyped = (p: any): boolean =>
+-  ArrayBuffer.isView(p) && !(p instanceof DataView);
++  ArrayBuffer.isView(p);

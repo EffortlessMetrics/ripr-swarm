@@ -1,0 +1,45 @@
+{
+  "case_id": "deco-named-constructor-import",
+  "subject_id": "authored-ts-jest-decorators",
+  "diff": "cases/deco-named-constructor-import.diff",
+  "anchor": {
+    "file": "src/ledger-named.ts",
+    "line": 4
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "return_value",
+  "test_shape": "jest_decorator_named_constructor_tobe",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "npx jest --ci --runInBand",
+    "toolchain": "Node.js v24.22.1, Jest 30.5.2, ts-jest 29.4.14, TypeScript 5.9.3, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return original.call(this, n) + 1;",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "named constructor import preserves the decorated result",
+        "equivalence_review": "Adding one to the wrapped result changes the asserted result from six to seven."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "The named import aliases Ledger to Book. The exact result asserted on the resulting instance distinguishes the edited decorator.",
+  "labeling_observation": {
+    "ripr_commit": "75e12f715069fdbf38247a5c463fe59953c5242e",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

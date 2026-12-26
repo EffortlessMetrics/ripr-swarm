@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-projection-with-message",
+  "origin": "authored",
+  "version_label": "Authored 2026-12-09 for an indexed owner result with a formatted assertion failure message (#7953)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "ebc3a4fc63cd815b77e49f48634222a25860f34624719f1d32e9f5fd02698a8d"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "c73b2742d3f7b37ea981b29463ad3721d4ce335e96b739c3d14cb48aeea48223"
+    }
+  ]
+}

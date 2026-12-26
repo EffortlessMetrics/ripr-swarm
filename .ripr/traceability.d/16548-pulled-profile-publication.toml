@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0105"
+tests = [
+  "crates/ripr/tests/lsp_lifecycle/configuration_permutation.rs::refresh_publishes_the_pulled_diagnostic_profile_over_stdio",
+]

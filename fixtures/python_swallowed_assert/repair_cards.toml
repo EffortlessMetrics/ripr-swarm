@@ -1,0 +1,7 @@
+[[card]]
+alignment = "FamilySelection"
+count = 2
+
+[[card]]
+alignment = "NoStrongOracle"
+count = 1

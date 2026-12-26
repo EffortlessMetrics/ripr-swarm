@@ -746,6 +746,7 @@ pub(super) fn collect_repair_packet_from_ledger(
     });
     let ledger_record = serde_json::json!({
         "typescript_package_root": record.typescript_package_root,
+        "verify_cwd": record.verify_cwd,
     });
     if let Some(clipboard) = crate::output::markdown::verify_command_clipboard_for_record(
         root,
@@ -757,7 +758,13 @@ pub(super) fn collect_repair_packet_from_ledger(
     serde_json::from_value(result).ok()
 }
 
-pub(super) fn no_repair_packet_reason(gap_id: Option<&str>) -> String {
+pub(super) fn no_repair_packet_reason(root: &Path, gap_id: Option<&str>) -> String {
+    no_repair_packet_reason_for(root, gap_id, cfg!(windows))
+}
+
+/// Host-parameterised core of [`no_repair_packet_reason`], so a Linux run
+/// proves the Windows console quoting too.
+fn no_repair_packet_reason_for(root: &Path, gap_id: Option<&str>, windows: bool) -> String {
     let subject = match gap_id {
         Some(id) => {
             let mut echoed: String = id.chars().take(ECHOED_ID_MAX_CHARS).collect();
@@ -772,10 +779,25 @@ pub(super) fn no_repair_packet_reason(gap_id: Option<&str>) -> String {
     // repair start it prints), not the whole-repo pilot or gap-ledger
     // recipes. `ripr repair <id>` resolves Rust seams only; Python and
     // TypeScript gaps start through the gap-bound command `check` prints.
+    // #16984: that route does not write either packet source, so the reason
+    // says so instead of reading as a way to make this command answer.
+    // #18179: the commands name the server's workspace root, because an
+    // editor terminal is not necessarily open there (multi-root, a
+    // subfolder). A root the editor could not copy is named in words instead
+    // of falling back to a portable `--root .`.
+    let route = match crate::lsp::gap_artifacts::workspace_root_flag_for(root, windows) {
+        Some(flag) => format!(
+            "run `ripr check {flag}` to list the gaps on your change, then run the repair start \
+it prints for one (`ripr repair <id> {flag}` for Rust)"
+        ),
+        None => "run `ripr check` from the workspace root to list the gaps on your change, then \
+run the repair start it prints for one (`ripr repair <id>` from the same directory for Rust)"
+            .to_string(),
+    };
     format!(
         "{subject}: neither {DEFAULT_ACTIONABLE_GAPS_OUT} nor {DEFAULT_GAP_DECISION_LEDGER_OUT} \
-holds one; run `ripr check --root .` to list the gaps on your change, then run the repair \
-start it prints for one (`ripr repair <id> --root .` for Rust)"
+holds one, and this command reads only those files (`ripr check` writes neither); to repair \
+from the CLI instead, {route}"
     )
 }
 
@@ -806,6 +828,7 @@ pub(super) fn gap_record_matches(record: &GapRecord, gap_id: &str) -> bool {
 pub(super) fn evidence_context_packet(
     snapshot: &AnalysisSnapshot,
     entry: &ClassifiedSeam,
+    config: Option<&crate::config::RiprConfig>,
 ) -> LSPAny {
     // #4001/#3999: loop commands bind the snapshot's selected workspace root,
     // not the language-server process working directory; the packet's
@@ -815,7 +838,7 @@ pub(super) fn evidence_context_packet(
     let evidence = &entry.evidence;
     let seam_id = seam.id().as_str();
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    let related_test = evidence.related_tests.first();
+    let related_test = crate::analysis::test_grip_evidence::related_test_to_follow(evidence);
     let missing_discriminator = evidence
         .missing_discriminators
         .first()
@@ -880,8 +903,12 @@ pub(super) fn evidence_context_packet(
         },
         // The repair start only for a seam `agent repair` would accept (the
         // fail-closed repair-packet flip, RIPR-SPEC-0087 §8, plus a
-        // test-surface target); `null` otherwise (#3906).
-        "repair_command": crate::lsp::actions::seam_repair_start_command(entry, snapshot, &root),
+        // test-surface target, and a class and file the configuration keeps
+        // in agent results, #19062); `null` otherwise (#3906).
+        "repair_command": crate::lsp::actions::seam_repair_start_command(entry, snapshot, &root)
+            .filter(|_| {
+                !crate::output::evidence_record::repair_start_configured_off(entry, config)
+            }),
         "agent_packet_command": loop_commands::agent_packet_command(
             &root,
             seam_id,
@@ -924,3 +951,9 @@ pub(super) fn evidence_stage_status(evidence: &StageEvidence) -> &'static str {
         StageState::NotApplicable => "not_applicable",
     }
 }
+
+// Unix-only: these roots are absolute only on Unix; the `windows` argument
+// still proves the console quoting form from a Linux run.
+#[cfg(all(test, unix))]
+#[path = "no_repair_packet_reason_tests.rs"]
+mod no_repair_packet_reason_tests;

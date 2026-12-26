@@ -41,8 +41,18 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `namespace_member_of` (#13592, implementation tables). `15`: module
 /// entries reach built values and module-private class methods (#15928).
 /// `16`: CommonJS export writes are module entries, which carry
-/// `commonjs_whole` (#16369).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "16";
+/// `commonjs_whole` (#16369). `17`: complete CommonJS export keys and
+/// uniquely bound plain require destructures (#16493). `18`: assertions
+/// retain the original byte offset of their observed argument for repair
+/// binding (#16708). `19`: default-object reach records the exported property names (#17493).
+/// `20`: tests carry `require_rebound_in_file` (#6940 review). `21`: tests
+/// carry `testing_module_receivers` (#18085 body form). `22`: module entries
+/// carry `exported_class`, and members of exported classes reach the helpers
+/// they call (#17560). `23`: test-file mocks carry declaring call sites
+/// (`file`, line) for `mocked_module` limitation samples (#17574). `24`:
+/// owners carry rebound export slot names separately from
+/// `commonjs_whole_function` (#19408).
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "24";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
@@ -67,6 +77,18 @@ pub(crate) struct TypeScriptFileFactKey {
     alias_digest: (u64, u64),
 }
 
+/// Hash of the workspace root's identity, not its spelling (#17533). The same
+/// root reached as `.` (run from the root), as an absolute path (run from a
+/// package directory, or `--root /abs`) or as `./` must share per-file facts;
+/// hashing the spelling made every switch recompute and overwrite them, since
+/// the entry filename leaves the root out. Falls back to the spelling when
+/// the root cannot be resolved (it then cannot match another spelling).
+fn workspace_root_identity_hash(workspace_root: &Path) -> String {
+    let resolved = std::fs::canonicalize(workspace_root);
+    let identity = resolved.as_deref().unwrap_or(workspace_root);
+    seam_cache::hash_str(&identity.to_string_lossy())
+}
+
 impl TypeScriptFileFactKey {
     pub(crate) fn new(
         relative: &Path,
@@ -89,7 +111,7 @@ impl TypeScriptFileFactKey {
             analyzer_version: crate::build_identity::cache_identity().to_string(),
             file_path: normalized_path(relative),
             content_hash: seam_cache::hash_str(source),
-            workspace_root_hash: seam_cache::hash_str(&workspace_root.to_string_lossy()),
+            workspace_root_hash: workspace_root_identity_hash(workspace_root),
             alias_digest,
         }
     }
@@ -320,6 +342,8 @@ impl TypeScriptFileFactStore {
             .get_or_init(|| {
                 seam_cache::cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| seam_cache::cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| seam_cache::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }

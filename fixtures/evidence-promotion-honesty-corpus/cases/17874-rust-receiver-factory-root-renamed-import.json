@@ -1,0 +1,25 @@
+{
+  "id": "17874-rust-receiver-factory-root-renamed-import",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/receiver_factory_root_renamed_import",
+  "vector": "renamed_root_import_is_not_the_workspace_factory",
+  "control": "must_stay_reachable_unrevealed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

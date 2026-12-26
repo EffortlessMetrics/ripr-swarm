@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{array_field, escape, field, float_field, number_field};
 
 #[test]

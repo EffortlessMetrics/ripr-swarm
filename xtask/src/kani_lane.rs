@@ -28,6 +28,9 @@ const HARNESS_PACKAGES: [(&str, &str); 2] = [
 const REPORT_DIR: &str = "target/ripr/reports";
 /// Whole-run wall-clock deadline; a wedged solver is `NOT-ESTABLISHED`.
 const DEFAULT_TIMEOUT_SECS: u64 = 3600;
+/// An independent upper bound on the pre-run cargo-kani availability probe.
+/// The caller's smaller requested run timeout also caps this preliminary step.
+const MAX_KANI_VERSION_PROBE_SECS: u64 = 10;
 /// Per-harness deadline handed to Kani, so one non-terminating harness is
 /// `NOT-ESTABLISHED` for itself and the rest of the lane still reports. The
 /// slowest verified harness runs about four minutes; this leaves headroom
@@ -268,7 +271,8 @@ fn parse_cover_summary(line: &str) -> Option<CoverSummary> {
                 if undetermined == 0 {
                     return None;
                 }
-            } else if let Some(value) = detail.strip_suffix(" unreachable") {
+            } else {
+                let value = detail.strip_suffix(" unreachable")?;
                 if unreachable != 0 {
                     return None;
                 }
@@ -276,8 +280,6 @@ fn parse_cover_summary(line: &str) -> Option<CoverSummary> {
                 if unreachable == 0 {
                     return None;
                 }
-            } else {
-                return None;
             }
         }
     }
@@ -441,53 +443,106 @@ fn collect_sources(root: &Path, files: &mut Vec<(String, String)>) -> Result<(),
     Ok(())
 }
 
-fn tool_available(report: &mut machine::Report) -> bool {
-    let started = Instant::now();
+/// Availability is a separate subprocess and must never wait without a bound.
+/// The one bounded probe is journaled as observed (exit status, timeout state
+/// and both streams, on failure too) before its refusal is derived, so the
+/// Markdown reason uses fixed vocabulary and never arbitrary child text.
+fn tool_available(timeout_secs: u64, report: &mut machine::Report) -> Result<(), String> {
+    let budget = Duration::from_secs(timeout_secs.clamp(1, MAX_KANI_VERSION_PROBE_SECS));
     let argv = vec!["kani".to_string(), "--version".to_string()];
-    // Keep the existing preflight executor. #12581 owns its bounded successor;
-    // timeout_ms=null explicitly discloses this precursor's missing deadline.
-    match run::capture_output("cargo", &["kani", "--version"], "cargo kani --version") {
-        Ok(captured) => {
-            let available = captured.status.success();
-            report.capture(
-                machine::InvocationContext {
-                    package: "@preflight",
-                    argv: &argv,
-                    budget: None,
-                    elapsed: started.elapsed(),
-                    harnesses: &[],
-                },
-                machine::CaptureOutcome {
-                    exit_code: captured.status.code(),
-                    exit_success: Some(available),
-                    timed_out: false,
-                    stdout: Some(&captured.stdout),
-                    stderr: Some(&captured.stderr),
-                    error: None,
-                },
-            );
-            available
-        }
+    let started = Instant::now();
+    let captured = run::capture_output_with_timeout_typed(
+        "cargo",
+        &argv,
+        &[("CARGO_TERM_COLOR", "never")],
+        budget,
+        "cargo kani --version",
+    );
+    let context = machine::InvocationContext {
+        package: "@preflight",
+        argv: &argv,
+        budget: Some(budget),
+        elapsed: started.elapsed(),
+        harnesses: &[],
+    };
+    let output = match captured {
+        Ok(output) => output,
         Err(error) => {
+            let reason = probe_capture_failure_reason(error.kind);
             report.capture(
-                machine::InvocationContext {
-                    package: "@preflight",
-                    argv: &argv,
-                    budget: None,
-                    elapsed: started.elapsed(),
-                    harnesses: &[],
-                },
+                context,
                 machine::CaptureOutcome {
                     exit_code: None,
                     exit_success: None,
                     timed_out: false,
                     stdout: None,
                     stderr: None,
-                    error: Some(&error),
+                    error: Some(&error.into_message()),
                 },
             );
-            false
+            return Err(reason.to_string());
         }
+    };
+    report.capture(
+        context,
+        machine::CaptureOutcome {
+            exit_code: output.status.as_ref().and_then(|status| status.code()),
+            exit_success: output.status.as_ref().map(|status| status.success()),
+            timed_out: output.timed_out,
+            stdout: Some(&output.stdout),
+            stderr: Some(&output.stderr),
+            error: None,
+        },
+    );
+    probe_refusal(&output, budget).map_or(Ok(()), Err)
+}
+
+/// The fixed-vocabulary reason an observed probe does not establish the tool.
+fn probe_refusal(output: &run::TimedOutput, budget: Duration) -> Option<String> {
+    if output.timed_out {
+        let units = if budget.as_secs() == 1 {
+            "second"
+        } else {
+            "seconds"
+        };
+        return Some(format!(
+            "cargo kani --version timed out after {} {units}",
+            budget.as_secs()
+        ));
+    }
+    match &output.status {
+        Some(status) if status.success() => None,
+        Some(status)
+            if status.code() == Some(101)
+                && output
+                    .stderr
+                    .lines()
+                    .any(|line| line.trim() == "error: no such command: `kani`") =>
+        {
+            Some("cargo is installed but the kani subcommand is unavailable".to_string())
+        }
+        Some(status) => Some(format!("cargo kani --version failed with {status}")),
+        None => Some("cargo kani --version returned without a process exit status".to_string()),
+    }
+}
+
+fn probe_capture_failure_reason(kind: run::TimedCaptureErrorKind) -> &'static str {
+    use run::TimedCaptureErrorKind;
+    match kind {
+        TimedCaptureErrorKind::Launch(std::io::ErrorKind::NotFound) => {
+            "cargo could not be launched: executable or interpreter not found"
+        }
+        TimedCaptureErrorKind::Launch(std::io::ErrorKind::PermissionDenied) => {
+            "cargo could not be launched: permission denied"
+        }
+        TimedCaptureErrorKind::Launch(_) => "cargo could not be launched: other launch failure",
+        TimedCaptureErrorKind::ProcessControl => {
+            "cargo kani --version process observation or termination failed"
+        }
+        TimedCaptureErrorKind::Capture => {
+            "cargo kani --version output capture failed or was incomplete"
+        }
+        TimedCaptureErrorKind::Cleanup => "cargo kani --version descendant cleanup failed",
     }
 }
 
@@ -756,7 +811,8 @@ fn run_lane_observed(
     }
     journal.publish(report)?;
     let count: usize = packages.iter().map(|(_, harnesses)| harnesses.len()).sum();
-    let available = tool_available(report);
+    let availability = tool_available(args.timeout_secs, report);
+    let available = availability.is_ok();
     report.availability(available);
     journal.publish(report)?;
     let run = if available && count > 0 {
@@ -805,6 +861,12 @@ fn run_lane_observed(
             process_problem: None,
         }
     };
+    if let Err(reason) = availability {
+        // The verdict below would say only that the tool is not runnable.
+        return Err(format!(
+            "NOT-ESTABLISHED: cargo-kani unavailable: {reason}; no harness was run."
+        ));
+    }
     complete_lane_verdict(
         &run.results,
         available,

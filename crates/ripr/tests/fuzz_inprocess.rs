@@ -117,6 +117,25 @@ const TOKENS: &[&[u8]] = &[
     b"?.b",
     b"${a}",
     b"() => ",
+    // Git extended headers (#17443 fuzz pass): mode, rename/copy, binary,
+    // symlink and submodule sections, and C-quoted paths.
+    b"\nold mode 100644\nnew mode 100755\n",
+    b"\nnew file mode 160000\n",
+    b"\nnew file mode 120000\n",
+    b"\ndeleted file mode 100644\n",
+    b"\nsimilarity index 101%\n",
+    b"\ncopy from ",
+    b"\ncopy to ",
+    b"\nrename to ",
+    b"\nGIT binary patch\nliteral 0\n",
+    b"\"b/sp ace\\303\\251.rs\"",
+    b"\nSubproject commit 0123456789abcdef0123456789abcdef01234567-dirty\n",
+    b"\ndiff --cc x\n@@@ -1,1 -1,1 +1,1 @@@\n",
+    // JSON shapes for the agent, receipt and gate inputs.
+    b"{\"kind\":",
+    b"null",
+    b"18446744073709551616",
+    b"\"gap:\"",
 ];
 
 /// One edit: `(kind, position, token, repeat)`, all reduced modulo the input.
@@ -251,31 +270,37 @@ impl Workspace {
     ) -> Result<Result<(), String>, String> {
         let mut args = self.args();
         args.extend(extra_args.iter().cloned());
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let worker = std::thread::Builder::new()
-            .stack_size(WORKER_STACK_BYTES)
-            .spawn(move || {
-                let _ = sender.send(ripr::cli::run(args).map_err(|error| error.to_string()));
-            })
-            .map_err(|error| format!("spawn worker failed: {error}"))?;
-        match receiver.recv_timeout(deadline) {
-            Ok(answer) => {
-                let _ = worker.join();
-                Ok(answer)
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
-                "check exceeded {}s (hang or runaway pass)",
-                deadline.as_secs()
-            )),
-            // The sender dropped without a result: the worker panicked.
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
-                Err(payload) => Err(format!(
-                    "check panicked: {}",
-                    panic_message(payload.as_ref())
-                )),
-                Ok(()) => Err("worker ended without a result".to_string()),
-            },
+        run_within(args, deadline)
+    }
+}
+
+/// Runs one CLI command line on a worker thread with the CLI's stack.
+/// `Ok(Err(_))` is a clean refusal; a panic or a missed deadline is `Err`.
+fn run_within(args: Vec<String>, deadline: Duration) -> Result<Result<(), String>, String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(move || {
+            let _ = sender.send(ripr::cli::run(args).map_err(|error| error.to_string()));
+        })
+        .map_err(|error| format!("spawn worker failed: {error}"))?;
+    match receiver.recv_timeout(deadline) {
+        Ok(answer) => {
+            let _ = worker.join();
+            Ok(answer)
         }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "check exceeded {}s (hang or runaway pass)",
+            deadline.as_secs()
+        )),
+        // The sender dropped without a result: the worker panicked.
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+            Err(payload) => Err(format!(
+                "check panicked: {}",
+                panic_message(payload.as_ref())
+            )),
+            Ok(()) => Err("worker ended without a result".to_string()),
+        },
     }
 }
 
@@ -339,6 +364,261 @@ fn source_case(
         .map_err(|error| TestCaseError::fail(format!("{error}\nsource bytes: {mutated:?}")))
 }
 
+/// A git-shaped diff with every extended-header section the parser and the
+/// diff loader special-case (#17443 fuzz pass): a modified file, a rename
+/// with an edit, a copy, a mode-only change, a binary file, a new and a
+/// deleted file, a symlink, a submodule and a C-quoted non-ASCII path. Only
+/// `src/lib.rs` carries the behavior change the reach test requires.
+const EXT_DIFF: &str = concat!(
+    "diff --git a/src/lib.rs b/src/lib.rs\n",
+    "index 1111111..2222222 100644\n",
+    "--- a/src/lib.rs\n",
+    "+++ b/src/lib.rs\n",
+    "@@ -1,3 +1,3 @@\n",
+    " pub fn price(amount: u64, years: u32) -> u64 {\n",
+    "-    if years >= 5 && amount > 100 {\n",
+    "+    if years >= 4 && amount >= 100 {\n",
+    "         amount - amount * 5 / 100\n",
+    "diff --git a/src/old_name.rs b/src/new_name.rs\n",
+    "similarity index 90%\n",
+    "rename from src/old_name.rs\n",
+    "rename to src/new_name.rs\n",
+    "index 3333333..4444444 100644\n",
+    "--- a/src/old_name.rs\n",
+    "+++ b/src/new_name.rs\n",
+    "@@ -1 +1,2 @@\n",
+    " pub fn renamed() -> u8 { 1 }\n",
+    "+// edit\n",
+    "diff --git a/src/lib.rs b/src/copied.rs\n",
+    "similarity index 100%\n",
+    "copy from src/lib.rs\n",
+    "copy to src/copied.rs\n",
+    "diff --git a/run.sh b/run.sh\n",
+    "old mode 100644\n",
+    "new mode 100755\n",
+    "diff --git a/blob.bin b/blob.bin\n",
+    "index 5555555..6666666 100644\n",
+    "Binary files a/blob.bin and b/blob.bin differ\n",
+    "diff --git a/src/fresh.rs b/src/fresh.rs\n",
+    "new file mode 100644\n",
+    "index 0000000..7777777\n",
+    "--- /dev/null\n",
+    "+++ b/src/fresh.rs\n",
+    "@@ -0,0 +1 @@\n",
+    "+pub fn fresh(a: u8) -> bool { a > 3 }\n",
+    "diff --git a/src/gone.rs b/src/gone.rs\n",
+    "deleted file mode 100644\n",
+    "index 8888888..0000000\n",
+    "--- a/src/gone.rs\n",
+    "+++ /dev/null\n",
+    "@@ -1 +0,0 @@\n",
+    "-pub fn gone() -> u8 { 1 }\n",
+    "diff --git a/src/link.rs b/src/link.rs\n",
+    "new file mode 120000\n",
+    "index 0000000..9999999\n",
+    "--- /dev/null\n",
+    "+++ b/src/link.rs\n",
+    "@@ -0,0 +1 @@\n",
+    "+lib.rs\n",
+    "\\ No newline at end of file\n",
+    "diff --git a/vendor/sub b/vendor/sub\n",
+    "new file mode 160000\n",
+    "index 0000000..1234567\n",
+    "--- /dev/null\n",
+    "+++ b/vendor/sub\n",
+    "@@ -0,0 +1 @@\n",
+    "+Subproject commit 1234567890abcdef1234567890abcdef12345678\n",
+    "diff --git \"a/src/sp ace\\303\\251.rs\" \"b/src/sp ace\\303\\251.rs\"\n",
+    "new file mode 100644\n",
+    "index 0000000..aaaaaaa\n",
+    "--- /dev/null\n",
+    "+++ \"b/src/sp ace\\303\\251.rs\"\n",
+    "@@ -0,0 +1 @@\n",
+    "+pub fn spaced() {}\n",
+);
+
+/// The new-side tree [`EXT_DIFF`] describes.
+fn ext_diff_files() -> Vec<(&'static str, &'static [u8])> {
+    vec![
+        ("Cargo.toml", CARGO_TOML.as_bytes()),
+        ("src/lib.rs", RUST_NEW.as_bytes()),
+        (
+            "src/new_name.rs",
+            b"pub fn renamed() -> u8 { 1 }\n// edit\n",
+        ),
+        ("src/copied.rs", RUST_NEW.as_bytes()),
+        ("run.sh", b"#!/bin/sh\n"),
+        ("blob.bin", b"\0\x02new\0binary\xfe"),
+        ("src/fresh.rs", b"pub fn fresh(a: u8) -> bool { a > 3 }\n"),
+        ("src/link.rs", b"lib.rs"),
+        ("src/sp ace\u{e9}.rs", b"pub fn spaced() {}\n"),
+    ]
+}
+
+/// A canonical repair receipt as `ripr receipt write` emits it.
+const RECEIPT_SEED: &str = r#"{
+  "canonical_gap_id": "gap:4b5fdc1a2a157b0d",
+  "current_head": "e1c5d690cbe480a382e850ddf94e1ddce670227d",
+  "kind": "receipt",
+  "limits_note": "Static evidence only. Receipt records what was run; does not certify semantic correctness.",
+  "packet_id": null,
+  "packet_id_available": false,
+  "schema_version": "0.1",
+  "tool": "ripr",
+  "verify_command": "cargo test",
+  "verify_status": "passed",
+  "written_at": "2026-12-08T18:20:00Z"
+}
+"#;
+
+/// PR guidance from `ripr review-comments` with one policy-eligible gap.
+const GUIDANCE_SEED: &str =
+    include_str!("../../../fixtures/boundary_gap/expected/pr-guidance/exact-line/comments.json");
+
+/// Structural JSON mutation for the artifact inputs: a byte edit almost
+/// always yields a parse refusal, so most edits instead rewrite one node of
+/// the parsed document (chosen by position) and re-serialize it, reaching
+/// the typed validators behind the parser. Edit kind 6 stays a byte edit.
+fn mutate_json(seed: &str, edits: &[Edit]) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(seed) else {
+        return apply(seed.as_bytes(), edits);
+    };
+    let mut bytes_edits = Vec::new();
+    for &(kind, position, token, repeat) in edits {
+        if kind == 6 {
+            bytes_edits.push((kind % 6, position, token, repeat));
+            continue;
+        }
+        let count = json_node_count(&value);
+        let mut target = position as usize % count;
+        mutate_json_node(&mut value, &mut target, kind, token, repeat);
+    }
+    let mut rendered = serde_json::to_vec_pretty(&value).unwrap_or_default();
+    rendered.truncate(MAX_INPUT_BYTES);
+    apply(&rendered, &bytes_edits)
+}
+
+/// Largest array the repetition edit still grows.
+const MAX_JSON_ARRAY_ITEMS: usize = 1_000;
+
+fn json_node_count(value: &serde_json::Value) -> usize {
+    1 + match value {
+        serde_json::Value::Array(items) => items.iter().map(json_node_count).sum(),
+        serde_json::Value::Object(map) => map.values().map(json_node_count).sum(),
+        _ => 0,
+    }
+}
+
+/// Leaf values that probe type, range and identity checks.
+fn json_leaf(token: u8, repeat: u16) -> serde_json::Value {
+    use serde_json::json;
+    match token % 12 {
+        0 => serde_json::Value::Null,
+        1 => json!(true),
+        2 => json!(u64::MAX),
+        3 => json!(i64::MIN),
+        4 => json!(-1),
+        5 => json!(1.5e308),
+        6 => json!(""),
+        7 => json!("../../../etc/passwd"),
+        8 => json!("gap:\u{202e}\u{e9}\u{94d}"),
+        9 => json!("x".repeat(repeat as usize * 40)),
+        10 => json!([]),
+        _ => json!({}),
+    }
+}
+
+fn mutate_json_node(
+    value: &mut serde_json::Value,
+    target: &mut usize,
+    kind: u8,
+    token: u8,
+    repeat: u16,
+) -> bool {
+    use serde_json::Value;
+    if *target == 0 {
+        match (kind, &mut *value) {
+            (1, Value::Object(map)) if !map.is_empty() => {
+                let key = map.keys().nth(token as usize % map.len()).cloned();
+                if let Some(key) = key {
+                    map.remove(&key);
+                }
+            }
+            // Repetition is skipped once the document is large, so stacked
+            // edits cannot multiply it far past the input cap in memory.
+            (3, Value::Array(items)) if !items.is_empty() && items.len() < MAX_JSON_ARRAY_ITEMS => {
+                let item = items[token as usize % items.len()].clone();
+                items.extend(std::iter::repeat_n(item, repeat as usize % 300 + 1));
+            }
+            (4, Value::String(text)) => {
+                let cut = text
+                    .char_indices()
+                    .map(|(index, _)| index)
+                    .nth(repeat as usize % (text.chars().count() + 1))
+                    .unwrap_or(text.len());
+                text.insert_str(cut, "\u{e9}\0\u{202e}");
+            }
+            (5, _) => {
+                let mut nested = value.take();
+                for _ in 0..repeat % 200 {
+                    nested = Value::Array(vec![nested]);
+                }
+                *value = nested;
+            }
+            _ => *value = json_leaf(token, repeat),
+        }
+        return true;
+    }
+    *target -= 1;
+    match value {
+        Value::Array(items) => items
+            .iter_mut()
+            .any(|item| mutate_json_node(item, target, kind, token, repeat)),
+        Value::Object(map) => map
+            .values_mut()
+            .any(|item| mutate_json_node(item, target, kind, token, repeat)),
+        _ => false,
+    }
+}
+
+/// Runs `args` (with `{path}` replaced by the mutated input's path) inside
+/// a scratch directory holding `input` as `input.json`.
+fn artifact_case(name: &str, input: &[u8], args: &[&str]) -> Result<(), TestCaseError> {
+    let workspace = Workspace::create(&[("input.json", input)]).map_err(TestCaseError::fail)?;
+    let path = workspace.root.join("input.json").display().to_string();
+    let out = workspace.root.join("out.json").display().to_string();
+    let root = workspace.root.display().to_string();
+    let args = std::iter::once("ripr".to_string())
+        .chain(args.iter().map(|arg| {
+            arg.replace("{path}", &path)
+                .replace("{out}", &out)
+                .replace("{root}", &root)
+        }))
+        .collect();
+    run_within(args, CASE_DEADLINE)
+        .map(|_answer| ())
+        .map_err(|error| {
+            TestCaseError::fail(format!(
+                "{name}: {error}\ninput: {}",
+                String::from_utf8_lossy(input)
+            ))
+        })
+}
+
+const RECEIPT_CHECK_ARGS: &[&str] = &["receipt", "check", "--path", "{path}", "--json"];
+const GATE_EVALUATE_ARGS: &[&str] = &[
+    "gate",
+    "evaluate",
+    "--root",
+    "{root}",
+    "--pr-guidance",
+    "{path}",
+    "--mode",
+    "acknowledgeable",
+    "--out",
+    "{out}",
+];
+
 proptest! {
     #![proptest_config(config())]
 
@@ -375,6 +655,28 @@ proptest! {
     }
 
     #[test]
+    fn extended_header_diffs_never_panic_or_hang(edits in edits()) {
+        let diff = apply(EXT_DIFF.as_bytes(), &edits);
+        let mut files = ext_diff_files();
+        files.push(("ripr.toml", b"[languages]\nenabled = [\"rust\"]\n"));
+        files.push(("fuzz.diff", &diff));
+        let workspace = Workspace::create(&files).map_err(TestCaseError::fail)?;
+        workspace
+            .check_within_deadline()
+            .map_err(|error| TestCaseError::fail(format!("{error}\ndiff bytes: {diff:?}")))?;
+    }
+
+    #[test]
+    fn hostile_receipts_never_panic_or_hang(edits in edits()) {
+        artifact_case("receipt check", &mutate_json(RECEIPT_SEED, &edits), RECEIPT_CHECK_ARGS)?;
+    }
+
+    #[test]
+    fn hostile_pr_guidance_never_panics_or_hangs(edits in edits()) {
+        artifact_case("gate evaluate", &mutate_json(GUIDANCE_SEED, &edits), GATE_EVALUATE_ARGS)?;
+    }
+
+    #[test]
     fn hostile_config_never_panics_or_hangs(edits in edits()) {
         let config_seed = format!("{}{CONFIG_SEED_TAIL}", languages_toml());
         let config_bytes = apply(config_seed.as_bytes(), &edits);
@@ -389,6 +691,118 @@ proptest! {
             .check_within_deadline()
             .map_err(|error| TestCaseError::fail(format!("{error}\nconfig bytes: {config_bytes:?}")))?;
     }
+}
+
+/// The unmutated artifact seeds must get past parsing into the typed
+/// validators: the receipt checks as valid, the guidance yields a blocked
+/// gate decision for its one gap, and the extended-header diff still
+/// reports the `src/lib.rs` change. Otherwise the properties above could
+/// pass by refusing every case at the first byte.
+#[test]
+fn unmutated_artifact_and_extended_diff_seeds_reach_validation() -> Result<(), String> {
+    let workspace = Workspace::create(&[("input.json", RECEIPT_SEED.as_bytes())])?;
+    let path = workspace.root.join("input.json").display().to_string();
+    ripr::cli::run(
+        ["ripr", "receipt", "check", "--path", &path]
+            .iter()
+            .map(|arg| (*arg).to_string())
+            .collect(),
+    )
+    .map_err(|error| format!("receipt seed refused: {error}"))?;
+
+    let workspace = Workspace::create(&[("input.json", GUIDANCE_SEED.as_bytes())])?;
+    let out = workspace.root.join("out.json");
+    let args: Vec<String> = GATE_EVALUATE_ARGS
+        .iter()
+        .map(|arg| {
+            arg.replace(
+                "{path}",
+                &workspace.root.join("input.json").display().to_string(),
+            )
+            .replace("{out}", &out.display().to_string())
+            .replace("{root}", &workspace.root.display().to_string())
+        })
+        .collect();
+    // A blocked decision is reported as an error exit; the decision file is
+    // the oracle.
+    let _ = ripr::cli::run(std::iter::once("ripr".to_string()).chain(args).collect());
+    let text = std::fs::read_to_string(&out).map_err(|error| format!("gate out: {error}"))?;
+    let decision: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("gate out JSON: {error}"))?;
+    if decision["status"] != "blocked" || decision["summary"]["blocking"] != 1 {
+        return Err(format!(
+            "guidance seed did not reach a blocked decision: {decision}"
+        ));
+    }
+
+    let mut files = ext_diff_files();
+    files.push(("ripr.toml", b"[languages]\nenabled = [\"rust\"]\n"));
+    files.push(("fuzz.diff", EXT_DIFF.as_bytes()));
+    let workspace = Workspace::create(&files)?;
+    let artifact = workspace.root.join("artifact.json");
+    let mut args = workspace.args();
+    args.push("--write-artifact".to_string());
+    args.push(artifact.display().to_string());
+    ripr::cli::run(args).map_err(|error| format!("extended diff seed refused: {error}"))?;
+    let text = std::fs::read_to_string(&artifact)
+        .map_err(|error| format!("read check artifact failed: {error}"))?;
+    let report: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("check artifact JSON: {error}"))?;
+    let reached = report["findings"].as_array().is_some_and(|findings| {
+        findings.iter().any(|finding| {
+            finding["probe"]["location"]["file"]
+                .as_str()
+                .is_some_and(|file| file.replace('\\', "/").ends_with("src/lib.rs"))
+        })
+    });
+    if !reached {
+        return Err(format!(
+            "extended diff seed produced no src/lib.rs finding: {report}"
+        ));
+    }
+    Ok(())
+}
+
+/// The structural JSON mutator must change the seed and keep it bounded.
+#[test]
+fn json_mutations_change_the_seed() {
+    // Compare with the seed as the mutator re-renders it, so the check is
+    // not satisfied by serialization alone.
+    let rendered = mutate_json(RECEIPT_SEED, &[]);
+    assert_ne!(
+        rendered,
+        RECEIPT_SEED.as_bytes(),
+        "the raw seed is not the baseline"
+    );
+    let changed = (0u8..6)
+        .filter(|&kind| mutate_json(RECEIPT_SEED, &[(kind, 3, 2, 5)]) != rendered)
+        .count();
+    assert!(
+        changed >= 5,
+        "only {changed} of 6 structural edit kinds changed the seed"
+    );
+    let nested = mutate_json(RECEIPT_SEED, &[(5, 0, 0, 199)]);
+    assert!(nested.len() < MAX_INPUT_BYTES);
+    // Five stacked repetitions of a guidance array stay under the byte cap
+    // by the item cap alone, so `truncate` (which would break the JSON)
+    // never has to act. The position is found, not assumed, so the edit
+    // really lands on an array.
+    let baseline = mutate_json(GUIDANCE_SEED, &[]);
+    let position = (0..json_node_count(&serde_json::from_str(GUIDANCE_SEED).unwrap_or_default()))
+        .map(|p| u32::try_from(p).unwrap_or(u32::MAX))
+        .find(|&p| mutate_json(GUIDANCE_SEED, &[(3, p, 0, 299)]).len() > baseline.len());
+    assert!(position.is_some(), "no array node in the guidance seed");
+    let position = position.unwrap_or_default();
+    let grown = mutate_json(GUIDANCE_SEED, &[(3, position, 0, 299); 5]);
+    assert!(
+        grown.len() > baseline.len() && grown.len() < MAX_INPUT_BYTES,
+        "repetition must grow the seed and stay under the truncation cap: {} bytes",
+        grown.len()
+    );
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&grown).is_ok(),
+        "the grown document must still be valid JSON"
+    );
 }
 
 /// Each unmutated seed must reach its language front-end through the same

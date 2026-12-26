@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 use super::python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 #[cfg(feature = "lang-python")]
 use super::python::{PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS};
@@ -215,10 +216,7 @@ fn perl_producer_diagnostic_expected_values_match_managed_allowlist() -> Result<
 }
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-config-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -1111,7 +1109,7 @@ fn generated_init_config_banner_discloses_defaults_and_language_pin() -> Result<
     let generated = generated_init_config();
     for needle in [
         "every value below is a built-in",
-        "which starts at [\"rust\"] plus any Python or",
+        "which lists the languages `ripr init` detected",
         "enables languages it detects from project markers",
         "deleting this file is not identical",
         "ripr config validate",
@@ -1529,6 +1527,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "typescript.resolve_tsconfig_paths",
     ];
     let captured_elsewhere = [
+        "analysis.base_ref",
         "analysis.include_unchanged_tests",
         "analysis.mode",
         "languages.enabled",
@@ -1569,6 +1568,8 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "profiles.bun_ub",
         "source_path",
         "source_text",
+        "languages_enabled_explicit",
+        "load_warnings",
         "workspace_crates",
         "verification_contract_decision",
     ] {
@@ -1735,6 +1736,7 @@ proptest! {
             analysis: Some(RawAnalysisConfig {
                 mode: spanned_value(mode),
                 include_unchanged_tests,
+                base_ref: None,
                 production_like_targets: None,
                 test_harnesses: None,
             }),
@@ -2112,9 +2114,15 @@ fn a_valid_key_in_the_wrong_table_names_its_table() -> Result<(), String> {
 fn a_config_error_summary_keeps_the_table_hint_but_no_source_text() -> Result<(), String> {
     // #4532/#4534: doctor JSON and editor notices carry the summary, which
     // must keep the allowlisted hint and drop the parser's source excerpt.
-    let Err(message) = parse_config("secret_marker_mode = 1\nmode = \"draft\"\n") else {
+    // The file lists both errors (#17935); the summary is the first one in
+    // file order, so the second error's key never reaches it.
+    let Err(message) = parse_config("mode = \"draft\"\nsecret_marker_mode = 1\n") else {
         return Err("a top-level `mode` must be refused".to_string());
     };
+    assert!(
+        message.contains("secret_marker_mode"),
+        "the full message lists the second error too, got {message}"
+    );
     let summary = config_error_summary(&message);
     assert!(
         !summary.contains('\n') && !summary.contains("secret_marker"),
@@ -2150,57 +2158,6 @@ fn an_unknown_key_gets_no_table_hint() -> Result<(), String> {
 }
 
 #[test]
-fn a_recorded_retired_key_names_its_release_and_replacement() -> Result<(), String> {
-    // #7453: no released key is retired yet, so the production table is empty
-    // and the lookup is proved through an injected table.
-    let retired = [
-        RetiredKey {
-            key: "old_mode",
-            retired_in: "9.9.0",
-            replacement: Some("analysis.mode"),
-        },
-        RetiredKey {
-            key: "gone_key",
-            retired_in: "9.9.0",
-            replacement: None,
-        },
-    ];
-    let err = "unknown field `old_mode`, expected one of `analysis`";
-    let hint = retired_key_hint_in(&retired, err)
-        .ok_or_else(|| "a recorded retired key must produce a hint".to_string())?;
-    assert_eq!(
-        hint,
-        "\n`old_mode` was retired in ripr 9.9.0; use `analysis.mode` instead"
-    );
-    let removed = retired_key_hint_in(&retired, &err.replace("old_mode", "gone_key"))
-        .ok_or_else(|| "a removed key must produce a hint".to_string())?;
-    assert!(removed.ends_with("`gone_key` was retired in ripr 9.9.0; remove it from ripr.toml"));
-    // A key that is not recorded keeps the plain serde error.
-    assert_eq!(
-        retired_key_hint_in(&retired, &err.replace("old_mode", "typo_key")),
-        None
-    );
-    // The shipped table records nothing, so today's errors are unchanged.
-    assert_eq!(retired_key_hint(err), None);
-    // An error that is not an unknown-field refusal never yields a hint.
-    assert_eq!(
-        retired_key_hint_in(&retired, "invalid type: integer `1`, expected a string"),
-        None
-    );
-    // The hint also reads the error the real parser produces, so the lookup is
-    // tied to serde's wording and not only to a hand-built string.
-    let Err(real) = toml::from_str::<RawConfig>("old_mode = 1\n") else {
-        return Err("an unknown top-level key must be refused".to_string());
-    };
-    assert_eq!(
-        retired_key_hint_in(&retired, real.message()),
-        Some("\n`old_mode` was retired in ripr 9.9.0; use `analysis.mode` instead".to_string()),
-        "real parser error: {real}"
-    );
-    Ok(())
-}
-
-#[test]
 fn the_real_parse_path_keeps_the_misplaced_hint_and_adds_no_retirement_note() -> Result<(), String>
 {
     // A valid key in the wrong table still gets its table hint, and the
@@ -2222,25 +2179,14 @@ fn the_real_parse_path_keeps_the_misplaced_hint_and_adds_no_retirement_note() ->
     };
     assert!(!typo.message.contains("is a valid key"), "{}", typo.message);
     assert!(!typo.message.contains("was retired in"), "{}", typo.message);
-    assert_eq!(retired_key_hint(&typo.message), None);
     Ok(())
 }
 
 #[test]
-fn a_config_error_summary_keeps_a_recorded_retirement_but_drops_forged_lines() {
-    let retired = [RetiredKey {
-        key: "old_mode",
-        retired_in: "9.9.0",
-        replacement: Some("analysis.mode"),
-    }];
-    let line = retired_key_hint_line(&retired[0]);
-    let error = format!("TOML parse error\n{line}");
-    assert_eq!(
-        config_error_summary_with(&retired, &error),
-        format!("TOML parse error; {line}")
-    );
-    // Without the record the same text is file content and is dropped.
-    assert_eq!(config_error_summary_with(&[], &error), "TOML parse error");
+fn a_config_error_summary_drops_a_forged_retirement_line() {
+    let forged =
+        "TOML parse error\n`reports.old` was retired in ripr 9.9.0; remove it from ripr.toml";
+    assert_eq!(config_error_summary(forged), "TOML parse error");
 }
 
 #[test]

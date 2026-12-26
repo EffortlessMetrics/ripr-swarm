@@ -1,0 +1,12 @@
+diff --git a/src/size.ts b/src/size.ts
+--- a/src/size.ts
++++ b/src/size.ts
+@@ -2,7 +2,7 @@ export function size(opts: { kind?: unknown }): number {
+   const base = 2;
+   const kind = opts.kind;
+   if (typeof kind === 'string') {
+-    return kind.length + base;
++    return kind.length + base + 1;
+   }
+   return base;
+ }

@@ -143,6 +143,7 @@ fn signature(
         FunctionContainer::TraitImpl {
             trait_path,
             self_ty,
+            ..
         } if direct_operator
             && matches!(
                 trait_path.as_str(),
@@ -271,12 +272,25 @@ fn test_inputs(
             return None;
         }
         let sides = equality_assertion_arguments(&mac.syntax().text().to_string())?;
-        let [actual, expected] = sides.as_slice() else {
+        let [left, right] = sides.as_slice() else {
             return None;
         };
-        if !expected_is_literal(expected) {
+        // #19988: a tuple held around the call is decided by its one open
+        // element, which the owner pin reads as the bare call.
+        let narrowed = super::tuple_pair::deciding_element(left, right, false);
+        let (left, right) = narrowed
+            .as_ref()
+            .map_or((left, right), |(left, right)| (left, right));
+        // `assert_eq!` is symmetric, so the literal may be written first
+        // (`assert_eq!(Money(0), f(..))`, #18248). Read the other side as the
+        // call either way; a refusal here would leave the ladder's credit.
+        let actual = if expected_is_literal(right) {
+            left
+        } else if expected_is_literal(left) {
+            right
+        } else {
             return None;
-        }
+        };
         let args = match owner.item.container {
             FunctionContainer::TraitImpl { .. } => {
                 let (left, right) = actual.split_once('+')?;

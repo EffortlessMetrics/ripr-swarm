@@ -1,0 +1,1348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.effortlessmetrics.dev/ripr/agent-receipt.schema.json",
+  "title": "ripr agent receipt JSON",
+  "description": "The receipt written by `ripr agent receipt --json` and by the after phase of `ripr agent repair` (target/ripr/reports/agent-receipt.json). It narrows a canonical `ripr agent verify` document to one seam or gap and records static before/after provenance; it never runs tests or mutation testing. The analysis_outcome definitions are copied from check.schema.json and held equal to it by a test.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool",
+    "status",
+    "analysis_outcome_status",
+    "analysis_outcome_error",
+    "analysis_outcome",
+    "inputs",
+    "provenance",
+    "seam",
+    "test_changed",
+    "verification",
+    "summary"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.5"
+    },
+    "tool": {
+      "const": "ripr"
+    },
+    "status": {
+      "description": "`advisory` only for a complete producer outcome; `incomplete` for an incomplete or missing one; `invalid` for a malformed, stale or mismatched one. Only an advisory receipt is review evidence.",
+      "enum": [
+        "advisory",
+        "incomplete",
+        "invalid"
+      ]
+    },
+    "analysis_outcome_status": {
+      "enum": [
+        "complete",
+        "incomplete",
+        "missing",
+        "invalid"
+      ]
+    },
+    "analysis_outcome_error": {
+      "description": "Why the producer outcome is missing or invalid; null when it is present.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "analysis_outcome": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/outcome_envelope"
+        }
+      ]
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent_verify_json",
+        "before",
+        "after"
+      ],
+      "properties": {
+        "agent_verify_json": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The --verify-json path as supplied."
+        },
+        "before": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The before snapshot path copied from the verify document."
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The after snapshot path copied from the verify document."
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ripr_version",
+        "repo_root",
+        "config_fingerprint",
+        "command_template_version",
+        "generated_at",
+        "workflow_artifact",
+        "before_artifact",
+        "after_artifact",
+        "verify_artifact",
+        "seam_id",
+        "before_class",
+        "after_class",
+        "movement",
+        "limits"
+      ],
+      "properties": {
+        "ripr_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repo_root": {
+          "description": "The --root argument as a filesystem locator, with one leading ./ omitted; `--root ./` therefore renders as the empty string (#18301).",
+          "type": "string"
+        },
+        "config_fingerprint": {
+          "description": "Fingerprint of ripr.toml under the root, or null when there is none.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "command_template_version": {
+          "const": "0.1"
+        },
+        "generated_at": {
+          "description": "Render time as unix_ms:<millis>, or the RIPR_GENERATED_AT pin.",
+          "type": "string",
+          "pattern": "^unix_ms:[0-9]+$"
+        },
+        "workflow_artifact": {
+          "description": "Reserved; currently always null.",
+          "type": "null"
+        },
+        "before_artifact": {
+          "$ref": "#/$defs/artifact"
+        },
+        "after_artifact": {
+          "$ref": "#/$defs/artifact"
+        },
+        "verify_artifact": {
+          "$ref": "#/$defs/artifact"
+        },
+        "seam_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "before_class": {
+          "description": "Grip class before; null for a new gap.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "after_class": {
+          "description": "Grip class after; null for a resolved gap.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "movement": {
+          "enum": [
+            "improved",
+            "changed",
+            "regressed",
+            "unchanged",
+            "new",
+            "resolved"
+          ]
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "static_artifact_relationship",
+            "runtime_mutation_execution",
+            "runtime_adequacy_claim"
+          ],
+          "properties": {
+            "static_artifact_relationship": {
+              "const": true
+            },
+            "runtime_mutation_execution": {
+              "const": false
+            },
+            "runtime_adequacy_claim": {
+              "const": false
+            }
+          }
+        }
+      }
+    },
+    "seam": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seam_id",
+        "seam_kind",
+        "file",
+        "line",
+        "before",
+        "after",
+        "grip_class",
+        "change",
+        "evidence_delta",
+        "guidance_note"
+      ],
+      "properties": {
+        "seam_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seam_kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "before": {
+          "description": "Grip class before for a matched seam; null for a new or resolved gap.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "after": {
+          "description": "Grip class after for a matched seam; null for a new or resolved gap.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "grip_class": {
+          "description": "The one-sided grip class of a new or resolved gap; null for a matched seam.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "change": {
+          "enum": [
+            "improved",
+            "changed",
+            "regressed",
+            "unchanged",
+            "new",
+            "resolved"
+          ]
+        },
+        "evidence_delta": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "guidance_note": {
+          "description": "Refined guidance for an unchanged seam whose evidence moved; null otherwise.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        }
+      }
+    },
+    "test_changed": {
+      "description": "The focused test the edit changed (--test, or the repair attempt's test file), or null.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "commands_run",
+        "non_claims"
+      ],
+      "properties": {
+        "status": {
+          "description": "No receipt path runs the project's tests (RIPR-SPEC-0135).",
+          "const": "verification_not_run"
+        },
+        "commands_run": {
+          "description": "Commands the caller reported with --command; recorded, never run.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "non_claims": {
+          "const": [
+            "static_only_assurance"
+          ]
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "receipt_state",
+        "remaining_gap",
+        "next_recommendation",
+        "next_action"
+      ],
+      "properties": {
+        "receipt_state": {
+          "enum": [
+            "receipt_found",
+            "receipt_missing",
+            "receipt_movement_improved",
+            "receipt_movement_unchanged"
+          ]
+        },
+        "remaining_gap": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next_recommendation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next_action": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "summary",
+            "recommended_action"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "improved",
+                "changed",
+                "regressed",
+                "unchanged",
+                "new_gap",
+                "resolved"
+              ]
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            },
+            "recommended_action": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "bound_gap": {
+      "description": "Present only on a gap-bound receipt: the closure the verify document recorded for this receipt's gap.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gap_id",
+        "before_classification",
+        "after_classification",
+        "file",
+        "line",
+        "closed"
+      ],
+      "properties": {
+        "gap_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "before_classification": {
+          "type": "string",
+          "minLength": 1
+        },
+        "after_classification": {
+          "const": "exposed"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "closed": {
+          "const": true
+        }
+      }
+    },
+    "repair_attempt": {
+      "description": "Present only when the receipt is issued against a repair attempt: its binding to the attempt's recorded after verdict.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attempt_id",
+        "manifest",
+        "seam_id",
+        "before_head",
+        "after_head",
+        "packet_sha256",
+        "delta_sha256",
+        "current",
+        "edit_cage_verdict"
+      ],
+      "properties": {
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "manifest": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical absolute path of the attempt's attempt.json."
+        },
+        "seam_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "before_head": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repository HEAD the before phase recorded."
+        },
+        "after_head": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repository HEAD the after phase recorded."
+        },
+        "packet_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "delta_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "current": {
+          "description": "Issuance refuses an attempt whose live worktree no longer matches the bound delta, so an issued receipt is always current.",
+          "const": true
+        },
+        "edit_cage_verdict": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "changed_paths",
+            "violations"
+          ],
+          "description": "The after phase's recorded verdict. Issuance refuses any verdict but compliant, which has no violations.",
+          "properties": {
+            "status": {
+              "const": "compliant"
+            },
+            "changed_paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "violations": {
+              "type": "array",
+              "maxItems": 0,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "path",
+                  "reason"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "gap_binding": {
+          "description": "Present only for a gap-bound attempt.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "base",
+            "base_commit"
+          ],
+          "properties": {
+            "base": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The --base spelling."
+            },
+            "base_commit": {
+              "description": "The full commit the before phase resolved the base to; null only for an attempt a C2a-era build started.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "analysis_outcome_status": {
+            "const": "complete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": "advisory"
+          },
+          "analysis_outcome": {
+            "type": "object",
+            "properties": {
+              "analysis_complete": {
+                "const": true
+              },
+              "outcome": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "no_scope",
+                      "no_changed_lines",
+                      "no_behavioral_candidates",
+                      "complete_no_findings",
+                      "complete_with_findings"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "analysis_outcome_error": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "analysis_outcome_status": {
+            "const": "incomplete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": "incomplete"
+          },
+          "analysis_outcome": {
+            "type": "object",
+            "properties": {
+              "analysis_complete": {
+                "const": false
+              },
+              "outcome": {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "partial_with_limitations",
+                      "unsupported_input",
+                      "analysis_failed"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "analysis_outcome_error": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "analysis_outcome_status": {
+            "const": "missing"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": "incomplete"
+          },
+          "analysis_outcome": {
+            "type": "null"
+          },
+          "analysis_outcome_error": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "analysis_outcome_status": {
+            "const": "invalid"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": "invalid"
+          },
+          "analysis_outcome": {
+            "type": "null"
+          },
+          "analysis_outcome_error": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "change": {
+                "const": "improved"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "before": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after": {
+                "type": "string",
+                "minLength": 1
+              },
+              "grip_class": {
+                "type": "null"
+              },
+              "guidance_note": {
+                "type": "null"
+              }
+            }
+          },
+          "provenance": {
+            "properties": {
+              "before_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "movement": {
+                "const": "improved"
+              }
+            }
+          },
+          "summary": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_movement_improved"
+              },
+              "next_action": {
+                "properties": {
+                  "kind": {
+                    "const": "improved"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "change": {
+                "const": "changed"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "before": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after": {
+                "type": "string",
+                "minLength": 1
+              },
+              "grip_class": {
+                "type": "null"
+              },
+              "guidance_note": {
+                "type": "null"
+              }
+            }
+          },
+          "provenance": {
+            "properties": {
+              "before_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "movement": {
+                "const": "changed"
+              }
+            }
+          },
+          "summary": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_found"
+              },
+              "next_action": {
+                "properties": {
+                  "kind": {
+                    "const": "changed"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "change": {
+                "const": "regressed"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "before": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after": {
+                "type": "string",
+                "minLength": 1
+              },
+              "grip_class": {
+                "type": "null"
+              },
+              "guidance_note": {
+                "type": "null"
+              }
+            }
+          },
+          "provenance": {
+            "properties": {
+              "before_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "movement": {
+                "const": "regressed"
+              }
+            }
+          },
+          "summary": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_missing"
+              },
+              "next_action": {
+                "properties": {
+                  "kind": {
+                    "const": "regressed"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "change": {
+                "const": "unchanged"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "before": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after": {
+                "type": "string",
+                "minLength": 1
+              },
+              "grip_class": {
+                "type": "null"
+              }
+            }
+          },
+          "provenance": {
+            "properties": {
+              "before_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "movement": {
+                "const": "unchanged"
+              }
+            }
+          },
+          "summary": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_movement_unchanged"
+              },
+              "next_action": {
+                "properties": {
+                  "kind": {
+                    "const": "unchanged"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "change": {
+                "const": "new"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "before": {
+                "type": "null"
+              },
+              "after": {
+                "type": "null"
+              },
+              "grip_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "guidance_note": {
+                "type": "null"
+              },
+              "evidence_delta": {
+                "maxItems": 0
+              }
+            }
+          },
+          "provenance": {
+            "properties": {
+              "before_class": {
+                "type": "null"
+              },
+              "after_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "movement": {
+                "const": "new"
+              }
+            }
+          },
+          "summary": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_missing"
+              },
+              "next_action": {
+                "properties": {
+                  "kind": {
+                    "const": "new_gap"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "change": {
+                "const": "resolved"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "before": {
+                "type": "null"
+              },
+              "after": {
+                "type": "null"
+              },
+              "grip_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "guidance_note": {
+                "type": "null"
+              },
+              "evidence_delta": {
+                "maxItems": 0
+              }
+            }
+          },
+          "provenance": {
+            "properties": {
+              "before_class": {
+                "type": "string",
+                "minLength": 1
+              },
+              "after_class": {
+                "type": "null"
+              },
+              "movement": {
+                "const": "resolved"
+              }
+            }
+          },
+          "summary": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_missing"
+              },
+              "next_action": {
+                "properties": {
+                  "kind": {
+                    "const": "resolved"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "bound_gap"
+        ]
+      },
+      "then": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "change": {
+                "const": "improved"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "outcome_envelope": {
+      "description": "The validated producer AnalysisOutcome read from target/ripr/workflow/analysis-outcome.json, with its derived completeness and semantic digest.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "analysis_complete",
+        "outcome",
+        "semantic_digest"
+      ],
+      "properties": {
+        "analysis_complete": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "$ref": "#/$defs/analysis_outcome"
+        },
+        "semantic_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "artifact": {
+      "description": "A static artifact the receipt read: its path as resolved for the receipt and the SHA-256 of its bytes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "analysis_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "identity",
+        "counts",
+        "limitations",
+        "claim_boundary"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "0.1"
+        },
+        "kind": {
+          "enum": [
+            "no_scope",
+            "no_changed_lines",
+            "no_behavioral_candidates",
+            "complete_no_findings",
+            "complete_with_findings",
+            "partial_with_limitations",
+            "unsupported_input",
+            "analysis_failed"
+          ]
+        },
+        "identity": {
+          "$ref": "#/$defs/analysis_identity"
+        },
+        "counts": {
+          "$ref": "#/$defs/analysis_counts"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/analysis_limitation"
+          }
+        },
+        "claim_boundary": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "analysis_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository_identity",
+        "root_identity",
+        "config_identity",
+        "base_revision",
+        "input_identity",
+        "snapshot_identity",
+        "git_candidate_subject"
+      ],
+      "properties": {
+        "repository_identity": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "root_identity": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "config_identity": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "base_revision": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "input_identity": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "snapshot_identity": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "git_candidate_subject": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "subject_kind",
+                "base_tree",
+                "candidate_tree",
+                "diff_identity"
+              ],
+              "properties": {
+                "subject_kind": {
+                  "type": "string"
+                },
+                "base_tree": {
+                  "type": "string"
+                },
+                "candidate_tree": {
+                  "type": "string"
+                },
+                "diff_identity": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "analysis_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "changed_file_count",
+        "changed_line_count",
+        "candidate_line_count",
+        "probe_count",
+        "finding_count"
+      ],
+      "properties": {
+        "changed_file_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "changed_line_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidate_line_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "probe_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "finding_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "analysis_limitation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "producer_stage",
+        "path",
+        "affected_items",
+        "bounded_detail",
+        "recovery"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "producer_stage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "affected_items": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "bounded_detail": {
+          "$ref": "#/$defs/nullable_string"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recovery"
+        }
+      }
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "detail"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "nullable_string": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

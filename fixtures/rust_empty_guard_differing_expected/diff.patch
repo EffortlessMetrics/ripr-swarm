@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ //! One emptiness guard and the rows that exercise it.
+ 
+ pub fn initial(name: &str) -> char {
+-    if name.is_empty() {
++    if name.len() == 0 {
+         return '?';
+     }
+     name.chars().next().unwrap_or('?')

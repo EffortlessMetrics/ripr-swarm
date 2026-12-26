@@ -60,6 +60,14 @@ The ledger must not rerun hidden analysis, execute mutation tests, run tests,
 edit source, generate tests, call providers, publish comments, mutate
 baselines, or change gate policy.
 
+A persisted gap-decision ledger is schema-versioned independently of the record
+shape. Once an input carries `schema_version` or names
+`kind: "gap_decision_ledger"`, readers accept only schema `0.1`; a missing,
+non-string, older, or newer version fails closed as `[unsupported_schema]`
+before records or other ledger fields are interpreted. Unstamped legacy
+`records`/`gap_records`/fixture-case envelopes remain compatibility inputs, not
+versioned ledgers (#16512).
+
 ### GapRecord
 
 Each ledger item should contain a stable, additive shape:
@@ -293,9 +301,10 @@ which `<` does not open raw HTML and `@name` does not notify an account.
 whether movement is:
 
 - `improved`;
-- `unchanged_after_attempt`;
+- `unchanged` (saved records also accept `unchanged_after_attempt`);
 - `resolved`;
 - `worsened`;
+- `unknown` when the movement is undetermined;
 - `missing_receipt`;
 - `not_applicable`.
 
@@ -463,7 +472,7 @@ Receipt movement:
   path to the same `gap_id`.
 - If the missing discriminator is now observed, movement is `improved` or
   `resolved`.
-- If the same gap remains, movement is `unchanged_after_attempt` with the next
+- If the same gap remains, receipt movement is `unchanged` with the next
   repair route still visible.
 
 Missing artifacts:
@@ -478,6 +487,13 @@ Missing artifacts:
   the regeneration command; the records are still projected.
 
 ## Test Mapping
+
+`ripr reports gap-ledger` resolves the workspace root the way `ripr check` does when `--root` is
+omitted, and writes the default and relative `--out` / `--out-md` paths under
+that root, never the invocation directory (#18181). Supplied input paths are
+read as typed.
+
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::reports_commands_anchor_outputs_and_default_artifacts_to_the_resolved_root` (#18181)
 
 Follow-up implementation should include:
 
@@ -500,20 +516,39 @@ Follow-up implementation should include:
   payload disclosure of the typed routes.
 
 Rooted regeneration routes (#3999, #4287) are pinned by
-`crates/ripr/src/agent/command_specs.rs::tests::anchored_gap_ledger_displays_recover_root_relative_argv`
+`crates/ripr/src/agent/command_specs/tests.rs::anchored_gap_ledger_displays_recover_root_relative_argv`
 (anchored paths recover root-relative argv; paths outside the selected root
 stay legacy-string-only),
-`crates/ripr/src/output/gap_decision_ledger.rs::tests::parse_keeps_a_display_bound_to_a_foreign_root_legacy_string_only`
+`crates/ripr/src/output/gap_decision_ledger/tests.rs::parse_keeps_a_display_bound_to_a_foreign_root_legacy_string_only`
 (a display bound to another root gains no typed spec), and
-`crates/ripr/src/lsp/diagnostics.rs::seam_diagnostic_tests::load_gap_ledger_records_binds_typed_routes_to_the_workspace_root`
+`crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::load_gap_ledger_records_binds_typed_routes_to_the_workspace_root`
 (the LSP binds recovery to its workspace root, not the server's working
 directory, and the legacy-only path recovers nothing).
+Schema validation is pinned by
+`crates/ripr/src/output/gap_decision_ledger/tests.rs::stamped_gap_ledger_schema_version_is_validated`
+and the required-input consumer path by
+`crates/ripr/src/output/gate/tests.rs::gate_rejects_a_future_gap_ledger_schema_before_reading_records`.
+Every other reader runs the same check before interpreting the ledger:
+`first-pr --gap-ledger` blocks with `[unsupported_schema]` instead of reading
+status or records, `pr-summary` treats the ledger as invalid input and projects
+no numeric evidence from it, `first-action --gap-ledger` and
+`pr-ledger record --gap-ledger` drop the ledger with an `[unsupported_schema]`
+warning and select or route nothing from it, and `reports gap-ledger --records` writes the
+blocked zero-record replacement without copying `analysis_outcome`,
+`run_limitations`, root or provenance members from the rejected envelope.
+Paired supported (`0.1`) and future (`0.2`) CLI tests check the persisted
+output in
+`crates/ripr/tests/cli_smoke/gap_ledger_schema_version.rs`. Readers of the persisted ledger that go through
+`parse_gap_records_json`/`parse_gap_record_source_json` inherit the central check;
+freshness probes over a ledger this binary just wrote read no new record.
+Repo-exposure and
+check-output inputs keep their own format contracts.
 
 `ripr reports gap-ledger` given a readable source that is not valid JSON or
 not that source kind's shape writes the `blocked` ledger to `--out` (replacing
 any earlier ledger) and then exits `2`, naming the flag, path, cause and the
 command that produces a valid input (#14311). Pinned by
-`crates/ripr/src/cli/commands/reports.rs::tests::reports_gap_ledger_refuses_a_malformed_source_after_writing_blocked`,
+`crates/ripr/src/cli/commands/reports_tests.rs::reports_gap_ledger_refuses_a_malformed_source_after_writing_blocked`,
 whose valid `[]` control stays `no_records` with exit `0`.
 
 A source that parses but is a producer refusal (`downstream_consumable:
@@ -527,7 +562,7 @@ with a marker-only entry, so its error says to re-run the producing check
 instead.
 Findings-bounded, partial-scope and incomplete-outcome sources keep their own
 typed handling and exit `0`. Pinned by
-`crates/ripr/src/cli/commands/reports.rs::tests::reports_gap_ledger_refuses_a_producer_refusal_source_after_writing_blocked`,
+`crates/ripr/src/cli/commands/reports_tests.rs::reports_gap_ledger_refuses_a_producer_refusal_source_after_writing_blocked`,
 whose bounded and complete controls exit `0` (the complete one as
 `no_records`).
 
@@ -535,7 +570,10 @@ This spec PR does not add production code or public output fields.
 
 ## Implementation Mapping
 
-Planned slices:
+The CLI reads the requested artifacts in
+`crates/ripr/src/cli/commands/reports.rs`. The report model and projections
+live in `crates/ripr/src/output/gap_decision_ledger.rs`. The slice names below
+identify the implementation sequence.
 
 - `docs/spec-gap-decision-ledger` defines this behavior contract.
 - `fixtures/gap-decision-ledger-corpus` pins the record vocabulary and edge
@@ -577,6 +615,18 @@ Expected implementation files, once the code slice starts:
 
 ## Metrics
 
+The ledger summary classifies each record into exactly one of five buckets,
+checked in this order: `missing_artifact_total` (scope `artifact_missing`),
+`static_limitation_total` (kind `StaticLimitation`), `no_action_total`
+(repairability `no_action` or a `NoAction*` kind), `repairable_total`
+(repairability `repairable`), then `unknown_total` for every other record
+(kind `Unknown`, repairability `unknown` or `needs_human_design`, or an
+unrecognized value). The five totals therefore sum to `records_total`, in JSON
+and in the Markdown Summary line. The ledger is rebuilt from its records, so a
+saved ledger written before `unknown_total` existed still reads and gains the
+field. Projection, preview and receipt counters are separate metrics that
+overlap these buckets.
+
 The ledger should expose or feed these metrics when implemented:
 
 - `gap_decision_records_total`;
@@ -584,6 +634,7 @@ The ledger should expose or feed these metrics when implemented:
 - `gap_decision_static_limitation_total`;
 - `gap_decision_no_action_total`;
 - `gap_decision_missing_artifact_total`;
+- `gap_decision_unknown_total`;
 - `gap_decision_projection_pr_comment_eligible`;
 - `gap_decision_projection_gate_candidate`;
 - `gap_decision_projection_agent_packet_eligible`;

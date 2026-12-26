@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{render_refusal, render_with_config};
 use crate::app::{CheckOutput, Mode};
 use crate::config::RiprConfig;
@@ -64,6 +65,7 @@ fn finding(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -98,6 +100,7 @@ fn output(findings: Vec<Finding>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         file_fact_cache: None,
         suppression: None,
@@ -363,6 +366,7 @@ fn unanalyzed_preview_language_files_are_disclosed() {
         language: "cobol".to_string(),
         file_count: 2,
         sample_paths: vec!["src/a.cobol".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: false,
         nested_packages: Vec::new(),
@@ -467,8 +471,24 @@ fn complete_outcome_with_limitations_is_disclosed() -> Result<(), String> {
 #[test]
 fn complete_outcome_without_limitations_and_no_gaps_prints_nothing() -> Result<(), String> {
     let mut out = output(Vec::new());
+    // The changed file is Rust source that was examined, so the empty
+    // stream is the clean shape.
+    out.summary.changed_rust_files = 1;
     out.analysis_outcome = Some(no_candidates_outcome(Vec::new())?);
     assert_eq!(render_with_config(&out, &RiprConfig::default()), "");
+    Ok(())
+}
+
+/// #17736: the same complete outcome over a changed file that is no
+/// analyzable source examined nothing, so it is not printed as zero bytes.
+#[test]
+fn complete_outcome_that_examined_no_source_says_nothing_was_analyzed() -> Result<(), String> {
+    let mut out = output(Vec::new());
+    out.analysis_outcome = Some(no_candidates_outcome(Vec::new())?);
+    assert_eq!(
+        render_with_config(&out, &RiprConfig::default()),
+        "# ripr: nothing analyzed: No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.\n"
+    );
     Ok(())
 }
 

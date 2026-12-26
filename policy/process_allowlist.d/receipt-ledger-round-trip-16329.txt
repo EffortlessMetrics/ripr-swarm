@@ -1,0 +1,1 @@
+crates/ripr/tests/receipt_ledger_round_trip.rs|Command::new|1|cli-tests|#16329: spawn of CARGO_BIN_EXE_ripr (and its printed receipt argv replay) against an isolated temp git repo; no shell, network, or user-repository mutation.

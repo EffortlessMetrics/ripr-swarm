@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 
 /// These controls exercise a healthy root before its first analysis. Bind
@@ -29,19 +30,22 @@ async fn delayed_durable_read_leaves_the_async_executor_and_status_available() -
     let reader_server = server.clone();
     let worker = tokio::spawn(async move {
         reader_server
-            .repair_read_document_with("repair-attempt:delayed", false, move || {
-                let _ = started_tx.send(());
-                release_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .map_err(|error| {
-                        workspace::AttemptFailure::new(
-                            workspace::CODE_ANALYSIS_FAILED,
-                            format!("delayed reader was not released: {error}"),
-                            "test reader release",
-                        )
-                    })?;
-                Ok(serde_json::json!({ "read": "completed" }))
-            })
+            .repair_read_document_with(
+                repair::OwnedRepairDurableRead::Attempt("repair-attempt:delayed".to_string()),
+                move || {
+                    let _ = started_tx.send(());
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(2))
+                        .map_err(|error| {
+                            workspace::AttemptFailure::new(
+                                workspace::CODE_ANALYSIS_FAILED,
+                                format!("delayed reader was not released: {error}"),
+                                "test reader release",
+                            )
+                        })?;
+                    Ok(serde_json::json!({ "read": "completed" }))
+                },
+            )
             .await
     });
     let started = tokio::time::timeout(std::time::Duration::from_secs(1), started_rx).await;
@@ -419,6 +423,7 @@ async fn oversized_gap_item_leaves_mcp_through_the_real_routes() -> Result<(), S
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -537,6 +542,7 @@ async fn window_sized_gap_item_refuses_typed_instead_of_dropping_structured_cont
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -1157,6 +1163,36 @@ async fn receipt_status_fails_closed_before_refresh() -> Result<(), String> {
     {
         return Err(format!(
             "pre-refresh get_receipt_status lost attempt_not_found: {value}"
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn receipt_resource_malformed_id_fails_closed_before_refresh() -> Result<(), String> {
+    let server = McpServer::new(WorkspaceStatus::resolve_with_root(None).0, None)
+        .map_err(|error| error.to_string())?;
+    let error = match server
+        .read_resource_uri_for_test("ripr://receipt/receipt:absent")
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => {
+            return Err(
+                "pre-refresh receipt resource must fail for malformed receipt id".to_string(),
+            );
+        }
+    };
+    if error.code != rmcp::model::ErrorCode::RESOURCE_NOT_FOUND {
+        return Err(format!(
+            "malformed receipt resource must be a resource miss, got {:?}: {error:?}",
+            error.code
+        ));
+    }
+    let data = error.data.ok_or("receipt resource miss lost typed data")?;
+    if data["code"] != serde_json::json!(repair::CODE_ATTEMPT_NOT_FOUND) {
+        return Err(format!(
+            "pre-refresh receipt resource lost attempt_not_found: {data}"
         ));
     }
     Ok(())
@@ -2371,8 +2407,8 @@ async fn refresh_wire(
 /// #13196: the emitted post-edit `verify.mcp` arguments follow the retained
 /// snapshot's analysed scope, never a later request's. A default-base snapshot
 /// followed by a failed other-base request keeps the base-less route; an
-/// explicit-base snapshot keeps its own base; with no snapshot at all the
-/// requested base is the only scope there is.
+/// explicit-base snapshot keeps its own base; a failed request with no
+/// snapshot at all offers no verify route (#17486).
 #[tokio::test(flavor = "current_thread")]
 async fn refresh_verify_route_follows_the_retained_snapshot_base() -> Result<(), String> {
     let root = verify_route_fixture("verify-base")?;
@@ -2431,10 +2467,18 @@ async fn refresh_verify_route_follows_the_retained_snapshot_base() -> Result<(),
         serde_json::json!(true),
         "{no_snapshot}"
     );
-    assert_eq!(
-        verify_arguments(&no_snapshot),
-        serde_json::json!({ "source": "worktree", "base": "no-such-revision-13196" }),
-        "with no snapshot the requested base is the only scope"
+    // #17486: with no snapshot a failed attempt analyzed nothing, so it
+    // offers no post-edit re-check of the base that just failed; the
+    // failure's recovery is the route.
+    assert!(
+        no_snapshot["structuredContent"].get("verify").is_none(),
+        "a failed first refresh must not offer a verify route: {no_snapshot}"
+    );
+    assert!(
+        no_snapshot["structuredContent"]["attempt"]["failure"]["recovery"]
+            .as_str()
+            .is_some_and(|recovery| recovery.contains("base")),
+        "the failure's own recovery still names the base route: {no_snapshot}"
     );
     let _ = std::fs::remove_dir_all(&root);
     Ok(())

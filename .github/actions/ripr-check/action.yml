@@ -23,9 +23,11 @@ inputs:
   base:
     description: >-
       Base ref for the diff. Empty (default) uses the pull request base branch
-      on pull_request events; on push events, the commit before the push for
-      the default branch and the default branch for any other branch; and
-      ripr's own default-branch detection elsewhere. A shallow checkout is
+      on pull_request events; the commit a merge queue group was built on
+      for a merge_group event; the commit before the push on a push to the
+      default branch; the default branch for a run on any other ref (a push,
+      a manual or scheduled run); and ripr's own
+      default-branch detection elsewhere. A shallow checkout is
       fetched and deepened until it meets a branch or full-SHA base. A value
       starting with '-' is refused.
     required: false
@@ -33,8 +35,9 @@ inputs:
   cache:
     description: >-
       'true' (default) restores and saves ripr's analysis cache with
-      actions/cache, so later pushes re-analyze only changed files. 'false'
-      skips the cache step, as does `install-only`.
+      actions/cache, so later pushes re-analyze only changed files. A ripr
+      that writes no cache (0.10.0 and earlier) saves nothing and adds no
+      warning. 'false' skips both cache steps, as does `install-only`.
     required: false
     default: 'true'
   install-only:
@@ -42,6 +45,16 @@ inputs:
       'true' installs the pinned ripr onto PATH and skips `ripr check`, for a
       workflow (such as the one `ripr init --ci github` writes) that runs its
       own ripr commands after the install.
+    required: false
+    default: 'false'
+  fetch-base:
+    description: >-
+      'true' with `install-only` still fetches the base (the pull request
+      base branch, or the default branch on a manual run) and deepens a
+      shallow checkout until the two meet, so the workflow's own ripr
+      commands can compare with it after a default one-commit checkout. A
+      checkout that kept no credential (`persist-credentials: false`) is
+      fetched with the job token, passed to Git for that step only.
     required: false
     default: 'false'
 
@@ -137,9 +150,14 @@ runs:
     # checkout. Entries are keyed on file contents, configuration and the ripr
     # version by ripr itself, so a restored entry that no longer matches is a
     # miss, never stale evidence. Pinned to a commit SHA like the generated workflow's.
+    # Restore and save are separate steps so the save can be skipped when ripr
+    # wrote no cache: a ripr without `RIPR_CACHE_DIR` (0.10.0 and earlier)
+    # would otherwise warn "Path Validation Error" on every run (#18041). As
+    # before, a failed check saves nothing.
     - name: Restore ripr analysis cache
+      id: restore
       if: inputs.cache == 'true' && inputs.install-only != 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ripr-cache
         key: ripr-check-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
@@ -152,12 +170,15 @@ runs:
     # commit before the push on the default branch, else the default branch.
     - name: Pick the ripr check base
       id: base
-      if: inputs.install-only != 'true'
+      if: inputs.install-only != 'true' || inputs.fetch-base == 'true'
       shell: bash
       env:
+        RIPR_FETCH_BASE: ${{ inputs.fetch-base }}
+        RIPR_FETCH_TOKEN: ${{ inputs.fetch-base == 'true' && github.token || '' }}
         RIPR_INPUT_BASE: ${{ inputs.base }}
         RIPR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         RIPR_EVENT_BEFORE: ${{ github.event.before }}
+        RIPR_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
       run: |
         base="$RIPR_INPUT_BASE"; refspec=""; what="base '$base'"
         safe='^[A-Za-z0-9_][A-Za-z0-9._/-]*$'
@@ -177,18 +198,33 @@ runs:
         elif [ -n "${GITHUB_BASE_REF:-}" ]; then
           base="origin/$GITHUB_BASE_REF"; what="pull request base branch '$GITHUB_BASE_REF'"
           refspec="+refs/heads/$GITHUB_BASE_REF:refs/remotes/$base"
-        elif [ "${GITHUB_EVENT_NAME:-}" = push ] && [[ "${RIPR_DEFAULT_BRANCH:-}" =~ $safe ]]; then
-          # A push has no base branch. On the default branch, compare with the
+        elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && [[ "${RIPR_MERGE_GROUP_BASE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_MERGE_GROUP_BASE" =~ ^0+$ ]]; then
+          # A merge queue group names the commit it was built on. The queue
+          # may target a branch other than the default one, and comparing
+          # with the default branch would then report every commit the
+          # target already had.
+          base="$RIPR_MERGE_GROUP_BASE"; refspec="$base"; what="commit this merge queue group was built on"
+        elif [ -n "${GITHUB_REF:-}" ] && [[ "${RIPR_DEFAULT_BRANCH:-}" =~ $safe ]]; then
+          # No base branch. A push to the default branch compares with the
           # commit before the push (comparing the branch with itself finds
-          # nothing); elsewhere, with the default branch.
-          if [ "${GITHUB_REF:-}" = "refs/heads/$RIPR_DEFAULT_BRANCH" ]; then
-            if [[ "${RIPR_EVENT_BEFORE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_EVENT_BEFORE" =~ ^0+$ ]]; then
+          # nothing). A run on any other ref (a push to another branch, a
+          # manual or scheduled run there) compares with the default branch,
+          # which a default checkout has not fetched.
+          if [ "$GITHUB_REF" = "refs/heads/$RIPR_DEFAULT_BRANCH" ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = push ] && [[ "${RIPR_EVENT_BEFORE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_EVENT_BEFORE" =~ ^0+$ ]]; then
               base="$RIPR_EVENT_BEFORE"; refspec="$base"; what="commit before this push"
+            elif [ "${RIPR_FETCH_BASE:-}" = true ]; then
+              # A manual run: the caller's ripr commands name the default branch, which a one-commit checkout lacks.
+              base="origin/$RIPR_DEFAULT_BRANCH"; what="default branch '$RIPR_DEFAULT_BRANCH'"; refspec="+refs/heads/$RIPR_DEFAULT_BRANCH:refs/remotes/$base"
             fi
           else
             base="origin/$RIPR_DEFAULT_BRANCH"; what="default branch '$RIPR_DEFAULT_BRANCH'"
             refspec="+refs/heads/$RIPR_DEFAULT_BRANCH:refs/remotes/$base"
           fi
+        fi
+        # `fetch-base`: a checkout that kept no credential gets the job token from this step's environment only (not its config or a command line), after any Git settings the job passed the same way; a header already kept for this server is left alone, since a second authorization header is refused.
+        if [ -n "${RIPR_FETCH_TOKEN:-}" ] && [ -n "${GITHUB_SERVER_URL:-}" ] && ! git config --get-urlmatch http.extraheader "$GITHUB_SERVER_URL/${GITHUB_REPOSITORY:-}" >/dev/null 2>&1; then
+          auth="$(printf 'x-access-token:%s' "$RIPR_FETCH_TOKEN" | base64 | tr -d '\n')"; echo "::add-mask::$auth"; n=0; [[ ! "${GIT_CONFIG_COUNT:-}" =~ ^[0-9]+$ ]] || n=$((10#$GIT_CONFIG_COUNT)); export "GIT_CONFIG_KEY_$n=http.$GITHUB_SERVER_URL/.extraheader" "GIT_CONFIG_VALUE_$n=AUTHORIZATION: basic $auth" GIT_CONFIG_COUNT=$((n + 1))
         fi
         if [ -n "$refspec" ]; then
           shallow="$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)"
@@ -231,6 +267,11 @@ runs:
         out="$(mktemp -d "$RUNNER_TEMP/ripr-check.XXXXXX")"; report="$out/report.$ext"; errors="$out/stderr.txt"
         set -- --root . --mode "$RIPR_INPUT_MODE" --format "$RIPR_INPUT_FORMAT"
         [ -z "$base" ] || set -- "$@" --base "$base"
+        # A marker older than anything ripr writes now, so a restored fallback
+        # entry that the check left untouched is not saved again (#18041).
+        # File times can be coarse (a kernel tick, or a second on some file
+        # systems), so wait a second for a later write to read as newer.
+        cache_mark="$out/cache-mark"; : > "$cache_mark"; sleep 1
         status=0; ripr check "$@" >"$report" 2>"$errors" || status=$?
         # Replayed text could quote a `::command::` line from source; only the
         # github format's report is meant to emit workflow commands. Both files
@@ -241,7 +282,18 @@ runs:
         printf '\n::stop-commands::%s\n' "$token"
         [ "$RIPR_INPUT_FORMAT" = github ] || cat "$report"
         cat "$errors"; printf '\n::%s::\n' "$token"
-        [ -z "${GITHUB_OUTPUT:-}" ] || printf 'exit-code=%s\nreport=%s\n' "$status" "$report" >> "$GITHUB_OUTPUT"
+        # `cache-written` gates the save step: true only when this check wrote
+        # a cache entry. Restored entries alone, or a ripr without
+        # `RIPR_CACHE_DIR` (0.10.0 and earlier), save nothing. A warm run
+        # refreshes only its `.build-use` marker (local retention
+        # bookkeeping), which is not worth a new entry. POSIX `find` primaries
+        # only (nothing GNU-specific), so macOS runners get the same answer.
+        cache_written=false
+        if [ -n "${RIPR_CACHE_DIR:-}" ] && [ -d "$RIPR_CACHE_DIR" ] \
+          && [ -n "$(find "$RIPR_CACHE_DIR" -type f -newer "$cache_mark" ! -path '*/.build-use/*' -print 2>/dev/null)" ]; then
+          cache_written=true
+        fi
+        [ -z "${GITHUB_OUTPUT:-}" ] || printf 'exit-code=%s\nreport=%s\ncache-written=%s\n' "$status" "$report" "$cache_written" >> "$GITHUB_OUTPUT"
         case "$status" in
           0) meaning="" ;; 2) meaning="ripr could not complete the analysis (usage, configuration or operational error)" ;;
           3) meaning="ripr declined the request" ;;
@@ -273,6 +325,19 @@ runs:
           echo "::error title=ripr check exited $status::${message//$'\n'/%0A}"
         fi
         exit "$status"
+
+    # Saved only after a completed check that wrote a cache file, and not over
+    # an exact-key hit (a rerun of the same head): no empty entry, and no copy
+    # of an untouched fallback entry under each new commit.
+    - name: Save ripr analysis cache
+      if: >-
+        inputs.cache == 'true' && inputs.install-only != 'true'
+        && steps.check.outputs.cache-written == 'true'
+        && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ripr-cache
+        key: ripr-check-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
 
 branding:
   icon: 'shield'

@@ -4,6 +4,7 @@
 //! (#8780, the rule RIPR-SPEC-0279 uses for doc examples); a gate the
 //! defaults do not settle keeps the test's assertion uncredited.
 
+use ripr::domain::OracleStrength;
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -210,6 +211,99 @@ fn the_default_features_are_read_from_the_gated_files_own_package() -> Result<()
     Ok(())
 }
 
+/// #17399: a member naming its workspace root explicitly
+/// (`[package] workspace = ".."`, as regex-syntax does) still owns its test
+/// files and its own default feature closure. The explicit path only says
+/// which workspace the package joins; a `[features]` table is never
+/// inherited from it. The pinning test is a unit test in the member's
+/// library, as regex-syntax's `word_char` is.
+#[test]
+fn a_member_naming_its_workspace_explicitly_reads_its_own_default_features() -> Result<(), String> {
+    let class = |member_features: &str, gate: &str| -> Result<ExposureClass, String> {
+        let fixture = Fixture::with_files(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"demo\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "demo/Cargo.toml",
+                &format!(
+                    "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nworkspace = \"..\"\nedition = \"2024\"\n\n[features]\n{member_features}"
+                ),
+            ),
+            (
+                "demo/src/lib.rs",
+                &format!(
+                    "{LIB}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    {gate}#[test]\n    fn discount_boundary() {{\n        assert_eq!(discount(101), 91);\n        assert_eq!(discount(100), 90);\n    }}\n}}\n"
+                ),
+            ),
+            ("diff.patch", &diff("demo/src/lib.rs")),
+        ])?;
+        Ok(fixture
+            .changed_predicate("demo/src/lib.rs", "demo/src/lib.rs")?
+            .class)
+    };
+    assert_eq!(
+        class("slow = []\n", "")?,
+        ExposureClass::Exposed,
+        "the ungated test is the control"
+    );
+    for (features, gate) in [
+        // Directly default.
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(feature = \"slow\")]\n    ",
+        ),
+        // Reached through another default feature, as regex-syntax's
+        // `unicode-perl` is through `unicode`.
+        (
+            "default = [\"std\", \"unicode\"]\nstd = []\nunicode = [\"slow\"]\nslow = []\n",
+            "#[cfg(feature = \"slow\")]\n    ",
+        ),
+        // One provably true operand settles `any(..)`.
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(any(feature = \"absent\", feature = \"slow\"))]\n    ",
+        ),
+    ] {
+        assert_eq!(
+            class(features, gate)?,
+            ExposureClass::Exposed,
+            "a plain `cargo test` compiles this test: {features:?} {gate:?}"
+        );
+    }
+    for (features, gate) in [
+        // Off by default.
+        (
+            "default = [\"std\"]\nstd = []\nslow = []\n",
+            "#[cfg(feature = \"slow\")]\n    ",
+        ),
+        // No default list at all.
+        ("slow = []\n", "#[cfg(feature = \"slow\")]\n    "),
+        // A negation is never resolved, whichever way the defaults point.
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(not(feature = \"slow\"))]\n    ",
+        ),
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(not(feature = \"absent\"))]\n    ",
+        ),
+        // One unresolved operand keeps `all(..)` unresolved.
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(all(feature = \"slow\", feature = \"absent\"))]\n    ",
+        ),
+    ] {
+        assert_ne!(
+            class(features, gate)?,
+            ExposureClass::Exposed,
+            "the default run is not known to compile this test: {features:?} {gate:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The class of the changed predicate when the pinning test sits in a unit
 /// test module of `src/gated.rs`, mounted from `src/lib.rs` by
 /// `{declaration_gate}mod gated;` (#14116).
@@ -340,5 +434,122 @@ fn a_module_gate_the_default_features_do_not_settle_keeps_the_assertion_uncredit
             "the default run is not known to compile this module: {features:?} {gate:?}"
         );
     }
+    Ok(())
+}
+
+const PYTHON_GATED_DIFF: &str = "diff --git a/src/python.rs b/src/python.rs\n--- a/src/python.rs\n+++ b/src/python.rs\n@@ -1,5 +1,5 @@\n pub fn gate(value: u32) -> bool {\n-    10 <= value\n+    11 <= value\n }\n \n #[cfg(test)]\n";
+
+/// #14613 / #14537: predicate boundary inside a `lang-python` gated module with
+/// the pinning assertion spelled as `assertion` (`assert_eq` or `std::assert_eq`).
+fn predicate_in_cfg_gated_python_module(lib: &str, assertion: &str) -> Result<Finding, String> {
+    let python = format!(
+        "pub fn gate(value: u32) -> bool {{\n    10 <= value\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn pins() {{\n        {assertion}!(gate(10), true);\n    }}\n}}\n"
+    );
+    let fixture = Fixture::with_files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nlang-python = []\n\n[workspace]\n",
+        ),
+        ("src/lib.rs", lib),
+        ("src/python.rs", &python),
+        ("diff.patch", PYTHON_GATED_DIFF),
+    ])?;
+    let output = check_workspace(CheckInput {
+        root: fixture.0.clone(),
+        diff_file: Some(fixture.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    output
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding.probe.location.file.ends_with("src/python.rs")
+                && finding.probe.family == ProbeFamily::Predicate
+        })
+        .ok_or_else(|| "missing changed predicate probe in src/python.rs".to_string())
+}
+
+/// #14613: qualified `std::assert_eq!` must credit the equality oracle on the
+/// same terms as bare `assert_eq!` for the #14537 gated-`mod` shape.
+#[test]
+fn a_qualified_std_assert_eq_in_a_cfg_gated_mod_matches_bare_assert_eq_admission()
+-> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
+    let bare = predicate_in_cfg_gated_python_module(lib, "assert_eq")?;
+    let qualified = predicate_in_cfg_gated_python_module(lib, "std::assert_eq")?;
+    let bare_test = bare
+        .related_tests
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("bare run: missing related test `pins`")?;
+    let qualified_test = qualified
+        .related_tests
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("qualified run: missing related test `pins`")?;
+    assert_eq!(
+        bare_test.oracle_strength,
+        OracleStrength::Strong,
+        "bare control must credit the strong equality oracle"
+    );
+    assert_eq!(
+        qualified_test.oracle_strength,
+        OracleStrength::Strong,
+        "qualified std::assert_eq! must match bare assert_eq! admission"
+    );
+    assert_eq!(
+        qualified.class, bare.class,
+        "classification must match between spellings"
+    );
+    assert_eq!(
+        qualified.class,
+        ExposureClass::PropagationUnknown,
+        "the gated-module propagation limit is unchanged"
+    );
+    Ok(())
+}
+
+/// #14613: `#[cfg(any())]` modules still refuse the qualified spelling.
+#[test]
+fn a_qualified_std_assert_eq_in_a_cfg_any_module_stays_uncredited() -> Result<(), String> {
+    let lib =
+        "#[cfg(any())]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    const PYTHON: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn pins() {\n        std::assert_eq!(crate::gate(10), true);\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3,4 +3,4 @@ mod python;\n \n pub fn gate(value: u32) -> bool {\n-    10 <= value\n+    11 <= value\n }\n";
+    let fixture = Fixture::with_files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        ),
+        ("src/lib.rs", lib),
+        ("src/python.rs", PYTHON),
+        ("diff.patch", diff),
+    ])?;
+    let output = check_workspace(CheckInput {
+        root: fixture.0.clone(),
+        diff_file: Some(fixture.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let finding = output
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding.probe.location.file.ends_with("src/lib.rs")
+                && finding.probe.family == ProbeFamily::Predicate
+        })
+        .ok_or_else(|| "missing changed predicate probe in src/lib.rs".to_string())?;
+    assert!(
+        !finding
+            .related_tests
+            .iter()
+            .any(|test| test.oracle_strength == OracleStrength::Strong),
+        "a provably-disabled module must not credit any strong qualified equality oracle"
+    );
     Ok(())
 }

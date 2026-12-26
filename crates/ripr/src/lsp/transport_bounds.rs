@@ -34,9 +34,10 @@
 //!   [`CLIENT_REQUEST_TIMEOUT`] in the backend (#5278). After a framing
 //!   violation the read loop fuses and a client response can never arrive;
 //!   the bound lets every handler task finish so the sidecar ends the
-//!   session promptly instead of wedging alive-but-silent. The uniform
-//!   recovery contract is: one bounded `-32700`, then the session ends;
-//!   restart the process.
+//!   session promptly instead of wedging alive-but-silent. The recovery
+//!   contract for a header-level violation is: one bounded `-32700`, then
+//!   the session ends; restart the process. A well-framed body the codec
+//!   refuses is recovered by `lsp/frame_recovery.rs` instead (#14219).
 //!
 //! Named residuals (documented, not silently absent):
 //!

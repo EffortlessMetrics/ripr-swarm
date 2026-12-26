@@ -44,6 +44,9 @@ pub(super) fn generator_walk(
             let code = raw.split('#').next()?.trim_end();
             (!code.trim().is_empty()).then_some(code)
         })
+        // Exactly four code lines match; a fifth is enough to refuse without
+        // copying the rest of a large owner per changed line (#16443).
+        .take(5)
         .collect();
     let [definition, header, yielded, step] = lines.as_slice() else {
         return None;

@@ -1,0 +1,21 @@
+# A tests/<name>/main.rs root libtest does not run is not evidence (#19999).
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::renamed_harness_less_table_on_main_rs_does_not_expose",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::renamed_test_false_table_on_main_rs_does_not_expose",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::renamed_unmet_required_features_table_on_main_rs_does_not_expose",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::autotests_false_main_rs_does_not_expose",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::autotests_false_main_rs_submodule_does_not_expose",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::no_main_root_does_not_expose",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::no_main_root_holding_tests_does_not_expose",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::renamed_met_required_features_table_on_main_rs_still_exposes",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::plain_main_rs_root_still_exposes",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::renamed_harness_table_on_main_rs_still_exposes",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::declared_main_rs_under_autotests_false_still_exposes",
+  "crates/ripr/tests/main_rs_harness_less_credit.rs::plain_path_loaded_root_still_exposes",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]

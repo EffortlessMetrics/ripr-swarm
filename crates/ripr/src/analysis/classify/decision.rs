@@ -194,7 +194,8 @@ pub(in crate::analysis) fn missing_evidence(
 /// A changed item-level compile-time assertion: `const _: () = assert!(..)`
 /// (also `assert_eq!`/`assert_ne!`/`debug_assert!` forms) or the
 /// `static_assertions` `const_assert*!` macros, bare or path-qualified. The
-/// match is on the written text only; anything else keeps its generic reason.
+/// match is on the written text only. A bare name may denote a local macro;
+/// this check does not resolve the invocation or verify its behavior.
 pub(super) fn is_compile_time_assertion(expression: &str) -> bool {
     let text = expression.trim_start();
     // #15933: `compile_error!(..)` is the build-time refusal itself.

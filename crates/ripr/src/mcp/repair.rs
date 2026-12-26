@@ -19,21 +19,30 @@ use super::gaps::{GapItem, RepairFixSite};
 use super::workspace::{
     AttemptFailure, RECOVERY_REPAIR_TOO_LARGE, WorkspaceSession, bounded_document,
 };
+use crate::app::diff_source::{DiffSourceRequest, select_live_diff_source};
 use crate::app::repair_attempt::{
     AttemptTerminalReceipt, RepairAttemptInventoryEntry, RepairAttemptState,
     find_manifest_artifact_by_role, find_terminal_artifact_by_role, inventory_repair_attempts_from,
     load_attempt_terminal_receipt, repair_attempt_baseline_reading, repair_attempt_head_reading,
     repair_attempt_state_label,
 };
+use crate::app::{FindingNavigation, GapRepairRoute};
+use crate::domain::ReceiptId;
 use crate::output::agent_receipt::AgentReceiptReading;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state_from_receipt_value;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "repair_freshness_tests.rs"]
 mod freshness_tests;
+
+#[cfg(test)]
+pub(super) fn receipt_id_for_test_wire(wire: impl AsRef<str>) -> Result<ReceiptId, String> {
+    ReceiptId::parse(wire.as_ref()).map_err(|error| error.to_string())
+}
 
 pub(crate) const REPAIR_PACKET_SCHEMA_VERSION: &str = "ripr-mcp-repair-packet-v1";
 pub(crate) const REPAIR_ATTEMPT_SCHEMA_VERSION: &str = "ripr-mcp-repair-attempt-v1";
@@ -41,6 +50,42 @@ pub(crate) const RECEIPT_STATUS_SCHEMA_VERSION: &str = "ripr-mcp-receipt-status-
 
 pub(crate) const REPAIR_ATTEMPT_TEMPLATE: &str = "ripr://repair-attempt/{attempt_id}";
 pub(crate) const RECEIPT_TEMPLATE: &str = "ripr://receipt/{receipt_id}";
+
+/// Durable repair read target: attempt document vs receipt status (#4808).
+pub(crate) enum RepairDurableReadId<'a> {
+    Attempt(&'a str),
+    Receipt(&'a ReceiptId),
+}
+
+/// Owned durable read handle for blocking workers (#4808).
+#[derive(Clone)]
+pub(crate) enum OwnedRepairDurableRead {
+    Attempt(String),
+    Receipt(ReceiptId),
+}
+
+impl OwnedRepairDurableRead {
+    pub(crate) fn from_read_id(target: RepairDurableReadId<'_>) -> Self {
+        match target {
+            RepairDurableReadId::Attempt(id) => Self::Attempt(id.to_string()),
+            RepairDurableReadId::Receipt(id) => Self::Receipt(id.clone()),
+        }
+    }
+
+    pub(crate) fn as_read_id(&self) -> RepairDurableReadId<'_> {
+        match self {
+            Self::Attempt(id) => RepairDurableReadId::Attempt(id.as_str()),
+            Self::Receipt(id) => RepairDurableReadId::Receipt(id),
+        }
+    }
+
+    pub(crate) fn storage_key(&self) -> &str {
+        match self {
+            Self::Attempt(id) => id.as_str(),
+            Self::Receipt(id) => id.as_str(),
+        }
+    }
+}
 
 /// Typed failure codes this slice adds to the shared wire vocabulary. The
 /// reserved codes from slice B stay owned by their states; unknown attempt
@@ -93,7 +138,7 @@ pub(crate) fn repair_attempt_resource_id(uri: &str) -> Option<&str> {
 /// Extract the receipt id from a `ripr://receipt/{receipt_id}` URI. Receipt
 /// ids are attempt-bound: one retained receipt per durable attempt identity.
 /// One trailing slash is normalized away (#9895, `trim_one_trailing_slash`).
-pub(crate) fn receipt_resource_id(uri: &str) -> Option<&str> {
+pub(crate) fn receipt_resource_wire(uri: &str) -> Option<&str> {
     uri.strip_prefix("ripr://receipt/")
         .map(super::gaps::trim_one_trailing_slash)
         .filter(|id| !id.is_empty() && !id.contains('/'))
@@ -247,7 +292,7 @@ fn durable_command_routes(
         return (routes, limitations);
     };
     let path = root.join(&artifact.path);
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = crate::bounded_input::read_repository_file_bytes(&path) else {
         limitations.push(format!(
             "the retained packet {} could not be read; command routes stay unprojected",
             artifact.path
@@ -458,7 +503,7 @@ fn durable_attempt_document(
     document
 }
 
-fn unknown_attempt(attempt_id: &str, root_present: bool) -> AttemptFailure {
+pub(crate) fn unknown_attempt_identity(attempt_id: &str, root_present: bool) -> AttemptFailure {
     let (detail, recovery) = if root_present {
         (
             format!(
@@ -1020,6 +1065,31 @@ pub(super) fn verify_after_editing_tests(base: Option<&str>) -> Value {
     })
 }
 
+/// The one route a ready packet's agent follows to close the item: the card's
+/// plain test goal (the packet's `discriminator` is the normalized causal
+/// token), the worktree re-check on the snapshot's base, and the gap read that
+/// judges the edit. Kept terse: the packet rides in every attempt read, and
+/// the stop conditions already say the re-check supersedes this attempt.
+fn ready_next(snapshot: &super::workspace::Snapshot, item: &GapItem) -> Value {
+    let mut recheck = json!({ "source": "worktree" });
+    if let Some(base) = snapshot.base.as_deref() {
+        recheck["base"] = json!(base);
+    }
+    json!({
+        "kind": "edit_focused_test",
+        "test_goal": super::repair_card::prepared_test_goal(snapshot, item),
+        "after_editing_tests": { "mcp": { "tool": "ripr_refresh", "arguments": recheck } },
+        "close_out": {
+            "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": item.canonical_id } },
+        },
+    })
+}
+
+/// Recovery for a superseded session attempt or receipt. The refresh that
+/// follows a test edit is the usual cause, so the edit is judged by reading
+/// the item's gap, not by preparing again (which only opens a new attempt).
+const SUPERSEDED_RECOVERY: &str = "if you refreshed after editing tests, read the item with ripr_get_gap on its canonical_id (data.next.close_out when present) to see whether the edit moved the gap; prepare a fresh transaction only to start another repair";
+
 /// True when `token` can be pasted into a shell command unquoted.
 fn shell_safe_token(token: &str) -> bool {
     !token
@@ -1136,6 +1206,65 @@ fn refusal_next(
     next
 }
 
+fn cli_gap_repair_next(route: &GapRepairRoute) -> Value {
+    json!({
+        "kind": "run_cli_repair",
+        "reason": super::repair_admission::SEAM_NOT_FOUND,
+        "detail": "no MCP seam transaction was created; run the separate gap-bound CLI before phase from the repository root. The CLI rechecks the live workspace before starting an attempt",
+        "cli_repair_route": {
+            "command": FindingNavigation::legacy().gap_repair_command(route),
+            "run_from": "the repository root",
+            "gap_id": route.gap_id,
+            "base": route.base,
+            "phase": "before",
+        },
+        "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": route.gap_id } },
+        "after_editing_tests": Value::Null,
+    })
+}
+
+fn cli_gap_repair_route(
+    root: &Path,
+    snapshot: &super::workspace::Snapshot,
+    item: &GapItem,
+) -> Option<GapRepairRoute> {
+    if item.repair_readiness.ineligibility != Some(super::repair_admission::SEAM_NOT_FOUND) {
+        return None;
+    }
+    let output = snapshot.gap_repair_output.as_ref()?;
+    let finding = output.findings.iter().find(|finding| {
+        finding.id == item.finding_id && finding.language == Some(crate::domain::LanguageId::Python)
+    })?;
+    let config = &snapshot.card_producers.as_ref()?.config;
+    let revisions = output.analyzed_revisions.as_ref()?;
+    let head_commit = revisions.head_commit.as_ref()?;
+    let base_commit = revisions.base_commit.as_ref()?;
+    if select_live_diff_source(
+        root,
+        DiffSourceRequest::Default,
+        Some(crate::app::default_cli_git_timeout()),
+    )
+    .is_working_tree()
+    {
+        return None;
+    }
+    let route = crate::app::task_first::gap_bound_route(output, config, finding)
+        .ok()
+        .flatten()?;
+    if route.gap_id != item.canonical_id
+        || !route.uncommitted_files.is_empty()
+        || crate::edit_cage::exact_git_top_level_above(root).is_some()
+        || crate::agent::artifact::current_git_head(root).ok().as_ref() != Some(head_commit)
+        || crate::agent::artifact::resolve_commit_rev(root, &route.base)
+            .ok()
+            .as_ref()
+            != Some(base_commit)
+    {
+        return None;
+    }
+    Some(route)
+}
+
 /// The seam a ready item's durable attempt would be filed under. Fail closed
 /// (#15244): an item that cannot be mapped to a seam refuses instead of
 /// creating a session attempt that might be a rival the store would have
@@ -1169,13 +1298,13 @@ fn item_seam_id(
 }
 
 /// What a store-aware prepare must read from the workspace, taken from the
-/// session under its lock: the consumed-source custody check (#15240) and the
-/// durable attempt store. Reading it ([`Self::read`]) hashes source files and
+/// session under its lock: source custody, the durable attempt store, or an
+/// advisory CLI gap route. Reading it ([`Self::read`]) hashes source files and
 /// runs git and the filesystem inventory, so the server runs it on a blocking
 /// worker without holding the session lock (#15244).
 pub(crate) struct DurableLookup {
     /// The admitted snapshot, shared so custody can be read off the lock.
-    snapshot: std::sync::Arc<super::workspace::Snapshot>,
+    snapshot: Arc<super::workspace::Snapshot>,
     canonical_id: String,
     /// `None` when the item is not repair-ready in the admitted snapshot, so
     /// no durable attempt can bear on the outcome.
@@ -1196,6 +1325,8 @@ impl DurableLookup {
             snapshot_id: self.snapshot.snapshot_id.clone(),
             reading,
             custody_notes,
+            cli_gap_route: cli_gap_repair_route(root, &self.snapshot, item)
+                .map(|route| (self.snapshot, route)),
         })
     }
 }
@@ -1209,6 +1340,7 @@ pub(crate) struct DurableCheck {
     /// What [`prepare_custody`] could not establish for this snapshot's item;
     /// produced only by [`DurableLookup::read`] after custody passed.
     custody_notes: Vec<String>,
+    cli_gap_route: Option<(Arc<super::workspace::Snapshot>, GapRepairRoute)>,
 }
 
 enum DurableReading {
@@ -1231,6 +1363,53 @@ fn durable_attempt_for_seam(
     })
 }
 
+/// The drift half of [`prepare_custody`], shared by the evidence reads
+/// (`ripr_get_gap`, `ripr_get_top_limitation` and their resources): the item
+/// file, its fix-site file and, for a bound seam, the seam's evidence files
+/// (related tests included) must still hash to the bytes the snapshot
+/// captured. A changed file fails with the same typed `stale_snapshot` as the
+/// card and prepare, so an agent that edited a test and skipped
+/// `ripr_refresh` is not served the old "missing discriminator" evidence as
+/// current (#17439). Only captured Rust digests are compared; a snapshot with
+/// no card producers (no captured custody) passes unchecked, as before.
+pub(super) fn verify_item_sources_unchanged(
+    root: &Path,
+    snapshot: &super::workspace::Snapshot,
+    item: &GapItem,
+    surface: &str,
+) -> Result<(), AttemptFailure> {
+    let Some(producers) = &snapshot.card_producers else {
+        return Ok(());
+    };
+    if let Some(binding) = producers
+        .bindings
+        .iter()
+        .find(|binding| binding.item_canonical_id == item.canonical_id)
+    {
+        // Seam evidence paths are native already: passed unchanged.
+        super::repair_card::verify_consumed_source_custody(
+            root,
+            snapshot,
+            item,
+            producers,
+            &binding.seam,
+            surface,
+        )?;
+    }
+    // Rendered stable path text; the digests are keyed by native relative
+    // paths, so each is converted without rewriting a Unix file-name byte
+    // (#15908).
+    let mut paths = vec![super::repair_card::native_item_path(&item.file)];
+    paths.extend(
+        item.repair_readiness
+            .fix_site
+            .as_ref()
+            .filter(|site| !site.file.is_empty())
+            .map(|site| super::repair_card::native_item_path(&site.file)),
+    );
+    super::repair_card::verify_consumed_paths(root, snapshot, item, producers, &paths, surface)
+}
+
 /// #15240: never mint (or replay) a ready transaction over source that
 /// changed after the snapshot captured it, as observed when this check
 /// reads the files (a point-in-time check, like the card's; the server does
@@ -1251,6 +1430,7 @@ fn prepare_custody(
     item: &GapItem,
 ) -> Result<Vec<String>, AttemptFailure> {
     let mut custody_notes: Vec<String> = Vec::new();
+    super::repair_card::refuse_source_moved_during_refresh(snapshot, item, "repair preparation")?;
     if let Some(producers) = &snapshot.card_producers {
         let Some(root) = root else {
             return Err(AttemptFailure::new(
@@ -1271,31 +1451,7 @@ fn prepare_custody(
         let fix_path = fix_site
             .filter(|site| !site.file.is_empty())
             .map(|site| super::repair_card::native_item_path(&site.file));
-        if let Some(binding) = producers
-            .bindings
-            .iter()
-            .find(|binding| binding.item_canonical_id == item.canonical_id)
-        {
-            // Seam evidence paths are native already: passed unchanged.
-            super::repair_card::verify_consumed_source_custody(
-                root,
-                snapshot,
-                item,
-                producers,
-                &binding.seam,
-                "repair preparation",
-            )?;
-        }
-        let mut paths = vec![item_file.clone()];
-        paths.extend(fix_path.clone());
-        super::repair_card::verify_consumed_paths(
-            root,
-            snapshot,
-            item,
-            producers,
-            &paths,
-            "repair preparation",
-        )?;
+        verify_item_sources_unchanged(root, snapshot, item, "repair preparation")?;
         // `first_drift` skips a path with no captured digest, so an edit
         // surface that custody cannot vouch for must not ride a ready
         // packet silently: a ready Rust item file, or an existing test the
@@ -1334,7 +1490,7 @@ fn prepare_custody(
             && producers.consumed_sources.digest(fix_path).is_none()
         {
             if item.repair_readiness.ready && site.new_test_kind.is_none() && is_rust(fix_path) {
-                // An existing test the packet tells the agent to extend.
+                // An existing test the packet names as the fix site.
                 return Err(not_verifiable(fix_path, "the fix-site file"));
             }
             custody_notes.push(format!(
@@ -1357,6 +1513,18 @@ fn held_target_next(file: &str) -> Value {
         "mcp": { "tool": "ripr_refresh", "arguments": {} },
         "after_editing_tests": Value::Null,
     })
+}
+
+/// A prepare response as served: the shared stale marker (#18296) is added
+/// first and the bound is checked on the marked bytes, so the marker can never
+/// carry a near-cap document over the response cap unchecked. Each route
+/// returns this; only the returned copy is marked.
+fn stale_marked_within_bound(
+    mut document: Value,
+    session: &WorkspaceSession,
+) -> Result<Value, AttemptFailure> {
+    super::workspace::mark_stale_after_failure(&mut document, session);
+    bounded_document(document, RECOVERY_REPAIR_TOO_LARGE)
 }
 
 impl WorkspaceSession {
@@ -1403,6 +1571,7 @@ impl WorkspaceSession {
                         DurableReading::NotNeeded
                     },
                     custody_notes,
+                    cli_gap_route: None,
                 })
             }
             None => None,
@@ -1450,7 +1619,7 @@ impl WorkspaceSession {
             None
         };
         Ok(DurableLookup {
-            snapshot: std::sync::Arc::clone(snapshot),
+            snapshot: Arc::clone(snapshot),
             canonical_id: canonical_id.to_string(),
             seam_id,
         })
@@ -1502,18 +1671,23 @@ impl WorkspaceSession {
         if !readiness.ready {
             let reason = readiness.ineligibility.unwrap_or("repair_not_established");
             let finding_guidance = super::gaps::finding_guidance(item);
-            let next = refusal_next(
-                reason,
-                item.evidence_core
-                    .get("class")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-                &item.canonical_id,
-                item.stub_route.as_ref(),
-                item.stub_seam_id.as_deref(),
-                item.terminal_static_limit().as_ref(),
-            );
-            let mut next = next;
+            let cli_gap_route = durable
+                .as_ref()
+                .and_then(|check| check.cli_gap_route.as_ref())
+                .filter(|(captured, _)| Arc::ptr_eq(captured, snapshot))
+                .map(|(_, route)| route);
+            let mut next = if let Some(route) = cli_gap_route {
+                cli_gap_repair_next(route)
+            } else {
+                refusal_next(
+                    reason,
+                    item.class(),
+                    &item.canonical_id,
+                    item.stub_route.as_ref(),
+                    item.stub_seam_id.as_deref(),
+                    item.terminal_static_limit().as_ref(),
+                )
+            };
             // A seam held only by an uncommitted inline test target: a refresh
             // of the same tree reproduces the refusal, so the step is the
             // commit the CLI names, not an edit-and-recheck loop.
@@ -1542,7 +1716,9 @@ impl WorkspaceSession {
                 "attempt": Value::Null,
                 "finding_guidance": finding_guidance,
                 "next": next,
-                "recovery": if terminal {
+                "recovery": if cli_gap_route.is_some() {
+                    "use next.cli_repair_route outside MCP; it starts the gap-bound CLI flow, not an MCP transaction"
+                } else if terminal {
                     "the producer named a typed static limit on this finding and ripr_prepare_repair does not override it; calling it again or refreshing on unchanged input changes nothing. Read `next.static_limit` and ripr_get_top_limitation instead of retrying"
                 } else if reason.starts_with("seam_") {
                     "the shared repair gate refused this seam and ripr_prepare_repair does not override it; calling it again or re-running ripr_refresh on an unchanged tree changes nothing. See `next` for the one route to take"
@@ -1555,7 +1731,7 @@ impl WorkspaceSession {
                 ],
                 "claim_boundary": "Repair-packet evaluation for one canonical item. This negative document authorizes nothing and creates nothing.",
             });
-            return bounded_document(document, RECOVERY_REPAIR_TOO_LARGE);
+            return stale_marked_within_bound(document, self);
         }
 
         // A live durable attempt for this seam wins over a session one: the
@@ -1622,14 +1798,14 @@ impl WorkspaceSession {
                 },
                 "claim_boundary": "Disclosure of an existing durable attempt for one canonical item. This document authorizes nothing and creates nothing.",
             });
-            return bounded_document(document, RECOVERY_REPAIR_TOO_LARGE);
+            return stale_marked_within_bound(document, self);
         }
 
         // Ready: replay the identical transaction when one exists for this
         // snapshot, item, and root; otherwise create it once.
         let attempt_id = session_attempt_id(&snapshot_id, &item.canonical_id, root_identity)?;
         if let Some(transaction) = self.repairs.get(&attempt_id) {
-            return bounded_document(transaction.packet.clone(), RECOVERY_REPAIR_TOO_LARGE);
+            return stale_marked_within_bound(transaction.packet.clone(), self);
         }
         let Some(fix_site) = readiness.fix_site.clone() else {
             // `ready` implies a fix site; keep the fail-closed shape instead
@@ -1654,6 +1830,7 @@ impl WorkspaceSession {
             .pointer("/changed_behavior")
             .cloned()
             .unwrap_or(Value::Null);
+        let next = ready_next(snapshot, item);
         let packet = json!({
             "schema_version": REPAIR_PACKET_SCHEMA_VERSION,
             "snapshot_id": snapshot_id,
@@ -1682,12 +1859,8 @@ impl WorkspaceSession {
                 "new_test_kind": fix_site.new_test_kind,
                 "established_by": if fix_site.new_test_kind.is_some() {
                     "the producer-owned new-test proposal the shared repair gate admitted as this seam's one repair target (the same target `ripr agent repair --phase before` confines the edit to); no existing test is extended, so `test_name`, `line` and `oracle` are empty"
-                } else if fix_site.oracle_strength != "strong" {
-                    "the high-confidence directly-related producer test that reaches the changed behavior without pinning the named missing discriminator; extend this test, as `ripr repair` does, rather than adding a new one"
-                } else if fix_site.inline_test_module.is_some() {
-                    "the strongest directly-related producer test grip (strong oracle, high-confidence direct relation), inside the seam's own governed inline test module that the shared repair gate admitted"
                 } else {
-                    "a directly-related producer test grip (strong oracle, high-confidence direct relation) on a shared test-surface path: the test the shared repair gate recommends extending when it names an existing one, otherwise the strongest such test"
+                    existing_fix_site_established_by(&fix_site)
                 },
             },
             "allowed_edit_surface": [fix_site_file(item)],
@@ -1695,12 +1868,13 @@ impl WorkspaceSession {
             "must_not_change": must_not_change(&fix_site),
             "stop_conditions": [
                 "stop if the focused test edit requires changing any file outside allowed_edit_surface",
-                "stop if the repository moves away from the prepared snapshot; re-run ripr_refresh and prepare a fresh transaction",
+                "stop if the repository moves away from the prepared snapshot other than by your test edit; next.close_out judges that edit",
             ],
             "before_evidence": {
                 "snapshot_id": snapshot_id,
                 "evidence_sha256": item.evidence_sha256,
             },
+            "next": next,
             "command_routes": Value::Array(Vec::new()),
             "command_route_limitation": "concrete typed CommandSpec routes are published only by the durable CLI before phase (`ripr agent repair --phase before`); this session never executes commands and never reconstructs argv from display prose",
             "limitations": prepare_limitations(&fix_site)
@@ -1717,7 +1891,12 @@ impl WorkspaceSession {
             },
             "claim_boundary": "One bounded repair transaction for one canonical item of one committed snapshot. RIPR prepared evidence only: it does not edit source, does not launch a process, and does not execute verification or mutation commands. The external client's approval and sandbox policy remains authoritative for every command.",
         });
-        let packet = bounded_document(packet, RECOVERY_REPAIR_TOO_LARGE)?;
+        // #18296: the response (marked when the snapshot is retained after a
+        // failed refresh) is bounded BEFORE the transaction is committed, so a
+        // packet the marker pushes over the cap returns `result_too_large` and
+        // creates nothing. The stored packet stays unmarked for replay; it is
+        // never larger than the marked response just bounded.
+        let response = stale_marked_within_bound(packet.clone(), self)?;
         let transaction = RepairTransaction {
             packet: packet.clone(),
             ..transaction
@@ -1751,7 +1930,7 @@ impl WorkspaceSession {
         #[cfg(test)]
         injected_prepare_panic::fire(root_identity, "after_eviction");
         self.repairs.insert(attempt_id, transaction);
-        Ok(packet)
+        Ok(response)
     }
 
     /// Records one superseded transaction's tombstone, keeping the map bounded
@@ -1791,9 +1970,13 @@ impl WorkspaceSession {
             "next": if in_current {
                 json!({
                     "kind": "prepare_again",
-                    "detail": "the session transaction is bound to the snapshot it was prepared against and a refresh replaced that snapshot; prepare a fresh transaction for the same item against the current one",
+                    "detail": "the session transaction is bound to the snapshot it was prepared against and a refresh replaced that snapshot. To judge a test edit, read the gap (close_out); prepare a fresh transaction only to start another repair",
                     "mcp": {
                         "tool": "ripr_prepare_repair",
+                        "arguments": { "canonical_id": transaction.canonical_id },
+                    },
+                    "close_out": {
+                        "tool": "ripr_get_gap",
                         "arguments": { "canonical_id": transaction.canonical_id },
                     },
                 })
@@ -1835,7 +2018,7 @@ impl WorkspaceSession {
                         "repair attempt `{attempt_id}` was prepared against snapshot `{}`, which is no longer the current completed snapshot",
                         transaction.snapshot_id
                     ),
-                    "re-read ripr_workspace_status for the current snapshot identity and prepare a fresh transaction"
+                    SUPERSEDED_RECOVERY
                 )
                 .with_data(self.superseded_data(transaction, current)));
             }
@@ -1854,12 +2037,12 @@ impl WorkspaceSession {
                 format!(
                     "repair attempt `{attempt_id}` was prepared against snapshot `{old_snapshot}`, which is no longer the current completed snapshot"
                 ),
-                "re-read ripr_workspace_status for the current snapshot identity and prepare a fresh transaction"
+                SUPERSEDED_RECOVERY
             )
             .with_data(json!({ "current_snapshot_id": current })));
         }
         let Some(root) = root else {
-            return Err(unknown_attempt(attempt_id, false));
+            return Err(unknown_attempt_identity(attempt_id, false));
         };
         let manifest = load_durable_attempt(root, attempt_id)?;
         bounded_document(
@@ -1873,10 +2056,11 @@ impl WorkspaceSession {
     /// latest-file convention and without executing anything.
     pub(crate) fn receipt_status_document(
         &self,
-        receipt_id: &str,
+        receipt_id: &ReceiptId,
         root: Option<&Path>,
         root_identity: Option<&str>,
     ) -> Result<Value, AttemptFailure> {
+        let receipt_id = receipt_id.as_str();
         if self.in_flight {
             return Err(AttemptFailure::new(
                 super::workspace::CODE_ANALYSIS_IN_FLIGHT,
@@ -1896,7 +2080,7 @@ impl WorkspaceSession {
                         "receipt `{receipt_id}` was bound to snapshot `{}`, which is no longer the current completed snapshot",
                         transaction.snapshot_id
                     ),
-                    "re-read ripr_workspace_status for the current snapshot identity"
+                    SUPERSEDED_RECOVERY
                 )
                 .with_data(self.superseded_data(transaction, current)));
             }
@@ -1915,12 +2099,12 @@ impl WorkspaceSession {
                 format!(
                     "receipt `{receipt_id}` was bound to snapshot `{old_snapshot}`, which is no longer the current completed snapshot"
                 ),
-                "re-read ripr_workspace_status for the current snapshot identity"
+                SUPERSEDED_RECOVERY
             )
             .with_data(json!({ "current_snapshot_id": current })));
         }
         let Some(root) = root else {
-            return Err(unknown_attempt(receipt_id, false));
+            return Err(unknown_attempt_identity(receipt_id, false));
         };
         let manifest = load_durable_attempt(root, receipt_id)?;
         bounded_document(
@@ -1942,6 +2126,23 @@ fn prepare_limitations(fix_site: &RepairFixSite) -> Vec<&'static str> {
     }];
     limitations.push("the transaction is in-memory: restarting the server drops it; durable attempts survive under the CLI repair workflow and are readable here with ripr_get_repair_attempt");
     limitations
+}
+
+/// Why an existing-test fix site was chosen and what the edit may do with
+/// it. Every Rust repair target the CLI edit cage admits (an inline test
+/// module, #5210, or an external test file, #8710) is a pure insertion of
+/// new test functions: an existing test rewritten in place is refused as
+/// `ExistingAuthorityRewritten`. So the named test is the model to read and
+/// stays byte-identical, as the edit cage enforces; no wording here tells
+/// the agent to extend it (#16979).
+fn existing_fix_site_established_by(fix_site: &RepairFixSite) -> &'static str {
+    if fix_site.oracle_strength != "strong" {
+        "the high-confidence directly-related producer test that reaches the changed behavior without pinning the named missing discriminator; use it as the model and leave it unchanged: add a new test function beside it (inside `inline_test_module` when one is named) that pins the discriminator, because the edit cage admits only a pure insertion of new test functions and keeps existing tests byte-identical"
+    } else if fix_site.inline_test_module.is_some() {
+        "the strongest directly-related producer test grip (strong oracle, high-confidence direct relation), inside the seam's own governed inline test module that the shared repair gate admitted; leave it unchanged and add a new test function inside that module, because the edit cage admits only a pure insertion of new test functions"
+    } else {
+        "a directly-related producer test grip (strong oracle, high-confidence direct relation) on a shared test-surface path: the existing test the shared repair gate names when it names one, otherwise the strongest such test; leave it unchanged and add a new test function in this file, because the edit cage admits only a pure insertion of new test functions"
+    }
 }
 
 /// The module confinement of an inline-test fix site (#5516), or null for a

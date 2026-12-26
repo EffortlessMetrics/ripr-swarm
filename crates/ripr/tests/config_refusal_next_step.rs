@@ -63,6 +63,14 @@ const CASES: &[(&str, &str)] = &[
         "[[overrides]]\ncrate = \" \"\nseverity.findings.weakly_exposed = \"info\"\n",
         "[[overrides]] crate must not be empty; give the Cargo package name the override applies to, or use `path` instead",
     ),
+    (
+        "[severity.findings]\nweakly_exposed = \"warn\"\n",
+        "severity.findings.weakly_exposed `warn` is not supported; expected info, warning, or note (did you mean `warning`?)",
+    ),
+    (
+        "[languages]\nenabled = [\"rust\", \"ts\"]\n",
+        "(did you mean `typescript`?)",
+    ),
 ];
 
 #[test]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::implicit_call"))]
 use super::*;
 
 /// A combining mark continues a Rust identifier and is no word character

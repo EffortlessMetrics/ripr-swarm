@@ -26,7 +26,14 @@ pub(in crate::cli) fn init(args: &[String]) -> Result<(), String> {
     // workspace walk, while `ripr check` from the same path resolves to the
     // enclosing workspace and never loads this file. Say so before the user
     // treats the write as the policy `check` will apply.
-    if let Some(warning) = check_ignores_init_config_warning(&options.root) {
+    let plans_config = plan.iter().any(|target| {
+        target
+            .path
+            .file_name()
+            .is_some_and(|name| name == CONFIG_FILE_NAME)
+    });
+    if let Some(warning) = check_ignores_init_config_warning(&options.root).filter(|_| plans_config)
+    {
         eprintln!("{warning}");
     }
     if let Some(warning) = unanalyzed_root_warning(&options.root) {
@@ -194,12 +201,9 @@ fn detected_preview_language_warning(root: &Path, plan: &[InitTarget]) -> Option
         return None;
     }
     let shown = output::path::human_path(root);
-    let enabled = std::iter::once("\"rust\"".to_string())
-        .chain(
-            crate::config::init_detected_preview_languages(root)
-                .iter()
-                .map(|language| format!("\"{}\"", language.as_str())),
-        )
+    let enabled = crate::config::init_enabled_languages(root)
+        .iter()
+        .map(|language| format!("\"{}\"", language.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
     Some(format!(
@@ -352,6 +356,8 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
     let mcp_path = options.mcp.then(|| options.root.join(MCP_CONFIG_FILE_NAME));
     let cursor_mcp_path = (options.mcp && init_agents::wants_cursor(&options.agents))
         .then(|| options.root.join(init_agents::CURSOR_MCP_FILE));
+    let codex_mcp_path = (options.mcp && init_agents::wants_codex(&options.agents))
+        .then(|| options.root.join(super::init_codex_mcp::CODEX_MCP_FILE));
     let agent_paths: Vec<PathBuf> = options
         .agents
         .iter()
@@ -362,6 +368,7 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
         .chain(workflow_path.as_ref())
         .chain(mcp_path.as_ref())
         .chain(cursor_mcp_path.as_ref())
+        .chain(codex_mcp_path.as_ref())
         .chain(agent_paths.iter())
     {
         ensure_creatable_parent(path)?;
@@ -400,18 +407,27 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
     // `ripr init --force` without `--ci` still resets the config.
     let config_action = if path_is_occupied(&config_path)? {
         if options.force && config_only {
-            InitAction::Overwrite
+            Some(InitAction::Overwrite)
         } else {
-            InitAction::LeaveUnchanged
+            Some(InitAction::LeaveUnchanged)
         }
+    } else if agents_only(options) {
+        // #17342: `--agents` alone wires up agent instructions; it does not
+        // ask for repo policy, so a missing ripr.toml stays missing and
+        // `ripr check` keeps its built-in defaults and language detection
+        // (which the agent block below then describes).
+        None
     } else {
-        InitAction::Create
+        Some(InitAction::Create)
     };
-    let mut targets = vec![InitTarget {
-        path: config_path,
-        action: config_action,
-        body: generated_init_config_for_root(&options.root),
-    }];
+    let mut targets = Vec::new();
+    if let Some(action) = config_action {
+        targets.push(InitTarget {
+            path: config_path,
+            action,
+            body: generated_init_config_for_root(&options.root),
+        });
+    }
     if let (Some(path), Some(ci)) = (workflow_path, options.ci.as_ref()) {
         let action = if path_is_occupied(&path)? {
             InitAction::Overwrite
@@ -432,14 +448,26 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
     if let Some(path) = cursor_mcp_path {
         targets.push(plan_mcp_target(path, options.force)?);
     }
+    // Codex reads `.codex/config.toml` in a trusted project (#17573).
+    if let Some(path) = codex_mcp_path {
+        targets.push(super::init_codex_mcp::plan_codex_mcp_target(path)?);
+    }
     // The instructions promise analysis only for languages `ripr check` will
-    // run: the config this run writes, else the one it keeps. A config that
-    // cannot be read enables nothing here (fail closed: no preview promise).
-    let enabled_languages = match targets[0].action {
-        InitAction::LeaveUnchanged => crate::config::load_for_root(&options.root)
+    // run: the config this run writes, else the one it keeps, else the
+    // no-config resolution. A config that cannot be read enables nothing
+    // here (fail closed: no preview promise).
+    let written_config = targets.iter().find(|target| {
+        target
+            .path
+            .file_name()
+            .is_some_and(|name| name == CONFIG_FILE_NAME)
+            && matches!(target.action, InitAction::Create | InitAction::Overwrite)
+    });
+    let enabled_languages = match written_config {
+        Some(config) => crate::config::parse_config_diagnostic(&config.body)
             .map(|config| config.languages().enabled().to_vec())
             .unwrap_or_default(),
-        _ => crate::config::parse_config_diagnostic(&targets[0].body)
+        None => crate::config::load_for_root(&options.root)
             .map(|config| config.languages().enabled().to_vec())
             .unwrap_or_default(),
     };
@@ -455,9 +483,15 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
     Ok(targets)
 }
 
+/// `--agents` with no `--ci` or `--mcp`: the run only adds agent
+/// instructions, so it does not create a missing `ripr.toml` (#17342).
+fn agents_only(options: &InitOptions) -> bool {
+    !options.agents.is_empty() && options.ci.is_none() && !options.mcp
+}
+
 /// Project-scoped MCP client config that Claude Code reads from the repository
-/// root. Codex keeps its servers in user-global config, which `init` never
-/// writes; the follow-up note prints its command instead.
+/// root. Codex reads its own `.codex/config.toml`, written only with
+/// `--agents codex` (see `init_codex_mcp`).
 const MCP_CONFIG_FILE_NAME: &str = ".mcp.json";
 const MCP_SERVER_NAME: &str = "ripr";
 
@@ -511,6 +545,13 @@ fn plan_mcp_target(path: PathBuf, force: bool) -> Result<InitTarget, String> {
     {
         return Err(format!(
             "existing {shown} is a symlink; add the `ripr` server to its target by hand, nothing was written"
+        ));
+    }
+    // A FIFO (or other special file) passes the symlink check and would block
+    // `open` forever (#19017); refuse it by name like the agent files do.
+    if !path.is_file() {
+        return Err(format!(
+            "existing {shown} is not a regular file; remove it or pass another --root, nothing was written"
         ));
     }
     let text = std::fs::read_to_string(&path).map_err(|err| {
@@ -638,6 +679,27 @@ pub(super) fn workflow_refresh_guidance(root: &Path, ci: InitCi) -> String {
         guidance.push_str(&format!(" (PowerShell) `{powershell}`"));
     }
     guidance
+}
+
+fn ci_next_guidance(
+    ci: InitCi,
+    path: &str,
+    generator_version: &str,
+    development_pin_fallback: bool,
+) -> String {
+    // A development GitHub workflow cannot run against its fallback release
+    // pin; match the stderr warning instead of telling the user to commit it.
+    match ci {
+        InitCi::Github if development_pin_fallback => format!(
+            "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), but hold off committing the generated files until ripr {generator_version} is published and the workflow is refreshed; then open or update a pull request and read the workflow's job summary."
+        ),
+        InitCi::Github => format!(
+            "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), commit the generated files, then open or update a pull request and read the workflow's job summary."
+        ),
+        InitCi::Gitlab => format!(
+            "CI next: review `{path}` (advisory: `allow_failure: true`), commit the generated files, then open or update a merge request and download the `target/ripr/**` job artifacts."
+        ),
+    }
 }
 
 /// Is anything at all sitting at `path`?
@@ -794,8 +856,18 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
             } else {
                 " For Cursor add `--agents cursor --mcp`, which also writes `.cursor/mcp.json`."
             };
+            let codex_planned = plan
+                .iter()
+                .any(|target| target.path.ends_with(super::init_codex_mcp::CODEX_MCP_FILE));
+            let codex_hint = if codex_planned {
+                " Codex reads `.codex/config.toml` once you trust the project in Codex.".to_string()
+            } else {
+                format!(
+                    " For Codex add `--agents codex --mcp`, which also writes `.codex/config.toml`, or run `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio` for every project."
+                )
+            };
             println!(
-                "Claude Code reads `{MCP_CONFIG_FILE_NAME}` and asks you to approve the project server before its tools appear. For Codex run `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio`.{cursor_hint}"
+                "Claude Code reads `{MCP_CONFIG_FILE_NAME}` and asks you to approve the project server before its tools appear.{codex_hint}{cursor_hint}"
             );
         }
         if plan.iter().any(|target| {
@@ -807,10 +879,11 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
             if !project_mcp_planned {
                 let claude_mcp = format!("ripr init --mcp{root_flag}");
                 let cursor_mcp = format!("ripr init --agents cursor --mcp{root_flag}");
+                let codex_mcp = format!("ripr init --agents codex --mcp{root_flag}");
                 println!(
-                    "MCP is optional. For Claude Code run `{claude_mcp}`; for Cursor run `{cursor_mcp}`. For Codex run `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio`."
+                    "MCP is optional. For Claude Code run `{claude_mcp}`; for Codex run `{codex_mcp}`, or `codex mcp add {MCP_SERVER_NAME} -- ripr mcp --stdio` for every project; for Cursor run `{cursor_mcp}`."
                 );
-                for command in [&claude_mcp, &cursor_mcp] {
+                for command in [&claude_mcp, &codex_mcp, &cursor_mcp] {
                     if let Some(powershell) = output::markdown::powershell_text_variant(command) {
                         println!("(PowerShell) {powershell}");
                     }
@@ -825,14 +898,12 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
         }) {
             println!();
             let path = output::path::human_path(&workflow.path);
-            match ci {
-                InitCi::Github => println!(
-                    "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), commit the generated files, then open or update a pull request and read the workflow's job summary."
-                ),
-                InitCi::Gitlab => println!(
-                    "CI next: review `{path}` (advisory: `allow_failure: true`), commit the generated files, then open or update a merge request and download the `target/ripr/**` job artifacts."
-                ),
-            }
+            let generator = env!("CARGO_PKG_VERSION");
+            let development_pin_fallback = workflow_install_version(generator) != generator;
+            println!(
+                "{}",
+                ci_next_guidance(ci, &path, generator, development_pin_fallback)
+            );
         }
         println!();
         let next = if inside_git {
@@ -865,8 +936,12 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
             InitNextStep::NoGit
         };
         println!("{}", init_next_step_line(next, &doctor, &check));
+        // #16959: the unborn-HEAD runnable check is the first-commit `--worktree`
+        // form the Next line names; a bare `ripr check` refuses there.
+        let first_commit_check = init_first_commit_check(&check);
         let commands: &[&String] = match next {
-            InitNextStep::Ready | InitNextStep::NoCommits => &[&doctor, &check],
+            InitNextStep::Ready => &[&doctor, &check],
+            InitNextStep::NoCommits => &[&doctor, &first_commit_check],
             InitNextStep::NoGit | InitNextStep::NoDefaultBase | InitNextStep::GitMissing => {
                 &[&doctor]
             }
@@ -899,6 +974,13 @@ enum InitNextStep {
     GitMissing,
 }
 
+/// The first-commit `--worktree` check for an unborn `HEAD` (#16959), bound to the
+/// root `check` (`ripr check` or `ripr check --root <quoted root>`) carries.
+fn init_first_commit_check(check: &str) -> String {
+    let root = check.strip_prefix("ripr check --root ").unwrap_or(".");
+    crate::domain::unborn_first_commit_check_command(root)
+}
+
 /// The closing `Next:` line. Split from the probes so every state's wording
 /// pins without arranging a repository.
 fn init_next_step_line(next: InitNextStep, doctor: &str, check: &str) -> String {
@@ -912,9 +994,14 @@ fn init_next_step_line(next: InitNextStep, doctor: &str, check: &str) -> String 
         InitNextStep::Ready => format!(
             "Next: run `{doctor}` to verify your setup, then `{check}` to analyze your branch against its default branch."
         ),
-        InitNextStep::NoCommits => format!(
-            "Next: run `{doctor}` to verify your setup. This repository has no commits yet, so `ripr check` has no base to compare: commit once, then edit a tracked source file and run `{check}`."
-        ),
+        InitNextStep::NoCommits => {
+            // #16959: the one first-commit route doctor, check and pilot print,
+            // bound to the same root `check` carries.
+            let route = crate::domain::unborn_first_commit_route(&init_first_commit_check(check));
+            format!(
+                "Next: run `{doctor}` to verify your setup. This repository has no commits yet, so `ripr check` has no base to compare: {route}."
+            )
+        }
         InitNextStep::NoDefaultBase => format!(
             "Next: run `{doctor}` to verify your setup. `ripr check` cannot find a default branch to compare against here (no origin/HEAD, origin/main, origin/master, main or master): run `git remote set-head origin --auto` if `origin` has a default branch (offline: `git remote set-head origin <branch>`), or run `{check} --base <ref>`."
         ),

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for demoting expectations computed from the code under test.
 
 use super::owners_tests::{extract_owners, extract_tests};
@@ -8,16 +9,41 @@ const OWNERS: &str = "src/m.py";
 const TESTS: &str = "tests/test_m.py";
 const SOURCE: &str = "def f(x):\n    return x * 3\n\ndef g(x):\n    return f(x)\n\ndef ref(x):\n    return x + x\n\ndef get(x):\n    return f(x)\n\ndef join(x):\n    return f(x)\n";
 
+/// Verdicts with the test file's bindings read by the pass itself, after
+/// checking they equal the verdicts read from the bindings the source-fact
+/// pass persists for the file (#12515), so every case below covers both.
 fn strengths(tests_source: &str) -> Vec<OracleStrength> {
-    let owners = extract_owners(Path::new(OWNERS), SOURCE);
+    let parsed = strengths_with(OWNERS, SOURCE, tests_source, None);
+    let stored = extract_workspace_source_facts(Path::new(TESTS), tests_source).derived_bindings;
+    assert!(stored.is_some(), "a parsing test file records its bindings");
+    assert_eq!(
+        strengths_with(OWNERS, SOURCE, tests_source, stored.as_ref()),
+        parsed,
+        "stored bindings decide as a fresh parse: {tests_source}"
+    );
+    parsed
+}
+
+fn strengths_with(
+    owners_file: &str,
+    owners_source: &str,
+    tests_source: &str,
+    stored: Option<&derived_expectation::FileBindings>,
+) -> Vec<OracleStrength> {
+    let owners = extract_owners(Path::new(owners_file), owners_source);
     let mut tests = extract_tests(Path::new(TESTS), tests_source);
-    derived_expectation::demote_derived_expectations(&mut tests, &owners, |path| {
-        Some(if path == Path::new(TESTS) {
-            tests_source
-        } else {
-            SOURCE
-        })
-    });
+    derived_expectation::demote_derived_expectations(
+        &mut tests,
+        &owners,
+        |path| {
+            Some(if path == Path::new(TESTS) {
+                tests_source
+            } else {
+                owners_source
+            })
+        },
+        |path| stored.filter(|_| path == Path::new(TESTS)),
+    );
     tests
         .iter()
         .flat_map(|test| test.assertions.iter())
@@ -169,6 +195,69 @@ fn given_an_imported_or_owner_built_receiver_then_the_owner_is_matched() {
     }
 }
 
+const VER_SOURCE: &str = "class Ver:\n    def __init__(self, text):\n        self._parts = tuple(text.split(\".\"))\n\n    def __hash__(self):\n        return hash(self._parts)\n\n    def __len__(self):\n        return len(self._parts)\n\n    def __str__(self):\n        return \".\".join(self._parts)\n";
+
+/// The one assertion's strength over the `Ver` owners, read both from a
+/// fresh parse and from the stored bindings.
+fn protocol_strength(tests_source: &str) -> OracleStrength {
+    let parsed = strengths_with("src/ver.py", VER_SOURCE, tests_source, None);
+    let stored = extract_workspace_source_facts(Path::new(TESTS), tests_source).derived_bindings;
+    assert_eq!(
+        strengths_with("src/ver.py", VER_SOURCE, tests_source, stored.as_ref()),
+        parsed,
+        "stored bindings decide as a fresh parse: {tests_source}"
+    );
+    assert_eq!(
+        parsed.len(),
+        1,
+        "fixture must carry one assertion: {tests_source}"
+    );
+    parsed[0].clone()
+}
+
+/// #17849: `hash(x)` runs `type(x).__hash__`, so a builtin protocol entry on
+/// an instance of the owner's class on both sides relates the dunder to
+/// itself, and a uniform change to it cancels out.
+#[test]
+fn given_a_protocol_entry_on_the_owner_class_on_both_sides_then_it_is_demoted() {
+    for source in [
+        "from src.ver import Ver\n\ndef test_a():\n    v = Ver(\"1.0\")\n    assert hash(v) == hash(Ver(\"1.0\"))\n",
+        "from src.ver import Ver\n\ndef test_a():\n    v = Ver(\"1.0\")\n    w = Ver(\"1.0\")\n    assert hash(v) == hash(w)\n",
+        "from src.ver import Ver\n\ndef test_a():\n    assert len(Ver(\"1.0\")) == len(Ver(\"2.0\"))\n",
+        // Through a binding of the expectation, and through an import alias.
+        "from src.ver import Ver\n\ndef test_a():\n    expected = str(Ver(\"1.0\"))\n    v = Ver(\"1.0\")\n    assert str(v) == expected\n",
+        "from src.ver import Ver as V\n\ndef test_a():\n    v = V(\"1.0\")\n    assert hash(v) == hash(V(\"1.0\"))\n",
+        "import unittest\nfrom src.ver import Ver\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        v = Ver(\"1.0\")\n        self.assertEqual(hash(v), hash(Ver(\"1.0\")))\n",
+    ] {
+        assert_eq!(protocol_strength(source), OracleStrength::Weak, "{source}");
+    }
+}
+
+/// The entry relates the sides only when an instance of a class that defines
+/// the dunder is placed in the argument on both: a literal, a plain
+/// container, a rebound builtin or a method spelled like one keeps the credit.
+#[test]
+fn given_a_protocol_entry_off_the_owner_class_on_one_side_then_the_credit_stays() {
+    for source in [
+        "from src.ver import Ver\n\ndef test_a():\n    assert hash(Ver(\"1.0\")) == hash((\"1\", \"0\"))\n",
+        "from src.ver import Ver\n\ndef test_a():\n    expected = [\"1\", \"0\"]\n    assert len(Ver(\"1.0\")) == len(expected)\n",
+        "from src.ver import Ver\n\ndef test_a():\n    assert len(Ver(\"1.0\")) == 2\n",
+        "from src.ver import Ver\n\ndef test_a():\n    assert str(Ver(\"1.0\")) == \"1.0\"\n",
+        // `hash` here is the test's own function, not the builtin.
+        "from src.ver import Ver\n\ndef hash(value):\n    return 7\n\ndef test_a():\n    v = Ver(\"1.0\")\n    assert hash(v) == hash(Ver(\"1.0\"))\n",
+        // A method named like the builtin is not the protocol entry.
+        "from src.ver import Ver\n\ndef test_a(tools):\n    v = Ver(\"1.0\")\n    assert tools.hash(v) == tools.hash(Ver(\"1.0\"))\n",
+        // The dunder differs on the two sides.
+        "from src.ver import Ver\n\ndef test_a():\n    v = Ver(\"1.0\")\n    assert len(v) == hash(Ver(\"1.0\"))\n",
+    ] {
+        assert_eq!(
+            protocol_strength(source),
+            OracleStrength::Strong,
+            "{source}"
+        );
+    }
+}
+
 /// Literal operands read no name, so a pair with one needs no file bindings
 /// (#12515); anything a binding could stand for does.
 #[test]
@@ -216,5 +305,49 @@ fn a_literal_pair_beside_a_named_pair_leaves_each_with_its_own_verdict() {
     assert_eq!(
         strengths(&source),
         [OracleStrength::Strong, OracleStrength::Weak]
+    );
+}
+
+/// Forwarders relate the two sides up to `MAX_FORWARD_DEPTH` calls and no
+/// further, in either direction, and a side naming several owners relates
+/// through any one of them. Pins the per-owner reach memo to the walk it
+/// replaced (one breadth-first walk from each side's whole owner set).
+#[test]
+fn forwarders_relate_the_sides_within_the_forward_depth_only() {
+    let owners_source = "def h0(x):\n    return x\n\ndef h1(x):\n    return h0(x)\n\ndef h2(x):\n    return h1(x)\n\ndef h3(x):\n    return h2(x)\n\ndef h4(x):\n    return h3(x)\n\ndef h5(x):\n    return h4(x)\n\ndef k(x):\n    return x\n";
+    let verdict = |tests_source: &str| {
+        let strengths = strengths_with(OWNERS, owners_source, tests_source, None);
+        assert_eq!(strengths.len(), 1, "one assertion: {tests_source}");
+        strengths[0] == OracleStrength::Weak
+    };
+    let case = |left: &str, right: &str| {
+        format!(
+            "from src.m import h0, h1, h2, h3, h4, h5, k\n\ndef test_a():\n    assert {left} == {right}\n"
+        )
+    };
+    // Four calls from h4 down to h0: related, from either side.
+    assert!(verdict(&case("h0(2)", "h4(2)")));
+    assert!(verdict(&case("h4(2)", "h0(2)")));
+    // Five calls from h5 down to h0: beyond the depth, the credit stays.
+    assert!(!verdict(&case("h0(2)", "h5(2)")));
+    assert!(!verdict(&case("h5(2)", "h0(2)")));
+    // A side with several owners relates through the one that reaches.
+    assert!(verdict(&case("h0(2)", "k(h5(2)) + h1(2)")));
+    assert!(!verdict(&case("h0(2)", "k(2) + h5(2)")));
+}
+
+/// The pass reads a file's persisted bindings instead of its own parse when
+/// they are present: empty stored bindings leave a setUp-bound expectation
+/// credited, which only a pass that consulted them can produce.
+#[test]
+fn persisted_bindings_are_read_in_place_of_a_parse() {
+    let source = unit(
+        "    def setUp(self):\n        self.expected = f(2)\n    def test_a(self):\n        self.assertEqual(f(2), self.expected)\n",
+    );
+    assert!(demoted(&source));
+    let empty = derived_expectation::FileBindings::default();
+    assert_eq!(
+        strengths_with(OWNERS, SOURCE, &source, Some(&empty)),
+        vec![OracleStrength::Strong]
     );
 }

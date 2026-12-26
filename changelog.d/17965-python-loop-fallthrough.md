@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit to the `return` after a search loop, or in its `else` clause, no longer reads `exposed` when every observed test input returns from inside the loop (`find([1, 2], 2) == 1` against `for i, x in enumerate(xs): if x == t: return i` / `return -1`). The finding reads `weakly_exposed` and names the input that would fall through (`t not in xs`). The rule reads only a `for` over an owner parameter whose whole body is one `if <element> == <key>: return`; any other loop keeps its previous reading (#17965).

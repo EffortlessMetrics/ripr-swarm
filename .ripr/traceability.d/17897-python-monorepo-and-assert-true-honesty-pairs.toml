@@ -1,0 +1,10 @@
+# Registers the Python monorepo sibling-test (#17534) and unittest assertTrue
+# (#17331) honesty pairs under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_monorepo_installed_package_sibling_test_exposed",
+  "fixtures/python_monorepo_same_named_module_other_project_not_related",
+  "fixtures/python_unittest_assert_true_beside_local_mixin_class_exposed",
+  "fixtures/python_unittest_assert_true_overridden_in_class_weak",
+]

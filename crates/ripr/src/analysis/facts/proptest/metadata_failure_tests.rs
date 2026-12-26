@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 //! A diagnostic is bound to an invocation generation, never a cached fact.
 use super::*;
 use crate::analysis::facts::index::{FileData, IndexedFileFacts};
@@ -87,7 +88,10 @@ fn removal_and_registration_rebuild_retire_previous_failure() -> Result<(), Stri
     // With no supported source in this generation, registration performs no
     // provider probe and must still clear the old context unconditionally.
     let mut index = seeded_index();
-    register_proptest_tests(&mut index, Path::new("unused-root"))?;
+    register_proptest_tests(
+        &mut index,
+        &crate::analysis::workspace::ProviderPass::new(Path::new("unused-root")),
+    )?;
     assert!(index.proptest_metadata_failures.is_empty());
     assert!(index.tests().is_empty());
     Ok(())

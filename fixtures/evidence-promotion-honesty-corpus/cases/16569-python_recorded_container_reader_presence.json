@@ -1,0 +1,27 @@
+{
+  "id": "python_recorded_container_reader_presence",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_recorded_container_reader_presence",
+  "vector": "reader_truth_presence_and_length_survive_a_change_to_the_recorded_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/clock.py::Clock.tick"
+    }
+  ]
+}

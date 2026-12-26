@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use std::path::Path;
 
@@ -121,6 +122,7 @@ fn no_eligible_message_discloses_truncated_reasons() -> Result<(), String> {
         None,
         crate::app::task_first::NoEligibleChange::Other,
         9,
+        None,
         &reasons,
         5,
     );
@@ -136,6 +138,7 @@ fn no_eligible_message_discloses_truncated_reasons() -> Result<(), String> {
         None,
         crate::app::task_first::NoEligibleChange::Other,
         9,
+        None,
         &reasons,
         3,
     );
@@ -151,6 +154,7 @@ fn no_eligible_message_discloses_truncated_reasons() -> Result<(), String> {
         Some("main"),
         crate::app::task_first::NoEligibleChange::OpenOnChange,
         9,
+        None,
         &reasons,
         5,
     );
@@ -504,17 +508,25 @@ fn no_eligible_closing_step_follows_the_change() -> Result<(), String> {
     use crate::app::task_first::NoEligibleChange;
     let root = Path::new("/ripr-task-first-root");
     let reasons = ["the code at src/lib.rs:2 `x`: existing tests already check it".to_string()];
-    let checked =
-        no_eligible_seam_message(root, None, NoEligibleChange::AlreadyChecked, 1, &reasons, 1);
+    let checked = no_eligible_seam_message(
+        root,
+        None,
+        NoEligibleChange::AlreadyChecked,
+        1,
+        None,
+        &reasons,
+        1,
+    );
     let no_code = no_eligible_seam_message(
         root,
         None,
         NoEligibleChange::NoRepairableCode,
         1,
+        None,
         &reasons,
         1,
     );
-    let other = no_eligible_seam_message(root, None, NoEligibleChange::Other, 1, &reasons, 1);
+    let other = no_eligible_seam_message(root, None, NoEligibleChange::Other, 1, None, &reasons, 1);
     if !checked.contains("Nothing to do for this change") || checked.contains("names a gap in it") {
         return Err(format!("already-checked tail: {checked}"));
     }
@@ -533,6 +545,7 @@ fn no_eligible_closing_step_follows_the_change() -> Result<(), String> {
         Some("origin/release"),
         NoEligibleChange::AlreadyChecked,
         1,
+        None,
         &reasons,
         1,
     );
@@ -548,6 +561,7 @@ fn no_eligible_closing_step_follows_the_change() -> Result<(), String> {
         Some("main"),
         NoEligibleChange::NoRepairableCode,
         0,
+        None,
         &lead,
         1,
     );
@@ -570,10 +584,25 @@ fn open_on_change_closes_on_the_reasons_not_the_repository_tour() -> Result<(), 
     use crate::app::task_first::NoEligibleChange;
     let root = Path::new("/ripr-task-first-root");
     let reasons = ["the code at src/lib.rs:2 `x`: repair route not ready".to_string()];
-    let open = no_eligible_seam_message(root, None, NoEligibleChange::OpenOnChange, 2, &reasons, 1);
-    let other = no_eligible_seam_message(root, None, NoEligibleChange::Other, 2, &reasons, 1);
-    let checked =
-        no_eligible_seam_message(root, None, NoEligibleChange::AlreadyChecked, 2, &reasons, 1);
+    let open = no_eligible_seam_message(
+        root,
+        None,
+        NoEligibleChange::OpenOnChange,
+        2,
+        None,
+        &reasons,
+        1,
+    );
+    let other = no_eligible_seam_message(root, None, NoEligibleChange::Other, 2, None, &reasons, 1);
+    let checked = no_eligible_seam_message(
+        root,
+        None,
+        NoEligibleChange::AlreadyChecked,
+        2,
+        None,
+        &reasons,
+        1,
+    );
     if !open.contains("Next: each changed spot below says what it still needs; write that test by hand (`ripr check --root ")
         || open.contains("explores the whole repository")
         || !open.contains("\n  - the code at src/lib.rs:2")
@@ -600,6 +629,7 @@ fn no_eligible_seam_message_separates_setup_from_limitation() -> Result<(), Stri
         None,
         crate::app::task_first::NoEligibleChange::Other,
         0,
+        None,
         &["unscoped note".to_string()],
         1,
     );
@@ -615,10 +645,11 @@ fn no_eligible_seam_message_separates_setup_from_limitation() -> Result<(), Stri
         None,
         crate::app::task_first::NoEligibleChange::Other,
         1,
+        None,
         &[],
         0,
     );
-    if !one.starts_with("ripr looked at 1 spot in the code under ") || one.contains("spots in") {
+    if !one.starts_with("ripr found 1 spot in the code under ") || one.contains("spots in") {
         return Err(format!("one seam must be singular:\n{one}"));
     }
     if one.contains("Why:") || one.contains('\n') {
@@ -629,6 +660,7 @@ fn no_eligible_seam_message_separates_setup_from_limitation() -> Result<(), Stri
         None,
         crate::app::task_first::NoEligibleChange::Other,
         3,
+        None,
         &[
             "repair route not ready".to_string(),
             "configured off".to_string(),
@@ -636,7 +668,7 @@ fn no_eligible_seam_message_separates_setup_from_limitation() -> Result<(), Stri
         2,
     );
     for expected in [
-        "ripr looked at 3 spots in the code under ",
+        "ripr found 3 spots in the code under ",
         "none is ready for an automatic repair. Next:",
         "\n  - repair route not ready\n  - configured off",
         "`ripr check --root ",
@@ -662,6 +694,7 @@ fn no_eligible_seam_message_separates_setup_from_limitation() -> Result<(), Stri
         None,
         crate::app::task_first::NoEligibleChange::Other,
         5,
+        None,
         &["repair route not ready".to_string()],
         4,
     );
@@ -804,6 +837,7 @@ fn facade_holds_stdout_until_the_card_renders() -> Result<(), String> {
         root: root.clone(),
         root_explicit: true,
         seam_id: FIXTURE_SEAM.to_string(),
+        base: None,
         json: false,
     }) {
         Ok(_) => return Err("a vanished seam must refuse the card".to_string()),

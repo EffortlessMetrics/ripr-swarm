@@ -3,6 +3,7 @@
 //! facade and renderers exchange.
 
 pub mod analysis_execution_identity;
+mod boundary_input_headline_row;
 pub mod candidate_relation;
 pub mod canonical_item;
 pub mod causal_delta;
@@ -18,6 +19,7 @@ pub mod feedback;
 pub mod finding_test_evidence;
 pub mod git_candidate;
 pub mod guard_refusal;
+mod headline_related_test;
 pub mod identity;
 pub mod intervention_study;
 pub mod language;
@@ -25,6 +27,7 @@ pub mod language_capability;
 #[cfg(test)]
 pub mod language_capability_drift;
 pub mod limit_guidance;
+pub mod operational_identity;
 pub mod probe;
 pub mod project_facts;
 #[cfg(any(test, kani))]
@@ -34,6 +37,7 @@ pub mod refusal_remedy;
 pub mod resource_dependency;
 pub mod summary;
 pub mod support;
+pub mod test_activation;
 pub mod test_candidate_set;
 pub mod test_evidence_identity;
 pub mod test_evidence_summary;
@@ -121,6 +125,9 @@ pub use language::{
     PYTEST_VERIFY_INTERPRETERS, PYTEST_VERIFY_PROGRAM, is_pytest_verify_command,
     pytest_verify_interpreter,
 };
+pub use operational_identity::{
+    CommandId, OperationalIdentityParseError, ReceiptId, repair_attempt_wire_is_valid,
+};
 pub use probe::{
     ARM_UNSELECTED_REASON_PREFIX, GUARD_UNENTERED_REASON_PREFIX, STRONG_CHECK_UNTIED_NEXT_STEP,
     exact_assertion_fact, input_boundary_fact, is_unselected_input_reason,
@@ -156,6 +163,8 @@ pub use summary::{LanguageFileCount, Summary};
 pub use support::{ProbeId, SourceLocation, SymbolId};
 pub use test_candidate_set::{TestCandidateNextRoute, TestCandidateRow, TestCandidateSet};
 pub use test_evidence_identity::normalize_transport_path;
-pub use test_evidence_summary::{TestEvidenceEntry, TestEvidenceSummary};
+pub use test_evidence_summary::{
+    RelatedTestEvidenceFacts, TestEvidenceEntry, TestEvidenceSummary, TestEvidenceSummaryAnchor,
+};
 pub use typescript_oracle_seam::ts_oracle_kind_matches_seam;
 pub use typescript_preview_related_test::typescript_script_preview_related_test;

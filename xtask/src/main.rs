@@ -35,6 +35,8 @@ mod check_fast_selector;
 mod cli_exit_contract;
 mod command;
 pub mod convergence;
+mod corpus_identity;
+mod covered_by_reach;
 mod dispatch;
 mod dogfood;
 mod driver;
@@ -44,8 +46,10 @@ mod evidence_quality;
 mod first_run;
 mod fixture_contracts;
 mod fixture_expected_classes;
+mod fixture_traceability;
 mod generation_pins;
 mod kani_lane;
+mod parallel_build_dir;
 mod public_proof;
 mod publish_rehearsal;
 mod publish_stage;
@@ -53,6 +57,7 @@ mod release_authority;
 mod release_crates_io_transaction;
 mod release_github_transaction;
 mod source_package_contents;
+mod source_traceability;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -112,6 +117,8 @@ mod schema_compat;
 mod schema_pattern;
 mod size_scaling;
 mod termination_qualification;
+#[cfg(test)]
+mod test_binary;
 mod tool_capabilities;
 mod types;
 mod warm_ab;
@@ -138,6 +145,7 @@ mod schema_cut_replay;
 mod schema_producer_sweep;
 mod verification_allocation_adapter;
 mod verification_allocation_policy;
+mod verification_allocation_shadow;
 mod verification_contracts;
 mod verification_plan_corpus;
 mod verify_test_shards;
@@ -145,6 +153,8 @@ mod version;
 mod windows_advisory;
 mod windows_advisory_acl_evidence;
 mod windows_advisory_file_policy_evidence;
+#[cfg(test)]
+mod windows_advisory_fixture_denominator;
 mod windows_advisory_run;
 
 use command::{
@@ -273,7 +283,8 @@ pub(crate) use evidence_promotion::{
     validate_evidence_promotion_honesty_corpus_at, write_evidence_promotion_external_report,
 };
 pub(crate) use evidence_promotion::{
-    check_evidence_promotion_honesty, validate_evidence_promotion_honesty_corpus,
+    check_evidence_promotion_honesty, recapture_honesty_report,
+    validate_evidence_promotion_honesty_corpus,
 };
 pub(crate) use evidence_quality::{
     EVIDENCE_QUALITY_TREND_PREVIOUS_ARTIFACT_UNAVAILABLE, audit_evidence_class_work_queue,
@@ -346,7 +357,7 @@ use policy::{
     check_release_targets, check_static_language, check_text_encoding, check_user_text,
     check_workflows, qualify_python_wheelhouse,
 };
-use public_api_surface::public_api_surface;
+use public_api_surface::{parse_public_api_allowlist, public_api_surface, public_api_violations};
 #[cfg(test)]
 use repo_readiness::{PrReadyStep, pr_ready_next_action};
 use repo_readiness::{
@@ -625,7 +636,7 @@ fn ci_fast_with_envs(envs: &[(&str, &str)]) -> Result<(), String> {
 }
 
 /// The `cargo xtask` gate commands `precommit()` runs, in run order (the
-/// leading `cargo fmt --check` is not an xtask command and stays out). The
+/// leading bounded rustfmt check runs internally and stays out). The
 /// command-catalog CI drift check expands an enforced `cargo xtask precommit`
 /// workflow invocation into these gates (issue #2258), so the routed-rust
 /// lanes can invoke the shared table once instead of enumerating each gate.
@@ -721,9 +732,31 @@ fn precommit_policy(
     // slow enumeration) must not hide the later checks, but it is never a pass:
     // the remaining checks run and the instrument failure is returned before
     // any passing report is published.
+    //
+    // #17438: hosted `ci-policy` runs the remaining gates before file policy.
+    // File policy's test-valued `covered_by` enumeration builds the `ripr` and
+    // xtask test binaries (about 11 minutes on a hosted runner), and every
+    // remaining gate is cheap. A merge-queue entry that breaks, say,
+    // check-architecture is then ejected before that build instead of after
+    // it, which also stops every composition queued behind it sooner. The same
+    // gates run on the same tree; only their order changes. A remaining-gate
+    // failure is returned at once, before file policy runs, so on this path a
+    // file-policy instrument failure is not also reported; both are failures.
+    let mut preflight_receipt = preflight_receipt;
+    let checked_first = if collect_all {
+        Some(precommit_policy_remaining(
+            collect_all,
+            preflight_receipt.take(),
+        )?)
+    } else {
+        None
+    };
     let mut deferred = None;
     check_file_policy_deferring(&mut deferred, coverage)?;
-    let remaining = precommit_policy_remaining(collect_all, preflight_receipt);
+    let remaining = match checked_first {
+        Some(()) => Ok(()),
+        None => precommit_policy_remaining(collect_all, preflight_receipt),
+    };
     finish_precommit_policy(deferred, remaining, collect_all)
 }
 
@@ -835,8 +868,9 @@ fn precommit_policy_remaining(
 /// went red twice on 2026-10-17 because renderer wording changed without
 /// re-blessing the fixtures that print it. Running `goldens check` on every
 /// precommit is too slow (minutes), so it runs only when the diff against
-/// `origin/main` touches output-surface code or a fixture expectation. A
-/// dependency-preparation gap is reported as such, never as a pass.
+/// `origin/main` touches output-surface code, production analysis source
+/// (#19956) or a fixture expectation. A dependency-preparation gap is reported
+/// as such, never as a pass.
 fn precommit_goldens_for_output_changes() -> Result<(), String> {
     let mut changed = changed_files_vs_base(Path::new("."))?;
     changed.extend(git_changed_files(Path::new("."), "HEAD")?);
@@ -934,7 +968,7 @@ fn check_fast_in(repository_root: &Path) -> Result<(), String> {
     }
 
     let body = format!(
-        "# check-fast report\n\nStatus: pass\n\nSelector: passed\nBase: origin/main\n{}\nRan:\n{}\n\nSkipped:\n{}\n\n{}\nTests: not run by check-fast (neither workspace nor impacted-package tests); an impacted Clippy pass is local feedback only, not full workspace or test readiness.\n",
+        "# check-fast report\n\nStatus: pass\n\nSelector: passed\nBase: origin/main\n{}\nRan:\n{}\n\nSkipped:\n{}\n\n{}\nTests: see Ran for targeted contract cases. Workspace and impacted-package suites are outside this command; an impacted Clippy pass is local feedback only, not full workspace or test readiness.\n",
         selection.diagnostic(),
         ran.iter()
             .map(|g| format!("- {g}"))
@@ -966,6 +1000,13 @@ fn check_fast_gates(
     child_diagnostics: &mut Vec<run::CommandDiagnostic>,
     impact_disclosure: &mut String,
 ) -> Result<(), String> {
+    if check_fast_cli::selects_docs_history(changed) {
+        check_fast_cli::docs_history(child_diagnostics)?;
+        ran.push(check_fast_cli::DOCS_GATE);
+    } else {
+        skipped
+            .push("docs-history-workflow (requires Unix and a changed workflow or contract test)");
+    }
     // Always run: these are cheap and catch cross-cutting drift.
     workspace_format::run(workspace_format::FormatStep {
         check: true,
@@ -990,10 +1031,10 @@ fn check_fast_gates(
     // #8631: keep the existing cross-file help/parser validator in the
     // focused path, before the broader compilation-bearing Rust gates.
     if categories.cli_help {
-        check_fast_cli::run(child_diagnostics)?;
-        ran.push(check_fast_cli::GATE);
+        check_fast_cli::cli_help(child_diagnostics)?;
+        ran.push(check_fast_cli::CLI_GATE);
     } else {
-        skipped.push(check_fast_cli::GATE);
+        skipped.push(check_fast_cli::CLI_GATE);
     }
 
     // Conditional gates based on changed file categories.
@@ -1948,7 +1989,6 @@ fn vscode_verify_vsix(args: &[String]) -> Result<(), String> {
     let vsix_path = vscode_verify_vsix_path(args)?;
     let notices = load_repository_license_notices(&repo_root()?)?;
     let summary = verify_packaged_vsix(&vsix_path, &notices)?;
-    verify_packaged_vsix_version(&vsix_path)?;
     println!("{summary}");
     Ok(())
 }
@@ -2072,15 +2112,14 @@ fn package_and_verify_vsix(
     verify_packaged_vsix(&dist.join(format!("ripr-{version}.vsix")), notices)
 }
 
-/// Reads the built VSIX and applies the production inventory bounds plus
-/// regular-file complete-notice membership. Returns the one-line summary
-/// `vscode-package` prints.
+/// Verify the inventory, license notices and version of a freshly built or reused VSIX.
 fn verify_packaged_vsix(
     vsix_path: &Path,
     notices: &RepositoryLicenseNotices,
 ) -> Result<String, String> {
     let summary = verify_packaged_vsix_inventory(vsix_path)?;
     verify_packaged_vsix_license_notices(vsix_path, notices)?;
+    verify_packaged_vsix_version(vsix_path)?;
     Ok(summary)
 }
 
@@ -3114,7 +3153,7 @@ type WorkflowXtaskInvocation = (String, String);
 
 /// Scans one workflow file and returns the xtask invocations CI enforces:
 /// run-block commands without `|| true` shielding and outside any job or step
-/// marked `continue-on-error: true`. Line-scanning on purpose: check-workflows
+/// marked `continue-on-error: true`, or any step disabled by a literal `if: false`. Line-scanning on purpose: check-workflows
 /// reads workflows the same way and the repo does not take a YAML dependency.
 fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvocation> {
     let mut enforced = BTreeSet::new();
@@ -3169,7 +3208,9 @@ fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvoca
             continue;
         }
         if indent == 8 {
-            if trimmed == "continue-on-error: true" {
+            // A literal `if: false` step never runs, so CI cannot enforce it
+            // (the #1646 publication canary's start and writer steps).
+            if trimmed == "continue-on-error: true" || trimmed == "if: false" {
                 step_continue_on_error = true;
                 continue;
             }
@@ -4244,10 +4285,8 @@ fn parse_gh_pr_status_pull_request(text: &str) -> Result<GhPrStatusPullRequest, 
     let checks = item
         .get("statusCheckRollup")
         .and_then(Value::as_array)
-        .ok_or("PR statusCheckRollup is missing or malformed; check evidence is unknown")?
-        .iter()
-        .map(parse_pr_triage_check)
-        .collect::<Vec<_>>();
+        .ok_or("PR statusCheckRollup is missing or malformed; check evidence is unknown")?;
+    let checks = resolve_current_pr_checks(checks);
     let reviews = item
         .get("latestReviews")
         .and_then(Value::as_array)
@@ -4744,13 +4783,11 @@ fn parse_pr_triage_pull_requests(text: &str) -> Result<Vec<PrTriagePullRequest>,
             .collect::<Vec<_>>();
         labels.sort();
         labels.dedup();
-        let checks = item
-            .get("statusCheckRollup")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(parse_pr_triage_check)
-            .collect::<Vec<_>>();
+        let checks = resolve_current_pr_checks(
+            item.get("statusCheckRollup")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+        );
         prs.push(PrTriagePullRequest {
             number,
             title,
@@ -4776,6 +4813,68 @@ fn parse_pr_triage_pull_requests(text: &str) -> Result<Vec<PrTriagePullRequest>,
     }
     prs.sort_by_key(|pr| pr.number);
     Ok(prs)
+}
+
+/// Resolves a `statusCheckRollup` to each check's current run (#16612).
+///
+/// `gh pr view` returns every run recorded for the head, so a superseded
+/// attempt of the same check stays in the rollup. GitHub evaluates the latest
+/// run per check, so only that run may feed failed/pending/unknown sets.
+///
+/// Entries are keyed by kind (`CheckRun` or `StatusContext`), workflow name
+/// and name/context. Within a key the run with the newest `startedAt` wins,
+/// ties broken by the newest `completedAt`; entries that tie exactly all stay.
+/// Conservative rule for missing data: an entry without a usable `startedAt`
+/// is never collapsed, so it neither supersedes a dated run nor is hidden by
+/// one; it stays visible and can still read as failed, pending or unknown.
+/// Input order is preserved.
+fn resolve_current_pr_checks(rollup: &[Value]) -> Vec<PrTriageCheck> {
+    fn stamp<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty() && !text.starts_with("0001-01-01"))
+    }
+    let key_of = |value: &Value| -> Option<(bool, String, String)> {
+        let is_context = value.get("name").is_none() && value.get("context").is_some();
+        let name = value
+            .get("name")
+            .or_else(|| value.get("context"))
+            .and_then(Value::as_str)?;
+        if name.trim().is_empty() || stamp(value, "startedAt").is_none() {
+            return None;
+        }
+        let workflow = value
+            .get("workflowName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        Some((is_context, workflow.to_string(), name.to_string()))
+    };
+    let rank = |value: &Value| {
+        (
+            stamp(value, "startedAt").unwrap_or_default().to_string(),
+            stamp(value, "completedAt").unwrap_or_default().to_string(),
+        )
+    };
+    let mut newest: std::collections::BTreeMap<(bool, String, String), (String, String)> =
+        std::collections::BTreeMap::new();
+    for value in rollup {
+        let Some(key) = key_of(value) else { continue };
+        let candidate = rank(value);
+        if newest.get(&key).is_none_or(|held| candidate > *held) {
+            newest.insert(key, candidate);
+        }
+    }
+    // Every entry that ties the newest rank stays: an exact tie cannot tell
+    // which run is current, so neither may hide the other's failure.
+    rollup
+        .iter()
+        .filter(|value| match key_of(value) {
+            Some(key) => newest.get(&key) == Some(&rank(value)),
+            None => true,
+        })
+        .map(parse_pr_triage_check)
+        .collect()
 }
 
 fn parse_pr_triage_check(value: &Value) -> PrTriageCheck {
@@ -6000,7 +6099,7 @@ fn receipts_report_markdown(
 }
 
 fn precommit_report_body() -> String {
-    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- `cargo fmt --check`\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-package-content`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
+    "# ripr precommit report\n\nStatus: pass\n\nChecks:\n\n- Workspace formatting checked in bounded `rustfmt --check` batches.\n- `cargo xtask check-static-language`\n- `cargo xtask check-no-panic-family`\n- `cargo xtask check-allow-attributes`\n- `cargo xtask check-local-context`\n- `cargo xtask check-file-policy`\n- `cargo xtask check-covered-by`\n- `cargo xtask check-executable-files`\n- `cargo xtask check-text-encoding`\n- `cargo xtask check-workflows`\n- `cargo xtask check-droid-review-config`\n- `cargo xtask check-spec-format`\n- `cargo xtask check-spec-numbering`\n- `cargo xtask check-generation-pins`\n- `cargo xtask check-fixture-contracts`\n- `cargo xtask check-rust-judged-panel`\n- `cargo xtask check-release-challenge-selection`\n- `cargo xtask check-release-challenge-judgments`\n- `cargo xtask check-python-judged-panel`\n- `cargo xtask check-traceability`\n- `cargo xtask check-capabilities`\n- `cargo xtask check-workspace-shape`\n- `cargo xtask check-architecture`\n- `cargo xtask check-rust-source-role-authority`\n- `cargo xtask check-public-api`\n- `cargo xtask check-output-contracts`\n- `cargo xtask check-identity-registry`\n- `cargo xtask check-doc-artifacts`\n- `cargo xtask check-doc-index`\n- `cargo xtask check-doc-roles`\n- `cargo xtask check-changelog-fragments`\n- `cargo xtask check-readme-state`\n- `cargo xtask markdown-links`\n- `cargo xtask check-pr-shape`\n- `cargo xtask check-command-catalog`\n- `cargo xtask check-generated`\n- `cargo xtask check-badge-diff-policy`\n- `cargo xtask check-generated-clean`\n- `cargo xtask check-ripr-agent-disposition`\n- `cargo xtask check-proof-packs`\n- `cargo xtask check-release-targets`\n- `cargo xtask check-package-content`\n- `cargo xtask check-dependencies`\n- `cargo xtask check-process-policy`\n- `cargo xtask check-network-policy`\n- `cargo xtask check-lint-policy`\n- `cargo xtask check-user-text`\n\nNext command:\n\n```bash\ncargo xtask check-pr\n```\n".to_string()
 }
 
 /// Compose the check-pr report for either terminal state (#3036). One
@@ -6802,12 +6901,24 @@ fn check_spec_format() -> Result<(), String> {
     )
 }
 
-const SPECS_USAGE: &str = "usage: cargo xtask specs next | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
+const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | source-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
 
 fn specs(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("next") => {
             println!("{}", next_spec_id(Path::new("."))?);
+            Ok(())
+        }
+        Some(kind @ ("fixture-links" | "source-links")) => {
+            let [_, id] = args else {
+                return Err(SPECS_USAGE.to_string());
+            };
+            let fragment = if kind == "fixture-links" {
+                fixture_traceability::fragment(id)?
+            } else {
+                source_traceability::fragment(id)?
+            };
+            print!("{fragment}");
             Ok(())
         }
         Some("maintenance") => reports::spec_maintenance(&args[1..]),
@@ -7501,6 +7612,31 @@ fn acceptance_list_item(line: &str) -> Option<&str> {
         .then(|| rest.trim_start_matches([' ', '\t']))
 }
 
+// An inline example such as the literal comment opener in RIPR-SPEC-0279
+// must not hide the remaining sections. Only a matching backtick run closes
+// a span. An unmatched run is ordinary text.
+fn spec_comment_start(line: &str) -> Option<usize> {
+    let mut rest = line;
+    while let Some(start) = rest.find("<!--") {
+        let Some(open) = rest[..start].find('`') else {
+            return Some(line.len() - rest.len() + start);
+        };
+        let after = rest[open..].trim_start_matches('`');
+        let width = rest.len() - open - after.len();
+        let mut tail = after;
+        rest = after;
+        while let Some(close) = tail.find('`') {
+            let run = &tail[close..];
+            tail = run.trim_start_matches('`');
+            if run.len() - tail.len() == width {
+                rest = tail;
+                break;
+            }
+        }
+    }
+    None
+}
+
 fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut fence: Option<(char, usize)> = None;
     let mut comment = false;
@@ -7521,7 +7657,11 @@ fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
         }
         if !comment
             && fence_indent <= 3
-            && (fence_text.starts_with("```") || fence_text.starts_with("~~~"))
+            // A backtick fence cannot have backticks in its info string.
+            // The indented inline examples in RIPR-SPEC-0279 are code spans.
+            && (fence_text.starts_with("~~~")
+                || (fence_text.starts_with("```")
+                    && !fence_text.trim_start_matches('`').contains('`')))
         {
             let delimiter = if fence_text.starts_with('`') {
                 '`'
@@ -7543,7 +7683,7 @@ fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
                 };
                 comment = false;
                 remainder = &remainder[end + 3..];
-            } else if let Some(start) = remainder.find("<!--") {
+            } else if let Some(start) = spec_comment_start(remainder) {
                 visible.push_str(&remainder[..start]);
                 comment = true;
                 remainder = &remainder[start + 4..];
@@ -7725,11 +7865,7 @@ fn validate_fixture_spec_references(
             continue;
         }
         let text = read_text_lossy(&spec_path)?;
-        for line in text.lines() {
-            let Some(value) = line.strip_prefix("Spec:") else {
-                continue;
-            };
-            let spec_id = value.trim();
+        for spec_id in fixture_traceability::declared_specs(&text) {
             if !is_spec_id(spec_id) {
                 violations.push(format!(
                     "{} references invalid spec id `{spec_id}`",
@@ -7805,6 +7941,27 @@ fn is_ascii_digits(value: &str) -> bool {
 /// here instead of editing the shared `.ripr/traceability.toml` arrays that
 /// every PR otherwise appends to.
 const TRACEABILITY_FRAGMENT_DIR: &str = ".ripr/traceability.d";
+
+fn trace_behavior_for_links(spec: &str) -> Result<TraceBehavior, String> {
+    if !is_spec_id(spec) {
+        return Err(format!("expected RIPR-SPEC-NNNN, got `{spec}`"));
+    }
+    let (behaviors, violations) =
+        load_traceability_behaviors(Path::new(".ripr/traceability.toml"))?;
+    if !violations.is_empty() {
+        return Err(violations.join("\n"));
+    }
+    let mut matching = behaviors
+        .into_iter()
+        .filter(|entry| entry.id.as_deref() == Some(spec));
+    let behavior = matching
+        .next()
+        .ok_or_else(|| format!("no registered behavior for {spec}"))?;
+    if matching.next().is_some() {
+        return Err(format!("multiple behaviors declare {spec}"));
+    }
+    Ok(behavior)
+}
 
 /// The base manifest plus every fragment, with `[[extend]]` entries folded
 /// into the behavior they name. An `[[extend]]` whose id no behavior carries
@@ -14787,7 +14944,10 @@ fn check_workspace_shape() -> Result<(), String> {
             ));
         }
     }
-    for file in tracked_files()? {
+    let tracked = tracked_files()?;
+    // #17737: a source file no module tree reaches never compiles.
+    violations.extend(policy::unreached_sources::violations(&tracked)?);
+    for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
         }
@@ -14849,6 +15009,9 @@ fn check_architecture() -> Result<(), String> {
 
     // #15193: ratchet against new inline test modules in the published crates.
     violations.extend(policy::inline_test_modules::violations(&files)?);
+
+    // #17707: lib test module files carry their RIPR_LIB_TEST_AREAS gate.
+    violations.extend(policy::lib_test_areas::violations(&files)?);
 
     // RIPR-SPEC-0087 §8 (issue #2028): repair-packet authority coupling guard.
     for file in &files {
@@ -15358,10 +15521,15 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 14] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
+        // #14508: a crate-relative direct-owner alias in an integration-test
+        // file names the test crate's own modules, never the library's; the
+        // layout authority stays `is_test_file` and the module decides no
+        // role of its own.
+        "crates/ripr/src/analysis/test_grip_evidence/related_tests.rs",
         "crates/ripr/src/analysis/source_role_corpus.rs",
         "crates/ripr/src/analysis/mod.rs",
         "crates/ripr/src/analysis/language/rust/mod.rs",
@@ -15395,6 +15563,12 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // of the facade package; the layout authority stays `is_test_file`
         // and the module decides no role of its own.
         "crates/ripr/src/analysis/classify/facade_reach.rs",
+        // #17396: partial-diff selection orders a language tier's production
+        // files before its test files. It dispatches to each adapter's own
+        // test-file authority (Rust `path_may_hold_unindexed_rust_tests`,
+        // the TypeScript and Python `is_test_file`) and decides no role of
+        // its own; it only orders the budget walk.
+        "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
     ];
 
     let files = tracked_files()?;
@@ -15637,41 +15811,27 @@ mod repair_packet_authority_guard_tests {
 }
 
 fn check_public_api() -> Result<(), String> {
-    let allowed = read_public_api_allowlist("policy/public_api.txt")?;
+    let text = read_text_lossy(Path::new("policy/public_api.txt"))?;
     let actual = public_api_surface(Path::new("crates/ripr/src/lib.rs"), "ripr")?;
-    let allowed_set = allowed.iter().cloned().collect::<BTreeSet<_>>();
-    let actual_set = actual.iter().cloned().collect::<BTreeSet<_>>();
-    let mut violations = Vec::new();
-
-    for line in &actual {
-        if !allowed_set.contains(line) {
-            violations.push(format!(
-                "public API export is not allowlisted: {line}\n  update policy/public_api.txt only when this is an intentional public contract"
-            ));
-        }
-    }
-    for line in &allowed {
-        if !actual_set.contains(line) {
-            violations.push(format!(
-                "public API allowlist entry is no longer reachable from the ripr crate root: {line}"
-            ));
-        }
-    }
+    let violations = match parse_public_api_allowlist(&text) {
+        Ok(allowed) => public_api_violations(&allowed, &actual),
+        Err(violations) => violations,
+    };
 
     finish_policy_report(
         PolicyReportSpec {
             report_file: "public-api.md",
             check: "check-public-api",
-            why_it_matters: "The crate is the published product surface, so accidental public exports create compatibility expectations. This gate records every module-level `pub` item reachable from the crate root through `pub mod`, including items declared outside lib.rs (#3052). A `#[macro_export]` macro is recorded as `pub macro ripr::<name>` even when its declaring module is private, because Rust exports it at the crate root regardless of that module's visibility. It does not cover public struct fields, enum variants, trait items, or associated functions in `impl` blocks, and it does not resolve names: a `pub use` is recorded as the name it binds, and a glob re-export is recorded as a glob because a syntax walk cannot expand it.",
+            why_it_matters: "The crate is the published product surface, so accidental public exports create compatibility expectations. Every entry in policy/public_api.txt carries an explicit `# stable` (endorsed under docs/SEMVER.md) or `# unstable` (recorded, not endorsed) classification, and a public item without one fails here. This gate records every module-level `pub` item reachable from the crate root through `pub mod`, including items declared outside lib.rs (#3052). A `#[macro_export]` macro is recorded as `pub macro ripr::<name>` even when its declaring module is private, because Rust exports it at the crate root regardless of that module's visibility. It does not cover public struct fields, enum variants, trait items, or associated functions in `impl` blocks, and it does not resolve names: a `pub use` is recorded as the name it binds, and a glob re-export is recorded as a glob because a syntax walk cannot expand it.",
             fix_kind: FixKind::ReviewerDecisionRequired,
             recommended_fixes: &[
                 "Keep new implementation modules and items private unless they are part of the crate contract.",
-                "If the public export is intentional, update policy/public_api.txt and explain the contract in the PR.",
+                "If the public export is intentional, add it to policy/public_api.txt with an explicit ` # unstable` (recorded, not endorsed) or ` # stable` (endorsed; needs a maintainer decision recorded in docs/SEMVER.md) classification and explain the contract in the PR.",
                 "Prefer output DTOs and app APIs over exposing internal analyzer structures directly.",
                 "Avoid `pub use path::*`: the gate cannot expand a glob, so it records the glob itself.",
             ],
             rerun_command: "cargo xtask check-public-api",
-            exception_template: Some("pub const ripr::example::EXAMPLE"),
+            exception_template: Some("pub const ripr::example::EXAMPLE # unstable"),
         },
         &violations,
     )
@@ -15690,19 +15850,6 @@ fn workspace_members() -> Result<Vec<String>, String> {
         return parse_inline_array(raw_array);
     }
     Ok(Vec::new())
-}
-
-fn read_public_api_allowlist(path: &str) -> Result<Vec<String>, String> {
-    let mut entries = Vec::new();
-    let text = read_text_lossy(Path::new(path))?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        entries.push(trimmed.to_string());
-    }
-    Ok(entries)
 }
 
 fn read_pipe_records(path: &str, field_count: usize) -> Result<Vec<Vec<String>>, String> {
@@ -19092,7 +19239,7 @@ fn check_supply_chain() -> Result<(), String> {
         "- advisories, licenses, bans, and source registries are checked by `cargo-deny`.\n",
     );
     body.push_str(
-        "- duplicate dependency findings are warnings in `deny.toml` during baseline setup.\n\n",
+        "- a crate at two versions fails `bans` unless it is in the `deny.toml` skip baseline.\n\n",
     );
     body.push_str("Output:\n\n```text\n");
     if stdout.is_empty() && stderr.is_empty() {
@@ -22750,8 +22897,12 @@ fn local_context_line_findings(line: &str) -> Vec<(String, String)> {
     }
 
     let lower = line.to_ascii_lowercase();
+    // #17573: Codex's project config file is a product path that `ripr init
+    // --agents codex --mcp` writes, not Codex memory or session state. Mask
+    // only that exact path; any other Codex path on the line still matches.
+    let markers_scan = lower.replace(concat!(".", "codex/config.toml"), "");
     for (marker, marker_lower, problem) in local_context_marker_table() {
-        if lower.contains(marker_lower.as_str()) {
+        if markers_scan.contains(marker_lower.as_str()) {
             findings.insert((marker.clone(), problem.clone()));
         }
     }
@@ -23161,6 +23312,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
             "The advisory sentinel reads landed GitHub qualification with runner-provided stdlib Python and gh, without building Rust or executing product code; its API and tracker-shell controls run on Linux through the Rust-owned main_health_sentinel_contract target (#14500).",
         );
     }
+    if path == "benchmarks/mutation_spot_check/test_run_typescript_calibration.py" {
+        return Some(
+            "Unit tests for the TypeScript calibration runner must import the stdlib runner it pins; they cover timeout, encoding, verdict and path helpers without launching node or ripr (#12901).",
+        );
+    }
+    if path == "benchmarks/mutation_spot_check/run_typescript_calibration.py" {
+        return Some(
+            "Bounded TypeScript real-mutant calibration must run the authored subjects' own node:test suites with the subject runtime and drive ripr check --diff per mutant; it is stdlib-only, never on the default CI path, and its receipt is re-derived by the Rust-owned typescript_calibration tests (#12901).",
+        );
+    }
     if matches!(
         path,
         "tools/ci/shard-verifier-artifact.py" | "tools/ci/test_shard_verifier_artifact.py"
@@ -23285,15 +23446,34 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
         );
     }
 
+    if matches!(
+        path,
+        "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts"
+            | "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts"
+    ) {
+        return Some(
+            "The #10760 CLI and MCP test analyzes the same TypeScript owner and test.for rows that Vitest executes. The Rust mcp_stdio target owns the replay.",
+        );
+    }
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")
+            || path.ends_with(".mts")
+            || path.ends_with(".cts")
             || path.ends_with(".js")
             || path.ends_with(".jsx")
+            || path.ends_with(".mjs")
+            || path.ends_with(".cjs")
             || path.ends_with(".py"))
     {
         return Some(
             "Fixture workspaces may contain TypeScript / JavaScript / Python source as analyzed inputs for the Campaign 27 preview adapters (RIPR-SPEC-0027 / RIPR-SPEC-0028).",
+        );
+    }
+
+    if path.starts_with("fixtures/go-judged-corpus/input/") && path.ends_with(".go") {
+        return Some(
+            "The governed Go synthetic corpus must keep its subjects and tests as Go source: they are content-pinned, never executed inputs whose exact spans and tree hashes `cargo xtask check-fixture-contracts` validates (RIPR-SPEC-0414, #6545).",
         );
     }
 
@@ -23377,6 +23557,8 @@ fn is_process_policy_candidate(path: &str) -> bool {
 
 fn is_network_policy_candidate(path: &str) -> bool {
     path.ends_with(".rs")
+        // #15786: Node CommonJS surfaces (.cjs) hold real transports too.
+        || path.ends_with(".cjs")
         || path.ends_with(".ts")
         || path.ends_with(".tsx")
         || path.ends_with(".py")
@@ -23451,6 +23633,11 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("url", "open"),
         concat!("import so", "cket"),
         concat!("http.", "client"),
+        // Node core transports (#15786): the http/https module request API
+        // and raw tls/net sockets were invisible to the gate.
+        concat!("http.", "request("),
+        concat!("tls.", "connect("),
+        concat!("net.", "connect("),
     ]
     .iter()
     .map(|value| value.to_string())

@@ -245,7 +245,7 @@ fn derive_diff(
 /// per-invocation deadline, multiplied the worst case to N × git_timeout and
 /// paid a process spawn per file). Every byte still comes from the bound
 /// blobs; the worktree and index are never consulted.
-fn materialize(
+pub(crate) fn materialize(
     root: &Path,
     candidate_tree: &str,
     deadline: Option<Duration>,

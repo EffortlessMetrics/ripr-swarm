@@ -32,7 +32,13 @@
       "limited"
     ]
   },
-  "reasoning": "The test pins only that priceEx05(150) is not 150; both 140 and 130 satisfy it, so the edit survives. ripr reports weakly_exposed with unknown / unknown and typescript_oracle_helper_gated, which is the right class for a gap but the spec's target oracle is relational_check / weak with no helper_gated. (spec says today weakly_exposed, unknown / unknown with typescript_oracle_helper_gated; ripr matches it) Spec cells: RIPR-SPEC-0243 example 5",
+  "expected_oracle": {
+    "kind": "relational_check",
+    "strength": "weak",
+    "test": "priceEx05",
+    "spec": "RIPR-SPEC-0243#5"
+  },
+  "reasoning": "Both 140 and 130 satisfy the negative equality assertion. The value change survives. RIPR-SPEC-0243#5 adopts a weak relational check for the named test.",
   "labeling_observation": {
     "ripr_commit": "1273096",
     "full_checkout_verdict": "gap",

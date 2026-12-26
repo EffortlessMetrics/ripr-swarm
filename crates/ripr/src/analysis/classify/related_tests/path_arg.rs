@@ -137,7 +137,13 @@ impl<'o> PathArgOwner<'o> {
         }
         syntax
             .descendants()
-            .filter(|node| node_executes_in(node, function.syntax()))
+            .filter(|node| {
+                node_executes_in(
+                    node,
+                    function.syntax(),
+                    super::test_module_syntax(index, test).as_ref(),
+                )
+            })
             .filter_map(ast::CallExpr::cast)
             .any(|call| self.call_runs_path_through_helper(&call, test, index))
     }

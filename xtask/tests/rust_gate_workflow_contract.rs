@@ -35,16 +35,16 @@ const REQUIRED_GATES: &[(&str, &str)] = &[
         "cargo xtask check-evidence-promotion-honesty",
     ),
     (
+        "goldens_fixtures",
+        "cargo xtask goldens check-with-fixtures",
+    ),
+    (
         "all_features_check",
         "cargo clippy -p ripr --all-targets --all-features -- -D warnings",
     ),
     (
         "clippy",
         "cargo clippy --workspace --all-targets -- -D warnings",
-    ),
-    (
-        "goldens_fixtures",
-        "cargo xtask goldens check-with-fixtures",
     ),
     (
         "capability_producers",
@@ -1547,6 +1547,15 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     {
         findings.push("shards: nextest must remain pinned to 0.9.149".to_owned());
     }
+    // The pinned prebuilt archive or nothing: install-action otherwise falls
+    // back to cargo-binstall for a version it cannot serve (#17611 review).
+    let install = shards
+        .split("\n      - ")
+        .filter(|step| step.contains("\n          tool: nextest@0.9.149\n"))
+        .collect::<Vec<_>>();
+    if install.len() != 1 || !install[0].contains("\n          fallback: none\n") {
+        findings.push("shards: the nextest install must not fall back (fallback: none)".to_owned());
+    }
     if !dependency_seed_error_scope_is_closed(shards) {
         findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
     }
@@ -1556,6 +1565,11 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     if !guide_help_handoff_is_closed(shards) {
         findings
             .push("shards: guide help must remain optional and bound to native preparation".into());
+    }
+    // A queue group with a failed shard is already red; stopping the sibling at
+    // once lets the hosted stop job cancel the gates and eject the entry.
+    if !shards.contains("      fail-fast: ${{ github.event_name == 'merge_group' }}\n") {
+        findings.push("shards: queue runs must stop the sibling shard on failure".to_owned());
     }
     if !shards.contains("        shard: [1, 2]\n") {
         findings.push("shards: the matrix must stay shards 1 to 2".to_owned());
@@ -1579,6 +1593,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         "            --sha \"$(git rev-parse HEAD)\" \\\n",
         "            --run-id \"$GITHUB_RUN_ID\" \\\n",
         "name: ${{ inputs.artifact-name }}-nextest-${{ github.run_attempt }}\n          path: |\n            target/nextest/ci/junit.xml\n            target/nextest/ci/run-context.txt\n",
+        "name: Classify shards never started after queue supersession\n        id: shards-never-started\n",
+        "if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}\n",
+        "missing shard artifacts are not a shard-cover failure",
     ] {
         if !shards.contains(required) {
             findings.push(format!("shards: verify lost `{required}`"));
@@ -1604,6 +1621,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
+        "actions/runs/$GITHUB_RUN_ID/jobs?per_page=100",
+        "merge-group composition superseded",
+        "queue supersession:$queue_supersession",
     ] {
         if !routed.contains(required) {
             findings.push(format!("routed: lost `{required}`"));
@@ -1695,6 +1715,68 @@ fn dependency_seed_optional_errors_cannot_cover_native_proof_or_changed_transpor
 fn sharded_hosted_tests_keep_the_one_command_selection() {
     let findings = shard_contract_violations(SHARDS, ROUTED);
     assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn perl_continuation_requires_green_rust_only_for_merge_groups()
+-> Result<(), Box<dyn std::error::Error>> {
+    use yaml_rust2::{Yaml, YamlLoader};
+
+    let documents = YamlLoader::load_from_str(SHARDS)?;
+    let workflow = documents
+        .first()
+        .ok_or("shards workflow has no YAML document")?;
+    let job = &workflow["jobs"]["rust-test-shard"];
+    let steps = job["steps"]
+        .as_vec()
+        .ok_or("rust-test-shard has no steps list")?;
+    let position = |key: &str, value: &str| {
+        steps
+            .iter()
+            .position(|step| step[key].as_str() == Some(value))
+            .ok_or_else(|| format!("no rust-test-shard step with {key} = {value}"))
+    };
+    let rust = position("id", "rust-test-shard")?;
+    let upload = position("name", "Upload shard results")?;
+    let current = position("id", "queue-perl-current")?;
+    let perl = position("id", "perl-lib-tests")?;
+    assert!(rust < upload && upload < current && current < perl);
+    assert!(
+        steps[rust]["run"]
+            .as_str()
+            .ok_or("rust-test-shard step has no run script")?
+            .lines()
+            .any(|line| line == "exit \"$test_exit\"")
+    );
+    assert_eq!(steps[upload]["if"].as_str(), Some("${{ !cancelled() }}"));
+    let guard = "matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success')";
+    for (step, suffix) in [
+        (current, ""),
+        (perl, " && steps.queue-perl-current.outcome == 'success'"),
+    ] {
+        let expected = format!("${{{{ {guard}{suffix} }}}}");
+        assert_eq!(steps[step]["if"].as_str(), Some(expected.as_str()));
+    }
+    // Inherit the Linux runner shell: a syntax-only override accepts a failing
+    // Perl command without ever running it.
+    for shell in [
+        &workflow["defaults"]["run"]["shell"],
+        &job["defaults"]["run"]["shell"],
+        &steps[perl]["shell"],
+    ] {
+        assert_eq!(
+            shell,
+            &Yaml::BadValue,
+            "Perl must use the runner's default shell"
+        );
+    }
+    assert_eq!(
+        steps[perl]["run"].as_str(),
+        Some("cargo test -p ripr --lib --locked --features lang-perl -- perl")
+    );
+    assert_eq!(steps[perl]["continue-on-error"], Yaml::BadValue);
+    assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
+    Ok(())
 }
 
 #[test]
@@ -1799,7 +1881,14 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
             SHARDED_TEST_COMMAND,
             "cargo nextest run --workspace --profile ci",
         ),
-        ("fail-fast: false", "continue-on-error: true"),
+        (
+            "fail-fast: ${{ github.event_name == 'merge_group' }}",
+            "continue-on-error: true",
+        ),
+        (
+            "fail-fast: ${{ github.event_name == 'merge_group' }}",
+            "fail-fast: false",
+        ),
         ("shard: [1, 2]", "shard: [1]"),
         ("-- verify-test-shards", "-- other-command"),
         ("            --require-native-list-supervision \\\n", ""),
@@ -2441,4 +2530,162 @@ fn check_fresh_golden_steps(source: &str) -> Result<(), String> {
         return Err("fresh merge, golden producer and cleanup must bind the admitted PR and one disposable worktree".into());
     }
     Ok(())
+}
+
+// #14500: a merge group stops once a hosted lane has actually failed, so the
+// queue ejects the entry instead of waiting for the rest of a doomed group. The
+// stop may only shorten a failure: it is queue-only, triggered by a concluded
+// `failure`, runs no candidate code, and the always-run summary still fails on
+// the cancelled lane.
+fn failed_group_stop_violations(routed: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    for (job, lane) in [
+        ("stop-group-after-gate-failure", "rust-github"),
+        ("stop-group-after-test-failure", "rust-github-tests"),
+    ] {
+        let Some(body) = job_body(routed, job) else {
+            findings.push(format!("{job}: missing or duplicated"));
+            continue;
+        };
+        let expected_if = format!(
+            "    if: ${{{{ !cancelled() && github.event_name == 'merge_group' && needs.{lane}.result == 'failure' }}}}\n"
+        );
+        for required in [
+            format!("    needs: [{lane}]\n"),
+            expected_if,
+            "    permissions:\n      actions: write\n    steps:\n".to_owned(),
+            "        run: gh run cancel \"$RUN_ID\" --repo \"$REPO\"\n".to_owned(),
+            "          RUN_ID: ${{ github.run_id }}\n".to_owned(),
+        ] {
+            if !body.contains(&required) {
+                findings.push(format!("{job}: lost `{}`", required.trim()));
+            }
+        }
+        for forbidden in ["uses:", "checkout", "cargo", "contents:", "always()"] {
+            if body.contains(forbidden) {
+                findings.push(format!("{job}: must not contain `{forbidden}`"));
+            }
+        }
+    }
+    let Some(result) = job_body(routed, "result") else {
+        findings.push("result: missing".to_owned());
+        return findings;
+    };
+    for required in [
+        "    if: always()\n",
+        "      - name: Summarize routed result\n        if: always()\n",
+        "elif [ \"$GITHUB_RESULT\" != \"success\" ]; then status=fail",
+        "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
+    ] {
+        if !result.contains(required) {
+            findings.push(format!("result: lost `{}`", required.trim()));
+        }
+    }
+    findings
+}
+
+#[test]
+fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
+    assert_eq!(failed_group_stop_violations(ROUTED), Vec::<String>::new());
+    let gate_if = "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}\n";
+    for (from, to) in [
+        // No explicit status function means GitHub implicitly checks success().
+        (
+            gate_if,
+            "    if: github.event_name == 'merge_group' && needs.rust-github.result == 'failure'\n",
+        ),
+        (
+            "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}\n",
+            "    if: github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure'\n",
+        ),
+        // Admission or manual diagnostics would lose their complete outcome.
+        (
+            gate_if,
+            "    if: ${{ !cancelled() && needs.rust-github.result == 'failure' }}\n",
+        ),
+        // A lane that has not failed must never be stopped.
+        (
+            gate_if,
+            "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result != 'success' }}\n",
+        ),
+        // The stop job must not run candidate code with a write token.
+        (
+            "      - name: Cancel the remaining jobs of this merge group\n",
+            "      - uses: actions/checkout@v6\n      - name: Cancel the remaining jobs of this merge group\n",
+        ),
+        // A cancelled lane must still reach the failing summary.
+        (
+            "      - name: Summarize routed result\n        if: always()\n",
+            "      - name: Summarize routed result\n        if: success()\n",
+        ),
+        (
+            "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
+            "elif [ \"$GITHUB_TESTS_RESULT\" = \"failure\" ]; then status=fail",
+        ),
+    ] {
+        let changed = ROUTED.replacen(from, to, 1);
+        assert_ne!(changed, ROUTED, "control must engage: {from}");
+        assert!(
+            !failed_group_stop_violations(&changed).is_empty(),
+            "mutation must violate the contract: {to}"
+        );
+    }
+    let removed = ROUTED.replacen(
+        "  stop-group-after-test-failure:\n",
+        "  stop-group-after-test-failure-renamed:\n",
+        1,
+    );
+    assert_ne!(removed, ROUTED);
+    assert!(!failed_group_stop_violations(&removed).is_empty());
+}
+
+/// #17438: only the H-only admission job may defer the `covered_by`
+/// enumeration. The queue's gates run, the shards and every other routed job
+/// keep the full `ci-policy`.
+#[test]
+fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
+    const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
+    let workflow = yaml_rust2::YamlLoader::load_from_str(ROUTED).map_err(|e| e.to_string())?;
+    let [document] = workflow.as_slice() else {
+        return Err("expected one routed workflow".to_owned());
+    };
+    let admission = &document["jobs"]["admission-policy"];
+    let condition = admission["if"]
+        .as_str()
+        .ok_or("admission-policy condition")?;
+    let steps = admission["steps"]
+        .as_vec()
+        .ok_or("admission-policy steps")?;
+    let mut policy_steps = steps.iter().filter(|step| {
+        step["run"].as_str().map(str::trim) == Some("cargo run --locked -p xtask -- ci-policy")
+    });
+    let policy_step = policy_steps.next().ok_or("H ci-policy step missing")?;
+    let checks = [
+        (
+            !WORKFLOW.contains(SWITCH),
+            "rust-gates.yml must never defer",
+        ),
+        (
+            !SHARDS.contains(SWITCH),
+            "rust-test-shards.yml must never defer",
+        ),
+        (
+            ROUTED.matches(SWITCH).count() == 1,
+            "exactly one routed binding",
+        ),
+        (
+            policy_steps.next().is_none()
+                && policy_step["env"][SWITCH].as_str() == Some("deferred-to-merge-queue"),
+            "the unique H ci-policy step must receive the deferral",
+        ),
+        (
+            condition.contains("github.event_name == 'pull_request' &&")
+                && condition.contains("needs.admission.outputs.proof_phase == 'admission'"),
+            "the job runs only for an H admission request",
+        ),
+    ];
+    match checks.iter().find(|(ok, _)| !ok) {
+        Some((_, why)) => Err((*why).to_string()),
+        None => Ok(()),
+    }
 }

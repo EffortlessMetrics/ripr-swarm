@@ -1048,6 +1048,51 @@ fn bench_unit_tests_are_not_a_discriminator_unless_the_bench_is_tested() -> Resu
     assert_credited_beyond_instant(&tested, "a `test = true` bench")
 }
 
+#[test]
+fn instant_abstains_only_when_an_unindexed_bench_may_run() -> Result<(), String> {
+    // #5316: `--mode instant` does not index `benches/`, so a bench whose
+    // tests `cargo test` runs leaves the definite no-path unestablished.
+    // The default bench above stays `no_static_path` because metadata and
+    // the mount scan show its tests never run; these two benches do run.
+    let lib = lib_source("");
+    let files = [
+        ("src/lib.rs", lib.as_str()),
+        ("benches/load.rs", BENCH_TESTS),
+    ];
+    let tested = TempCrate::create_in(
+        &package_manifest("", "\n[[bench]]\nname = \"load\"\ntest = true\n"),
+        &files,
+        "src/lib.rs",
+        1,
+    )?;
+    assert_eq!(
+        tested.finding_in(Mode::Instant)?.class,
+        ExposureClass::StaticUnknown,
+        "a `test = true` bench in Instant"
+    );
+    // A bin target, which `cargo test` builds with its unit tests, mounts the
+    // default bench through `include!`; the bin itself spells no test.
+    let mounted = TempCrate::create_in(
+        &package_manifest("", ""),
+        &[
+            ("src/lib.rs", lib.as_str()),
+            ("benches/load.rs", BENCH_TESTS),
+            (
+                "src/bin/tool.rs",
+                "mod load {\n    include!(\"../../benches/load.rs\");\n}\n\nfn main() {}\n",
+            ),
+        ],
+        "src/lib.rs",
+        1,
+    )?;
+    assert_eq!(
+        mounted.finding_in(Mode::Instant)?.class,
+        ExposureClass::StaticUnknown,
+        "a default bench mounted into a bin in Instant"
+    );
+    Ok(())
+}
+
 /// Cargo rejects a bare package nested in a workspace until it is admitted
 /// as a member. Check the same file, diff and API options in both layouts.
 #[test]

@@ -422,6 +422,10 @@ Recommendation calibration must not:
 
 ## Test Mapping
 
+- `xtask/src/reports/recommendation.rs::recommendation_calibration_fixture_matches_checked_reports`
+- `xtask/src/reports/recommendation.rs::recommendation_calibration_missing_guidance_is_incomplete`
+- `xtask/src/reports/recommendation.rs::recommendation_calibration_command_writes_reports`
+
 The initial implementation test mapping covers:
 
 - report input parsing and missing-input warnings;

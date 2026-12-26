@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 
 fn json_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {
@@ -642,6 +643,55 @@ fn brief_gap_text_carries_the_test_author_facts_and_drops_bulk_evidence() -> Res
     Ok(())
 }
 
+/// #19768: a preview finding has no causal attribution, so the brief names
+/// the probe owner from `changed_behavior.owner`; a canonical owner wins.
+#[test]
+fn brief_gap_text_names_the_probe_owner_when_no_causal_attribution() -> Result<(), String> {
+    let preview = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "probe:a", "class": "weakly_exposed",
+            "location": {"file": "src/lru.ts", "line": 13},
+            "causal_attribution": null,
+            "changed_behavior": {"expression": "x > y", "owner": "insert"},
+        },
+    });
+    let text = brief_text_of(preview)?;
+    if !text.contains("ripr gap: weakly_exposed src/lru.ts:13 owner=insert.") {
+        return Err(format!("probe owner not named: {text}"));
+    }
+    let null_owner = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "gap:b", "class": "weakly_exposed",
+            "location": {"file": "src/lru.ts", "line": 13},
+            "causal_attribution": {"owner": null},
+            "changed_behavior": {"expression": "x > y", "owner": "insert"},
+        },
+    });
+    let text = brief_text_of(null_owner)?;
+    if !text.contains("owner=insert.") {
+        return Err(format!("null canonical owner hid the probe owner: {text}"));
+    }
+    let canonical = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "gap:a", "class": "weakly_exposed",
+            "location": {"file": "src/lib.rs", "line": 2},
+            "causal_attribution": {"owner": "levy"},
+            "changed_behavior": {"expression": "x > y", "owner": "other"},
+        },
+    });
+    let text = brief_text_of(canonical)?;
+    if !text.contains("owner=levy.") {
+        return Err(format!("canonical owner not preferred: {text}"));
+    }
+    Ok(())
+}
+
 /// Discriminating negatives for the gap brief: absent facts are marked,
 /// never invented; long lists say how many stay structured; a hostile
 /// string cannot forge a line; and a gap-schema document without an
@@ -1052,8 +1102,14 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // tool's description grew by 100 bytes. #15361: the instructions say
     // gap evidence reads the changed code (+74; the sentence first said
     // "not the pre-change value", which ruled out a value the change had
-    // left alone). The two deltas add.
-    assert_eq!(total, 10847);
+    // left alone). The two deltas add. The first-use flow (refresh, list,
+    // one read; status is not a prerequisite) nets zero: its longer flow
+    // sentence is paid for by dropping the INSTRUCTIONS copy of "Refresh
+    // after edits" (the refresh description carries it) and the status
+    // description's contradicting "Call this first". #18022: the refresh
+    // description's cancellation sentence (was "A cancelled attempt still
+    // commits ...") grew by 14 bytes, inside its 1185 ceiling.
+    assert_eq!(total, 10727);
     Ok(())
 }
 
@@ -1236,8 +1292,14 @@ fn status_tool_description_names_payload_scope_and_analysis_boundary() -> Result
         ));
     }
     let description = json_str(&tools, "/tools/0/description")?;
+    // The flow in INSTRUCTIONS starts a known workspace at refresh; the
+    // status description must not contradict it by demanding a first call.
+    if description.contains("Call this first") {
+        return Err(format!(
+            "status tool description demands a first call: {description}"
+        ));
+    }
     for required in [
-        "Call this first",
         "repository-root discovery",
         "source edit, verification, mutation and model provider are all none",
         "not that analysis ran or found nothing",
@@ -1326,7 +1388,7 @@ fn tool_descriptions_state_positive_contracts_and_bounds() -> Result<(), String>
                 // #15983: what an agent must know before a client-side
                 // timeout: status answers, and a repeat is not the fix.
                 "Can take minutes; ripr_workspace_status still answers. After a timeout do not re-send: poll status.",
-                "cancelled attempt still commits as a completed snapshot when it finishes",
+                "Cancel or stdin EOF aborts the attempt (failed, nothing committed, last-known-good kept)",
                 "a superseded attempt is never committed",
                 "workspace_unavailable",
                 "unsupported_profile",
@@ -1739,7 +1801,27 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // `"oneOf"` on all ten object-valued tool schemas adds 160 bytes to
     // the opt-in full listing (measured 43,211; slim 12,140 unchanged),
     // so only the opt-in full budget moves, from 43,200 to 43,400.
-    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 43_400)] {
+    // #17007 budget decision: the full listing declares the optional
+    // stale-marker fields (`stale`, `freshness_state`, `retained_from`,
+    // `failed_request_base`) on the refresh and workspace-status scope.
+    // Measured full 43,727 over stdio (slim 12,090, unchanged), so only the
+    // opt-in full budget moves, from 43,400 to 43,900.
+    // #18296 budget decision: the same optional marker is declared on the
+    // success branch of the gap list, gap, limitation, repair card and
+    // prepare schemas (one `with_stale_marker` helper; `const` without a
+    // redundant `type`). Measured full 44,433 over stdio (slim 12,090,
+    // unchanged), so only the opt-in full budget moves, from 43,900 to 44,600.
+    // #18063 budget decision: the full listing declares the closed
+    // `since_previous` re-check object on the refresh document (+1,278
+    // bytes; measured full 45,744 on the tree composed with #18296, slim
+    // unchanged), so only the opt-in full budget moves, from 44,600 to
+    // 45,900. A loose
+    // `{"type":"object"}` would fit the old ceiling but leave a validating
+    // host unable to type the fields agents read to judge a re-check.
+    // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
+    // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
+    // checks the guide when a descriptor change moves that rounded cost.
+    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 45_900)] {
         let payload = tools_list_result_for(mode);
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("measure tools/list payload: {error}"))?
@@ -1871,7 +1953,15 @@ fn pre_call_scope_routes_untracked_files_through_staging_or_explicit_diff() -> R
 
 #[test]
 fn instructions_name_the_progressive_flow_and_the_cli_route() -> Result<(), String> {
-    assert!(INSTRUCTIONS.starts_with("Flow: call `ripr_workspace_status`"));
+    // Refresh validates the root itself, so a known workspace starts there;
+    // status is diagnosis and refresh polling, and one read replaces
+    // fetching both the gap and its repair card.
+    assert!(INSTRUCTIONS.starts_with("Flow for a known workspace: `ripr_refresh`"));
+    for required in ["not a prerequisite", "then one read", "not both"] {
+        if !INSTRUCTIONS.contains(required) {
+            return Err(format!("instructions lost {required:?}: {INSTRUCTIONS}"));
+        }
+    }
     for required in [
         "ripr_workspace_status",
         "ripr_refresh",

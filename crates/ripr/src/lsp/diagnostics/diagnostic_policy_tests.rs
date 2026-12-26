@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
@@ -36,7 +37,7 @@ fn withheld_static_limit_keeps_the_run_limited() -> Result<(), String> {
     Ok(())
 }
 
-fn policy_finding() -> Finding {
+pub(super) fn policy_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
@@ -90,6 +91,7 @@ fn policy_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -215,6 +217,7 @@ fn complete_gap_record() -> GapRecord {
         authority_boundary: "advisory".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     }
 }
 
@@ -824,7 +827,8 @@ fn withheld_preview_findings_publish_one_passive_hint_per_file() -> Result<(), S
                 ))
             || !marker.message.starts_with("preview: 2 preview ")
             || !marker.message.contains(name)
-            || !marker.message.contains("diagnosticProfile: full")
+            || !marker.message.contains("set diagnosticProfile to full")
+            || !marker.message.contains("`ripr.diagnosticProfile`")
             || !marker.message.contains("ripr check")
         {
             return Err(format!("{file}: marker shape wrong: {marker:?}"));
@@ -1020,8 +1024,15 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
             .into_iter()
             .find(|row| row.range.start.line == 39)
             .ok_or("late row")?;
-        if !late_row.message.contains("no_static_path") {
-            return Err(format!("{file}: class must be named: {late_row:?}"));
+        // #19689: the class is named in plain words; the token stays in data.
+        if !late_row.message.contains("no static test path found")
+            || late_row.message.contains("no_static_path")
+            || late_row.data.as_ref().and_then(|data| data.get("class"))
+                != Some(&serde_json::json!("no_static_path"))
+        {
+            return Err(format!(
+                "{file}: class must be named in plain words: {late_row:?}"
+            ));
         }
         let markers = grouped
             .values()
@@ -1041,7 +1052,10 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
             .ok_or("the folded marker must carry the anchor line summary")?;
         if marker.range.start.line != 6
             || !marker.message.starts_with("preview: 3 preview ")
-            || !marker.message.contains("This line: weakly_exposed for ")
+            || !marker
+                .message
+                .contains("This line: weak static evidence for ")
+            || marker.message.contains("weakly_exposed")
             || !marker.message.contains("(2 changes on this line)")
             || !marker.message.ends_with("not an actionable gap")
             || line["count"] != 2
@@ -1052,6 +1066,45 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
         }
     }
     Ok(())
+}
+
+/// #19689: a withheld preview row names the function, not the qualified
+/// `<language>:<path>::<name>` owner id, and the class in plain words.
+#[test]
+fn withheld_preview_row_names_the_function_in_plain_words() {
+    let mut finding = preview_policy_finding(
+        LanguageId::TypeScript,
+        "source/utils/normalize.ts",
+        7,
+        "probe:ts",
+    );
+    finding.class = ExposureClass::NoStaticPath;
+    finding.probe.owner = Some(crate::domain::SymbolId(
+        "typescript:source/utils/normalize.ts::normalizeRequestMethod".to_string(),
+    ));
+    let row =
+        withheld_preview_row_diagnostic(Range::default(), &[&finding], "source/utils/normalize.ts");
+    assert_eq!(
+        row.message,
+        "preview typescript: no static test path found for `normalizeRequestMethod`, \
+         not an actionable gap"
+    );
+    let mut weak = finding.clone();
+    weak.class = ExposureClass::WeaklyExposed;
+    let mixed = withheld_preview_row_diagnostic(
+        Range::default(),
+        &[&finding, &weak],
+        "source/utils/normalize.ts",
+    );
+    assert_eq!(
+        mixed.message,
+        "preview typescript: no static test path found or weak static evidence for \
+         `normalizeRequestMethod` (2 changes on this line), not an actionable gap"
+    );
+    assert_eq!(
+        mixed.data.as_ref().and_then(|data| data.get("classes")),
+        Some(&serde_json::json!(["no_static_path", "weakly_exposed"]))
+    );
 }
 
 /// #15315 negative: only the preview marker absorbs a line row; the
@@ -1321,8 +1374,11 @@ fn withheld_preview_same_line_findings_aggregate_into_one_row() -> Result<(), St
         return Err(format!("one aggregated row expected: {rows:?}"));
     };
     if !row.message.contains("2 changes on this line")
-        || !row.message.contains("no_static_path")
-        || !row.message.contains("weakly_exposed")
+        || !row
+            .message
+            .contains("no static test path found or weak static evidence")
+        || row.message.contains("no_static_path")
+        || row.message.contains("weakly_exposed")
         || !row.message.contains("`alpha_fn`")
         || !row.message.contains("`beta_fn`")
     {
@@ -1371,7 +1427,8 @@ fn withheld_static_gap_findings_publish_one_passive_hint_per_file() -> Result<()
             .message
             .starts_with("ripr: 2 changed-behavior finding(s)")
         || !marker.message.contains("no static test path found")
-        || !marker.message.contains("diagnosticProfile: full")
+        || !marker.message.contains("set diagnosticProfile to full")
+        || !marker.message.contains("`ripr.diagnosticProfile`")
         || !marker.message.contains("ripr check")
         || marker.message.contains("preview")
     {
@@ -1402,7 +1459,8 @@ fn withheld_static_gap_findings_publish_one_passive_hint_per_file() -> Result<()
 
 /// #11798 negative controls: the full profile publishes the real
 /// diagnostics (no duplicate marker), a finding that is already published
-/// gets no marker, and neither does an `*_unknown` or non-current one.
+/// gets no marker, and neither does a non-current one; an `*_unknown` one
+/// gets the unknown-share marker (#17414).
 #[test]
 fn withheld_static_gap_marker_stays_silent_for_every_other_case() {
     let withheld = static_policy_finding("src/lib.rs", 3, "probe:w", ExposureClass::NoStaticPath);
@@ -1442,11 +1500,25 @@ fn withheld_static_gap_marker_stays_silent_for_every_other_case() {
         "a finding already published gets no marker"
     );
 
+    // #17414: a withheld `*_unknown` finding now gets the passive marker too
+    // (a file whose only change ripr could not classify must not read clean),
+    // with its own typed kind and wording, never the static-gap claim.
     let mut unknown = withheld.clone();
     unknown.class = ExposureClass::StaticUnknown;
+    let unknown_markers = withheld_markers(LspDiagnosticProfile::Actionable, &[unknown]);
+    let unknown_markers = unknown_markers.values().flatten().collect::<Vec<_>>();
+    assert_eq!(unknown_markers.len(), 1, "one marker for the unknown share");
     assert!(
-        withheld_markers(LspDiagnosticProfile::Actionable, &[unknown]).is_empty(),
-        "*_unknown findings keep their own disclosure"
+        unknown_markers.iter().all(|marker| {
+            marker.data.as_ref().is_some_and(|data| {
+                data["kind"] == "unknown_findings_withheld"
+                    && data["classes"] == serde_json::json!(["static_unknown"])
+            }) && marker
+                .message
+                .contains("could not tell from reading the code")
+                && !marker.message.contains("no static test path")
+        }),
+        "unknown marker shape: {unknown_markers:?}"
     );
 
     let mut stale = withheld.clone();
@@ -2075,6 +2147,97 @@ fn derive_run_status_marks_degraded_component_run_limited() -> Result<(), String
     Ok(())
 }
 
+/// #17338: finding severity does not depend on the seam inventory. The same
+/// finding must keep one severity on an interactive open/save (seam inventory
+/// deferred) and after an explicit refresh (inventory complete, unavailable or
+/// degraded), while every other limitation still downgrades it.
+#[test]
+fn finding_severity_ignores_seam_inventory_state() -> Result<(), String> {
+    let diff = ComponentOutcome::complete(AnalysisComponent::Diff);
+    let seam_states = [
+        (
+            "deferred",
+            true,
+            ComponentOutcome::deferred(
+                AnalysisComponent::SeamInventory,
+                "interactive_refresh_deferral",
+                "run ripr.refreshDiagnostics for the full spot inventory",
+            ),
+        ),
+        (
+            "complete",
+            false,
+            ComponentOutcome::complete(AnalysisComponent::SeamInventory),
+        ),
+        (
+            "failed",
+            false,
+            ComponentOutcome::failed(
+                AnalysisComponent::SeamInventory,
+                "seam_inventory_failed",
+                "walk failed",
+                true,
+                "retry ripr.refreshDiagnostics",
+            ),
+        ),
+    ];
+    for (label, deferred, seam) in seam_states {
+        let outcomes = vec![diff.clone(), seam];
+        if !finding_severity_run_is_full(&[], &[], &[], false, &outcomes, None) {
+            return Err(format!(
+                "seam inventory {label} must not downgrade finding severity"
+            ));
+        }
+        // The disclosed run status is unchanged: only finding severity
+        // stops reading the seam component.
+        let disclosed = derive_run_status(&[], &[], &[], deferred, false, &outcomes);
+        if label != "complete" && disclosed == "full" {
+            return Err(format!(
+                "seam inventory {label} must still be disclosed as a non-full run"
+            ));
+        }
+    }
+
+    // Discriminating controls: limitations of the diff-scoped evidence still
+    // downgrade finding severity.
+    let mut limited = policy_finding();
+    limited.static_limit_kind = Some(StaticLimitKind::MissingImportGraph);
+    if finding_severity_run_is_full(
+        &[limited],
+        &[],
+        &[],
+        false,
+        std::slice::from_ref(&diff),
+        None,
+    ) {
+        return Err("a static-limit finding must keep the limited downgrade".to_string());
+    }
+    if finding_severity_run_is_full(&[], &[], &[], true, std::slice::from_ref(&diff), None) {
+        return Err("a partial-scope run must keep the limited downgrade".to_string());
+    }
+    if finding_severity_run_is_full(
+        &[],
+        &[GapArtifactRejection::StaleArtifact],
+        &[],
+        false,
+        std::slice::from_ref(&diff),
+        None,
+    ) {
+        return Err("a stale gap artifact must keep the limited downgrade".to_string());
+    }
+    let ledger_failed = ComponentOutcome::failed(
+        AnalysisComponent::GapLedger,
+        "gap_ledger_unusable",
+        "ledger failed",
+        true,
+        "run ripr check",
+    );
+    if finding_severity_run_is_full(&[], &[], &[], false, &[diff, ledger_failed], None) {
+        return Err("a degraded non-seam component must keep the limited downgrade".to_string());
+    }
+    Ok(())
+}
+
 /// #13636: the snapshot's promise that a full refresh brings repair
 /// spots back holds only where the full refresh builds the inventory.
 #[test]
@@ -2168,6 +2331,34 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
     if !recovery.contains("diagnostic_profile = \"full\"") || !recovery.contains("ripr.refresh") {
         return Err(format!(
             "default-profile recovery must name the enable route: {recovery}"
+        ));
+    }
+    // #17338: the built-in default also names the VS Code setting, which is
+    // where an editor user changes it.
+    if !recovery.contains("VS Code setting ripr.diagnosticProfile") {
+        return Err(format!(
+            "default-profile recovery must name the VS Code setting: {recovery}"
+        ));
+    }
+    // An explicit ripr.toml value is the controlling layer: name only it.
+    let repo_profile = LspAnalysisConfig {
+        repo_config: crate::config::tests_only_parse(
+            "[lsp]\ndiagnostic_profile = \"actionable\"\n",
+        )?,
+        ..LspAnalysisConfig::default()
+    };
+    let repo_recovery = seam_inventory_not_enabled_outcome(&repo_profile).status_payload(
+        Some("snapshot:1"),
+        &crate::lsp::client_features::ClientFeatureProfile::unsupported(),
+    )["recovery"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if repo_recovery
+        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+    {
+        return Err(format!(
+            "a ripr.toml profile must route to ripr.toml only: {repo_recovery}"
         ));
     }
     if payload["message"].as_str()
@@ -2265,6 +2456,44 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
     if !recovery.contains("session setting") || !recovery.contains("ripr.seamDiagnostics") {
         return Err(format!(
             "session seam override recovery must name the session route: {recovery}"
+        ));
+    }
+    Ok(())
+}
+
+/// #17602: `exposed = "off"` publishes no diagnostic for an exposed finding
+/// under the full profile; a diagnostic without a severity would read as an
+/// error in editor clients. The default severity still publishes it.
+#[test]
+fn full_profile_omits_an_exposed_finding_configured_off() -> Result<(), String> {
+    let mut finding = policy_finding();
+    finding.class = ExposureClass::Exposed;
+    let publish = |severity: &SeverityConfig| {
+        finding_diagnostics_by_uri_with_profile(
+            Path::new("/workspace"),
+            std::slice::from_ref(&finding),
+            severity,
+            true,
+            FindingDiagnosticProjection::new(
+                LspDiagnosticProfile::Full,
+                &PositionEncodingKind::UTF16,
+                &crate::analysis::diagnostic_origin::RustDiagnosticOrigins::default(),
+            ),
+        )
+    };
+    let default = publish(&SeverityConfig::default())?;
+    let published = default.values().flatten().count();
+    if published != 1 {
+        return Err(format!(
+            "control: default severity published {published} diagnostics"
+        ));
+    }
+    let mut off = SeverityConfig::default();
+    off.findings.exposed = crate::config::ConfigSeverity::Off;
+    let grouped = publish(&off)?;
+    if grouped.values().flatten().count() != 0 {
+        return Err(format!(
+            "exposed configured off still published: {grouped:?}"
         ));
     }
     Ok(())

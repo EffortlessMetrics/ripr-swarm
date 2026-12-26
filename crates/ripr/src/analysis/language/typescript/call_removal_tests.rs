@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! #10157 receiver-identity controls from #9667 comment 6371144187.
 
 use super::*;

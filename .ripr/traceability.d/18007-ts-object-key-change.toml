@@ -1,0 +1,20 @@
+# Registers the key-level object edit tests and fixtures (#18007) under RIPR-SPEC-0243 rule 24 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/object_key_change_tests.rs::key_level_edits_name_the_fields_they_leave_alone",
+  "crates/ripr/src/analysis/language/typescript/tests/object_key_change_tests.rs::edits_without_a_provably_untouched_field_are_not_key_changes",
+  "crates/ripr/src/analysis/language/typescript/tests/object_key_change_tests.rs::a_read_of_an_untouched_field_does_not_witness_a_key_level_edit",
+  "crates/ripr/src/analysis/language/typescript/tests/object_key_change_tests.rs::a_read_of_the_edited_key_or_the_whole_result_keeps_credit",
+]
+fixtures = [
+  "fixtures/typescript_object_key_added_sibling_read",
+  "fixtures/typescript_object_key_added_key_read",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_object_key_added_sibling_read",
+  "fixtures/typescript_object_key_added_key_read",
+]

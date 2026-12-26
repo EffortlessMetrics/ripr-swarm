@@ -23,7 +23,7 @@
 //! serialized envelope; a tampered or truncated entry fails it and is
 //! corrupt-ignored, never served.
 
-use super::module_constants::PythonTestRebinding;
+use super::module_constants::{PythonModuleInstance, PythonModuleSubclass, PythonTestRebinding};
 use super::module_value::ForeignWrites;
 use super::source_facts::PythonSourceFacts;
 use super::{PythonImport, normalized_path};
@@ -85,7 +85,47 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `29`: a handler whose every decorator is a static route decorator records
 /// its bare callees (#14150); older entries leave them empty, so a helper the
 /// handler calls never relates through the route.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "29";
+/// `30`: an unread pytest case ID limits collection evidence for its module (#16324).
+/// `31`: record final literal callee bindings and limit ID failure to
+/// demonstrably invalid values or failed evaluation (#16324).
+/// `32`: import-time collection controls follow the chosen literal Boolean
+/// branch in module and class bodies (#16324).
+/// `33`: a test file records the bindings the derived-expectation pass reads
+/// (#12515); older entries lack them, so that pass parsed every such file again.
+/// `34`: each test records the names its file spells outside test functions
+/// (`outside_test_names`, #16973); `33` entries lack them.
+/// `35`: a unittest bare boolean call is recorded when its own class reaches
+/// only stock `TestCase` assertions, judged per class (#17331); `34` entries
+/// drop it in any file where some other class has an unseen base.
+/// `36`: a method's same-class callees follow a local bound to its class
+/// (`cls = type(self)`, #17472); `35` entries lack those callees.
+/// `37`: each test also records the value helpers its own class defines as
+/// methods and its body calls as `self.<name>(...)` (#18924); `36` entries
+/// lack them, so such a helper never relates the test.
+/// `38`: a test's value helpers leave out one it calls only in an uninvoked
+/// `lambda`, a helper's text blanks its unconsumed generators and methods
+/// called on literals, and an `async def` test records its class's helpers
+/// (#19530); `37` entries differ on each.
+/// `39`: each assertion records whether a unittest truthiness call's class
+/// visibly keeps unittest's own asserts (#17344, #17880); `38` entries lack
+/// it.
+/// `40`: each owner records the names it calls through a local alias
+/// (`alias_callees`, #19035); `39` entries lack them, so the caller walk
+/// makes no edge through such a call.
+/// `42`: a bare boolean call on a method records its receiver
+/// (`bare_bool_call.receiver`, #18687); `40` entries lack it. `41` is
+/// reserved by another open PR (#17949).
+/// `43`: each function owner records the imports of its own body that it
+/// calls (`local_import_callees`, #19926); `42` entries lack them, so a
+/// caller that imports the helper inside its body makes no cross-module edge.
+/// `44`: tests record the module's instance globals and plain subclasses, and
+/// a class-body function records whether every path of it returns `cls(...)`
+/// (#18811); `43` entries lack them, so a repair card for a method run on such
+/// a receiver would stay withheld.
+/// `45`: each test records the source of the same-module and same-class
+/// helpers it calls (`replacing_helpers`, #19495); `44` entries lack them, so
+/// a helper that replaces the owner method on its receiver is not read.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
@@ -161,7 +201,10 @@ struct StoredFacts {
 struct RebindingModuleLists {
     module_names: Arc<Vec<String>>,
     module_bound: Arc<Vec<String>>,
+    noncallable_literals: Arc<Vec<String>>,
     attributes: Arc<Vec<String>>,
+    module_instances: Arc<Vec<PythonModuleInstance>>,
+    module_subclasses: Arc<Vec<PythonModuleSubclass>>,
 }
 
 /// Distinct values and, per item, the index of its value.
@@ -226,7 +269,10 @@ impl StoredFacts {
             RebindingModuleLists {
                 module_names: std::mem::take(&mut rebinding.module_names),
                 module_bound: std::mem::take(&mut rebinding.module_bound),
+                noncallable_literals: std::mem::take(&mut rebinding.noncallable_literals),
                 attributes: std::mem::take(&mut rebinding.attributes),
+                module_instances: std::mem::take(&mut rebinding.module_instances),
+                module_subclasses: std::mem::take(&mut rebinding.module_subclasses),
             }
         }));
         let test_rebindings = Interned::intern(
@@ -297,11 +343,17 @@ impl StoredFacts {
             let RebindingModuleLists {
                 module_names,
                 module_bound,
+                noncallable_literals,
                 attributes,
+                module_instances,
+                module_subclasses,
             } = lists;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
+            rebinding.noncallable_literals = noncallable_literals;
             rebinding.attributes = attributes;
+            rebinding.module_instances = module_instances;
+            rebinding.module_subclasses = module_subclasses;
             test.imports = imports;
             test.constant_rebinding = rebinding;
         }
@@ -479,6 +531,8 @@ impl PythonFileFactStore {
             .get_or_init(|| {
                 seam_cache::cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| seam_cache::cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| seam_cache::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }

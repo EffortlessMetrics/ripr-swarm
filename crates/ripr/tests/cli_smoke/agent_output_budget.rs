@@ -358,7 +358,7 @@ fn agent_repair_start_prints_one_next_command_inside_a_line_budget() -> TestResu
     );
     for field in [
         "Repair prepared for seam ",
-        "edit one test file: tests/pricing.rs",
+        "to tests/pricing.rs; leave production code and existing tests unchanged",
         "fails the repair attempt terminally",
         "assertion shape: ",
     ] {
@@ -422,7 +422,7 @@ fn ripr_repair_start_does_not_repeat_the_summary_in_the_card() -> TestResult {
         "Repair brief for this gap",
         "  Ready to repair. The repair has started and is waiting for your test.",
         "  Files you may change: ",
-        "  Done when: ",
+        "  Done when: the new test passes and `ripr check` reports no test gap for it.",
     ] {
         assert!(stdout.contains(kept), "stdout lost `{kept}`:\n{stdout}");
     }

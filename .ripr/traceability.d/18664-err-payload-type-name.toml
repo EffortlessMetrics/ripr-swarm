@@ -1,0 +1,10 @@
+# An Err(..) payload call gets its error-path shape whatever its type is named (#18664).
+[[extend]]
+id = "RIPR-SPEC-0106"
+tests = [
+  "crates/ripr/src/analysis/syntax/ra/probe_shape_walk_tests.rs::err_payload_call_gets_an_error_path_shape_whatever_its_type_name",
+  "crates/ripr/src/analysis/syntax/ra/probe_shape_walk_tests.rs::a_call_outside_an_err_construction_gets_no_payload_shape",
+  "crates/ripr/tests/error_payload_type_name_18664.rs::exact_pin_exposes_a_multi_line_err_payload_edit_for_every_type_name",
+  "crates/ripr/tests/error_payload_type_name_18664.rs::a_broad_is_err_check_stays_below_exposed_for_every_type_name",
+  "crates/ripr/tests/error_payload_type_name_18664.rs::a_sibling_variant_pin_stays_below_exposed_for_every_type_name",
+]

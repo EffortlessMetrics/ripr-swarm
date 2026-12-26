@@ -117,9 +117,9 @@ runner's entry for it can be named and is committed:
   above the analysis root, starting from the canonicalized root so a
   symlinked root climbs its real parents, up to the first directory holding
   a repository marker (at most 16 levels; a submodule's `.git` file, whose
-  `gitdir:` target has a `modules` path component, is not one, so the walk
-  continues to the superproject's marker), or to the filesystem root when
-  that is within 16 levels and no marker is found (nothing above is a
+  pointer identifies the superproject's module directory, does not end the
+  walk, so the reader continues to the superproject's marker), or to the
+  filesystem root when that is within 16 levels and no marker is found (nothing above is a
   repository, and any config there is still read). When 16 levels pass with
   neither a marker nor the filesystem root, the repository boundary is
   unknown (an export without `.git` inside a larger tree, or a deep nest) and
@@ -290,10 +290,36 @@ existing rules and limits.
   passes one refuses instead. A config that names `projects`, `workspace` or
   `root` is not followed into the files it names; it refuses instead, except
   a plain inline `projects` array (#10139). A
-  computed key built at run time (`["pro" + "jects"]`) is not read and a
-  delegating config written that way keeps the credit. A config above the
+  computed root key built at run time (`["pro" + "jects"]`) refuses: its
+  final key cannot be established without evaluating the expression. A config above the
   repository boundary is not read.
-- A `preset:` option that is not a plain `ts-jest` preset refuses (#10139).
+- An unread `preset` in the exported Jest config or the `jest` object in
+  `package.json` withholds strong snapshot credit. The known `ts-jest`
+  presets retain credit. Unrelated objects and transform options do not
+  choose the Jest preset (#9940, #10139). A binding destructured from
+  `module` (`const { exports: cfg } = module`) is the exported config; any
+  other use of `module` that could carry the export elsewhere (a rest copy,
+  an alias of `module`, a call argument) withholds credit too.
+  CommonJS top-level `this` also names the initial exports object. An
+  arrow inherits that receiver. Ordinary functions, class methods and
+  initializers bind their own `this`. Computed class keys use the enclosing
+  receiver. A preset write or a call receiving the CommonJS receiver
+  follows the same rule as `exports` (#19018).
+  A direct `eval(...)` call in a Jest config withholds credit too: its
+  string runs with the config's receiver and bindings and is not read.
+  The preset scan names a receiver only through `exports`, `module.exports`,
+  the wrapper `this` and their aliases. One of those names in a position the
+  reader does not follow (a returned value, an array element, a property
+  value, a conditional operand, a constructor argument) can reach a receiver
+  it cannot name, so it withholds credit, whatever is written afterwards.
+  Followed positions are a member receiver, an alias initializer or
+  assignment (including a destructuring default onto a plain name, which
+  aliases it), a write destination, an export (including the interop
+  spelling `module.exports.default = config`), a known wrapper argument, a
+  `typeof` operand, a loop subject and a spread copy. An unknown preset
+  written on a call result (`cfg.valueOf().preset = 'custom-project'`)
+  withholds credit too
+  (#19468).
   A spread on the root config object
   (`...require("./jest.base")`, `...baseConfig`) and a root key built from a
   variable (`[name]: ...`) refuse too, since the unread base may carry a
@@ -301,21 +327,50 @@ existing rules and limits.
   (`[...defaults.moduleFileExtensions]`) and in nested objects
   (`transform: { ...preset }`) are not root keys and keep the credit. A
   regex literal, a `function` keyword, a block arrow body, or a string or
-  comment the scan cannot close refuses, since the root could hide behind it. A member
-  assignment through a variable key (`config[name] = ...`) and a base merged
-  through a call (`mergeConfig(base, {...})`) are not read and keep the
-  credit; both stay tracked as known limits.
-- A comment between a member dot and its key on an earlier line
-  (`config. // c` then `projects = ...`) is not seen; same-line block
-  comments are.
+  comment the scan cannot close refuses, since the root could hide behind it.
+  A CommonJS Jest config containing only function declarations and empty
+  statements leaves the initial export untouched. After export checks it
+  needs no root scan. Any call, assignment or export at the top level keeps
+  the root scan, including a function exported as a config factory.
+- Export admission (#9940) reads default exports, local default re-exports,
+  TypeScript `export =`, and CommonJS `module.exports` / `exports.default`
+  assignments (including literal bracket keys). It accepts a plain
+  object, a chain of at most 32 local initialized bindings, and a one-argument
+  `defineConfig` imported from `vite` or `vitest/config` (including an import
+  alias). An unread exported call result such as `mergeConfig(base, {...})`
+  or `Object.assign({}, base)` refuses; arbitrary wrappers are not evaluated.
+  The `test` subsection is runner configuration too: unread values, spreads,
+  and variable-computed keys there refuse. Other nested data, such as
+  `transform: {...data}`, and array spreads stay supported.
+- Variable-computed member assignments on the admitted config or its `test`
+  subsection refuse, as do reassignment of a resolved config binding,
+  writes to relevant destinations nested in array/object assignment patterns
+  (including defaults, rest and TypeScript target wrappers), loop assignment
+  destinations, and passing that config to an unread call
+  (for example `Object.assign(config, base)`). Literal member keys are decoded before checking for snapshot or
+  delegating overrides. A computed read/comparison is not a write. The reader
+  does not perform general JavaScript dataflow: aliases created after the
+  admitted binding, method side effects, prototype changes, and arbitrary
+  external mutation are not established by this bounded admission check.
+- Comments between a member dot and its key, including a line comment on an
+  earlier line (`config. // c` then `projects = ...`), do not hide the
+  member write. The AST check also covers this spelling when an earlier
+  division expression makes the legacy text scan retain unnormalized text.
 - A `.git` directory nested in a larger repository (a vendored clone) cannot
   be told from the repository top, so it ends the walk and a config above it
   is not read. A worktree `gitdir:` pointer and a `.git` file with no
   readable pointer end the walk the same way; only a submodule pointer (a
   `gitdir:` target with a `modules` path component) is skipped. A submodule
   may itself be named `worktrees`, and a worktree of a submodule cannot be told
-  from a nested submodule path, so any `modules` target reads as a submodule:
-  the walk then reads more configs, which can only withhold credit.
+  from a nested submodule path, so an ambiguous `modules` target reads as
+  a submodule. A target ending in `.git/worktrees/<id>` identifies a linked
+  checkout even if a directory above the repository or the ID itself is named
+  `modules`. For a separately stored Git directory, a matching worktree
+  backlink and `commondir` record can also identify a linked checkout. A
+  linked checkout can itself occupy a submodule path. When an enclosing
+  repository may track it, Git checks the checkout’s literal name in the
+  enclosing index. The walk continues for a direct gitlink or an unreadable
+  index. A gitlink beneath the checkout does not establish ownership.
 - The analysis root itself may be a symlink (it is the user's own checkout
   path and is canonicalized), but every directory below it, and the
   `__snapshots__` directory, must not be; the asymmetry is deliberate.
@@ -332,12 +387,13 @@ existing rules and limits.
   checks are `lstat`-based and a junction may not read as a symlink there.
 - Configs reached through environment variables or `.yarnrc` indirection are
   not seen.
-- Configs above the analysis root are read from the working tree, including
-  in a committed-history run.
+- Configs above the analysis root are read from the working tree. Within the
+  same Git worktree, a committed-history run withholds credit if such a config
+  differs from `HEAD`, including a deleted config.
 - Scripts that call a shell script or Makefile, and configs reached
   through them, are not seen.
-- A committed-history run does not compare configs above the analysis root
-  with `HEAD`.
+- A parent config across a separate repository boundary has no revision in
+  the analyzed repository’s `HEAD`.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).
@@ -440,6 +496,15 @@ existing rules and limits.
 
 - `crates/ripr/src/analysis/language/typescript/tests/committed_snapshot_tests.rs`:
   `committed_jest_snapshot_entry_reads_strong` pins example 1;
+  `exported_config_mutations_and_unread_merges_refuse` and
+  `vitest_config_wrapper_alias_keeps_credit_but_dynamic_test_member_refuses`
+  pin #9940 export admission, member writes, unread merges, and plain/nested
+  controls;
+  `destructured_config_writes_refuse_but_unrelated_patterns_keep_credit` and
+  `wrapped_commonjs_exports_track_destructured_config_writes` pin nested
+  rebinding/member writes and unrelated destructuring controls;
+  `fixtures/typescript_snapshot_destructured_config_write` and its honesty
+  corpus case pin the medium public result independently of golden updates;
   `committed_snapshot_keys_join_describe_titles_per_runner` pins example 2;
   `snapshot_without_its_committed_entry_stays_medium` pins example 3;
   `snapshot_whose_counter_cannot_be_named_stays_medium`,

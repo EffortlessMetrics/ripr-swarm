@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::read_limit_disclosure"))]
 use super::*;
 
 const RECOVERY: &str = "Raise RIPR_TEST_MAX_FILE_READ_BYTES and/or RIPR_TEST_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.";

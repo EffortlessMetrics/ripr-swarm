@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/loop_scale_tests.rs::a_zero_only_loop_input_withdraws_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/loop_scale_tests.rs::a_discriminating_loop_input_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/loop_scale_tests.rs::unreadable_loop_inputs_keep_exposed",
+  "fixtures/typescript_loop_scale_zero_input",
+  "fixtures/typescript_loop_scale_nonzero_input_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_loop_scale_zero_input",
+  "fixtures/typescript_loop_scale_nonzero_input_control",
+]

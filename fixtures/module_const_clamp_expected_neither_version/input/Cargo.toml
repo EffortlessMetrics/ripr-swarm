@@ -1,0 +1,4 @@
+[package]
+name = "module_const_clamp_expected_neither_version"
+version = "0.1.0"
+edition = "2024"

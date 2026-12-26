@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/tests/related_test_miss_conformance.rs::changing_the_family_changes_only_the_supported_explanation",
+  "crates/ripr/tests/related_test_miss_conformance.rs::decision_eligibility_and_legacy_rows_do_not_depend_on_the_explanation",
+  "crates/ripr/tests/related_test_miss_conformance.rs::module_entry_and_unproven_assertion_are_not_negative_evidence",
+  "crates/ripr/tests/related_test_miss_conformance.rs::retained_reports_share_miss_tokens_without_inventing_reasons",
+  "crates/ripr/tests/related_test_miss_conformance.rs::two_test_reasons_survive_reordering_and_support_removal",
+]

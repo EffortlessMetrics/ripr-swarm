@@ -117,9 +117,9 @@ jobs:
     name: windows-advisory-integration-${{ matrix.part }}
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # Above the step deadlines below (15+45+65+65+45), which bound the work.
+    # Above the step deadlines below (15+45+30+65+65+45), which bound the work.
     # Measured on 2026-11-21, a slow night: 19 to 23 minutes per sample.
-    timeout-minutes: 250
+    timeout-minutes: 280
     strategy:
       fail-fast: false
       matrix:
@@ -143,11 +143,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ripr-windows-advisory-1.95-${{ runner.os }}
+          shared-key: ripr-windows-advisory-1.100-${{ runner.os }}
           save-if: false
 
       - name: Prepare locked owner-return fixture dependencies
@@ -174,6 +176,24 @@ jobs:
         shell: bash
         run: |
           mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/windows-integration-$PART-build.log" --status "target/windows-integration-$PART-build.status" -- cargo test --workspace --no-run --test "$PATTERN" || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
+
+      # The help-proof harness (`xtask/tests/common/ripr_help.rs`) asks Cargo
+      # for `cargo build -p ripr --bin ripr --locked --offline --jobs 1`
+      # within a 600 s step budget. `-p ripr` resolves other features than the
+      # `--workspace` build above, so without this step run 1 paid a cold
+      # single-job build inside that budget: 8m14s on 2026-12-19, 9m58s on
+      # 2026-12-20, and past 600 s on 2026-12-21, failing all seven
+      # `ripr_public_guide_contract` tests at once (#20028). Building the same
+      # unit here, with every core, leaves the harness a fresh build. Only the
+      # parts holding the harness's consumers need it
+      # (`agent_documentation_contract`, `ripr_help_process_contract`,
+      # `ripr_public_guide_contract`); if one moves, its harness still builds.
+      - name: Build the help-proof candidate binary (advisory, before run 1)
+        if: ${{ !cancelled() && matrix.part != 'd-o' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 25 --log "target/windows-integration-$PART-candidate.log" --status "target/windows-integration-$PART-candidate.status" -- cargo build -p ripr --bin ripr --locked --offline || echo "windows-advisory-run failed ($?); the help-proof harness builds the candidate itself"; exit 0
 
       - name: Run this part's integration tests (advisory, run 1)
         if: ${{ !cancelled() }}
@@ -216,6 +236,8 @@ jobs:
           path: |
             target/windows-integration-${{ matrix.part }}-build.log
             target/windows-integration-${{ matrix.part }}-build.status
+            target/windows-integration-${{ matrix.part }}-candidate.log
+            target/windows-integration-${{ matrix.part }}-candidate.status
             target/windows-integration-${{ matrix.part }}-run1.log
             target/windows-integration-${{ matrix.part }}-run1.status
             target/windows-integration-${{ matrix.part }}-run2.log
@@ -255,11 +277,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ripr-windows-advisory-1.95-${{ runner.os }}
+          shared-key: ripr-windows-advisory-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Prepare locked owner-return fixture dependencies
@@ -382,7 +406,7 @@ jobs:
       # relaxation of the summarizer.
       #
       # Since the split (#3922, #12668) these two steps run the unit targets
-      # only: `--lib --bins` plus the one example with `test = true`. On
+      # only: `--lib --bins` plus the examples with `test = true`. On
       # 2026-11-21 those took about 40 minutes in run 1 and 25 in run 2 of the
       # 107 and 90+ the whole workspace took. The deadlines are unchanged.
       - name: Run workspace tests (advisory, run 1)
@@ -394,7 +418,7 @@ jobs:
           # recompiles `ripr` after a `--no-run` here) in the retained log.
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 110 --log target/windows-run1.log --status target/windows-run1.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 110 --log target/windows-run1.log --status target/windows-run1.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       - name: Run workspace tests (advisory, run 2)
         if: ${{ !cancelled() }}
@@ -405,7 +429,68 @@ jobs:
           # recompiles `ripr` after a `--no-run` here) in the retained log.
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+
+      # The artifact upload retains file-policy.md with if-no-files-found: ignore,
+      # so upload success alone cannot establish provenance. Run the real facade
+      # in isolation, then admit the retained report against the checkout head,
+      # facade log, cargo status, subject sidecar, and packet oracle (#5044).
+      #
+      # The facade's outer invocation selects only the `xtask` package, while this
+      # job's other build steps select `--workspace`. In test mode `--workspace`
+      # also builds `ripr` with its dev-dependencies, unifying features of shared
+      # crates that `-p xtask` leaves off (`tokio` `process` and `test-util`;
+      # `xtask/src/policy/file_policy.rs` records the same rebuild under #12245).
+      # The two selections compile distinct `xtask` test binaries: on run
+      # 49219291645 the workspace build produced `build/xtask/6ef01f4fcdbc6b64`
+      # and the facade step compiled `build/xtask/da2d1b7309f356a7` (`ripr` then
+      # `xtask`, 6m08s) before its 20-minute wrapper expired; run 49071240050 had
+      # the same shape (`c5a82d76b6bef997`, 7m35s build, wrapper expired). Run
+      # 48935858144 was already warm instead (`Finished test profile in 0.49s`,
+      # 97s step). Which earlier invocation or cache state leaves the package
+      # selection fresh was not isolated by a controlled A/B; the observable
+      # fact is that the job mixes both selections, so the build is paid
+      # explicitly here.
+      #
+      # `cargo test -p xtask --no-run` is the facade command's own build
+      # selection: both select the xtask package with its default features and
+      # targets. The facade's only extra Cargo arguments are the TESTNAME
+      # positional and the harness flags after `--`; a test-name filter changes
+      # which tests run, never what Cargo compiles (`preparation_args_identity`
+      # in `xtask/src/policy/file_policy.rs` asserts the same invariant, and xtask
+      # has no lib target, so there are no doctests). `--bin xtask` is
+      # deliberately absent because the facade command selects the whole
+      # package. The step runs under `!cancelled()` with its own 25-minute budget
+      # and fails closed: a failed or timed-out warm-up fails this step and the
+      # job, while the facade and admission steps still run under their own
+      # `!cancelled()` guards and admission still refuses missing evidence. The
+      # pair sits directly after run 2 (#12245), whose own facade observation
+      # ends with the last covered_by selector, `milestone_parity`
+      # (`policy/non-rust-allowlist.toml:1684`), enumerated by a final `cargo
+      # test -p xtask --bin xtask … --list` spawn after its `--no-run`
+      # preparation. That preparation shares this package feature selection, so
+      # the warm-up is usually seconds while the explicit build no longer
+      # depends on run 2 having reached it.
+      - name: Warm the facade's cargo selection (#12245)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: bash
+        run: cargo test -p xtask --no-run
+
+      - name: Admit retained file-policy evidence (#5044)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          mkdir -p target target/ripr/reports
+          rm -f target/ripr/reports/file-policy.md target/ripr/reports/file-policy.subject.json
+          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/file-policy-facade.log --status target/file-policy-facade.status -- cargo test -p xtask tests::policy_checker_facade_runs_current_repo_checks -- --exact --nocapture
+          target/advisory-run/xtask.exe windows-advisory-file-policy-evidence \
+            --report target/ripr/reports/file-policy.md \
+            --subject target/ripr/reports/file-policy.subject.json \
+            --log target/file-policy-facade.log \
+            --status target/file-policy-facade.status \
+            --head "$(git rev-parse HEAD)"
 
       # Doctests cannot share an invocation with `--lib --bins`, so each
       # sample's doctests are a part of their own (about 20 seconds).
@@ -442,16 +527,20 @@ jobs:
       # and fails the step when the status or log is missing or unreadable, the runner
       # reported spawn status 127, or an expected test is missing, duplicated or ignored
       # in the log. The guard is the step's last command, so its refusal is the step's
-      # own exit status.
+      # own exit status. The three doctor tests are `ripr` lib unit tests and the sweep
+      # test is a unit test of the `xtask` binary, which has no lib target, so the step
+      # builds only lib and bin test targets, a subset of what runs 1 and 2 already built:
+      # an integration target that fails to compile cannot delete the observation, and a
+      # compile error is quoted in the summary and named by the guard (#17202).
       - name: Run the real-ACL tests outside bash (advisory, #10621)
         if: ${{ !cancelled() }}
         timeout-minutes: 25
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force target | Out-Null
-          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/windows-acl.log --status target/windows-acl.status -- cargo test --workspace --no-fail-fast -- denies_creation denying_subdirectories real_unreadable_subtree
+          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/windows-acl.log --status target/windows-acl.status -- cargo test --workspace --no-fail-fast --lib --bins -- denies_creation denying_subdirectories real_unreadable_subtree
           $status = if (Test-Path target/windows-acl.status) { (Get-Content target/windows-acl.status -Raw).Trim() } else { 'missing' }
-          $rows = if (Test-Path target/windows-acl.log) { Select-String -Path target/windows-acl.log -Pattern '^test .* \.\.\. (ok|FAILED|ignored)' | ForEach-Object { $_.Line } } else { @() }
+          $rows = if (Test-Path target/windows-acl.log) { Get-Content target/windows-acl.log | ForEach-Object { $_ -replace '\x1b\[[0-9;]*m', '' } | Where-Object { $_ -match '^(test .* \.\.\. (ok|FAILED|ignored)|error(\[E\d+\])?: .*)' } } else { @() }
           Add-Content $env:GITHUB_STEP_SUMMARY "### Real-ACL tests (pwsh)`n`ncargo test exit status: $status`n`n``````n$($rows -join "`n")`n``````"
           target/advisory-run/xtask.exe windows-advisory-acl-evidence --log target/windows-acl.log --status target/windows-acl.status --expect cli::commands::doctor::tests::probe_creatable_dir_reports_a_directory_that_denies_creation --expect cli::commands::doctor::tests::cache_unwritable_reason_reports_existing_sharded_dir_denying_subdirectories --expect cli::commands::doctor::tests::cache_unwritable_reason_reports_key_dir_denying_subdirectories --expect reports::eval_sweep_refresh::python_eval_sweep_refresh::real_unreadable_subtree_marks_corpus_selection_incomplete
 
@@ -480,25 +569,6 @@ jobs:
         shell: bash
         run: |
           cargo xtask windows-advisory-summary --run1 target/windows-run1.log --run1-status target/windows-run1.status --run2 target/windows-run2.log --run2-status target/windows-run2.status --run1-part target/windows-doc-run1.log target/windows-doc-run1.status --run1-part target/integration/windows-integration-a-c-run1.log target/integration/windows-integration-a-c-run1.status --run1-part target/integration/windows-integration-d-o-run1.log target/integration/windows-integration-d-o-run1.status --run1-part target/integration/windows-integration-rest-run1.log target/integration/windows-integration-rest-run1.status --run2-part target/windows-doc-run2.log target/windows-doc-run2.status --run2-part target/integration/windows-integration-a-c-run2.log target/integration/windows-integration-a-c-run2.status --run2-part target/integration/windows-integration-d-o-run2.log target/integration/windows-integration-d-o-run2.status --run2-part target/integration/windows-integration-rest-run2.log target/integration/windows-integration-rest-run2.status --expected-targets target/windows-build.log target/windows-build.status | tee target/windows-verdict.md | tee -a "$GITHUB_STEP_SUMMARY"
-
-      # The artifact upload retains file-policy.md with if-no-files-found: ignore,
-      # so upload success alone cannot establish provenance. Run the real facade
-      # in isolation, then admit the retained report against the checkout head,
-      # facade log, cargo status, subject sidecar, and packet oracle (#5044).
-      - name: Admit retained file-policy evidence (#5044)
-        if: ${{ !cancelled() }}
-        timeout-minutes: 25
-        shell: bash
-        run: |
-          mkdir -p target target/ripr/reports
-          rm -f target/ripr/reports/file-policy.md target/ripr/reports/file-policy.subject.json
-          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/file-policy-facade.log --status target/file-policy-facade.status -- cargo test -p xtask tests::policy_checker_facade_runs_current_repo_checks -- --exact --nocapture
-          target/advisory-run/xtask.exe windows-advisory-file-policy-evidence \
-            --report target/ripr/reports/file-policy.md \
-            --subject target/ripr/reports/file-policy.subject.json \
-            --log target/file-policy-facade.log \
-            --status target/file-policy-facade.status \
-            --head "$(git rev-parse HEAD)"
 
       # A missing status file is `not_run`, never silence: a lane that drops a
       # row it did not execute reads as if nothing was wrong. A part cut by
@@ -635,19 +705,21 @@ jobs:
   # the job log, and target/windows-subset-verdict.md; missing evidence (a
   # command that never wrote its status file or its log, a failed log
   # capture, or a cargo run that exited 0 without executing a single test)
-  # does fail it. Steady state is ~5 minutes with a warm cache; the
-  # timeout ceiling is higher because the first run on a fresh dependency
-  # graph legitimately exceeds that budget and a stuck runner must still be
-  # bounded. `windows-ci`/`full-ci` remain unchanged: they opt into the full
-  # suite above and are not needed here. Not promoting this job to required
+  # does fail it. Nightly runs from 24 Nov to 5 Dec took 26 to 41 minutes,
+  # and the 5 Dec run hit the former 45-minute limit while its selector
+  # recovery step was still running; the 70-minute ceiling leaves room for a
+  # slow runner while a stuck runner stays bounded. `windows-ci`/`full-ci`
+  # remain unchanged: they opt into the full suite above and are not needed
+  # here. Not promoting this job to required
   # leaves native-Windows verification of new product behavior an author and
   # audit responsibility (docs/CI.md, Advisory Windows Lane).
   windows-advisory-subset:
     name: windows-advisory-subset
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
+      RUSTUP_TOOLCHAIN: 1.100.0
       SELECTOR_CONSUMER_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
     steps:
@@ -669,7 +741,9 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
 
       - name: Check selector storage boundaries without a product build
         shell: pwsh
@@ -909,7 +983,7 @@ jobs:
                   self.assertIn('cache-targets: false', section)
                   expression = lambda value: '$' + '{{ ' + value + ' }}'
                   self.assertIn('cache-directories: ' + expression('env.CARGO_TARGET_DIR'), section)
-                  self.assertIn('shared-key: ripr-windows-advisory-subset-1.95-' + expression('runner.os') + '-stock-volume-v1', section)
+                  self.assertIn('shared-key: ripr-windows-advisory-subset-1.100-' + expression('runner.os') + '-stock-volume-v1', section)
                   self.assertIn('save-if: ' + expression("github.ref == 'refs/heads/main'"), section)
                   self.assertIn('cache-bin: false', section)
                   source = ast.unparse(self.tree)
@@ -1192,6 +1266,7 @@ jobs:
           $owner = $owner | ConvertFrom-Json
           New-Item -ItemType Junction -Path $owner.alias -Target $owner.target -ErrorAction Stop | Out-Null
           "CARGO_TARGET_DIR=$($owner.target)" >> $env:GITHUB_ENV
+          "CARGO_BUILD_BUILD_DIR=$($owner.target)" >> $env:GITHUB_ENV
           "SELECTOR_TARGET_OWNER=$($owner.target | Split-Path)/owner.json" >> $env:GITHUB_ENV
 
       # Distinct cache key on purpose: this job and the full suite build
@@ -1203,7 +1278,7 @@ jobs:
           # v2 joins target to workspace root; cross-drive absolute targets cannot
           # be mapped directly. Prune through the junction, archive the real path
           # once, and retain the checkout root for workspace crate classification.
-          shared-key: ripr-windows-advisory-subset-1.95-${{ runner.os }}-stock-volume-v1
+          shared-key: ripr-windows-advisory-subset-1.100-${{ runner.os }}-stock-volume-v1
           workspaces: ". -> target/selector-cargo-cache"
           cache-targets: false
           cache-directories: ${{ env.CARGO_TARGET_DIR }}
@@ -1608,7 +1683,7 @@ jobs:
               rustc = shutil.which("rustc")
               require(rustc, "stock rustc unavailable")
               status, stdout, _ = run("rustc-version", [rustc, "-Vv"], root)
-              require(status == 0 and stdout.startswith(b"rustc 1.95.0 ") and "host: x86_64-pc-windows-msvc" in stdout.decode(), "Windows toolchain mismatch")
+              require(status == 0 and stdout.startswith(b"rustc 1.100.0 ") and "host: x86_64-pc-windows-msvc" in stdout.decode(), "Windows toolchain mismatch")
               receipt["rustc"] = stdout.decode()
               stock_bin = Path(cargo).resolve().parent
               require(str(stock_bin).lower() in [p.rstrip("\\/").lower() for p in os.environ["PATH"].split(os.pathsep)], "Cargo bin is not a stock PATH slot")
@@ -1853,6 +1928,7 @@ jobs:
                   "Genuine fixture producer process boundary timeout-after-primary-exit terminates an owned descendant that ignores SIGTERM and inherits pipes",
                   "Genuine fixture producer process boundary cancel-active-tree terminates an owned descendant that ignores SIGTERM and inherits pipes",
                   "Genuine fixture producer process boundary validates the deadline instead of silently disabling or overflowing it",
+                  "Developer setup capability boundary a teardown kill of a process reaped after the liveness probe is not an error",
                   "Developer setup capability boundary reads changed source requirements and leaves execution capabilities unclaimed",
                   "Developer setup capability boundary human guidance preserves every instruction alongside its command",
                   "Developer setup capability boundary reports Cargo target paths relative to the invoking directory",
@@ -1878,7 +1954,9 @@ jobs:
               observed = [row['fullTitle'] for row in report.get('passes', [])]
               stats = report.get('stats', {})
               if len(observed) != len(expected) or set(observed) != expected:
-                  raise SystemExit('fixture producer PASS is missing native process controls')
+                  missing = sorted(expected - set(observed))
+                  unexpected = sorted(set(observed) - expected)
+                  raise SystemExit(f'fixture producer PASS does not match the pinned native process controls; pinned but not passing: {missing}; passing but not pinned: {unexpected}; observed {len(observed)} for {len(expected)} expected')
               expected_pending = {
                   "Fixture producer process observation reports stopped when procfs reads ESRCH after a successful native probe",
                   "Fixture producer process observation rechecks missing procfs evidence in the native namespace",
@@ -1894,9 +1972,10 @@ jobs:
                   missing = sorted(expected_pending - set(pending))
                   unexpected = sorted(set(pending) - expected_pending)
                   raise SystemExit(f'fixture producer PASS skipped an unexpected set of POSIX-only controls; not pending: {missing}; newly pending: {unexpected}; observed {len(pending)} for {len(expected_pending)} expected')
-              if any(stats.get(key) != value for key, value in {'tests': 39, 'passes': 31, 'failures': 0, 'pending': 8}.items()):
-                  raise SystemExit('fixture producer PASS has an unexpected Windows denominator')
-              print('Verified 31 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
+              if any(stats.get(key) != value for key, value in {'tests': 40, 'passes': 32, 'failures': 0, 'pending': 8}.items()):
+                  observed_stats = {key: stats.get(key) for key in ['tests', 'passes', 'failures', 'pending']}
+                  raise SystemExit(f'fixture producer PASS has an unexpected Windows denominator: observed {observed_stats}')
+              print('Verified 32 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
           PY
 
       - name: Require selector consumer receipt, log and native status
@@ -1988,7 +2067,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # No toolchain or cache action here: `rust-toolchain.toml` pins 1.95 and
+      # No toolchain or cache action here: `rust-toolchain.toml` pins 1.100 and
       # the workflow-pin tests count those actions per workflow.
       - name: Native forced-deadline control
         timeout-minutes: 30

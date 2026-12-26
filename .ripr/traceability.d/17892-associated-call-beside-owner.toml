@@ -1,0 +1,26 @@
+# Registers the #17892 in-file associated-call placement, its public-API
+# tests and its fixture pair under RIPR-SPEC-0197 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/associated_call_beside_owner.rs::an_associated_call_beside_the_type_pins_the_return_value",
+  "crates/ripr/tests/associated_call_beside_owner.rs::a_type_name_that_may_be_another_type_is_not_a_pin",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/beside_owner_type.rs",
+]
+fixtures = [
+  "fixtures/associated_call_beside_owner_exact_pin",
+  "fixtures/associated_call_beside_owner_std_import_control",
+]
+outputs = [
+  "fixtures/associated_call_beside_owner_exact_pin/expected/check.json",
+  "fixtures/associated_call_beside_owner_std_import_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/associated_call_beside_owner_exact_pin",
+  "fixtures/associated_call_beside_owner_std_import_control",
+]

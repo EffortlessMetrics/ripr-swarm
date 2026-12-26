@@ -1,0 +1,15 @@
+# Registers the #19486 TypeScript class prototype-escape proofs under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+          "crates/ripr/tests/typescript_class_source_prototype_writes.rs::a_prototype_reached_through_an_escape_or_a_late_alias_withholds_the_method",
+          "crates/ripr/tests/typescript_class_source_prototype_writes.rs::an_escape_spelling_that_leaves_the_method_alone_keeps_exposed",
+          "crates/ripr/src/analysis/language/typescript/prototype_write_guard/tests.rs::source_member_writes_follow_escapes_late_aliases_and_any_prototype_base",
+          "fixtures/javascript_class_source_prototype_escape_withheld",
+]
+fixtures = [
+  "fixtures/javascript_class_source_prototype_escape_withheld",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard.rs",
+]

@@ -486,3 +486,37 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — split_test_boundary_oracle (41)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless split_test_boundary_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — split_test_boundary_oracle (42)
+
+Reason:
+RIPR-SPEC-0186: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless split_test_boundary_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — split_test_boundary_oracle (43)
+
+Reason:
+RIPR-SPEC-0186: a far-input whole-return owner pin no longer promotes the returned comparison's return_value probe; both probes read weakly_exposed (#16114)
+
+Command:
+`cargo xtask goldens bless split_test_boundary_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

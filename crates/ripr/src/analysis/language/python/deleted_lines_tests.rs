@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for removed-only Python probes (#7587, RIPR-SPEC-0156): a deleted
 //! behavior line no added line pairs with is base-side evidence on its owner,
 //! never nothing and never a candidate edit target.
@@ -227,6 +228,159 @@ fn an_unpaired_match_alternative_line_requires_a_row_that_flips_arms() -> Result
             .iter()
             .any(|m| m.value == "val == 'y'")
     );
+    Ok(())
+}
+
+#[test]
+fn whole_match_arm_uses_its_own_rows_on_either_side() -> Result<(), String> {
+    let base = "def kind(val):\n    match val:\n";
+    for suite in [" return True", "\n            return True"] {
+        let arm = format!("        case 'yes' | 'y':{suite}\n");
+        for rest in [
+            "        case 'no': return False\n        case _: return None\n",
+            "        case _: return False\n",
+        ] {
+            let full = format!("{base}{arm}{rest}");
+            let short = format!("{base}{rest}");
+            let added: Vec<_> = (3..3 + arm.lines().count()).collect();
+            for (source, add, remove, currentness) in [
+                (
+                    &full,
+                    added.clone(),
+                    vec![],
+                    SourceCurrentness::CandidateCurrent,
+                ),
+                (
+                    &short,
+                    vec![],
+                    arm.lines()
+                        .enumerate()
+                        .map(|(i, raw)| line(3 + i, 3, raw))
+                        .collect(),
+                    SourceCurrentness::BaseDeleted,
+                ),
+            ] {
+                for (value, expected, class) in [
+                    ("no", "False", ExposureClass::WeaklyExposed),
+                    ("yes", "True", ExposureClass::Exposed),
+                    ("y", "True", ExposureClass::Exposed),
+                ] {
+                    let test = format!(
+                        "from src.cart import kind\n\ndef test_kind():\n    assert kind('{value}') == {expected}\n"
+                    );
+                    let findings =
+                        analyze_with_test("whole-case", source, &test, &add, remove.clone())?;
+                    assert_eq!(findings.len(), arm.lines().count());
+                    for finding in findings {
+                        assert_eq!(finding.source_currentness, currentness);
+                        assert_eq!(
+                            finding.class, class,
+                            "row {value} and probe {}",
+                            finding.probe.expression
+                        );
+                        let missing = &finding.activation.missing_discriminators;
+                        if class == ExposureClass::WeaklyExposed {
+                            assert!(
+                                missing.iter().any(|fact| fact.value == "val == 'yes'"),
+                                "{missing:?}"
+                            );
+                        } else {
+                            assert!(missing.is_empty(), "{missing:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn whole_match_arm_declines_when_the_owner_runs_again() -> Result<(), String> {
+    // `kind('no')` reaches `fallback`, which calls `kind('yes')` back: the
+    // test tells the arm's loss apart though no test call spells `'yes'`
+    // (#19548). The control `fallback` returns the same value directly.
+    let arm = "        case 'yes' | 'y': return True\n";
+    let source = |back: &str| {
+        format!(
+            "def kind(val):\n    match val:\n{arm}        case 'no': return fallback()\n        case _: return None\n\n\ndef fallback():\n    return {back}\n"
+        )
+    };
+    let short = |back: &str| {
+        format!(
+            "def kind(val):\n    match val:\n        case 'no': return fallback()\n        case _: return None\n\n\ndef fallback():\n    return {back}\n"
+        )
+    };
+    let test = "from src.cart import kind\n\ndef test_kind():\n    assert kind('no') == True\n";
+    let missing_yes = |findings: &[Finding]| {
+        findings.iter().any(|finding| {
+            finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.value == "val == 'yes'")
+        })
+    };
+    for (back, gap) in [("True", true), ("kind('yes')", false)] {
+        let inserted = analyze_with_test("whole-case-reentry", &source(back), test, &[3], vec![])?;
+        assert_eq!(
+            missing_yes(&inserted),
+            gap,
+            "inserted, fallback returns {back}"
+        );
+        let deleted = analyze_with_test(
+            "whole-case-reentry-deleted",
+            &short(back),
+            test,
+            &[],
+            vec![line(3, 3, arm.trim_end_matches('\n'))],
+        )?;
+        assert_eq!(
+            missing_yes(&deleted),
+            gap,
+            "deleted, fallback returns {back}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn whole_match_arm_requires_a_distinguishing_return_pin() -> Result<(), String> {
+    let header = "def kind(val):\n    match val:\n";
+    let arm = "        case 'yes' | 'y': return True";
+    let test = |expected| {
+        format!(
+            "from src.cart import kind\n\ndef test_kind():\n    assert kind('yes') == {expected}\n"
+        )
+    };
+    for (prior, fallback, expected) in [
+        ("", "case _: return True", "True"),  // equal returns
+        ("", "case _: return None", "False"), // neither return matches
+        (
+            "        case 'yes': return True\n",
+            "case _: return None",
+            "True",
+        ), // shadowed input
+        ("", "case str() if val: return None", "True"), // uncertain successor
+    ] {
+        let short = format!("{header}{prior}        {fallback}\n");
+        let location = 3 + prior.lines().count();
+        let findings = analyze_with_test(
+            "uncertain-whole-case",
+            &short,
+            &test(expected),
+            &[],
+            vec![line(location, location, arm)],
+        )?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("expected one finding: {findings:?}"));
+        };
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{fallback} {prior} {expected}"
+        );
+    }
     Ok(())
 }
 
@@ -1311,9 +1465,10 @@ fn deleted_guard_block_fails_open_on_unreadable_or_changed_structure() -> Result
         line(3, 3, "    if validate(total):"),
         line(4, 3, "        result = total - 50"),
     ];
-    // An `or` condition is not read.
+    // An `or` with an operand the reader cannot read is not read. (A
+    // readable one is, since #17965: `total > 1000 or vip`.)
     let or_block = vec![
-        line(3, 3, "    if total > 1000 or vip:"),
+        line(3, 3, "    if total > 1000 or validate(total):"),
         line(4, 3, "        result = total - 50"),
     ];
     // The owner header differs between the old and the new file.
@@ -1735,7 +1890,7 @@ fn deleted_line_finding_stamps_the_changed_related_test_and_leads_the_headline()
         "{deleted:?}"
     );
     assert_eq!(
-        crate::domain::python_headline_related_test(deleted).map(|row| row.file.clone()),
+        deleted.headline_related_test().map(|row| row.file.clone()),
         Some(PathBuf::from("tests/test_z.py"))
     );
     Ok(())
@@ -1771,22 +1926,40 @@ fn stamping_changed_related_rows_is_exact_and_skips_a_changed_first_row() -> Res
     let changed = |files: &[&str]| files.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
 
     let mut exact = base.clone();
-    stamp_related_tests_changed_in_diff(&mut exact, &changed(&["tests/b.py"]));
+    stamp_related_tests_changed_in_diff(&mut exact, &changed(&["tests/b.py"]), &BTreeSet::new());
     assert_eq!(stamps(&exact), vec!["tests/b.py:2"], "exact match only");
 
     let mut first_changed = base.clone();
     stamp_related_tests_changed_in_diff(
         &mut first_changed,
         &changed(&["tests/a.py", "tests/b.py"]),
+        &BTreeSet::new(),
     );
     assert!(stamps(&first_changed).is_empty(), "row 0 already changed");
 
     let mut none = base.clone();
-    stamp_related_tests_changed_in_diff(&mut none, &changed(&["tests/c.py"]));
+    stamp_related_tests_changed_in_diff(&mut none, &changed(&["tests/c.py"]), &BTreeSet::new());
     assert!(stamps(&none).is_empty(), "no related row changed");
 
+    // #18140: a doctest prompt's row names the changed module holding it.
+    // As the anchor it is not a changed test, so it neither suppresses the
+    // edited test's mark nor is marked itself.
+    let mut prompt_first = base.clone();
+    prompt_first.related_tests[0].file = PathBuf::from("pkg/a.py");
+    let prompts = BTreeSet::from([(PathBuf::from("pkg/a.py"), 1)]);
+    stamp_related_tests_changed_in_diff(
+        &mut prompt_first,
+        &changed(&["pkg/a.py", "tests/b.py"]),
+        &prompts,
+    );
+    assert_eq!(
+        stamps(&prompt_first),
+        vec!["tests/b.py:2"],
+        "a docstring prompt in the changed module is not an edited test"
+    );
+
     let mut empty = base.clone();
-    stamp_related_tests_changed_in_diff(&mut empty, &BTreeSet::new());
+    stamp_related_tests_changed_in_diff(&mut empty, &BTreeSet::new(), &BTreeSet::new());
     assert!(stamps(&empty).is_empty(), "no changed files");
 
     // #14083 B5a: row 0 is in a changed file but cannot observe the change,
@@ -1804,14 +1977,20 @@ fn stamping_changed_related_rows_is_exact_and_skips_a_changed_first_row() -> Res
             < blind_first.related_tests[1].observation_tier(),
         "row 0 ranks below the anchor"
     );
-    stamp_related_tests_changed_in_diff(&mut blind_first, &changed(&["tests/a.py", "tests/bb.py"]));
+    stamp_related_tests_changed_in_diff(
+        &mut blind_first,
+        &changed(&["tests/a.py", "tests/bb.py"]),
+        &BTreeSet::new(),
+    );
     assert_eq!(
         stamps(&blind_first),
         vec!["tests/a.py:1", "tests/bb.py:3"],
         "a changed row 0 below the anchor does not suppress the marks"
     );
     assert_eq!(
-        crate::domain::python_headline_related_test(&blind_first).map(|row| row.file.clone()),
+        blind_first
+            .headline_related_test()
+            .map(|row| row.file.clone()),
         Some(PathBuf::from("tests/bb.py")),
         "the changed row sharing the anchor's tier leads"
     );

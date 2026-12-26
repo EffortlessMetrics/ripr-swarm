@@ -42,7 +42,7 @@ impl PilotScopeLimitation {
 pub(crate) enum PilotCurrentChange {
     /// The current-change diff is non-empty.
     Changed {
-        root: PathBuf,
+        root: Box<Path>,
         /// The base the diff was taken against, when the loader reported one.
         base: Option<String>,
         /// Root-relative path (slash separated) to changed new-side lines.
@@ -127,7 +127,7 @@ impl PilotCurrentChange {
             entry.extend(file.removed_lines.iter().map(|line| line.new_side_line));
         }
         Self::Changed {
-            root: root.to_path_buf(),
+            root: Box::from(root),
             base,
             lines,
             working_tree: false,

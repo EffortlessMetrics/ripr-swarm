@@ -1,0 +1,16 @@
+# Registers the type-only syntax erase for the dropped `&&` / `||` operand
+# witness (#18980) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs::type_only_syntax_on_the_kept_operand_does_not_hide_a_dropped_operand",
+  "crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs::type_only_syntax_erase_keeps_runtime_operators_and_unknown_types",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::type_only_syntax_on_the_kept_operand_still_drops_the_conjunct",
+  "crates/ripr/tests/typescript_dropped_boolean_operand.rs::a_cast_on_the_kept_operand_keeps_credit_with_a_deciding_literal_input",
+]
+fixtures = [
+  "fixtures/typescript_vitest_dropped_conjunct_as_cast",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs::ts_erase_type_only_syntax",
+]

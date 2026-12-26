@@ -100,12 +100,245 @@ pub(super) struct PropertyReadCredit<'a> {
 struct PropertyReads {
     /// Trimmed text of each top-level `assert <read> == <literal>`.
     exact_assertions: Vec<String>,
+    /// The construction each property read runs on (#15490).
+    constructions: Vec<ConstructionInput>,
+}
+
+/// The arguments of one `Cls(...)` a test reads the property of. A text is
+/// present only for a literal argument; any other expression is unread.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ConstructionInput {
+    positional: Vec<Option<String>>,
+    keywords: Vec<(String, Option<String>)>,
+    /// A `**kwargs` expansion hides further arguments.
+    opaque: bool,
+}
+
+/// The `__init__` parameter that the instance attribute `attr` holds.
+#[derive(Clone, Debug)]
+pub(super) struct ConstructorParameter {
+    /// Position among the arguments after `self`.
+    index: usize,
+    name: String,
+    /// Source text of a literal default.
+    default: Option<String>,
+}
+
+impl ConstructorParameter {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl ConstructionInput {
+    /// The literal text this construction passes for `parameter`, or `None`
+    /// when it is not a literal static evidence reads.
+    pub(super) fn literal_for<'a>(
+        &'a self,
+        parameter: &'a ConstructorParameter,
+    ) -> Option<&'a str> {
+        if let Some((_, value)) = self
+            .keywords
+            .iter()
+            .find(|(name, _)| *name == parameter.name)
+        {
+            return value.as_deref();
+        }
+        if self.opaque {
+            return None;
+        }
+        match self.positional.get(parameter.index) {
+            Some(value) => value.as_deref(),
+            None => parameter.default.as_deref(),
+        }
+    }
+}
+
+/// The constructions behind each property read of every `property_read`
+/// related test, or `None` when no test relates that way.
+pub(super) fn property_read_constructions(
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<Vec<ConstructionInput>> {
+    let mut inputs = Vec::new();
+    let mut related = false;
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.relation == PythonRelationKind::PropertyRead)
+    {
+        related = true;
+        inputs.extend(property_reads(candidate.test, owner)?.constructions);
+    }
+    related.then_some(inputs)
+}
+
+/// Whether the construction evidence behind a property-membership gap is
+/// complete (#15490 review). Every test of a related test file that names the
+/// property must be a `property_read` test whose receiver construction was
+/// read (a fixture, helper or factory receiver is not), and the class and its
+/// module hold no other construction of the class (`cls(...)`,
+/// `Class(...)`, `type(self)(...)`). Otherwise some instance the tests read
+/// may carry an altered member and the getter's limit stays.
+pub(super) fn property_constructions_complete(
+    owner: &PythonOwner,
+    owner_source: &str,
+    all_tests: &[PythonTest],
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    let read: Vec<&PythonTest> = candidates
+        .iter()
+        .filter(|candidate| candidate.relation == PythonRelationKind::PropertyRead)
+        .map(|candidate| candidate.test)
+        .collect();
+    let same = |left: &PythonTest, right: &PythonTest| {
+        left.file == right.file
+            && left.line == right.line
+            && left.qualified_name == right.qualified_name
+    };
+    !read.is_empty()
+        && all_tests
+            .iter()
+            .filter(|test| read.iter().any(|related| related.file == test.file))
+            .filter(|test| names_identifier(&test.body_text, &owner.name))
+            .all(|test| read.iter().any(|related| same(related, test)))
+        && !class_constructed_outside_tests(owner, owner_source)
+}
+
+/// Whether the owner's module builds the class anywhere: `Class(...)`,
+/// `cls(...)`, `type(self)(...)` or `self.__class__(...)`. An unparsable
+/// source counts as constructing.
+fn class_constructed_outside_tests(owner: &PythonOwner, source: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
+        return true;
+    };
+    let class = owner.class_path.as_str();
+    let mut constructed = false;
+    visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        constructed |= match call.func.as_ref() {
+            Expr::Name(name) => matches!(name.id.as_str(), "cls") || name.id.as_str() == class,
+            Expr::Call(inner) => matches!(inner.func.as_ref(),
+                Expr::Name(name) if name.id.as_str() == "type"),
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "__class__",
+            _ => false,
+        };
+    });
+    constructed
+}
+
+/// The `__init__` parameter a plain class stores, once and nowhere else
+/// rewritten, in `self.<attr>`: `def __init__(self, status): self.attr = status`.
+/// Another store of the attribute in the class, a default that is not a
+/// literal, or a parameter that is not positional-or-keyword refuses it.
+pub(super) fn constructor_parameter(
+    owner: &PythonOwner,
+    source: &str,
+    attr: &str,
+) -> Option<ConstructorParameter> {
+    let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
+        return None;
+    };
+    let class = module.body.iter().find_map(|stmt| match stmt {
+        Stmt::ClassDef(class) if class.name.as_str() == owner.class_path => Some(class),
+        _ => None,
+    })?;
+    let mut stores = 0usize;
+    visit_exprs_in_statements(&class.body, &mut |expr| {
+        if let Expr::Attribute(attribute) = expr
+            && attribute.attr.as_str() == attr
+            && attribute.ctx != ExprContext::Load
+        {
+            stores += 1;
+        }
+    });
+    if stores != 1 {
+        return None;
+    }
+    let init = class.body.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == "__init__" => Some(function),
+        _ => None,
+    })?;
+    let args = &init.args;
+    if args.vararg.is_some() || args.kwarg.is_some() || !args.posonlyargs.is_empty() {
+        return None;
+    }
+    let mut stored = None;
+    for stmt in &init.body {
+        let Stmt::Assign(assign) = stmt else {
+            continue;
+        };
+        let ([Expr::Attribute(target)], Expr::Name(value)) =
+            (assign.targets.as_slice(), assign.value.as_ref())
+        else {
+            continue;
+        };
+        if target.attr.as_str() == attr
+            && matches!(target.value.as_ref(), Expr::Name(receiver) if receiver.id.as_str() == "self")
+        {
+            stored = Some(value.id.to_string());
+        }
+    }
+    let stored = stored?;
+    // The init parameter must not be rebound before the store.
+    // `self.<attr> = <param>` itself counts as a binding of a same-named
+    // parameter, so a rebinding is any further one.
+    if count_bindings(&init.body, &stored) != usize::from(stored == attr) {
+        return None;
+    }
+    let mut positional = args.args.iter();
+    match positional.next() {
+        Some(first) if first.def.arg.as_str() == "self" => {}
+        _ => return None,
+    }
+    for (index, arg) in positional.enumerate() {
+        if arg.def.arg.as_str() != stored {
+            continue;
+        }
+        let default = match arg.default.as_deref() {
+            Some(value) if is_literal(value) => Some(
+                text_of(source, ast::Ranged::range(value))?
+                    .trim()
+                    .to_string(),
+            ),
+            Some(_) => return None,
+            None => None,
+        };
+        return Some(ConstructorParameter {
+            index,
+            name: stored,
+            default,
+        });
+    }
+    None
+}
+
+fn construction_input(call: &ast::ExprCall, source: &str) -> ConstructionInput {
+    let literal = |expr: &Expr| {
+        is_literal(expr)
+            .then(|| text_of(source, ast::Ranged::range(expr)).map(|text| text.trim().to_string()))
+            .flatten()
+    };
+    let mut input = ConstructionInput::default();
+    for argument in &call.args {
+        input.positional.push(literal(argument));
+    }
+    for keyword in &call.keywords {
+        match &keyword.arg {
+            Some(name) => input
+                .keywords
+                .push((name.to_string(), literal(&keyword.value))),
+            None => input.opaque = true,
+        }
+    }
+    input
 }
 
 /// The owner-side gate that needs no source: a method of a top-level plain
 /// class without bases, decorated with exactly the bare `property` name, in a
 /// module that neither rebinds nor imports that name.
-fn is_property_owner(owner: &PythonOwner) -> bool {
+pub(super) fn is_property_owner(owner: &PythonOwner) -> bool {
     owner.owner_kind == Some(OwnerKind::Method)
         && owner.decorators.len() == 1
         && owner
@@ -178,7 +411,11 @@ pub(super) fn property_read_credit<'a>(
 /// decorator line. The getter runs straight through to its one `return`,
 /// and `line_text` is that return: a change under a branch, or to a line
 /// before the return, may not reach the read the test compares.
-fn owner_declares_plain_property(owner: &PythonOwner, source: &str, line_text: &str) -> bool {
+pub(super) fn owner_declares_plain_property(
+    owner: &PythonOwner,
+    source: &str,
+    line_text: &str,
+) -> bool {
     // Python folds identifiers by NFKC: ASCII owner modules only.
     if !source.is_ascii()
         || MODULE_REFUSAL_MARKERS
@@ -438,6 +675,7 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
     }
     // Locals bound to a construction of the class, each bound exactly once.
     let mut bindings: Vec<String> = Vec::new();
+    let mut binding_inputs: Vec<(String, ConstructionInput)> = Vec::new();
     for stmt in body {
         let Stmt::Assign(assign) = stmt else {
             continue;
@@ -451,6 +689,9 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
         let name = target.id.to_string();
         if name == class || bindings.contains(&name) || count_bindings(body, &name) != 1 {
             return None;
+        }
+        if let Expr::Call(call) = assign.value.as_ref() {
+            binding_inputs.push((name.clone(), construction_input(call, &source)));
         }
         bindings.push(name);
     }
@@ -471,7 +712,29 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
         .filter_map(|stmt| text_of(&source, ast::Ranged::range(stmt)))
         .map(|text| text.trim().to_string())
         .collect();
-    Some(PropertyReads { exact_assertions })
+    let mut constructions = Vec::new();
+    visit_exprs_in_statements(body, &mut |expr| {
+        let Expr::Attribute(attribute) = expr else {
+            return;
+        };
+        if !is_property_read(expr, class, &owner.name, &bindings) {
+            return;
+        }
+        match attribute.value.as_ref() {
+            Expr::Call(call) => constructions.push(construction_input(call, &source)),
+            Expr::Name(local) => constructions.extend(
+                binding_inputs
+                    .iter()
+                    .filter(|(name, _)| name == local.id.as_str())
+                    .map(|(_, input)| input.clone()),
+            ),
+            _ => {}
+        }
+    });
+    Some(PropertyReads {
+        exact_assertions,
+        constructions,
+    })
 }
 
 /// `Cls(...)` for the class local.

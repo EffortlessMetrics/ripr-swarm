@@ -369,6 +369,45 @@ fn only_a_staged_package_is_allowed_dirty_and_path_dependencies_are_packaged() -
 }
 
 #[test]
+fn package_paths_preserve_other_operands_and_unsupported_manifest_spellings() {
+    let config = r"\\?\C:\owner dir\package-config.toml";
+    let target = r"\\?\C:\owner dir\package-target";
+    let drive = 'C';
+    let ordinary_manifest = format!(r"{drive}:\stage dir\Cargo.toml");
+    for manifest in [
+        ordinary_manifest.as_str(),
+        r"\\?\UNC\server\share\Cargo.toml",
+        r"\\.\C:\stage dir\Cargo.toml",
+        r"\\?\C:\stage dir\..\Cargo.toml",
+        r"\\?\C:\NUL\Cargo.toml",
+    ] {
+        for staged in [false, true] {
+            let args = package_args(
+                Path::new(config),
+                Path::new(manifest),
+                Path::new(target),
+                staged,
+                &["ripr".to_string()],
+                None,
+            );
+            assert_eq!(
+                &args[..8],
+                [
+                    "--config",
+                    config,
+                    "package",
+                    "--locked",
+                    "--manifest-path",
+                    manifest,
+                    "--target-dir",
+                    target,
+                ]
+            );
+        }
+    }
+}
+
+#[test]
 fn packaged_package_specs_require_exact_committed_path_dependencies() -> Result<(), String> {
     let workspace = "[workspace.package]\nversion = \"0.11.0\"\n";
     let product = "[package]\nname = \"ripr\"\nversion.workspace = true\n\n[dependencies]\nripr-contract = { path = \"../ripr-contract\", version = \"=0.11.0\" }\nrenamed-helper = { package = \"ripr-helper\", path = \"../helper\", version = \"=0.11.0\" }\n\n[dev-dependencies]\nfixture = { path = \"../fixture\" }\n";
@@ -573,14 +612,16 @@ fn real_stage_archive(root: &Path) -> Result<(), String> {
         return Err(format!("unexpected packaged packages: {packages:?}"));
     }
     let config = owned_cargo_config(root, "package", &target, None, &BTreeMap::new())?;
-    let args = package_args(
-        &config,
-        &stage.join("Cargo.toml"),
-        &target,
-        true,
-        &packages,
-        None,
-    );
+    // The admitted producer starts with a canonical owned root. Preserve the
+    // config and target operands even when the staged manifest spelling changes.
+    let config_arg = config.canonicalize().map_err(io)?;
+    let manifest = stage.join("Cargo.toml").canonicalize().map_err(io)?;
+    let target_arg = target.canonicalize().map_err(io)?;
+    let args = package_args(&config_arg, &manifest, &target_arg, true, &packages, None);
+    assert_eq!(args[1], config_arg.to_string_lossy());
+    assert_eq!(args[7], target_arg.to_string_lossy());
+    let checkout = package_args(&config_arg, &manifest, &target_arg, false, &packages, None);
+    assert_eq!(checkout[5], manifest.to_string_lossy());
     qualified_command(
         Path::new("cargo"),
         &args,

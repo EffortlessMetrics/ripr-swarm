@@ -71,6 +71,20 @@ pub(super) fn agent_identity_path(path: &Path) -> String {
     rendered.strip_prefix("./").unwrap_or(&rendered).to_string()
 }
 
+// The root identity must never be empty: an explicit `--root ./` (or `.\` on
+// Windows) strips to nothing above, so spell the current directory `.` (#18301).
+pub(super) fn agent_root_identity_path(root: &Path) -> String {
+    agent_root_identity_for_host(&root.to_string_lossy(), cfg!(windows))
+}
+
+pub(super) fn agent_root_identity_for_host(text: &str, windows: bool) -> String {
+    let rendered = crate::agent::loop_commands::root_path_text_for_host(text, windows);
+    match rendered.strip_prefix("./").unwrap_or(&rendered) {
+        "" => ".".to_string(),
+        identity => identity.to_string(),
+    }
+}
+
 pub(super) fn build_agent_receipt_provenance(
     root: &Path,
     verify_display_path: &Path,
@@ -96,7 +110,7 @@ pub(super) fn build_agent_receipt_provenance(
 
     Ok(output::agent_receipt::AgentReceiptProvenance {
         ripr_version: env!("CARGO_PKG_VERSION").to_string(),
-        repo_root: agent_identity_path(root),
+        repo_root: agent_root_identity_path(root),
         config_fingerprint: agent_receipt_config_fingerprint(root)?,
         command_template_version: crate::agent::loop_commands::AGENT_LOOP_COMMAND_TEMPLATE_VERSION
             .to_string(),
@@ -167,7 +181,7 @@ fn validate_agent_receipt_artifact_path(
 
 fn agent_receipt_config_fingerprint(root: &Path) -> Result<Option<String>, String> {
     let path = root.join(CONFIG_FILE_NAME);
-    match crate::bounded_input::read_to_string(&path) {
+    match crate::bounded_input::read_metadata_toml(&path) {
         Ok(text) => Ok(Some(config_fingerprint(&text))),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if crate::config::config_present_at_root(root) {
@@ -215,8 +229,9 @@ pub(super) fn validate_agent_verify_snapshot_path(
         // here, so it gets the shared producer shape without a fabricated
         // command (mirrors the #4307 receipt anchoring).
         let failure = format!(
-            "failed to read agent verify {flag} snapshot {}: {err}",
-            path.display()
+            "failed to read agent verify {flag} snapshot {}: {}",
+            path.display(),
+            crate::bounded_input::read_failure_detail(&err)
         );
         let workflow_artifact = if flag == "--before" {
             crate::agent::loop_commands::WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT
@@ -252,7 +267,7 @@ pub(super) fn validate_agent_verify_snapshot_path(
 /// pre-check saw length 0 for a character device such as `/dev/zero` and let
 /// the unbounded read run forever.
 pub(super) fn read_agent_verify_snapshot(path: &Path, label: &str) -> Result<String, String> {
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "read agent verify {label} snapshot {} failed: {err}",
             output::outcome::display_path(path)

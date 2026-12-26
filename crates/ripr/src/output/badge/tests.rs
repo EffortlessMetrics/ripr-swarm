@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     BADGE_REASON_KEYS, BadgePolicy, BadgeScope, BadgeStatus, TestEfficiencyBadgeSummary,
     badge_status_color, parse_test_efficiency_badge_summary, refusal_badge_summary,
@@ -77,6 +78,7 @@ fn finding(class: ExposureClass, related: Vec<RelatedTest>) -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -117,6 +119,7 @@ fn check_output(findings: Vec<Finding>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -179,6 +182,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -2083,6 +2087,7 @@ fn check_output_with_preview_advisory(
             language: language.to_string(),
             file_count: 1,
             sample_paths: vec![format!("src/foo.{language}")],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled,
             nested_packages: Vec::new(),
@@ -2093,6 +2098,7 @@ fn check_output_with_preview_advisory(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,

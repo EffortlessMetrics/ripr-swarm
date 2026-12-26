@@ -163,6 +163,9 @@ Activation and expected version:
   checks before analysis (Rust, `ripr.toml`, Python or TypeScript markers),
   the manifest activates the extension for it; the `workspaceContains`
   activation list and that marker set are the same.
+- When a TypeScript marker beyond the adapter's package detection depth
+  triggers startup, the extension explains how to check and enable TypeScript
+  while allowing the server to detect it from other inputs.
 - Given `ripr.server.version` is empty, the expected server version and the
   extension version shown in status come from the extension's own manifest,
   never from a fixed release number.

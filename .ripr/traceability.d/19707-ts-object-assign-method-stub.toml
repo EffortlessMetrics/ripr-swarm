@@ -1,0 +1,15 @@
+# Registers the #19707 TypeScript Object.assign method-replacement proofs under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/instance_assign_guard/tests.rs::an_object_literal_source_names_the_members_it_writes",
+  "crates/ripr/src/analysis/language/typescript/instance_assign_guard/tests.rs::a_source_that_names_no_member_may_write_any",
+  "crates/ripr/src/analysis/language/typescript/instance_assign_guard/tests.rs::a_fresh_target_or_another_assign_writes_nothing_held",
+]
+fixtures = [
+  "fixtures/typescript_object_assign_stub",
+  "fixtures/typescript_object_assign_other_member",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/instance_assign_guard.rs",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! #8547: a diff that cannot index Rust must not walk the workspace.
 //!
 //! Instant/Draft/Fast with no analyzable changed Rust file and no open

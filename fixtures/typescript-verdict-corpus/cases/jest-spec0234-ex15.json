@@ -21,7 +21,7 @@
         "mutated_line": null,
         "outcome": "tests_passed",
         "failing_test": null,
-        "equivalence_review": "not equivalent: the edit is the spec's behavior change (140 becomes 130 for amount 150)"
+        "equivalence_review": "not equivalent: the edit is the spec's behavior change (100 becomes 90 for amount 110; amount 150 throws \"bad\" at the stored guard in both versions)"
       }
     ]
   },

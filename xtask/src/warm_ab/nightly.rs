@@ -11,11 +11,14 @@ use crate::run as shared_run;
 
 use super::{Options, report};
 
-/// How far back the default baseline is taken from the candidate.
+/// Age cutoff for the candidate’s first-parent history, relative to the job clock.
 const BASELINE_AGE: &str = "24 hours ago";
 
 /// Where the scoreboard declares the external repositories and their pins.
 const SCOREBOARD_CONFIG: &str = "benchmarks/dx_scoreboard/scoreboards.toml";
+
+/// Both A/B subjects are built by the repository-owned compiler.
+pub(super) const BUILD_TOOLCHAIN: &str = "+1.100.0";
 
 /// One pinned change of an external repository, read from the scoreboard
 /// corpus so the A/B times the exact diff the scoreboard row measures.
@@ -190,7 +193,7 @@ pub(crate) fn git_within(args: &[&str], cwd: &Path, deadline: Duration) -> Resul
 }
 
 /// Candidate: the given ref or HEAD. Baseline: the given ref or the newest
-/// first-parent commit at least a day older than the candidate.
+/// commit in its first-parent history before the job’s one-day cutoff.
 fn resolve(plan: &Plan, repo: &Path) -> Result<(String, String), String> {
     let candidate = git(
         &[
@@ -236,7 +239,14 @@ fn worktree(repo: &Path, path: &Path, commit: &str) -> Result<(), String> {
 fn build(source: &Path, name: &str, bins: &Path) -> Result<PathBuf, String> {
     let status = shared_run::run_in_dir(
         Path::new("cargo"),
-        &["build", "--release", "--locked", "-p", "ripr"],
+        &[
+            BUILD_TOOLCHAIN,
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "ripr",
+        ],
         source,
     )?;
     if !status.success() {

@@ -124,8 +124,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "TypeScript preview advisory: static limit `decorator_indirection`; Repair route: add decorator-aware owner modeling or verify decorator-modified behavior manually before issuing a repair packet.; no actionable repair packet is emitted.",
-      "suggested_next_action": "TypeScript preview advisory: static limit `decorator_indirection`; Repair route: add decorator-aware owner modeling or verify decorator-modified behavior manually before issuing a repair packet.; no actionable repair packet is emitted.",
+      "recommended_next_step": "TypeScript preview advisory: static limit `decorator_indirection`; Check by hand that a test asserts on the decorated result, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from a decorator on the changed owner; no actionable repair packet is emitted.",
+      "suggested_next_action": "TypeScript preview advisory: static limit `decorator_indirection`; Check by hand that a test asserts on the decorated result, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from a decorator on the changed owner; no actionable repair packet is emitted.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "method",
@@ -141,9 +141,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_dispatch.ts:typescript_preview:dd0f8848",
         "family": "side_effect",
@@ -161,7 +161,7 @@
         "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"weak","confidence":"low"},
@@ -255,10 +255,10 @@
         "why_not_actionable": "static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance"
       },
       "stop_reasons": [],
-      "oracle_kind": "smoke_only",
-      "oracle_strength": "smoke",
-      "recommended_next_step": "TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before issuing a repair packet.; no actionable repair packet is emitted.",
-      "suggested_next_action": "TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before issuing a repair packet.; no actionable repair packet is emitted.",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "TypeScript preview advisory: static limit `dynamic_dispatch`; Check by hand that a test pins the dispatched result for the key this change selects, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from the changed line's computed call; no actionable repair packet is emitted.",
+      "suggested_next_action": "TypeScript preview advisory: static limit `dynamic_dispatch`; Check by hand that a test pins the dispatched result for the key this change selects, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from the changed line's computed call; no actionable repair packet is emitted.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -267,15 +267,16 @@
     },
     {
       "id": "probe:src_label.jsx:typescript_preview:a7ceb842",
+      "canonical_gap_id": "gap:typescript:typescript_preview:a7ceb842",
       "classification": "weakly_exposed",
       "severity": "warning",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (JavaScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_label.jsx:typescript_preview:a7ceb842",
         "family": "return_value",
@@ -293,7 +294,7 @@
         "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"weak","confidence":"low"},
@@ -388,10 +389,10 @@
         "why_not_actionable": "static limit `missing_import_graph` prevents bounded TypeScript repair guidance"
       },
       "stop_reasons": [],
-      "oracle_kind": "smoke_only",
-      "oracle_strength": "smoke",
-      "recommended_next_step": "TypeScript preview advisory: static limit `missing_import_graph`; Repair route: add import graph support or inspect the imported implementation before issuing a repair packet.; no actionable repair packet is emitted.",
-      "suggested_next_action": "TypeScript preview advisory: static limit `missing_import_graph`; Repair route: add import graph support or inspect the imported implementation before issuing a repair packet.; no actionable repair packet is emitted.",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "TypeScript preview advisory: static limit `missing_import_graph`; Check by hand that a test asserts on the effect of that call, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from an import the changed production line calls; no actionable repair packet is emitted.",
+      "suggested_next_action": "TypeScript preview advisory: static limit `missing_import_graph`; Check by hand that a test asserts on the effect of that call, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from an import the changed production line calls; no actionable repair packet is emitted.",
       "language": "javascript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -400,15 +401,16 @@
     },
     {
       "id": "probe:src_proxy.js:typescript_preview:1bd78c56",
+      "canonical_gap_id": "gap:typescript:typescript_preview:1bd78c56",
       "classification": "weakly_exposed",
       "severity": "warning",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (JavaScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_proxy.js:typescript_preview:1bd78c56",
         "family": "return_value",
@@ -426,7 +428,7 @@
         "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"weak","confidence":"low"},
@@ -521,10 +523,10 @@
         "why_not_actionable": "static limit `metaprogramming` prevents bounded TypeScript repair guidance"
       },
       "stop_reasons": [],
-      "oracle_kind": "smoke_only",
-      "oracle_strength": "smoke",
-      "recommended_next_step": "TypeScript preview advisory: static limit `metaprogramming`; Repair route: add metaprogramming-aware modeling or keep the finding as human-review-only before issuing a repair packet.; no actionable repair packet is emitted.",
-      "suggested_next_action": "TypeScript preview advisory: static limit `metaprogramming`; Repair route: add metaprogramming-aware modeling or keep the finding as human-review-only before issuing a repair packet.; no actionable repair packet is emitted.",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "TypeScript preview advisory: static limit `metaprogramming`; Check by hand that a test asserts on the behavior this line creates, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from the changed line's Proxy, Reflect or property-definition code; no actionable repair packet is emitted.",
+      "suggested_next_action": "TypeScript preview advisory: static limit `metaprogramming`; Check by hand that a test asserts on the behavior this line creates, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from the changed line's Proxy, Reflect or property-definition code; no actionable repair packet is emitted.",
       "language": "javascript",
       "language_status": "preview",
       "owner_kind": "function",

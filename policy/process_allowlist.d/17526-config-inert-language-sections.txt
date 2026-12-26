@@ -1,0 +1,2 @@
+crates/ripr/tests/config_inert_language_sections.rs|Command::new|1|cli-tests|Runs the built ripr binary (CARGO_BIN_EXE_ripr) as `config validate` on one ripr.toml per case in a scratch temp dir to pin the inert-language-section warning. No shell, network, or repository mutation; bounded by `.output()`.
+crates/ripr/tests/config_inert_language_sections.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

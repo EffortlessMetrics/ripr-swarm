@@ -536,13 +536,21 @@ pub(crate) fn render_policy_operations_markdown(report: &PolicyOperationsReport)
     if !report.warnings.is_empty() {
         out.push_str("\n## Warnings\n\n");
         for warning in &report.warnings {
-            out.push_str(&format!("- {}: {}\n", warning.kind, warning.message));
+            out.push_str(&format!(
+                "- {}: {}\n",
+                crate::output::markdown::inline_prose(&warning.kind),
+                crate::output::markdown::inline_prose_literal(&warning.message)
+            ));
         }
     }
     if !report.unknowns.is_empty() {
         out.push_str("\n## Unknowns\n\n");
         for unknown in &report.unknowns {
-            out.push_str(&format!("- {}: {}\n", unknown.kind, unknown.message));
+            out.push_str(&format!(
+                "- {}: {}\n",
+                crate::output::markdown::inline_prose(&unknown.kind),
+                crate::output::markdown::inline_prose_literal(&unknown.message)
+            ));
         }
     }
 
@@ -554,7 +562,7 @@ pub(crate) fn render_policy_operations_markdown(report: &PolicyOperationsReport)
             artifact.status
         ));
         if let Some(path) = artifact.path.as_deref() {
-            out.push_str(&format!(" ({})", markdown_text(path)));
+            out.push_str(&format!(" ({})", crate::output::markdown::code_span(path)));
         }
         out.push('\n');
     }
@@ -627,25 +635,36 @@ fn parse_artifact(
             };
         }
     };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(value) => ParsedArtifact {
-            kind,
-            path,
-            status: ArtifactStatus::Read,
-            value: Some(value),
-            notice: None,
-        },
-        Err(error) => ParsedArtifact {
-            kind,
-            path,
-            status: ArtifactStatus::Malformed,
-            value: None,
-            notice: Some(Notice {
-                kind: format!("{kind}_malformed"),
-                message: format!("{kind} input {path_value} is invalid JSON: {error}"),
-                source_artifact: Some(path_value),
-            }),
-        },
+    let malformed = |message| ParsedArtifact {
+        kind,
+        path: path.clone(),
+        status: ArtifactStatus::Malformed,
+        value: None,
+        notice: Some(Notice {
+            kind: format!("{kind}_malformed"),
+            message,
+            source_artifact: Some(path_value.clone()),
+        }),
+    };
+    let value = match serde_json::from_str::<Value>(&text) {
+        Ok(value) => value,
+        Err(error) => {
+            return malformed(format!(
+                "{kind} input {path_value} is invalid JSON: {error}"
+            ));
+        }
+    };
+    if kind == "mutation_calibration"
+        && let Err(reason) = super::mutation_calibration::check_calibration_context_shape(&value)
+    {
+        return malformed(format!("{kind} input {path_value} {reason}"));
+    }
+    ParsedArtifact {
+        kind,
+        path,
+        status: ArtifactStatus::Read,
+        value: Some(value),
+        notice: None,
     }
 }
 
@@ -1217,10 +1236,6 @@ fn render_action_group(out: &mut String, title: &str, actions: &[String]) {
         }
         out.push('\n');
     }
-}
-
-fn markdown_text(value: &str) -> String {
-    value.replace('|', "\\|").replace('\n', " ")
 }
 
 fn string_path(value: &Value, path: &[&str]) -> Option<String> {

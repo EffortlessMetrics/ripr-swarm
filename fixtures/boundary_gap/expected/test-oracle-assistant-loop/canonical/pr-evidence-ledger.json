@@ -57,7 +57,7 @@
   },
   "repair_receipts": [
     {
-      "focused_test": "tests/pricing.rs::discounted_total_boundary_discriminator",
+      "focused_test": "tests/pricing.rs::discounted_total_boundary_test",
       "receipt": "fixtures/boundary_gap/expected/editor-agent-loop/agent-receipt.json",
       "seam_id": "67fc764ba37d77bd",
       "source": "agent_receipt",

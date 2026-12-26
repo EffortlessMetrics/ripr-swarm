@@ -34,7 +34,7 @@ claim badge movement without receipt movement.
 | Latest sampled packet report | `target/ripr/reports/actionable-gaps.json` is `limited_sampled_input`, `repo-exposure-json:limit_5000_of_46406`, and `downstream_consumable: false`; it emitted zero repair packets and must not be treated as the full repo queue. |
 | 2026-05-29 issue snapshot | The filing note recorded about `120,408` raw active seams, `135,812` total seams, and about `2,722` canonical actionable gaps. Treat those as issue-snapshot context until a fresh bounded canonical report supersedes them. |
 | RIPR+ badge input | `cargo xtask test-efficiency-report` writes `target/ripr/reports/test-efficiency.json`, and the repo badge endpoint path runs that producer before repo `ripr+` badge rendering. #590/#592 are now closeout/docs issues; no-ledger endpoint refresh is still blocked by the #588/#593 scan timeout. |
-| Compact cache limit | #588 is closed by PR #689. `RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS` can raise the compact repo seam cache store limit for an intentional full refresh, but that opt-in does not remove the #593 need to avoid duplicate build-heavy scans. |
+| Classified cache limit | #588 is closed by PR #689. `RIPR_REPO_SEAM_CACHE_LIMIT` can raise the full classified repo seam cache store limit for an intentional refresh, but that opt-in does not remove the #593 need to avoid duplicate build-heavy scans. |
 
 ## Large-Repo Scan Guardrails
 
@@ -55,7 +55,7 @@ Use these rules until the lane records a fresh downstream-consumable queue:
   `cargo xtask badge-basis` refreshes as build-heavy full-refresh
   exceptions, not ordinary repeated loop steps. Run only one such scan at a
   time, then share the generated receipt or ledger with parallel agents.
-- Use `RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS=200000` only as a scoped opt-in
+- Use `RIPR_REPO_SEAM_CACHE_LIMIT=200000` only as a scoped opt-in
   for a deliberate large-repo refresh on a machine with enough disk headroom.
 - Keep large temporary JSON under `target/ripr/` when possible, and remove
   ad-hoc files such as `repo-exposure*.json` or `exposure.json` after
@@ -129,7 +129,7 @@ For an intentional full refresh after #588/#689, scope the cache override to the
 single command and check disk headroom first:
 
 ```bash
-RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS=200000 cargo xtask badge-basis
+RIPR_REPO_SEAM_CACHE_LIMIT=200000 cargo xtask badge-basis
 ```
 
 ```bash

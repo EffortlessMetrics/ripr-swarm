@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 //! The projection must be observed before the containing test returns.
 
 use super::{named_function, parsed, top_level_projection_observes};

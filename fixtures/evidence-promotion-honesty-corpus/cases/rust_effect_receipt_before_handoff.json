@@ -1,0 +1,14 @@
+{
+  "id": "rust_effect_receipt_before_handoff",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_effect_receipt_before_handoff",
+  "vector": "shared_reference_handoff_cannot_change_an_already_computed_receipt",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "call_deletion",
+  "assertions": [
+    { "type": "expected_class", "class": "weakly_exposed" },
+    { "type": "must_not_promote" },
+    { "type": "must_not_report_clean" }
+  ]
+}

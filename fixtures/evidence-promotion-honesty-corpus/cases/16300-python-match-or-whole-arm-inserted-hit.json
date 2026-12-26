@@ -1,0 +1,26 @@
+{
+  "id": "python_match_or_whole_arm_inserted_hit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_match_or_whole_arm_inserted_hit",
+  "vector": "whole_match_arm_inserted_hit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}

@@ -129,7 +129,7 @@
     },
     {
       "id": "stale_existing",
-      "scenario": "existing RIPR comment no longer has a matching publishable recommendation",
+      "scenario": "existing RIPR comments no longer have a matching recommendation: one still on its line, one already marked, one outdated",
       "inputs": {
         "pr_guidance": "fixtures/boundary_gap/expected/pr-inline-comment-publisher/stale-existing/comments.json",
         "existing_comments": "fixtures/boundary_gap/expected/pr-inline-comment-publisher/stale-existing/existing-comments.json",
@@ -144,11 +144,11 @@
         "skipped": 0,
         "blocked": 0,
         "safe_to_publish": false,
-        "operations": ["delete"],
+        "operations": ["resolve", "keep", "delete"],
         "skip_reasons": [],
         "blocked_reasons": []
       },
-      "reason": "Stale prior RIPR comments should stay visible as planned cleanup instead of accumulating forever."
+      "reason": "A comment whose gap is no longer reported is rewritten in place, one already rewritten is kept, and an outdated one stays visible as review-only cleanup."
     },
     {
       "id": "fork_or_no_token",

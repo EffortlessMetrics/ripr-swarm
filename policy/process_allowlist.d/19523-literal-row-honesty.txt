@@ -1,0 +1,2 @@
+crates/ripr/tests/literal_row_honesty.rs|Command::new|4|literal-row-honesty|#19523: compiles the scratch crate (and its integration test file) with `rustc --test` and runs the built test binary to show each refused shape gives the same outcome on the changed and the original owner and each control tells them apart; no network or credential operation.
+crates/ripr/tests/literal_row_honesty.rs|use std::process::Command|1|literal-row-honesty|#19523: imports Command only for the bounded rustc and test-binary invocations described above.

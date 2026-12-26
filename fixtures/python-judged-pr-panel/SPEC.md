@@ -52,8 +52,9 @@ Per item, at most one of `false_actionable` / `false_exposed` is `true`.
 
 ## Boundaries
 
-Schema, unjudged seed, and two bounded historical manual panels only. They do
-not establish an executable semantic validator, a current rerun, an accepted
-false-actionable threshold, or a scaled promotion corpus. No judging engine,
-no analyzer change, and advisory only — never a default gate, badge, or RIPR
-Zero input.
+Schema, unjudged seed, and two bounded historical manual panels only. Current
+offline replay/adjudication evidence for the three synthetic rows is retained
+separately under `metrics/python-judged-pr-panel/`; it is advisory provenance,
+not a live external-repository rerun, an accepted false-actionable threshold,
+or a scaled promotion corpus. No analyzer change, and advisory only — never a
+default gate, badge, or RIPR Zero input.

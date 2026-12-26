@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 
 /// #14079: status reads a retained record back as the counts the finish
