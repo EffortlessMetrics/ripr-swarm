@@ -803,9 +803,8 @@ fn unrecorded_guidance_warning(unrecorded: &[GateCandidate]) -> Option<String> {
     Some(format!(
         "pr_guidance holds {} finding(s){place} that the gap ledger has no record for; the gate \
          judged them from the guidance, as it does without `--gap-ledger`, so this result is not \
-         the ledger's alone; build the gap ledger and the guidance from the same change (for a \
-         Rust change, `ripr reports gap-ledger --repo-exposure`), or run `ripr gate evaluate` \
-         without `--gap-ledger`",
+         the ledger's alone; run `ripr gate evaluate` without `--gap-ledger` to judge every \
+         guidance finding that way",
         unrecorded.len()
     ))
 }

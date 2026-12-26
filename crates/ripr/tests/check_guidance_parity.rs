@@ -1171,6 +1171,23 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
             .map_err(|error| format!("{error}\n{}", diagnose(mode, &output)))?;
         Ok((output.status.code(), gate))
     };
+    let unrecorded_warning = |gate: &Value| {
+        gate["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("the gap ledger has no record for"))
+            })
+        })
+    };
+    let decisions_from_guidance = |gate: &Value| {
+        gate["decisions"].as_array().map(|decisions| {
+            decisions
+                .iter()
+                .filter(|decision| decision["source"] != "gap_decision_ledger")
+                .count()
+        })
+    };
     for mode in ["acknowledgeable", "baseline-check", "calibrated-gate"] {
         let (alone_exit, alone) = gate(mode, false)?;
         if mode == "acknowledgeable" && (alone_exit != Some(3) || alone["status"] != "blocked") {
@@ -1197,6 +1214,44 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
                  alone does (exit {alone_exit:?}); got exit {exit:?}: {with_ledger:#}\nalone: {alone:#}"
             ));
         }
+        if decisions_from_guidance(&with_ledger) != Some(1) {
+            return Err(format!(
+                "{mode}: the unrecorded finding must be the one guidance decision: {with_ledger:#}"
+            ));
+        }
+    }
+
+    // Control: a ledger built from the same change holds the finding, so its
+    // record is the only candidate. No guidance decision is added beside it
+    // and no warning is raised.
+    for args in [
+        &["pilot", "--root", ".", "--base", "HEAD~1", "--quiet"][..],
+        &[
+            "reports",
+            "gap-ledger",
+            "--repo-exposure",
+            "target/ripr/pilot/repo-exposure.json",
+            "--root",
+            ".",
+            "--out",
+            LEDGER,
+        ][..],
+    ] {
+        let output = run_ripr(root, args)?;
+        if !output.status.success() {
+            return Err(diagnose("build the recorded ledger", &output));
+        }
+    }
+    let (_, recorded) = gate("acknowledgeable", true)?;
+    let records = recorded["decisions"].as_array().map_or(0, Vec::len);
+    if records == 0
+        || decisions_from_guidance(&recorded) != Some(0)
+        || unrecorded_warning(&recorded)
+    {
+        return Err(format!(
+            "a ledger that records the finding must supply every decision, with no \
+             unrecorded-finding warning: {recorded:#}"
+        ));
     }
     Ok(())
 }
