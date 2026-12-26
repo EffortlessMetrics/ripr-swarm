@@ -6940,6 +6940,29 @@ fn operator_edit_rows_at_equality_needs_a_row_off_equality() {
 }
 
 #[test]
+fn split_top_level_args_keeps_char_literals_whole_and_leaves_lifetimes() {
+    for (text, expected) in [
+        (r#"',', "punctuation""#, vec!["','", r#""punctuation""#]),
+        (r#"b',', b')', '(', 1"#, vec!["b','", "b')'", "'('", "1"]),
+        (
+            r#"'"', '\'', '\\', '\u{2C}', 1"#,
+            vec![r#"'"'"#, r#"'\''"#, r#"'\\'"#, r#"'\u{2C}'"#, "1"],
+        ),
+        (
+            r#"'\u{0_0_0_0_0_0_0_2C}', 1"#,
+            vec![r#"'\u{0_0_0_0_0_0_0_2C}'"#, "1"],
+        ),
+        (
+            "x as &'a str, Held::<'static>(y), z",
+            vec!["x as &'a str", "Held::<'static>(y)", "z"],
+        ),
+        ("first::<'a,'b>, ','", vec!["first::<'a", "'b>", "','"]),
+    ] {
+        assert_eq!(split_top_level_args(text), expected, "{text}");
+    }
+}
+
+#[test]
 fn a_tuple_field_index_is_not_a_visible_operand() {
     // #20424
     for projection in ["p.1", "self.0", "pair().1", "rows[0].1", "p.0.1", "(p).0"] {
@@ -6947,5 +6970,23 @@ fn a_tuple_field_index_is_not_a_visible_operand() {
     }
     for literal in ["10", "1.0", "-1.5"] {
         assert!(visible_operand(literal, None).is_some(), "{literal}");
+    }
+}
+
+#[test]
+fn split_top_level_args_keeps_raw_strings_whole() {
+    for (text, expected) in [
+        (r##"r#"'"'"'"#, 1"##, vec![r##"r#"'"'"'"#"##, "1"]),
+        (
+            r##"shell_quote("it's"), r#"'it'"'"'s'"#"##,
+            vec![r#"shell_quote("it's")"#, r##"r#"'it'"'"'s'"#"##],
+        ),
+        (
+            r###"br##"a"#,"##, b','"###,
+            vec![r###"br##"a"#,"##"###, "b','"],
+        ),
+        (r#"r"a\", ",""#, vec![r#"r"a\""#, r#"",""#]),
+    ] {
+        assert_eq!(split_top_level_args(text), expected, "{text}");
     }
 }
