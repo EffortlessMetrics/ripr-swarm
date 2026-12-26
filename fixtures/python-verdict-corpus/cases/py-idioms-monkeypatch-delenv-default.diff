@@ -1,0 +1,9 @@
+diff --git a/idioms/env_fallback.py b/idioms/env_fallback.py
+--- a/idioms/env_fallback.py
++++ b/idioms/env_fallback.py
+@@ -2,4 +2,4 @@
+ 
+ 
+ def cache_dir():
+-    return os.environ.get("CACHE_DIR", "/tmp/cache")
++    return os.environ.get("CACHE_DIR", "/var/cache")

@@ -427,11 +427,12 @@ impl LanguageAnalysisOutcomeV1 {
         labels
             .into_iter()
             .map(|label| {
+                // Counted by reference: a copy of every finding here doubled
+                // the run's largest data at its memory peak (#19968).
                 let own_findings = result
                     .findings
                     .iter()
                     .filter(|finding| label_of(finding) == label)
-                    .cloned()
                     .collect::<Vec<_>>();
                 let status = if !limitations.is_empty() {
                     LanguageOutcomeStatus::Partial
@@ -451,7 +452,7 @@ impl LanguageAnalysisOutcomeV1 {
                     OutcomeMode::Diff,
                     Some(scope.to_string()),
                     status,
-                    count_findings(&own_findings),
+                    count_findings(own_findings),
                     resources,
                     limitations.clone(),
                 )
@@ -649,7 +650,7 @@ impl LanguageAnalysisOutcomeV1 {
     }
 }
 
-fn count_findings(findings: &[Finding]) -> BTreeMap<String, usize> {
+fn count_findings<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for finding in findings {
         let key = finding

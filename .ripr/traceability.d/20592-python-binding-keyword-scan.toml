@@ -1,0 +1,10 @@
+# Name-first binding-keyword scan (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/keyword_binds/tests.rs::name_first_scan_agrees_with_the_keyword_search",
+  "crates/ripr/src/analysis/language/python/related_tests/keyword_binds/tests.rs::each_binding_form_binds_and_its_lookalikes_do_not",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests/keyword_binds.rs",
+]
