@@ -515,7 +515,7 @@ fn rust_test_stub_for_target(
     } else {
         PathScope::ChildModule
     };
-    let body_for = |separation: Option<&Separation>| {
+    let body_for = |inputs: SeamInputs<'_>| {
         stub_body(
             seam,
             &signature,
@@ -523,26 +523,31 @@ fn rust_test_stub_for_target(
             source,
             path_scope,
             &scope,
-            separation,
+            inputs,
         )
     };
     let mut replaced_condition = None;
     let body = match was.and_then(|was| {
         separating::compare(seam, &signature, source, was).map(|compared| (was, compared))
     }) {
-        None => body_for(None)?,
+        None => body_for(SeamInputs::Boundary { replaces: false })?,
         Some((_, separating::Comparison::Same)) => return Err(TestStubRefusal::SameCondition),
         Some((was, separating::Comparison::Differ(choices))) => {
             // The first input whose result differs, or is not known. A choice
             // the stub cannot use for another reason ends the search there.
-            let only_boundary = choices.iter().all(Option::is_none);
-            let mut chosen = Err(if only_boundary {
+            let operator_only =
+                choices.iter().all(Option::is_none) && !matches!(was.trim(), "true" | "false");
+            let mut chosen = Err(if operator_only {
                 TestStubRefusal::SameBoundaryOutput
             } else {
                 TestStubRefusal::SameOldOutput
             });
             for choice in &choices {
-                match body_for(choice.as_ref()) {
+                let inputs = match choice {
+                    Some(separation) => SeamInputs::Separate(separation),
+                    None => SeamInputs::Boundary { replaces: true },
+                };
+                match body_for(inputs) {
                     Err(TestStubRefusal::SameBoundaryOutput) => {}
                     outcome => {
                         replaced_condition = choice.is_some().then(|| was.to_string());
@@ -940,6 +945,16 @@ fn pick_test_module<'m>(
     })
 }
 
+/// Which values a predicate's inputs take.
+#[derive(Clone, Copy)]
+enum SeamInputs<'a> {
+    /// The changed comparison's own boundary. `replaces` says that it tells
+    /// the change from a known old condition, so the results are compared.
+    Boundary { replaces: bool },
+    /// #21814: values off the boundary where the old condition differs.
+    Separate(&'a Separation),
+}
+
 struct StubBody {
     lines: Vec<String>,
     fill_ins: Vec<String>,
@@ -965,8 +980,12 @@ fn stub_body(
     source: &str,
     path_scope: PathScope<'_>,
     scope: &StubScope<'_>,
-    separation: Option<&Separation>,
+    inputs: SeamInputs<'_>,
 ) -> Result<StubBody, TestStubRefusal> {
+    let separation = match inputs {
+        SeamInputs::Separate(separation) => Some(separation),
+        SeamInputs::Boundary { .. } => None,
+    };
     let condition = separation.map(|separation| &separation.condition);
     // `Self` is substituted with the impl type as the owner spells it, and
     // each completed type is respelled for the test once; respelling the
@@ -1451,13 +1470,17 @@ fn stub_body(
             // value is never written as `expected`: the change may be the bug.
             let value_hint = matches!(traits, ValueTraits::PartialEqAndDebug)
                 .then(|| {
-                    expected_value::expected_value(
+                    expected_value(
                         seam,
                         signature,
                         source,
                         &written_inputs,
                         matches!(path_scope, PathScope::ChildModule),
-                        separation.map(|separation| separation.old.as_str()),
+                        match inputs {
+                            SeamInputs::Boundary { replaces: false } => Replaced::Unknown,
+                            SeamInputs::Boundary { replaces: true } => Replaced::AtBoundary,
+                            SeamInputs::Separate(separation) => Replaced::By(&separation.old),
+                        },
                     )
                 })
                 .flatten();
@@ -3069,6 +3092,7 @@ fn escape(text: &str) -> String {
 
 mod expected_value;
 pub(in crate::analysis) use expected_value::condition_value;
+use expected_value::{Replaced, expected_value};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;

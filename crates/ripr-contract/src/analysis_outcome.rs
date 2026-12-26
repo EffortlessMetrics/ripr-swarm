@@ -737,6 +737,11 @@ impl ChangedLineIndex {
         self.removed_lines.get(path).map_or(&[], Vec::as_slice)
     }
 
+    /// Every removed line this index holds, over all its files.
+    pub fn removed_lines(&self) -> impl Iterator<Item = &(usize, String)> {
+        self.removed_lines.values().flatten()
+    }
+
     /// Record that `setting` in the operator's configuration left the
     /// changed file `path` out of this run's analysis.
     pub fn record_configured_exclusion(&mut self, path: String, setting: String) {

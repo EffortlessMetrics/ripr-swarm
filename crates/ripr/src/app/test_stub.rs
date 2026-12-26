@@ -119,27 +119,18 @@ impl<'a> OldCondition<'a> {
     }
 
     fn of_finding(
-        root: &Path,
+        root: &'a Path,
         finding: &'a Finding,
         changed: Option<&'a ChangedLineIndex>,
     ) -> Self {
-        // The index spells a path root-relative, from normal components.
-        let location = &finding.probe.location.file;
-        let relative = location
-            .strip_prefix(root)
-            .unwrap_or(location)
-            .components()
-            .filter(|component| matches!(component, std::path::Component::Normal(_)))
-            .collect::<PathBuf>();
-        let path = analysis::stable_path_text(&relative);
+        let probe = &finding.probe;
+        let constant = probe
+            .changed_const_name()
+            .map(|name| (name, probe.before.as_deref().unwrap_or_default()));
         Self::From(ConditionChange {
-            before: finding.probe.before.as_deref(),
-            before_condition: finding.probe.before_condition.as_deref(),
-            after: finding.probe.after.as_deref(),
-            constant: finding.probe.changed_const_name(),
-            lines: changed.and_then(|changed| {
-                Some((changed.lines_of(&path)?, changed.removed_lines_of(&path)))
-            }),
+            root,
+            constant,
+            diff: changed,
         })
     }
 }
@@ -1072,7 +1063,7 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
 /// `ripr agent stub --at` runs. `None` when the finding gets no route or the
 /// resolver finds no seam there; nothing is printed then.
 fn plan_stub_decision<'a>(
-    root: &Path,
+    root: &'a Path,
     config: &RiprConfig,
     finding: &'a Finding,
     changed: Option<&'a ChangedLineIndex>,

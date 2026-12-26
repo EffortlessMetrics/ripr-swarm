@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::analysis::seams::ExpectedSink;
-use std::collections::BTreeSet;
+use crate::analysis_outcome::ChangedLineIndex;
 
 /// The boundary seam for `condition` in `source`.
 fn seam(source: &str, condition: &str) -> Result<RepoSeam, String> {
@@ -238,55 +238,85 @@ fn a_label_states_the_condition_when_no_value_can_be_written() -> Result<(), Str
     Ok(())
 }
 
-/// The old side of `condition` in `new`, where the diff added `added`,
-/// removed `removed` and paired `before` with `after`.
-fn side(
+/// The diff from `old` to `new`: the lines between their common head and tail.
+fn diff(path: &str, old: &str, new: &str) -> ChangedLineIndex {
+    let (old, new) = (
+        old.lines().collect::<Vec<_>>(),
+        new.lines().collect::<Vec<_>>(),
+    );
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut index = ChangedLineIndex::default();
+    index.record(path.to_string(), head + 1..=new.len() - tail);
+    index.record_removed_lines(
+        path.to_string(),
+        old[head..old.len() - tail]
+            .iter()
+            .map(|text| (head + 1, (*text).to_string())),
+    );
+    index
+}
+
+fn side_in(
+    index: &ChangedLineIndex,
+    constant: Option<(&str, &str)>,
     new: &str,
     condition: &str,
-    pair: Option<(&str, &str)>,
-    added: &[usize],
-    removed: &[(usize, &str)],
 ) -> Result<OldSide, String> {
-    let added = added.iter().copied().collect::<BTreeSet<_>>();
-    let removed = removed
-        .iter()
-        .map(|(line, text)| (*line, (*text).to_string()))
-        .collect::<Vec<_>>();
     let change = ConditionChange {
-        before: pair.map(|(before, _)| before),
-        before_condition: None,
-        after: pair.map(|(_, after)| after),
-        constant: None,
-        lines: Some((&added, &removed)),
+        root: std::path::Path::new("/repo"),
+        constant,
+        diff: Some(index),
     };
     Ok(old_side(change, &seam(new, condition)?, new))
+}
+
+/// The old side of `condition` after `old` became `new`.
+fn side(old: &str, new: &str, condition: &str) -> Result<OldSide, String> {
+    side_in(&diff("src/lib.rs", old, new), None, new, condition)
 }
 
 fn was(text: &str) -> OldSide {
     OldSide::Was(text.to_string())
 }
 
+fn returns_bool(body: &str) -> String {
+    format!("pub fn owner(v: i64, a: bool, b: bool) -> bool {{\n    {body}\n}}\n")
+}
+
+fn returns_int(body: &str) -> String {
+    format!("pub fn owner(v: i64) -> i64 {{\n{body}\n}}\n")
+}
+
 #[test]
-fn a_changed_line_names_the_old_operand_in_the_same_place() -> Result<(), String> {
+fn a_changed_condition_names_the_old_one_in_the_same_place() -> Result<(), String> {
     let cases = [
-        ("v >= 11", "v >= 10", "v >= 11", was("v >= 10")),
-        ("v < 9", "a && v < 8", "a && v < 9", was("v < 8")),
-        ("v < 9", "if a && !(v < 8) {", "a && !(v < 9)", was("v < 8")),
-        ("v < 9", "a", "a && v < 9", was("true")),
-        ("v < 9", "if a || b {", "a || b || v < 9", was("false")),
-        // The changed operand is another one, or the pairing is not one to one.
-        ("v < 9", "v < 9 && a", "v < 9 && b", OldSide::Unknown),
-        ("v < 9", "a && b", "v < 9 && c", OldSide::Unknown),
-        // The old line is a value the change put behind the condition.
-        ("v < 9", "v * 2", "v < 9", OldSide::Unknown),
-        ("v < 9", "helper(v)", "v < 9", OldSide::Unknown),
+        ("v >= 10", "v >= 11", "v >= 11", was("v >= 10")),
+        ("a && v < 8", "a && v < 9", "v < 9", was("v < 8")),
+        ("a && !(v < 8)", "a && !(v < 9)", "v < 9", was("v < 8")),
+        ("a", "a && v < 9", "v < 9", was("true")),
+        ("a", "v < 9 && a", "v < 9", was("true")),
+        ("a", "a && !(v < 9)", "v < 9", was("false")),
+        ("a || b", "a || b || v < 9", "v < 9", was("false")),
+        ("a || b", "a && b", "a && b", was("a || b")),
+        ("v < 9 && a", "v < 9", "v < 9", was("v < 9 && a")),
+        // Another part of the line changed, alone or as well.
+        ("v < 9 && a", "v < 9 && b", "v < 9", OldSide::Unknown),
+        ("v < 8 && a", "v < 9 && b", "v < 9", OldSide::Unknown),
+        ("v < 8 || a", "v < 9 && a", "v < 9", OldSide::Unknown),
+        // Only the layout changed.
+        ("v  <  9", "v < 9", "v < 9", OldSide::Unknown),
     ];
-    for (condition, before, after, expected) in cases {
-        let source = format!("pub fn owner(v: i64) -> bool {{\n    {after}\n}}\n");
+    for (old, new, condition, expected) in cases {
         assert_eq!(
-            side(&source, condition, Some((before, after)), &[2], &[])?,
+            side(&returns_bool(old), &returns_bool(new), condition)?,
             expected,
-            "{before} -> {after}"
+            "{old} -> {new}"
         );
     }
     Ok(())
@@ -294,86 +324,287 @@ fn a_changed_line_names_the_old_operand_in_the_same_place() -> Result<(), String
 
 #[test]
 fn an_added_condition_was_false_unless_it_wraps_code_that_ran() -> Result<(), String> {
-    let guard =
-        "pub fn owner(v: i64) -> i64 {\n    if v < 0 {\n        return 0;\n    }\n    v * 2\n}\n";
-    let wrapped = "pub fn owner(v: i64) -> i64 {\n    let mut t = 1;\n    if v < 0 {\n        t += v;\n    }\n    t\n}\n";
-    let branch = "pub fn owner(v: i64) -> i64 {\n    if v < 0 {\n        0\n    } else {\n        v * 2\n    }\n}\n";
-    let operand = "pub fn owner(v: i64, a: bool) -> i64 {\n    if a\n        && v < 0\n    {\n        return 0;\n    }\n    1\n}\n";
     let cases = [
-        (guard, &[2, 3, 4][..], &[][..], was("false")),
-        // The whole function is new: its boundary is the input to try.
-        (guard, &[1, 2, 3, 4, 5, 6], &[], OldSide::NoOldCode),
         (
-            guard,
-            &[1, 2, 3, 4, 5, 6],
-            &[(1, "pub fn owner(v: i64) -> i64 { v }")],
+            "    v * 2",
+            "    if v < 0 {\n        return 0;\n    }\n    v * 2",
+            was("false"),
+        ),
+        (
+            "    let mut t = 1;\n    t += v;\n    t",
+            "    let mut t = 1;\n    if v < 0 {\n        t += v;\n    }\n    t",
+            was("true"),
+        ),
+        (
+            "    v * 2",
+            "    if v < 0 {\n        0\n    } else {\n        v * 2\n    }",
+            was("false"),
+        ),
+        (
+            "    v * 2",
+            "    if v < 0 {\n        v * 2\n    } else {\n        0\n    }",
+            was("true"),
+        ),
+        (
+            "    v * 2",
+            "    if !(v < 0) {\n        v * 2\n    } else {\n        0\n    }",
+            was("false"),
+        ),
+        // One link of a chain.
+        (
+            "    if v > 9 {\n        1\n    } else {\n        2\n    }",
+            "    if v > 9 {\n        1\n    } else if v < 0 {\n        3\n    } else {\n        2\n    }",
+            was("false"),
+        ),
+        (
+            "    if v > 9 {\n        return 1;\n    }\n    2",
+            "    if v > 9 {\n        return 1;\n    } else if v < 0 {\n        return 3;\n    }\n    2",
+            was("false"),
+        ),
+        // Two guards added together.
+        (
+            "    v",
+            "    if v < 0 {\n        return 0;\n    }\n    if v > 9 {\n        return 9;\n    }\n    v",
+            was("false"),
+        ),
+        (
+            "    match v {\n        1 => 5,\n        _ => 6,\n    }",
+            "    match v {\n        1 if v < 0 => 5,\n        _ => 6,\n    }",
+            was("true"),
+        ),
+        (
+            "    match v {\n        _ => 6,\n    }",
+            "    match v {\n        _ if v < 0 => 5,\n        _ => 6,\n    }",
+            was("false"),
+        ),
+        // Neither branch is the old code.
+        (
+            "    v * 3",
+            "    if v < 0 {\n        0\n    } else {\n        v * 2\n    }",
             OldSide::Unknown,
         ),
-        // A removed condition may be this one's old form.
+        // Both branches are.
         (
-            guard,
-            &[2, 3, 4],
-            &[(5, "    if v < 9 {")],
+            "    v",
+            "    if v < 0 {\n        v\n    } else {\n        v\n    }",
             OldSide::Unknown,
         ),
-        // The comparison is old, so another line changed.
-        (guard, &[3], &[], OldSide::Unknown),
-        (wrapped, &[3, 5], &[], was("true")),
-        (wrapped, &[3, 4, 5], &[(3, "    t += v;")], was("true")),
-        (wrapped, &[3, 4, 5], &[], was("false")),
-        (branch, &[2, 3, 4, 5, 6], &[(2, "    v * 2")], was("false")),
-        // Neither branch shows which one ran before.
+        // An added condition behind another added one.
         (
-            branch,
-            &[2, 3, 4, 5, 6],
-            &[(2, "    v * 3")],
+            "    v",
+            "    if v < 9 {\n        if v < 0 {\n            return 0;\n        }\n    }\n    v",
             OldSide::Unknown,
         ),
-        (operand, &[3], &[], was("true")),
-        (operand, &[2, 3, 4, 5, 6], &[], was("false")),
     ];
-    for (source, added, removed, expected) in cases {
+    for (old, new, expected) in cases {
         assert_eq!(
-            side(source, "v < 0", None, added, removed)?,
+            side(&returns_int(old), &returns_int(new), "v < 0")?,
             expected,
-            "{source}\nadded {added:?} removed {removed:?}"
+            "{old}\n->\n{new}"
         );
     }
-    // The old line paired with the new head is the code it now guards.
-    let lines = [(2, "    v * 2".to_string())];
-    let added = [2, 3, 4, 5, 6].into_iter().collect::<BTreeSet<_>>();
+    Ok(())
+}
+
+/// Each rewrite leaves the function doing the same at the value the two
+/// conditions alone would suggest, so none names an old side.
+#[test]
+fn a_second_edit_in_the_function_leaves_the_old_side_unknown() -> Result<(), String> {
+    let cases = [
+        // Swapped branches.
+        (
+            "    if v >= 10 {\n        1\n    } else {\n        2\n    }",
+            "    if v < 10 {\n        2\n    } else {\n        1\n    }",
+            "v < 10",
+        ),
+        // A clamp written as a guard, beside the removed call and away from it.
+        (
+            "    v.max(0)",
+            "    if v < 0 {\n        return 0;\n    }\n    v",
+            "v < 0",
+        ),
+        (
+            "    let w = v;\n    drop(w);\n    v.max(0)",
+            "    if v < 0 {\n        return 0;\n    }\n    let w = v;\n    drop(w);\n    v",
+            "v < 0",
+        ),
+        // A removed rebinding.
+        (
+            "    let v = v + 1;\n    i64::from(v > 10)",
+            "    i64::from(v >= 10)",
+            "v >= 10",
+        ),
+        // Two guards merged.
+        (
+            "    if v < 0 {\n        return 7;\n    }\n    if v == 0 {\n        return 7;\n    }\n    v",
+            "    if v <= 0 {\n        return 7;\n    }\n    v",
+            "v <= 0",
+        ),
+        // The body behind an unchanged condition.
+        (
+            "    if v > 10 { return 1; }\n    0",
+            "    if v > 10 { return 2; }\n    0",
+            "v > 10",
+        ),
+    ];
+    for (old, new, condition) in cases {
+        assert_eq!(
+            side(&returns_int(old), &returns_int(new), condition)?,
+            OldSide::Unknown,
+            "{old}\n->\n{new}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_function_is_new_only_when_the_diff_removes_no_old_form_of_it() -> Result<(), String> {
+    let new = returns_bool("v >= 11");
+    let other = "pub fn other() {}\n";
+    assert_eq!(side("", &new, "v >= 11")?, OldSide::NoOldCode);
+    assert_eq!(
+        side(other, &format!("{other}{new}"), "v >= 11")?,
+        OldSide::NoOldCode
+    );
+    // Renamed in this file.
+    let renamed = returns_bool("v >= 10").replace("owner", "older");
+    assert_eq!(side(&renamed, &new, "v >= 11")?, OldSide::Unknown);
+    // Moved here from another file.
+    let mut moved = diff("src/lib.rs", "", &new);
+    moved.record_removed_lines(
+        "src/old.rs".to_string(),
+        [(1, "pub fn owner(v: i64) -> bool {".to_string())],
+    );
+    assert_eq!(side_in(&moved, None, &new, "v >= 11")?, OldSide::Unknown);
+    // Two functions of that name in one place.
+    let twins = format!("#[cfg(unix)]\n{new}#[cfg(windows)]\n{new}");
+    let before = twins.replacen("v >= 11", "v >= 10", 1);
+    assert_eq!(side(&before, &twins, "v >= 11")?, OldSide::Unknown);
+    // The diff is not at hand.
     let change = ConditionChange {
-        before: Some("v * 2"),
-        before_condition: None,
-        after: Some("v < 0"),
+        root: std::path::Path::new("/repo"),
         constant: None,
-        lines: Some((&added, &lines)),
+        diff: None,
     };
     assert_eq!(
-        old_side(change, &seam(branch, "v < 0")?, branch),
-        was("false")
+        old_side(change, &seam(&new, "v >= 11")?, &new),
+        OldSide::Unknown
     );
     Ok(())
 }
 
 #[test]
 fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
-    let source = "const MAX: i64 = 11;\npub fn owner(v: i64) -> bool {\n    v >= MAX\n}\n";
-    let old = |before| {
-        Ok::<_, String>(old_side(
-            ConditionChange {
-                before: Some(before),
-                before_condition: None,
-                after: Some("const MAX: i64 = 11;"),
-                constant: Some("MAX"),
-                lines: None,
-            },
-            &seam(source, "v >= MAX")?,
-            source,
-        ))
+    let source = |max: &str, condition: &str| {
+        format!("const MAX: i64 = {max};\npub fn owner(v: i64) -> bool {{\n    {condition}\n}}\n")
     };
-    assert_eq!(old("const MAX: i64 = 10;")?, was("v >= 10"));
-    assert_eq!(old("const MAX: i64 = limit();")?, OldSide::Unknown);
-    assert_eq!(old("const MIN: i64 = 10;")?, OldSide::Unknown);
+    let new = source("11", "v >= MAX");
+    let old = |max: &str, condition: &str, name: &str| {
+        let before = format!("const {name}: i64 = {max};");
+        side_in(
+            &diff("src/lib.rs", &source(max, condition), &new),
+            Some(("MAX", &before)),
+            &new,
+            "v >= MAX",
+        )
+    };
+    assert_eq!(old("10", "v >= MAX", "MAX")?, was("v >= 10"));
+    assert_eq!(old("limit()", "v >= MAX", "MAX")?, OldSide::Unknown);
+    assert_eq!(old("10", "v >= MAX", "MIN")?, OldSide::Unknown);
+    // The operator moved with the constant: `v > 10` is `v >= 11`.
+    assert_eq!(old("10", "v > MAX", "MAX")?, OldSide::Unknown);
+    assert_eq!(
+        side(&source("10", "v > MAX"), &new, "v >= MAX")?,
+        OldSide::Unknown
+    );
+    // So it is when the constant sits in another file.
+    let imported = "pub fn owner(v: i64) -> bool {\n    v >= MAX\n}\n";
+    let mut index = diff("src/lib.rs", &imported.replace(">=", ">"), imported);
+    assert_eq!(side_in(&index, None, imported, "v >= MAX")?, was("v > MAX"));
+    index.record_removed_lines(
+        "src/limits.rs".to_string(),
+        [(3, "pub const MAX: i64 = 10;".to_string())],
+    );
+    assert_eq!(
+        side_in(&index, None, imported, "v >= MAX")?,
+        OldSide::Unknown
+    );
+    Ok(())
+}
+
+/// The conditions differ at the boundary or beside it, but the results do not.
+#[test]
+fn an_input_where_both_versions_return_the_same_is_not_suggested() -> Result<(), String> {
+    let refused = [
+        (
+            "    if v == 0 {\n        return 0;\n    }\n    v * 2",
+            "v == 0",
+        ),
+        ("    if v == 0 {\n        return 0;\n    }\n    v", "v == 0"),
+        (
+            "    if v <= 5 {\n        return 7;\n    }\n    if v == 5 {\n        return 8;\n    }\n    9",
+            "v == 5",
+        ),
+        // An earlier branch answers first.
+        (
+            "    if v < 5 {\n        return v * 2;\n    }\n    if v < 0 {\n        return 0;\n    }\n    9",
+            "v < 0",
+        ),
+        (
+            "    if v < 5 {\n        return helper(v);\n    }\n    if v < 0 {\n        return 0;\n    }\n    9",
+            "v < 0",
+        ),
+    ];
+    for (body, condition) in refused {
+        assert_eq!(
+            stub(&returns_int(body), condition, "false")
+                .err()
+                .as_deref(),
+            Some("same_old_output"),
+            "{body}"
+        );
+    }
+    // The result is the comparison itself, alone or inside another expression.
+    for (body, input) in [("v >= 11", "v = 10"), ("(v >= 11) == a", "v = 10")] {
+        let stub = stub(&returns_bool(body), "v >= 11", "v >= 10")?;
+        assert!(
+            stub.derived_inputs.contains(&input.to_string()),
+            "{body}: {:?}",
+            stub.derived_inputs
+        );
+    }
+    let moved = [
+        (
+            "    if v <= 0 {\n        return 0;\n    }\n    v * 2",
+            "v <= 0",
+            "v = -1",
+        ),
+        (
+            "    if v <= 1 {\n        return v;\n    }\n    v * v",
+            "v <= 1",
+            "v = -1",
+        ),
+    ];
+    for (body, condition, input) in moved {
+        let stub = stub(&returns_int(body), condition, "false")?;
+        assert_eq!(stub.derived_inputs, [input], "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_condition()
+-> Result<(), String> {
+    let shadowed = "pub fn owner(v: u8) -> i16 {\n    let v = v as i16 - 200;\n    if v < 0 {\n        return 7;\n    }\n    v * 2\n}\n";
+    let shadowed = stub(shadowed, "v < 0", "false")?;
+    assert!(shadowed.derived_inputs.is_empty());
+    let units = "pub fn owner(s: &str) -> bool {\n    s.chars().count() > 5\n}\n";
+    let units = stub(units, "s.chars().count() > 5", "s.len() > 5")?;
+    assert!(units.derived_inputs.is_empty());
+    assert!(
+        units.fill_ins[0].contains("give different results"),
+        "{:?}",
+        units.fill_ins
+    );
     Ok(())
 }

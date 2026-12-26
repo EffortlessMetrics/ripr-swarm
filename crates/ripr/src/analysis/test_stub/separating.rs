@@ -11,7 +11,7 @@
 //! - The old condition is a comparison, or `false`/`true` when there was none:
 //!   an added guard or `||` operand was `false`, an added `&&` operand `true`.
 //! - Integers only. Both conditions are step functions of the compared value,
-//!   so trying each limit and its two neighbors finds a separating value when
+//!   so trying each limit and its neighbors finds a separating value when
 //!   the parameter's type has one, and proves there is none otherwise.
 //! - The new boundary is tried first and keeps today's text, so an edit that
 //!   it does separate (`>` to `>=`) reads exactly as without `--was`.
@@ -26,7 +26,7 @@ use super::super::syntax::fn_signature::{
 use super::super::syntax::parse_clean_source_file;
 use super::length_inputs::{self, MAX_LENGTH, Side};
 use super::match_inputs::parse_integer;
-use super::{is_integer_type, one_line};
+use super::{boundary_names_hold, is_integer_type, one_line};
 use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast;
 
@@ -255,8 +255,12 @@ enum Operand {
         name: String,
         range: (i128, i128),
     },
-    /// The length of a `&str` parameter.
-    Length(String),
+    /// The length of a `&str` parameter, in characters or in bytes. The two
+    /// units differ for some strings, so neither stands for the other.
+    Length {
+        name: String,
+        chars: bool,
+    },
     Number(i128),
     /// A constant by name, with its value when this file shows it.
     Const {
@@ -279,13 +283,13 @@ impl Operand {
     fn range(&self) -> (i128, i128) {
         match self {
             Self::Param { range, .. } => *range,
-            Self::Length(_) => (0, MAX_LENGTH),
+            Self::Length { .. } => (0, MAX_LENGTH),
             _ => (i128::MIN, i128::MAX),
         }
     }
 
     fn writable(&self) -> bool {
-        matches!(self, Self::Param { .. } | Self::Length(_))
+        matches!(self, Self::Param { .. } | Self::Length { .. })
     }
 }
 
@@ -308,7 +312,9 @@ fn sides(
         let param = signature
             .params
             .iter()
-            .find(|param| param.name.as_deref() == Some(text) && is_integer_type(&param.ty));
+            .find(|param| param.name.as_deref() == Some(text) && is_integer_type(&param.ty))
+            // A rebound name holds another value, maybe outside the type.
+            .filter(|_| boundary_names_hold(source, seam.byte_offset(), text, "0"));
         if let Some(param) = param {
             return Operand::Param {
                 name: text.to_string(),
@@ -323,7 +329,7 @@ fn sides(
                 .chars()
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
         match side {
-            Some(Side::Length(param)) => Operand::Length(param),
+            Some(Side::Length { param, chars }) => Operand::Length { name: param, chars },
             Some(Side::Number(value)) if named => Operand::Const {
                 name: text.to_string(),
                 value: Some(value),
@@ -476,10 +482,11 @@ impl Question<'_> {
         // The old limit goes second: `ripr check` names it on its own
         // `Missing check` line whenever it separates a moved limit.
         let limits = [Some(limit), old_limit];
-        let neighbors = limits.into_iter().flatten().flat_map(|at| {
-            let (below, above) = (at.checked_sub(1), at.checked_add(1));
-            [below, above]
-        });
+        // Two steps away helps where the results meet beside the limit:
+        // `v` and `v * v` are the same at 1 and at 0.
+        let neighbors = [-1, 1, -2, 2]
+            .into_iter()
+            .flat_map(|step| limits.map(|at| at.and_then(|at| at.checked_add(step))));
         for value in limits.into_iter().chain(neighbors).flatten() {
             if seen.contains(&value)
                 || value < low
@@ -504,7 +511,7 @@ impl Question<'_> {
             };
             let inputs = match &pair.left {
                 Operand::Param { name, .. } => vec![(name.clone(), spelled.clone())],
-                Operand::Length(name) => vec![(name.clone(), string_of(value, "x"))],
+                Operand::Length { name, .. } => vec![(name.clone(), string_of(value, "x"))],
                 _ => Vec::new(),
             };
             points.push(Some(self.separation(
@@ -513,7 +520,7 @@ impl Question<'_> {
             )));
         }
         // A length past what a stub writes out may still separate them.
-        if points.is_empty() && matches!(pair.left, Operand::Length(_)) {
+        if points.is_empty() && matches!(pair.left, Operand::Length { .. }) {
             let beyond = |at: i128| at.checked_add(1).is_some_and(|next| next > MAX_LENGTH);
             if beyond(limit) || old_limit.is_some_and(beyond) {
                 return None;
@@ -566,10 +573,14 @@ impl Question<'_> {
                         (other.clone(), "100".to_string()),
                     ]
                 }
-                (Operand::Length(name), Operand::Length(other)) if name != other => vec![
-                    (name.clone(), string_of(2 + offset, "ab")),
-                    (other.clone(), string_of(2, "cd")),
-                ],
+                (Operand::Length { name, .. }, Operand::Length { name: other, .. })
+                    if name != other =>
+                {
+                    vec![
+                        (name.clone(), string_of(2 + offset, "ab")),
+                        (other.clone(), string_of(2, "cd")),
+                    ]
+                }
                 (Operand::Param { name, .. }, Operand::Const { name: limit, .. }) => {
                     let sign = if offset < 0 { '-' } else { '+' };
                     vec![(name.clone(), format!("{limit} {sign} 1"))]

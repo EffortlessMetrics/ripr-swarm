@@ -4,6 +4,6 @@
   `11 <= value` suggested 11, which passes on both versions; it now suggests
   10. An added `if value < 0` guard suggests -1 instead of 0. The stub command
   takes the old condition as `--was CONDITION`, and `ripr check` prints it when
-  the input depends on it. When the diff does not show what the condition
-  replaced, `ripr check` names no input. A change between two conditions that
+  the input depends on it. When more than the condition changed in the
+  function, `ripr check` names no input. A change between two conditions that
   always agree, or whose results never differ, is refused by name (#21814).

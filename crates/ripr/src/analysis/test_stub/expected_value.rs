@@ -59,6 +59,21 @@ struct Context<'a> {
     flip: Option<TextRange>,
     /// The changed comparison, evaluated as its opposite when set.
     negate: Option<TextRange>,
+    /// The changed comparison, when two results are being compared. A returned
+    /// expression that is no constant then still has a name to compare by:
+    /// its value when it is a condition or integer arithmetic on written
+    /// inputs, else its place in the source if it does not read the comparison.
+    compares: Option<TextRange>,
+}
+
+/// What is known about the condition the changed comparison replaced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Replaced<'a> {
+    Unknown,
+    /// It differs from the changed one on the changed one's own boundary.
+    AtBoundary,
+    /// It differs at the written inputs; the text names it in a label.
+    By(&'a str),
 }
 
 /// What the owner returns for the stub's inputs, for the label of the
@@ -192,16 +207,18 @@ enum Flow {
 /// and for a relational boundary what it returns with the neighbor
 /// operator, or `None` when the path or the value is not decided.
 ///
-/// `old` names the condition the change replaced when `inputs` were chosen so
-/// that it and the changed one differ (#21814). The old result is then the
-/// owner's with the changed comparison negated.
+/// `old` says that `inputs` were chosen so that the changed comparison and
+/// the condition it replaced differ (#21814). The old result is then the
+/// owner's with the changed comparison negated. The two results are compared
+/// even where neither is a constant: a path that never reads the comparison
+/// ends at the same expression both times.
 pub(super) fn expected_value(
     seam: &RepoSeam,
     signature: &OwnerSignature,
     source: &str,
     inputs: &[(String, String)],
     allow_paths: bool,
-    old: Option<&str>,
+    old: Replaced<'_>,
 ) -> Option<ExpectedHint> {
     if signature.receiver.is_some() || signature.has_type_generics || signature.is_async {
         return None;
@@ -316,17 +333,13 @@ pub(super) fn expected_value(
         allow_paths,
         flip: None,
         negate: None,
+        compares: None,
     };
-    let changed = match context.block(&body.stmt_list()?, true)? {
-        Flow::Return(value) => value,
-        Flow::Next => return None,
-    };
-    if let Some(old) = old {
-        // The seam's own comparison starts at its offset; an enclosing
-        // comparison may start there too, so the shortest one is the seam's.
+    // The seam's own comparison starts at its offset; an enclosing comparison
+    // may start there too, so the one the seam's text ends with is the seam's.
+    let seam_comparison = || {
         let changed_text = one_spaced(seam.expression());
-        let bin = body
-            .syntax()
+        body.syntax()
             .descendants()
             .filter_map(ast::BinExpr::cast)
             .filter(|bin| bin.syntax().text_range().contains(offset))
@@ -334,8 +347,37 @@ pub(super) fn expected_value(
                 matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_)))
                     && changed_text.ends_with(&one_spaced(&bin.syntax().text().to_string()))
             })
-            .max_by_key(|bin| bin.syntax().text_range().len())?;
-        context.negate = Some(bin.syntax().text_range());
+            .max_by_key(|bin| bin.syntax().text_range().len())
+            .map(|bin| bin.syntax().text_range())
+    };
+    let own = match old {
+        Replaced::Unknown => None,
+        Replaced::AtBoundary | Replaced::By(_) => seam_comparison(),
+    };
+    if let Some(own) = own {
+        context.compares = Some(own);
+        let list = body.stmt_list()?;
+        let now = context.block(&list, true);
+        context.negate = Some(own);
+        let before = context.block(&list, true);
+        context.negate = None;
+        context.compares = None;
+        if let (Some(Flow::Return(now)), Some(Flow::Return(before))) = (now, before) {
+            let hint = ExpectedHint {
+                changed: now,
+                neighbor: Some((String::new(), before)),
+            };
+            if hint.same_boundary_output() {
+                return Some(hint);
+            }
+        }
+    }
+    let changed = match context.block(&body.stmt_list()?, true)? {
+        Flow::Return(value) => value,
+        Flow::Next => return None,
+    };
+    if let Replaced::By(old) = old {
+        context.negate = Some(own?);
         let neighbor = match context.block(&body.stmt_list()?, true)? {
             Flow::Return(value) => Some((old.to_string(), value)),
             Flow::Next => None,
@@ -386,6 +428,7 @@ pub(in crate::analysis) fn condition_value(
         allow_paths: false,
         flip: None,
         negate: None,
+        compares: None,
     };
     context.condition(condition)
 }
@@ -426,7 +469,7 @@ impl Context<'_> {
         }
         match list.tail_expr() {
             Some(tail) if has_attrs(&tail) => None,
-            Some(ast::Expr::ReturnExpr(ret)) => self.constant(&ret.expr()?).map(Flow::Return),
+            Some(ast::Expr::ReturnExpr(ret)) => self.result(&ret.expr()?).map(Flow::Return),
             Some(tail) if value => self.tail(&tail).map(Flow::Return),
             Some(_) => None,
             None => Some(Flow::Next),
@@ -437,7 +480,7 @@ impl Context<'_> {
     fn statement(&self, expr: &ast::Expr) -> Option<Flow> {
         match expr {
             ast::Expr::IfExpr(if_expr) => self.if_flow(if_expr, false),
-            ast::Expr::ReturnExpr(ret) => self.constant(&ret.expr()?).map(Flow::Return),
+            ast::Expr::ReturnExpr(ret) => self.result(&ret.expr()?).map(Flow::Return),
             ast::Expr::BlockExpr(block) if block.modifier().is_none() => {
                 self.block(&block.stmt_list()?, false)
             }
@@ -474,9 +517,9 @@ impl Context<'_> {
                 }
             }
             ast::Expr::MatchExpr(match_expr) => self.match_value(match_expr),
-            ast::Expr::ReturnExpr(ret) => self.constant(&ret.expr()?),
+            ast::Expr::ReturnExpr(ret) => self.result(&ret.expr()?),
             ast::Expr::ParenExpr(paren) => self.tail(&paren.expr()?),
-            other => self.constant(other),
+            other => self.result(other),
         }
     }
 
@@ -596,6 +639,48 @@ impl Context<'_> {
             return None;
         }
         Some(path.segment()?.name_ref()?.text().to_string())
+    }
+
+    /// The text that stands for a returned expression.
+    fn result(&self, expr: &ast::Expr) -> Option<String> {
+        let constant = self.constant(expr);
+        let Some(comparison) = self.compares.filter(|_| constant.is_none()) else {
+            return constant;
+        };
+        if let Some(value) = self.condition(expr) {
+            return Some(value.to_string());
+        }
+        if let Some(value) = self.arithmetic(expr) {
+            return Some(value.to_string());
+        }
+        let range = expr.syntax().text_range();
+        (!range.contains_range(comparison)).then(|| format!("the expression at {range:?}"))
+    }
+
+    /// `+`, `-` and `*` on integer literals and written parameters.
+    fn arithmetic(&self, expr: &ast::Expr) -> Option<i128> {
+        match expr {
+            ast::Expr::ParenExpr(paren) => self.arithmetic(&paren.expr()?),
+            ast::Expr::PrefixExpr(prefix) if prefix.op_kind()? == ast::UnaryOp::Neg => {
+                self.arithmetic(&prefix.expr()?)?.checked_neg()
+            }
+            ast::Expr::BinExpr(bin) => {
+                let ast::BinaryOp::ArithOp(op) = bin.op_kind()? else {
+                    return None;
+                };
+                let (lhs, rhs) = (self.arithmetic(&bin.lhs()?)?, self.arithmetic(&bin.rhs()?)?);
+                match op {
+                    ast::ArithOp::Add => lhs.checked_add(rhs),
+                    ast::ArithOp::Sub => lhs.checked_sub(rhs),
+                    ast::ArithOp::Mul => lhs.checked_mul(rhs),
+                    _ => None,
+                }
+            }
+            _ => match self.operand(expr)? {
+                Val::Int(value) => Some(value),
+                _ => None,
+            },
+        }
     }
 
     /// The text of a constant expression, as the test writes it.
