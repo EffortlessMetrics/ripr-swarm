@@ -4151,7 +4151,8 @@ interface AnalysisStatusLimitation {
 }
 
 interface RiprAnalysisStatusPayload {
-  analysis_outcome?: { limitations?: AnalysisStatusLimitation[] } | null;
+  /** The run's typed outcome: its `kind` and its limitations are read here. */
+  analysis_outcome?: { kind?: string; limitations?: AnalysisStatusLimitation[] } | null;
   schema_version: string;
   kind: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'superseded' | 'stopped';
@@ -4186,8 +4187,6 @@ interface RiprAnalysisStatusPayload {
   unavailable_languages?: AnalysisStatusUnavailableLanguage[];
   /** #13636: gaps the committed snapshot now finds exposed; the server's rows. */
   resolved_findings?: AnalysisStatusResolvedFindings | null;
-  /** The run's typed outcome; only its `kind` is read here. */
-  analysis_outcome?: { kind?: string } | null;
   /** Profile-withheld findings from the committed snapshot (#5276): present
    * with a zero count when nothing is withheld, null without a snapshot. */
   withheld_findings?: {
