@@ -56,7 +56,7 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `largest`", "infection unknown: Static evidence cannot determine whether the loop comparison reached its changed equality boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if x >= best: (line 8)", "related test tests/test_lib.py:4 test_largest uses strong exact value oracle: assert largest([1, 5, 3]) == 5"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `largest`", "infection unknown: Static evidence cannot determine whether the loop comparison reached its changed equality boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if x >= best: (line 8)", "related test tests/test_lib.py:4 test_largest uses strong exact value oracle: assert largest([]) is None"],
       "flow_sinks": [
         {"kind":"unknown","text":"if x >= best:","line":8}
       ],
@@ -82,7 +82,7 @@
           "line": 4,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert largest([1, 5, 3]) == 5"
+          "oracle": "assert largest([]) is None"
         }
       ],
       "stop_reasons": ["infection_evidence_unknown"],

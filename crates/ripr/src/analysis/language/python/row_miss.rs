@@ -302,6 +302,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            none_pins: None,
             module_globals: change.module_globals,
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
@@ -340,6 +341,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            none_pins: None,
             module_globals: change.module_globals,
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
