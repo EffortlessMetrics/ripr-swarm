@@ -974,7 +974,7 @@ fn bounded_activation(
 /// Most related-test rows one gap document carries, in producer order; the
 /// same per-finding cap as the check JSON (`MAX_RELATED_TESTS_PER_FINDING_JSON`).
 /// `related_tests_total` keeps the full count, so the omission stays disclosed.
-pub(crate) const MAX_RELATED_TESTS: usize = 8;
+pub(crate) const MAX_RELATED_TESTS: usize = crate::output::related_test_window::MAX_RELATED_TESTS;
 
 /// The producer's `evidence` lines without the per-test lines of related tests
 /// this document does not retain, and how many lines were dropped. A Python
@@ -990,28 +990,8 @@ fn bounded_evidence(
     related_tests: &[crate::domain::RelatedTest],
     retained: usize,
 ) -> (Vec<String>, usize) {
-    let kept_rows = || related_tests.iter().take(retained);
-    let dropped: std::collections::BTreeSet<&str> = related_tests
-        .iter()
-        .skip(retained)
-        .map(|test| test.name.as_str())
-        .filter(|name| !kept_rows().any(|kept| kept.name == *name))
-        .collect();
-    if dropped.is_empty() {
-        return (evidence.to_vec(), 0);
-    }
-    let per_omitted_test = |line: &str| {
-        line.strip_suffix(')')
-            .and_then(|body| body.rsplit_once(" ("))
-            .is_some_and(|(_, name)| dropped.contains(name))
-    };
-    let kept: Vec<String> = evidence
-        .iter()
-        .filter(|line| !per_omitted_test(line))
-        .cloned()
-        .collect();
-    let omitted = evidence.len() - kept.len();
-    (kept, omitted)
+    let rows = related_tests.iter().take(retained).collect::<Vec<_>>();
+    crate::output::related_test_window::bounded_evidence(evidence, related_tests, &rows)
 }
 
 /// The evidence lines with a nested package's verify command spelled as it

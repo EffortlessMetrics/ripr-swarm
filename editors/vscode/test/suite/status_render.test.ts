@@ -419,7 +419,7 @@ suite('Show Status command (#5319)', () => {
 });
 
 suite('Workspace status delivery budget disclosure (#2596)', () => {
-  test('overflowed budget status names omitted counts and the retrieval route', () => {
+  test('overflowed budget status names omitted counts and a command the user can run (#21107)', () => {
     const lines = workspaceStatusDeliveryBudgetLines({
       diagnostic_budget: {
         overflowed: true,
@@ -432,7 +432,8 @@ suite('Workspace status delivery budget disclosure (#2596)', () => {
     assert.strictEqual(lines.length, 2);
     assert.ok(lines[0].includes('50 selected, 1 omitted'));
     assert.ok(lines[0].includes('bounded subset'));
-    assert.ok(lines[1].includes('ripr/listActionableItems'));
+    assert.ok(lines[1].includes('ripr check --format human-full'), lines[1]);
+    assert.ok(!lines[1].includes('ripr/listActionableItems'), lines[1]);
   });
 
   test('profile-only omitted entries do not inflate delivery omission counts', () => {
