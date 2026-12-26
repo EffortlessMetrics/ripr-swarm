@@ -1,0 +1,11 @@
+# A changed match arm under a test that keeps the input or result in a local (#21775).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/arm_result_local_21775.rs::a_plain_local_reads_as_the_value_it_holds",
+  "crates/ripr/tests/arm_result_local_21775.rs::a_local_that_does_not_show_the_changed_arm_leaves_it_weak",
+]
+code = [
+  "crates/ripr/src/analysis/classify/arm_selection/test_locals.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/test_locals.rs",
+]

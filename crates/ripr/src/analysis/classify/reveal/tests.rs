@@ -3596,6 +3596,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
             arm_lent_selected: false,
+            arm_local_selected: false,
             arm_result_remapped: false,
             arm_float_change: None,
             arm_float_blind: false,

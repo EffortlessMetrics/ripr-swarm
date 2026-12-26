@@ -71,6 +71,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod test_locals;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
@@ -637,6 +638,10 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// #19968: per assertion of an indexed test, the shared admission's
     /// answer. It depends on no probe, so every probe reads one answer.
     refusals: refusal_memo::RefusalMemo,
+    /// #21775: per test and owner, the owner calls its top-level exact
+    /// assertions compare. Every changed arm of the owner reads one answer.
+    compared_calls:
+        SyncMemo<BTreeMap<test_locals::ComparedCallsKey, Arc<Vec<test_locals::ComparedCall>>>>,
     withheld: WithheldMacroBindings,
 }
 

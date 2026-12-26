@@ -401,6 +401,24 @@ rejected alternative. Any can be reversed later without touching the rest.
    as skipping nothing, which credits the listed row the harness never runs
    (`mined-allowlisted-row-gopher`).
 
+8. **The test's plain locals (#21775).** Adopted: `let kind = Kind::A;
+   let got = rate(kind); assert_eq!(got, 2);` reads as
+   `assert_eq!(rate(Kind::A), 2)`, and `assert!(a == b)`, whose whole
+   condition is one `==`, reads as `assert_eq!(a, b)`. This credits only.
+   The assertion must be a statement of the test function's own block. A
+   name reads as its initializer when the test introduces it once, by a
+   `let` of that block with no `mut`, `ref`, attribute or `else`, before the
+   assertion. An input's initializer is made of literals, paths, calls,
+   borrows and tuples; a result's is exactly the owner call, and code
+   outside an assertion or a printing macro must not use that result again.
+   The assertion confirms nothing when both sides come from the owner, also
+   through other locals or a format capture, when a compared side holds a
+   mutable local, when a `return` or a process exit stands before it, or
+   when the test is a `should_panic` test. The owner's name must stand only
+   as the callee of calls, under the same owner defeats as the direct path.
+   Rejected: keep every test that binds a result weak, which left the
+   commonest way to write an exact test without credit.
+
 ### Implementation Status
 
 #5638 implements the Behavior above for a subset of the grammar. Everything
@@ -421,6 +439,8 @@ Implemented:
   respellings (decision 6, #7989), which both select and name arms;
 - constant-row table cells lent to the owner call, for credit only
   (decision 7, #7989);
+- an input or a result held in a plain local, and `assert!(a == b)`, for
+  credit only (decision 8, #21775);
 - integer ranges with literal bounds (`a..=b`, `a..b`, `..=b`, `a..`),
   matched by value against an integer input (#5992);
 - enum variant paths, qualified or bare imported, including `Some`, `None`,
@@ -475,8 +495,8 @@ Not yet implemented (each reads as not provable):
 - char ranges, path-bounded ranges, tuple patterns against any scrutinee
   other than a tuple of distinct plain parameters, refutable payload
   subpatterns other than literal entries (#17419) and `@`;
-- arguments resolved through an immutable `let` in the test;
-- credit through a `let` binding of the call (RIPR-SPEC-0186 pairing).
+- naming an unselected arm from an argument held in a local. Credit through
+  the test's locals is implemented (decision 8).
 
 The implementation adds these fail-closed conditions, which the Behavior
 implies but does not spell out:
@@ -663,9 +683,10 @@ implies but does not spell out:
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
 - an `assert_eq!` whose every operand names the owner
-  (`assert_eq!(reason(None), (reason(None)))`) never confirms, nor does
-  any assertion in a test that binds an owner call's result with `let`,
-  since that value may stand on the expected side and move with the arm.
+  (`assert_eq!(reason(None), (reason(None)))`) never confirms. In a test
+  that binds an owner call's result with `let`, that value may stand on the
+  expected side and move with the arm, so only an assertion that decision 8
+  reads confirms there.
   The module-glob rule for bindings above is broad: a `use super::*` in an
   inline test module of the owner's file demotes every binding arm there.
 

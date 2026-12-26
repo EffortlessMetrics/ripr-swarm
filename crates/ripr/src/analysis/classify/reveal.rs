@@ -4960,6 +4960,7 @@ fn analyze_related_assertions(
         arm_inputs_readable: false,
         arm_pattern_pinned: false,
         arm_lent_selected: false,
+        arm_local_selected: false,
         owner_scoped_tokens: &owner_scoped_tokens,
         operand_literal_tokens: &operand_literal_tokens,
         owner_shadowed: false,
@@ -5570,6 +5571,9 @@ fn analyze_related_assertions(
                 // readability gate in `has_token_match`.
                 arm_lent_selected: unfiltered_arm_selector
                     .is_some_and(|selector| selector.lent_selects(test, assertion)),
+                arm_local_selected: match_context
+                    .arm_selector
+                    .is_some_and(|selector| selector.locals_select(test, assertion)),
                 sibling_excluded,
                 removed_variant_selected: removed_variant_exit_pinned(
                     &match_context,
@@ -6304,12 +6308,21 @@ fn analyze_related_assertions(
                 // strength rises the same way.
                 let sign_test_separates = predicate_family
                     && (return_admission.asserted_operand_separates_change)(test, assertion);
-                let mut relative_strength =
-                    if strength_raising_pin || bool_field_pin || sign_test_separates {
-                        OracleStrength::Strong
-                    } else {
-                        probe_relative_oracle_strength(&probe.family, assertion)
-                    };
+                // #21775: `assert!(rate(kind) == 2)` on a call that takes the
+                // changed arm is its `assert_eq!` twin.
+                let arm_equality_pin = matches!(probe.family, ProbeFamily::MatchArm)
+                    && matches!(assertion.kind, OracleKind::RelationalCheck)
+                    && assertion_context.arm_local_selected
+                    && has_token_match;
+                let mut relative_strength = if strength_raising_pin
+                    || bool_field_pin
+                    || sign_test_separates
+                    || arm_equality_pin
+                {
+                    OracleStrength::Strong
+                } else {
+                    probe_relative_oracle_strength(&probe.family, assertion)
+                };
                 relative_strength = self_computed_cap(relative_strength, self_computed);
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
@@ -7023,6 +7036,8 @@ struct RevealMatchContext<'a> {
     /// the check helper (#6482) it is borrowed from or from a row of the
     /// constant-row table (#5328) it loops over.
     arm_lent_selected: bool,
+    /// #21775: the assertion selects the arm through the test's plain locals.
+    arm_local_selected: bool,
     /// The changed arm's value is consumed (`.map_err(..)`, a `let` that is
     /// not returned bare) before it is the owner's return value, so no
     /// assertion about the owner's result confirms this arm (#12143).
@@ -8290,6 +8305,7 @@ fn assertion_matches_probe_detail_with_literals(
         arm_inputs_readable,
         arm_pattern_pinned,
         arm_lent_selected,
+        arm_local_selected,
         arm_result_remapped,
         arm_float_change: _,
         arm_float_blind,
@@ -8448,6 +8464,11 @@ fn assertion_matches_probe_detail_with_literals(
         // read later) can make the changed and original arm results equal, so
         // neither a selection nor a variant token observes this arm.
         false
+    } else if arm_local_selected && matches!(family, ProbeFamily::MatchArm) {
+        // #21775: the reader of the test's locals has already asked that every
+        // mention of the owner is a call and that the expected side does not
+        // come from one.
+        !import_defeats_owner && !cross_package_defeats_owner && !owner_shadowed
     } else if arm_lent_selected && matches!(family, ProbeFamily::MatchArm) {
         // RIPR-SPEC-0229 decisions 5 and 7: the owner call receives a lent
         // input (a helper's literal or a table row's cell) that selects the
@@ -8650,6 +8671,7 @@ fn assertion_matches_probe_detail(
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
             arm_lent_selected: false,
+            arm_local_selected: false,
             arm_result_remapped: false,
             arm_float_change: None,
             arm_float_blind: false,
