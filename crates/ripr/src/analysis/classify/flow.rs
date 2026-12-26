@@ -756,6 +756,21 @@ fn return_value_reading(
             false,
         );
     }
+    // #21084: `true` or `false` that is the owner's whole body is the returned
+    // value, as `None` or `0` there is.
+    if owner_fn.is_some_and(|function| {
+        super::owner_pin::constant_body::is_the_whole_boolean_body(&probe.expression, function)
+    }) {
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&probe.expression),
+                probe.location.line,
+                owner,
+            ),
+            false,
+        );
+    }
     if !is_obvious_return_expression(&probe.expression) {
         // #15274: a comparison that is the owner's whole tail is the returned
         // value whatever its operands spell (`n >= LIMIT` has no literal,

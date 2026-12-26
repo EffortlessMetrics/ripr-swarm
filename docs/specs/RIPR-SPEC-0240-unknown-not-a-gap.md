@@ -141,6 +141,12 @@ read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
+Under the same condition an outer `#[cfg_attr(P, ..)]` on a test, with `P`
+false on every native host, is dropped by the host build, so it is no refusal
+either (#20686): `#[test] #[cfg_attr(target_family = "wasm",
+wasm_bindgen_test)]` is read as a plain `#[test]`. It stays a refusal when it
+would apply `test` or a path ending in `::test`, since that function is no test
+on the host.
 Under the same native-host condition the positive form is read too
 (#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
 native host as above, is not compiled, so it is treated as absent in two
@@ -714,11 +720,26 @@ test that may notice the change (#9440):
   closures.
 - **returned receiver**: a `call_deletion` or `side_effect` probe whose
   changed statement is a method call on `x`, in an owner whose tail is exactly
-  `x` (`v.sort_by_key(..); v.truncate(2); v`).
+  `x` (`v.sort_by_key(..); v.truncate(2); v`). A `write!` or `writeln!` whose
+  first operand is `x` or `&mut x` is the same effect (#20889), bare, under
+  `.unwrap()` or `.expect(..)`, or bound to `_`
+  (`write!(out, "{}", line.trim()).unwrap(); out`). One followed by `?` is
+  not, because it may leave, and neither is one inside a branch.
 - **let-else exit**: a `return_value` probe whose changed line is inside the
   `else` block of a `let ... else` (not its initializer), in an owner whose
   every other `return`, `?`, `break` or `continue` outside closures is inside
   an `else` block too.
+- **propagated error** (#20932): an `error_path` or `return_value` probe whose
+  changed line is in the arguments of `callee(..)?`, where `callee` is a free
+  function and that `?` is the only one in the owner. The pin is an exact
+  `assert_eq!` of the owner's whole call with an `Err(..)` whose variant the
+  one indexed `callee` names and the owner does not. No other call in the owner
+  may produce the error: not a second call of `callee` (`parse(a)?` before the
+  changed `parse(b)?` can return first), not a workspace function that names
+  the variant or returns a `Result`, and not a macro ripr does not know. ripr
+  does not follow the changed arguments into that error. An edit beside the call
+  (`Ok(check(x)? / 2)` to `Ok(check(x)? >> 1)`) runs only after a success, so
+  the gap stays. An `Ok(..)` pin, an error the owner builds itself, and an empty or zero input keep the gap.
 
 `pinned_shape::withhold_pinned_shape_gap` withholds a `weakly_exposed` finding
 with no `static_limit_kind` under `rust_pinned_shape_unresolved` when the

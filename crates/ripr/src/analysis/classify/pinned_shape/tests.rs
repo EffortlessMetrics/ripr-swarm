@@ -361,6 +361,49 @@ fn a_returned_receiver_is_a_method_call_statement_on_the_value_the_owner_returns
     assert!(unread_shape(early, 1, &ProbeFamily::CallDeletion).is_none());
 }
 
+/// #20889: `write!` into the returned local is an effect on it, as a method
+/// call is.
+#[test]
+fn a_write_into_the_value_the_owner_returns_is_a_returned_receiver() {
+    let shape = |statements: &str| {
+        let body = format!(
+            "fn f(line: &str) -> String {{\n    let mut out = String::new();\n    {statements}\n    out\n}}\n"
+        );
+        matches!(
+            unread_shape(&body, 2, &ProbeFamily::CallDeletion),
+            Some(Shape::ReturnedReceiver)
+        )
+    };
+    for written in [
+        "write!(out, \"{}\", line.trim()).unwrap();",
+        "write!(&mut out, \"{line}\").expect(\"string\");",
+        "writeln!(out).unwrap();",
+        "let _ = writeln!(out, \"{}\", line);",
+        "std::write!(out, \"{}\", line).unwrap();",
+    ] {
+        assert!(shape(written), "{written}");
+    }
+    for refused in [
+        // Another destination, or one that is not a plain name.
+        "write!(other, \"{}\", out).unwrap();",
+        "write!(self.out, \"{}\", line).unwrap();",
+        "write!(out.inner, \"{}\", line).unwrap();",
+        // Not a write into its first operand.
+        "println!(out, \"{}\", line);",
+        "write!(out, \"{}\", line).is_ok();",
+        // The written value is replaced before it is returned.
+        "write!(out, \"{}\", line).unwrap();\n    out = String::new();",
+        "write!(out, \"{}\", line).unwrap();\n    let out = String::new();",
+        // The write may leave, or may not run.
+        "write!(out, \"{}\", line)?;",
+        "if line.len() > 9 { write!(out, \"{}\", line).unwrap(); }",
+        // A named binding is not an effect statement.
+        "let done = write!(out, \"{}\", line);",
+    ] {
+        assert!(!shape(refused), "{refused}");
+    }
+}
+
 #[test]
 fn a_closure_tail_needs_a_closure_the_call_runs_on_every_input() {
     let family = ProbeFamily::ReturnValue;
