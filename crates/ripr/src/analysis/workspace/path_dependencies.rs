@@ -584,7 +584,14 @@ pub(super) fn enclosed_root_limitation(enclosing: &EnclosingCargoPackage) -> (St
         detail = detail_for("");
     }
     let recovery = enclosed_root_command(enclosing)
-        .map(|command| format!("Run `{command}` (keep your other options)."))
+        // `--path` and `--exclude` match paths relative to the root, so a
+        // pattern written for the selected directory needs its prefix.
+        .map(|command| {
+            format!(
+                "Run `{command}` (keep your other options; `--path` and `--exclude` \
+                 patterns are read from that root)."
+            )
+        })
         .filter(|recovery| recovery.chars().count() <= MAX)
         .unwrap_or_else(|| {
             "Rerun `ripr check` from the selected directory without `--root`.".to_string()
