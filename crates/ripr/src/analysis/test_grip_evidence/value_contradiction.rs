@@ -886,6 +886,12 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         constructors,
         helpers,
     } = receiver;
+    // #20262: a struct or array literal tail is read one leaf at a time, and
+    // each assertion only on the leaves it projects. Read below, and only
+    // where the owner's inputs are not a receiver's discriminants.
+    let composite_helpers = helpers;
+    let composite_tail = std::cell::OnceCell::new();
+    let plain_drop = std::cell::OnceCell::new();
     let current = owner.body.as_str();
     if tests.is_empty() || before == after || current.matches(after).count() != 1 {
         return None;
@@ -962,11 +968,17 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 (Some(changed), Some(unchanged)) if changed != unchanged
             )
         }),
-        None => versions_differ_on_small_inputs(&current_fold, &baseline_fold),
+        None => match composite_tail
+            .get_or_init(|| CompositeTail::of_versions(current, &baseline, composite_helpers))
+        {
+            Some(composite) => composite.versions_differ(versions_differ_on_small_inputs),
+            None => versions_differ_on_small_inputs(&current_fold, &baseline_fold),
+        },
     };
     if !versions_differ {
         return None;
     }
+    let composite = composite_tail.get().and_then(Option::as_ref);
     // A related test that never names the owner exercises it through no call
     // the fold could miss (a helper that calls it makes the owner have other
     // callers, which the caller checks), so it neither blocks nor supports
@@ -1028,8 +1040,16 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         }
         let resolved: Vec<Vec<ResolvedOperand>> = equality_assertions
             .iter()
-            .map(|oracle| invisibility_operands(&oracle.text, test.body.as_str()))
+            .map(|oracle| match composite {
+                Some(_) => projected_operands(&oracle.text, test.body.as_str()),
+                None => invisibility_operands(&oracle.text, test.body.as_str()),
+            })
             .collect();
+        // A part read through a binding says nothing about the rest of it, so
+        // the assertions must be the only readers of such a binding.
+        if !projected_bindings_are_only_asserted(test.body.as_str(), &resolved) {
+            return None;
+        }
         // A `let` read by several assertions is one call in the body, so each
         // binding's initializer counts once however many assertions use it.
         let mut counted_bindings = std::collections::BTreeSet::new();
@@ -1059,11 +1079,11 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         let all_fold_equal = assertions.all(|(operands, oracle)| {
             let mut holding = operands
                 .iter()
-                .map(|operand| operand.text.as_str())
-                .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
-            let (Some(actual), None) = (holding.next(), holding.next()) else {
+                .filter(|operand| count_name_tokens(&operand.text, &owner.name) > 0);
+            let (Some(held), None) = (holding.next(), holding.next()) else {
                 return false;
             };
+            let actual = held.text.as_str();
             let mentions = count_name_tokens(actual, &owner.name);
             if mentions > 1 && discriminants.is_none() && !current_fold.has_receiver() {
                 // #19069: a nested owner call (`owner(owner(0))`) folds the
@@ -1098,6 +1118,22 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
                     .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
                     .map(|arguments| (None, arguments)),
+            };
+            // #20262: a wrapper may reorder or remap the parts of a literal
+            // result (`rev(owner(..))[0]`), so a part read off the wrapper's
+            // value is not the same part of the owner's literal. Only an
+            // unprojected operand keeps the wrapper reading there: equal whole
+            // values stay equal through the wrapper.
+            let read = match composite {
+                Some(_)
+                    if !held.projection.is_empty()
+                        && !(self_type.is_some() && current_fold.has_receiver()) =>
+                {
+                    owner_call_arguments(actual, &owner.name)
+                        .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
+                        .map(|arguments| (None, arguments))
+                }
+                _ => read,
             };
             let Some((receiver, call_arguments)) = read else {
                 // #17872: the call sits inside other arithmetic
@@ -1216,6 +1252,33 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 return false;
             };
             runs.iter().all(|call_arguments| {
+                if let Some(composite) = composite {
+                    // A wrapper peeled off the owner's own tail
+                    // (`rev([0, a + b])`) may move the parts as well, so a
+                    // projected part is not that part of the literal.
+                    if peeled_payload && !held.projection.is_empty() {
+                        return false;
+                    }
+                    let agrees =
+                        composite.agrees_at(&held.projection, receiver.as_ref(), call_arguments);
+                    // A part the assertion does not read still reaches the
+                    // value's destructor, which may fail on one version only.
+                    // An unreadable workspace keeps the earlier reading.
+                    if agrees == Some(true)
+                        && !*plain_drop.get_or_init(|| {
+                            index.is_some_and(|index| {
+                                !super::names_non_plain_drop_type(owner, after, index)
+                                    && !crate::analysis::classify::workspace_has_uncapitalised_non_plain_drop(index)
+                            })
+                        })
+                    {
+                        return false;
+                    }
+                    // Values that differ outside the asserted part take the
+                    // assertion-outcome wording, not the equal-value one.
+                    relational_seen |= agrees == Some(true);
+                    return agrees.is_some();
+                }
                 // #14840: each version flattens a record literal argument
                 // into the fields it reads.
                 let (Some(current_values), Some(baseline_values)) = (
@@ -2324,10 +2387,12 @@ fn resolve_operands(
                 Some(text) => ResolvedOperand {
                     text,
                     binding: Some(name),
+                    projection: Vec::new(),
                 },
                 None => ResolvedOperand {
                     text: operand,
                     binding: None,
+                    projection: Vec::new(),
                 },
             }
         })
@@ -2347,6 +2412,91 @@ fn invisibility_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOper
     crate::analysis::classify::literal_matches_assertion_operands(oracle_text)
         .map(|pair| resolve_operands(Vec::from(pair), oracle_text, test_body))
         .unwrap_or_default()
+}
+
+/// [`invisibility_operands`] for a literal tail (#20262): a field or index
+/// projection is split off each operand, so `v.total` and `f(1, 2)[0]` resolve
+/// to the call they read a part of, and a bare `assert!(v.big)` condition is
+/// an operand too. An operand whose projection is not read stays as written,
+/// which then holds no readable owner call.
+fn projected_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand> {
+    let mut operands: Vec<String> = match equality_assertion_shape(oracle_text) {
+        Some((_, arguments)) => arguments.into_iter().take(2).collect(),
+        None => crate::analysis::classify::equality_condition_operands(oracle_text)
+            .map(Vec::from)
+            .unwrap_or_default(),
+    };
+    if operands.is_empty()
+        && let Some((condition, _negated)) = boolean_assertion_call(oracle_text)
+    {
+        operands.push(condition);
+    }
+    if operands.is_empty() {
+        return invisibility_operands(oracle_text, test_body);
+    }
+    operands
+        .into_iter()
+        .map(|operand| {
+            let unread = || ResolvedOperand {
+                text: operand.clone(),
+                binding: None,
+                projection: Vec::new(),
+            };
+            let Some((base, outer)) = split_projection(&operand) else {
+                return unread();
+            };
+            let name = base.trim().to_string();
+            let Some(initializer) = let_initializer(test_body, &name, oracle_text) else {
+                return ResolvedOperand {
+                    text: base,
+                    binding: None,
+                    projection: outer,
+                };
+            };
+            // `let t = f(1, 2).total;` reads a part before the assertion does.
+            let Some((text, mut projection)) = split_projection(&initializer) else {
+                return unread();
+            };
+            projection.extend(outer);
+            ResolvedOperand {
+                text,
+                binding: Some(name),
+                projection,
+            }
+        })
+        .collect()
+}
+
+/// Whether every binding read in part is named nowhere in `test_body` but in
+/// its `let` and in the operands resolved through it. Another use (a second
+/// check outside an assertion, a write to a field, a helper, an inline format
+/// capture) may read the part that did change.
+fn projected_bindings_are_only_asserted(
+    test_body: &str,
+    resolved: &[Vec<ResolvedOperand>],
+) -> bool {
+    let operands = || resolved.iter().flatten();
+    operands()
+        .filter(|operand| !operand.projection.is_empty())
+        .filter_map(|operand| operand.binding.as_deref())
+        .all(|name| {
+            let reads = operands()
+                .filter(|operand| operand.binding.as_deref() == Some(name))
+                .count();
+            code_name_tokens(test_body, name) == reads + 1 && !captured_in_format(test_body, name)
+        })
+}
+
+/// Whether `text` spells `{name}` or `{name:..}`, the inline capture a format
+/// string reads a binding by. The name count masks string contents, so it does
+/// not see this read. Any such spelling counts, in an assertion message too.
+fn captured_in_format(text: &str, name: &str) -> bool {
+    let open = format!("{{{name}");
+    text.match_indices(&open).any(|(start, _)| {
+        text[start + open.len()..]
+            .trim_start()
+            .starts_with(['}', ':'])
+    })
 }
 
 /// The body texts with one shared one-argument constructor (`Ok`, `Some` or
@@ -2480,6 +2630,9 @@ fn constructor_payload_function(body: &str) -> Option<(String, String)> {
 struct ResolvedOperand {
     text: String,
     binding: Option<String>,
+    /// The fields and indices the assertion reads of `text`'s value (#20262);
+    /// only [`projected_operands`] sets it.
+    projection: Vec<Step>,
 }
 
 /// The initializer of the `let [mut] name = init;` in `body` that binds the
@@ -3594,6 +3747,7 @@ mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
+mod composite_tail;
 mod const_argument;
 mod constructor_receiver;
 mod enum_cast_receiver;
@@ -3618,6 +3772,7 @@ mod tuple_guard;
 mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
+use composite_tail::{CompositeTail, Step, split_projection};
 pub(in crate::analysis) use operand_change::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };

@@ -46,3 +46,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_short_field_name_other_field (5)
+
+Reason:
+RIPR-SPEC-0197: the test asserts a field the change does not touch, so the literal-tail fold (#20262) reads the changed field as weak infection; class unchanged
+
+Command:
+`cargo xtask goldens bless rust_field_construction_short_field_name_other_field --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

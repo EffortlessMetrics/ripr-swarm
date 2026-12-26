@@ -1422,8 +1422,12 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             } else if let Some(reason) = owner
                 .zip(probe.before.as_deref())
                 .filter(|_| {
-                    matches!(probe.family, ProbeFamily::ReturnValue)
-                        && !integer_names_rebound
+                    // #20262: a changed struct-literal field is the same
+                    // change to the returned value.
+                    matches!(
+                        probe.family,
+                        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+                    ) && !integer_names_rebound
                         && !owner_has_other_callers
                         && !assertion_rebinding.after_module_resolution
                 })

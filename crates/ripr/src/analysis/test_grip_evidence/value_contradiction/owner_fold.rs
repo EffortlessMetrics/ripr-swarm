@@ -489,7 +489,7 @@ fn record_literal_fields(
 }
 
 /// `text` with each range replaced; `None` when two ranges overlap.
-fn apply_edits(text: &str, mut edits: Vec<(TextRange, String)>) -> Option<String> {
+pub(super) fn apply_edits(text: &str, mut edits: Vec<(TextRange, String)>) -> Option<String> {
     edits.sort_by_key(|(range, _)| range.start());
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
