@@ -4535,7 +4535,8 @@ Required, all together:
   shadows or repeats a visible binding or the owner's name;
 - the owner module binds the owner's name once, at top level, as the changed
   function declaration or `const` arrow, and never writes it (including as a
-  destructuring-assignment target);
+  destructuring-assignment target), and never references `exports` or
+  `module`;
 - a strong `toEqual`, `toStrictEqual`, `deepStrictEqual` or (for a primitive
   result) `toBe` assertion reads a call of the owner imported from its module,
   directly or through a local the test body names only in its declaration and
@@ -4568,7 +4569,8 @@ its code:
   callbacks that take no parameter and numbers, or names a hook other than by
   calling it;
 - uses `process` other than as `process.<member>` with a member that is not
-  `exit`, `abort`, `reallyExit` or `kill`, or imports from `process`.
+  `exit`, `abort`, `reallyExit` or `kill`, or imports from `process`;
+- imports a relative module only for its effects (`import "./setup"`).
 
 Nor does a test file whose text names `addEqualityTesters` or
 `addSnapshotSerializer`, or a test file or owner module whose text (comments

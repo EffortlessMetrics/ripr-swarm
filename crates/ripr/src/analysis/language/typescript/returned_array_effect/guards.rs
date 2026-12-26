@@ -264,6 +264,13 @@ struct OwnerNames<'n> {
 }
 
 impl<'a> Visit<'a> for OwnerNames<'_> {
+    // A CommonJS export object can replace what an importer of the name gets.
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if matches!(identifier.name.as_str(), "exports" | "module") {
+            self.written = true;
+        }
+    }
+
     fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
         if identifier.name == self.owner {
             self.bindings += 1;
@@ -497,6 +504,13 @@ impl<'a> Visit<'a> for Runner {
     // specifiers are not walked: `{ expect }` is not a mention of it.
     fn visit_import_declaration(&mut self, import: &oxc_ast::ast::ImportDeclaration<'a>) {
         self.refused |= matches!(import.source.value.as_str(), "process" | "node:process");
+        // A local module imported for its effects may redefine a matcher or
+        // register a hook.
+        self.refused |= import
+            .specifiers
+            .as_ref()
+            .is_none_or(|list| list.is_empty())
+            && import.source.value.starts_with('.');
         for specifier in import.specifiers.iter().flatten() {
             if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named) = specifier {
                 let imported = named.imported.name();

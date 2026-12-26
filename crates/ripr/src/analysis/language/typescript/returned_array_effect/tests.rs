@@ -99,6 +99,8 @@ fn a_module_that_writes_the_owner_or_reaches_hidden_code_is_refused() {
         "String[\"prototype\"].trim = () => \"\";\n",
         "eval(\"build = null\");\n",
         "new Function(\"return 1\")();\n",
+        "exports.build = () => [\"x\"];\n",
+        "module.exports = { build: () => [\"x\"] };\n",
     ] {
         assert!(!module_is_plain(&format!("{FLAT}{tail}")), "{tail}");
     }

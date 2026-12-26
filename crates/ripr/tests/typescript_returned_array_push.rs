@@ -338,6 +338,7 @@ fn a_test_that_may_skip_itself_or_redefine_its_matcher_earns_no_credit() -> Resu
         format!("const {{ extend }} = expect;\nextend({{}});\n{plain}"),
         format!("expect['ex' + 'tend']({{}});\n{plain}"),
         format!("process.exit(0);\n{plain}"),
+        format!("import './setup';\n{plain}"),
         format!("test('o', () => {{\n  process.abort();\n}});\n{plain}"),
     ] {
         assert_ne!(run(&refused)?, "exposed", "{refused}");
