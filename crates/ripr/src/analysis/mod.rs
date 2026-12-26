@@ -283,8 +283,11 @@ pub(crate) use workspace::is_regular_source_below_root;
 pub(crate) use workspace::is_test_surface;
 pub(crate) use workspace::is_test_surface_path;
 pub(crate) use workspace::path_enters_ignored_dir;
+#[cfg(test)]
+pub(crate) use workspace::resolve_workspace_root;
 pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
+pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 
@@ -359,6 +362,15 @@ pub(crate) fn workspace_rust_files(root: &Path) -> Vec<PathBuf> {
 pub(crate) fn workspace_has_rust_source(root: &Path) -> bool {
     workspace::discover_readable_rust_files(root, &Default::default())
         .is_ok_and(|(files, unreadable)| !files.is_empty() || !unreadable.is_empty())
+}
+
+/// The Cargo project to name instead of `root` when `root` holds Rust sources
+/// inside a package but declares no manifest (#20825). Python and
+/// TypeScript subdirectories are analyzable where they are.
+pub(crate) fn rust_subdirectory_of_cargo_package(
+    root: &Path,
+) -> Option<workspace::EnclosingCargoPackage> {
+    workspace::enclosing_cargo_package(root).filter(|_| workspace_has_rust_source(root))
 }
 
 /// Why a ledger-supplied rerun anchor is not strictly root-relative, or `None`
