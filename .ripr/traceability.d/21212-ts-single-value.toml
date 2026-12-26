@@ -1,0 +1,16 @@
+# Registers checks that accept one value only and written values no check
+# reaches (#21212, #21457) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_single_value_check.rs::a_check_that_accepts_one_value_is_exact",
+  "crates/ripr/tests/typescript_single_value_check.rs::a_check_that_accepts_more_stays_loose",
+  "crates/ripr/tests/typescript_single_value_check.rs::a_check_for_one_value_says_little_about_other_lines",
+  "crates/ripr/tests/typescript_unseen_write.rs::a_check_that_cannot_reach_the_written_value_stays_a_gap",
+  "crates/ripr/tests/typescript_unseen_write.rs::a_check_that_may_reach_the_written_value_keeps_its_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/one_value_check.rs::single_value_matcher",
+  "crates/ripr/src/analysis/language/typescript/one_value_check.rs::SingleValueReach::is_missed_by",
+  "crates/ripr/src/analysis/language/typescript/unseen_write.rs::UnseenWrite::missed_by",
+]

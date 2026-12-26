@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_unseen_write.rs|Command::new|1|typescript-preview|#21457: integration test runs the worktree-built ripr binary against one isolated temp TypeScript workspace per table to prove that a changed value written to an argument is credited only to a check that can reach it; no shell, network, or user-repository mutation.
