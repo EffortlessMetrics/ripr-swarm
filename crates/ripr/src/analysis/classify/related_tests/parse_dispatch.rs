@@ -37,7 +37,8 @@
 //! that tie an assertion to the owner's call by name cannot see which
 //! assertion holds its result. [`assertion_misses_parse_result`] therefore
 //! admits an assertion only when a compared operand is the parse result
-//! itself (or a local bound once to it); any other assertion of such a test
+//! itself (or a local bound once to it) and the other compared operand is
+//! provably parse-free ([`ParseFree`]); any other assertion of such a test
 //! says nothing about the owner.
 //!
 //! This only relates the test to the owner. Whether its assertion reveals a
@@ -673,17 +674,21 @@ pub(super) fn assertion_misses_parse_result(
     let Some(impl_type) = from_str_impl_type(owner) else {
         return false;
     };
-    let spells_owner = |call: &str| {
-        let call = compact(call);
-        call.contains(&format!("{impl_type}::from_str"))
-            || call.contains(&format!("<{impl_type}as"))
-    };
-    if test
+    let mut from_str_calls = test
         .calls
         .iter()
-        .any(|call| call.name == "from_str" && spells_owner(&call.text))
-    {
-        return false;
+        .filter(|call| call.name == "from_str")
+        .peekable();
+    if from_str_calls.peek().is_some() {
+        let crate_names = crate::analysis::classify::owner_import_crate_names(
+            index,
+            Some(owner),
+            &test.file,
+            "from_str",
+        );
+        if from_str_calls.any(|call| spells_from_str_of(&call.text, impl_type, &crate_names)) {
+            return false;
+        }
     }
     let scopes = parse_scopes(test, index);
     if scopes
@@ -696,12 +701,108 @@ pub(super) fn assertion_misses_parse_result(
     let holder = scopes
         .iter()
         .find(|scope| (scope.start_line..=scope.end_line).contains(&assertion_line));
-    !holder.is_some_and(|scope| compares_parse_result(test, scope, assertion_text, impl_type))
+    !holder
+        .is_some_and(|scope| compares_parse_result(index, test, scope, assertion_text, impl_type))
+}
+
+/// Whether `text` writes a path to the `from_str` of the type named exactly
+/// `impl_type`: `T::from_str`, `<T>::from_str` or `<T as FromStr>::from_str`.
+/// The type is a whole path segment, so `BigT` is another type, and a
+/// qualified path must start at `crate`, `self`, `super` or the owner's crate.
+fn spells_from_str_of(
+    text: &str,
+    impl_type: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    let masked = mask_comments_and_strings(text);
+    let tokens = path_tokens(&masked);
+    // Whether `segments` is written as a path that ends at the owner's type.
+    let names_owner = |segments: &[&str]| {
+        segments.last() == Some(&impl_type)
+            && (segments.len() == 1
+                || matches!(segments[0], "crate" | "self" | "super")
+                || crate_names.contains(segments[0]))
+    };
+    tokens.iter().enumerate().any(|(at, &token)| {
+        if token != "from_str" || at < 2 || tokens[at - 1] != "::" {
+            return false;
+        }
+        let qualifier = &tokens[..at - 1];
+        if qualifier.last() != Some(&">") {
+            let start = qualifier
+                .iter()
+                .rposition(|&token| token != "::" && !is_path_word(token))
+                .map_or(0, |before| before + 1);
+            // `<X as Y>::T::from_str` names an associated item, not `T`.
+            if start > 0 && qualifier[start - 1] == ">" && qualifier.get(start) == Some(&"::") {
+                return false;
+            }
+            return names_owner(&path_segments(&qualifier[start..]));
+        }
+        let mut depth = 0usize;
+        let Some(open) = qualifier.iter().rposition(|&token| {
+            depth = match token {
+                ">" => depth + 1,
+                "<" => depth.saturating_sub(1),
+                _ => depth,
+            };
+            depth == 0
+        }) else {
+            return false;
+        };
+        let inner = &qualifier[open + 1..qualifier.len() - 1];
+        let (self_ty, trait_ty) = match inner.iter().position(|&token| token == "as") {
+            Some(split) => (&inner[..split], Some(&inner[split + 1..])),
+            None => (inner, None),
+        };
+        self_ty
+            .iter()
+            .all(|&token| token == "::" || is_path_word(token))
+            && names_owner(&path_segments(self_ty))
+            && trait_ty.is_none_or(|trait_ty| {
+                is_from_str_trait(trait_ty.concat().trim_start_matches("::"))
+            })
+    })
+}
+
+/// Identifiers (without a raw `r#`), `::` and single punctuation of `masked`.
+fn path_tokens(masked: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = masked.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let body = rest.strip_prefix("r#").unwrap_or(rest);
+        let word = body
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(body.len());
+        let (token, after) = if word > 0 {
+            body.split_at(word)
+        } else if let Some(after) = rest.strip_prefix("::") {
+            ("::", after)
+        } else {
+            rest.split_at(first.len_utf8())
+        };
+        tokens.push(token);
+        rest = after.trim_start();
+    }
+    tokens
+}
+
+fn is_path_word(token: &str) -> bool {
+    token != "as" && token.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+}
+
+fn path_segments<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
+    tokens
+        .iter()
+        .copied()
+        .filter(|&token| token != "::")
+        .collect()
 }
 
 /// Whether one compared operand of `assertion_text` is the value of a linked
-/// parse in `scope` and the other names no parse of its own.
+/// parse in `scope` and the other is provably parse-free.
 fn compares_parse_result(
+    index: &RustIndex,
     test: &TestSummary,
     scope: &TestSummary,
     assertion_text: &str,
@@ -721,30 +822,223 @@ fn compares_parse_result(
     let locals = parse_locals(&scope.body, &receivers, impl_type);
     let Some((name, operands)) = macro_operands(assertion_text) else {
         // A smoke `unwrap`/`expect` line is its own, weak, oracle.
-        let compact = compact(assertion_text);
-        return receivers
-            .iter()
-            .any(|receiver| compact.contains(&format!("{}.parse::<{impl_type}>()", receiver)));
+        let line = compact(assertion_text);
+        return receivers.iter().any(|receiver| {
+            let parse = compact(&format!("{receiver}.parse::<{impl_type}>()"));
+            // The whole receiver: `s` is not the tail of `others` or `a.s`.
+            line.match_indices(&parse).any(|(at, _)| {
+                !line[..at]
+                    .ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.' | ':'))
+            })
+        });
     };
     let equality = name.ends_with("_eq") || name.ends_with("_ne");
     let compared = operands.iter().take(if equality { 2 } else { 1 });
     let mut results = 0usize;
-    let mut others_name_a_parse = false;
+    let mut others_parse_free = true;
     for operand in compared {
         if operand_is_parse_result(operand, &receivers, &locals, impl_type, !equality) {
             results += 1;
-        } else {
-            let masked = mask_comments_and_strings(operand);
-            others_name_a_parse |= masked
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                .any(|word| {
-                    word == "parse"
-                        || word == "from_str"
-                        || locals.iter().any(|local| local == word)
-                });
+        } else if equality {
+            others_parse_free &= ParseFree::of(index, test, scope).is_some_and(|free| {
+                operand_expression(operand).is_some_and(|expression| free.holds(&expression, 0))
+            });
         }
     }
-    results == 1 && !others_name_a_parse
+    results == 1 && others_parse_free
+}
+
+/// The values of one body that are provably built without a parse: literals,
+/// tuple-struct and variant constructors and paths that are no local, a
+/// non-`mut` local bound once to such a value, and a lending helper's
+/// parameter that every call in the test body fills with one. Anything else (a
+/// call, a macro, a pattern or loop binding, a closure parameter, a `mut`,
+/// rebound or deferred local) is not proven, so it keeps the admission off.
+struct ParseFree<'a> {
+    index: &'a RustIndex,
+    test: &'a TestSummary,
+    scope: &'a TestSummary,
+    function: ast::Fn,
+}
+
+/// Longest chain of bindings [`ParseFree`] follows.
+const BINDING_DEPTH: usize = 8;
+
+impl<'a> ParseFree<'a> {
+    fn of(index: &'a RustIndex, test: &'a TestSummary, scope: &'a TestSummary) -> Option<Self> {
+        let function = parse_clean_source_file(&scope.body)?
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        Some(Self {
+            index,
+            test,
+            scope,
+            function,
+        })
+    }
+
+    fn holds(&self, expression: &ast::Expr, depth: usize) -> bool {
+        let free = |inner: Option<ast::Expr>| inner.is_some_and(|inner| self.holds(&inner, depth));
+        match expression {
+            ast::Expr::Literal(_) => true,
+            ast::Expr::ParenExpr(paren) => free(paren.expr()),
+            ast::Expr::RefExpr(reference) => free(reference.expr()),
+            ast::Expr::PrefixExpr(prefix) => free(prefix.expr()),
+            ast::Expr::CastExpr(cast) => free(cast.expr()),
+            ast::Expr::FieldExpr(field) => free(field.expr()),
+            ast::Expr::BinExpr(binary) => free(binary.lhs()) && free(binary.rhs()),
+            ast::Expr::TupleExpr(tuple) => tuple.fields().all(|field| self.holds(&field, depth)),
+            ast::Expr::ArrayExpr(array) => array
+                .syntax()
+                .children()
+                .filter_map(ast::Expr::cast)
+                .all(|element| self.holds(&element, depth)),
+            ast::Expr::RecordExpr(record) => record.record_expr_field_list().is_some_and(|list| {
+                list.spread()
+                    .is_none_or(|spread| self.holds(&spread, depth))
+                    && list.fields().all(|field| match field.expr() {
+                        Some(value) => self.holds(&value, depth),
+                        None => false,
+                    })
+            }),
+            ast::Expr::MethodCallExpr(call) => {
+                call.name_ref()
+                    .is_some_and(|name| matches!(&*name.text(), "to_string" | "to_owned" | "clone"))
+                    && call.generic_arg_list().is_none()
+                    && call
+                        .arg_list()
+                        .is_some_and(|list| list.args().next().is_none())
+                    && free(call.receiver())
+            }
+            ast::Expr::CallExpr(call) => {
+                let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+                    return false;
+                };
+                let written = compact(&callee.syntax().text().to_string());
+                let name = written.rsplit("::").next().unwrap_or_default();
+                // `Size(7)`, `Ok(..)`, `Error::Bad(..)`: constructors by
+                // their case, unless the workspace has a function so named.
+                let constructor = name.starts_with(|ch: char| ch.is_ascii_uppercase())
+                    && !self.binds(&written)
+                    && !self
+                        .index
+                        .functions()
+                        .iter()
+                        .any(|function| function.name == name);
+                (constructor || written == "String::from")
+                    && call
+                        .arg_list()
+                        .is_some_and(|list| list.args().all(|arg| self.holds(&arg, depth)))
+            }
+            ast::Expr::PathExpr(path) => {
+                let written = compact(&path.syntax().text().to_string());
+                if self.binds(&written) {
+                    return depth < BINDING_DEPTH && self.binding_holds(&written, depth + 1);
+                }
+                // A lower-case name the body does not bind may be bound by a
+                // macro; a constant or unit constructor is upper-case.
+                written.contains("::")
+                    || written.starts_with(|ch: char| ch.is_ascii_uppercase())
+                        && !self.declares_static(&written)
+            }
+            _ => false,
+        }
+    }
+
+    fn patterns(&self, name: &str) -> impl Iterator<Item = ast::IdentPat> {
+        self.function
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter(move |pat| pat.name().is_some_and(|bound| bound.text() == name))
+    }
+
+    fn binds(&self, name: &str) -> bool {
+        self.patterns(name).next().is_some()
+    }
+
+    /// Whether the test's file declares a `static` of that name, whose lazy
+    /// value may come from a parse.
+    fn declares_static(&self, name: &str) -> bool {
+        self.index
+            .files()
+            .get(&self.test.file)
+            .is_some_and(|facts| {
+                let masked = mask_comments_and_strings(&facts.data().source);
+                let words: Vec<&str> = masked
+                    .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                words
+                    .windows(2)
+                    .any(|pair| matches!(pair[0], "static" | "ref") && pair[1] == name)
+            })
+    }
+
+    fn binding_holds(&self, name: &str, depth: usize) -> bool {
+        let mut patterns = self.patterns(name);
+        let (Some(pattern), None) = (patterns.next(), patterns.next()) else {
+            return false;
+        };
+        if pattern.mut_token().is_some() {
+            return false;
+        }
+        let Some(parent) = pattern.syntax().parent() else {
+            return false;
+        };
+        if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
+            return statement
+                .initializer()
+                .is_some_and(|value| self.holds(&value, depth));
+        }
+        helper_param_position(&self.function, &parent).is_some_and(|position| {
+            self.scope.start_line != self.test.start_line && self.arguments_hold(position, depth)
+        })
+    }
+
+    /// Whether the test body calls the helper only in ways that are read here,
+    /// each filling `position` with a parse-free value.
+    fn arguments_hold(&self, position: usize, depth: usize) -> bool {
+        let Some(caller) = ParseFree::of(self.index, self.test, self.test) else {
+            return false;
+        };
+        let name = self.scope.name.as_str();
+        let calls: Vec<ast::CallExpr> = caller
+            .function
+            .syntax()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .filter(|call| {
+                call.expr()
+                    .is_some_and(|callee| callee.syntax().text() == name)
+            })
+            .collect();
+        // A call inside a macro has no node; it is an unread argument.
+        let masked = mask_comments_and_strings(&self.test.body);
+        let tokens = path_tokens(&masked);
+        let written = tokens
+            .windows(2)
+            .filter(|pair| pair[0] == name && pair[1] == "(")
+            .count();
+        !calls.is_empty()
+            && calls.len() == written
+            && calls.iter().all(|call| {
+                call.arg_list()
+                    .and_then(|list| list.args().nth(position))
+                    .is_some_and(|argument| caller.holds(&argument, depth))
+            })
+    }
+}
+
+/// The position of the parameter whose pattern sits under `parent` in
+/// `function`'s own list. A closure parameter has none.
+fn helper_param_position(function: &ast::Fn, parent: &ra_ap_syntax::SyntaxNode) -> Option<usize> {
+    function
+        .param_list()?
+        .params()
+        .position(|param| param.syntax() == parent)
 }
 
 /// `text` without whitespace.
@@ -797,16 +1091,21 @@ fn receiver_value_is_known(test: &TestSummary, scope: &TestSummary, receiver: &s
     else {
         return false;
     };
+    // A `mut` binding may no longer hold what the source gave it.
+    if pat.mut_token().is_some() {
+        return false;
+    }
     let Some(parent) = pat.syntax().parent() else {
         return false;
     };
     if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
         return statement.initializer().is_some_and(is_string_literal);
     }
-    let Some(position) = parent
-        .parent()
-        .and_then(ast::ParamList::cast)
-        .and_then(|list| list.params().position(|param| param.syntax() == &parent))
+    let Some(position) = tree
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| helper_param_position(&function, &parent))
     else {
         return false;
     };
@@ -927,19 +1226,20 @@ fn operand_is_parse_result(
                 operand_is_parse_result(scrutinee, receivers, locals, impl_type, false)
             });
     }
+    operand_expression(operand).is_some_and(|expression| {
+        expression_is_parse_result(&expression, receivers, locals, impl_type, boolean)
+    })
+}
+
+/// The operand text read as one expression.
+fn operand_expression(operand: &str) -> Option<ast::Expr> {
     let wrapped = format!("fn ripr_operand() {{ let _ = {operand}; }}");
-    parse_clean_source_file(&wrapped)
-        .and_then(|parsed| {
-            parsed
-                .tree()
-                .syntax()
-                .descendants()
-                .find_map(ast::LetStmt::cast)?
-                .initializer()
-        })
-        .is_some_and(|expression| {
-            expression_is_parse_result(&expression, receivers, locals, impl_type, boolean)
-        })
+    parse_clean_source_file(&wrapped)?
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?
+        .initializer()
 }
 
 fn expression_is_parse_result(

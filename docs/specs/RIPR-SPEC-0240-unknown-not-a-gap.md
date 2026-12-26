@@ -1232,9 +1232,24 @@ the change, and counts above weak, only when one compared operand is the parse
 result itself (possibly unwrapped, expected to fail, converted with
 `to_string`, or projected to a field; a local bound once to it; or under
 `assert!` also `matches!`, `is_ok`, `is_err`), its receiver's value is spelled
-in the source (a literal, or a helper parameter a test call fills with one),
-and the other operand names no parse. Any other assertion reads
-`observation_unconfirmed`.
+in the source (a literal, or a non-`mut` binding or helper parameter a literal
+fills),
+and the other operand is provably parse-free. That rule fails closed. A
+parse-free value is a literal; a tuple-struct or variant constructor (by its
+upper-case name, with no workspace function so named), a record expression or
+`String::from` of parse-free values; a path that is no local binding
+(qualified, or upper-case and no `static` of the test file); `to_string`,
+`to_owned` or `clone` of a parse-free value; a non-`mut` local bound exactly
+once by `let` to a parse-free initializer; or a helper parameter that every
+call in the test body fills with a parse-free value. Any other operand (a
+function or method call, a macro, a pattern, loop or closure binding, a `mut`,
+rebound, shadowed or deferred local) keeps the admission off. Any other
+assertion reads `observation_unconfirmed`.
+
+The test spells the type's own `from_str` only by a path whose type segment is
+exactly `T` (`T::from_str`, `<T as FromStr>::from_str`, or `T` qualified from
+`crate`, `self`, `super` or the owner's crate); `BigT::from_str` is another
+type and leaves the rule above in force.
 
 An annotated binding (`let v: Result<T, E> = "1".parse();`), another target
 type (`app::T`, `_`, an alias), a chain or `String` receiver, a helper in
