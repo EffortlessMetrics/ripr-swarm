@@ -6788,6 +6788,10 @@ fn non_rust_programming_policy_requires_retention_rule() {
         )
         .is_some()
     );
+    for file in ["replay_stryker.py", "test_replay_stryker.py"] {
+        let path = format!("benchmarks/mutation_spot_check/{file}");
+        assert!(non_rust_programming_retention_reason(&path).is_some());
+    }
     assert!(
         non_rust_programming_retention_reason("benchmarks/mutation_spot_check/other.py").is_none()
     );
@@ -8510,7 +8514,11 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
         std::fs::read_to_string(root.join(".github/workflows").join(name))
             .map_err(|error| format!("failed to read {name}: {error}"))
     };
-    for name in ["release-server-binaries.yml", "publish-extension.yml"] {
+    for name in [
+        "release-server-binaries.yml",
+        "release-vsix.yml",
+        "publish-extension.yml",
+    ] {
         let workflow = read(name)?;
         let triggers = workflow_trigger_keys(&workflow)
             .ok_or_else(|| format!("{name} has no block-form `on:` declaration"))?;
@@ -8557,11 +8565,11 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
         );
     }
     // One dispatch authorizes exactly one channel: zero or two must fail
-    // before anything packages, publishes or touches the Release.
+    // before anything is admitted or published.
     if !extension.contains("true/false | false/true) ;;") {
         return Err("publish-extension.yml must admit exactly one marketplace channel".to_string());
     }
-    for job in ["package", "verify-server-assets", "attach-release-asset"] {
+    for job in ["package", "verify-server-assets"] {
         let needs = extension
             .split_once(&format!("\n  {job}:\n"))
             .map(|(_, rest)| {
@@ -8595,9 +8603,13 @@ fn release_workflows_publish_only_by_explicit_dispatch() -> Result<(), String> {
                 .to_string(),
         );
     }
-    if extension.contains("gh release create") || extension.contains("--clobber") {
+    // ripr#1646: the release transaction is the only GitHub Release writer.
+    if ["gh release create", "gh release upload", "--clobber"]
+        .iter()
+        .any(|write| extension.contains(write))
+    {
         return Err(
-            "publish-extension.yml must not create the GitHub Release or replace an asset"
+            "publish-extension.yml must not create the GitHub Release or write an asset"
                 .to_string(),
         );
     }
@@ -8927,6 +8939,11 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             "needs a non-numeric glibc version that the ${GLIBC_FLOOR} floor cannot bound\"\n            exit 1\n          fi",
             "if grep -v -x -E '[0-9][0-9.]*' glibc-need-names.txt; then",
             "      - name: Verify Linux glibc floor\n        if: runner.os == 'Linux'\n",
+            "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
+            "CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:",
+            "if exist %SystemRoot%\\System32\\vcruntime140.dll exit 3",
+            "if ($cleanExit -ne 0 -or -not $cleanVersion -or $cleanVersion -ne $expectedVersion) { throw",
+            "if ($checkExit -ne 0 -or $findings.Count -eq 0) { throw",
         ] {
             if !candidate.contains(marker) {
                 return Err(format!(
@@ -9073,6 +9090,22 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
         (
             "raised glibc floor",
             workflow.replacen("GLIBC_FLOOR: \"2.34\"", "GLIBC_FLOOR: \"2.39\"", 1),
+        ),
+        (
+            "clean Windows start skipped",
+            workflow.replacen(
+                "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
+                "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: false\n",
+                1,
+            ),
+        ),
+        (
+            "clean Windows image that carries the runtime",
+            workflow.replacen("vcruntime140.dll exit 3", "vcruntime140.dll exit 0", 1),
+        ),
+        (
+            "clean Windows start that cannot fail",
+            workflow.replacen("if ($cleanExit -ne 0 -or", "if ($false -and", 1),
         ),
         (
             "token credential",
@@ -9531,11 +9564,13 @@ jobs:
   rust-github:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
@@ -9545,11 +9580,13 @@ jobs:
   rust-github-tests:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-test-shards.yml
   docs-gate:
     name: Ripr Docs Gate
@@ -10301,8 +10338,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&any_label_request)
     );
     let skippable_result = workflow.replace(
-        "    if: always()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
-        "    if: success()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (success())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
     );
     assert_ne!(
         skippable_result, workflow,
@@ -10311,7 +10348,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     assert!(
         routed_rust_ready_event_contract_violations(&skippable_result)
             .iter()
-            .any(|violation| violation.contains("job-level `if: always()`")),
+            .any(|violation| violation.contains("result job must keep the job-level")),
         "a skippable result reports success when skipped: {:?}",
         routed_rust_ready_event_contract_violations(&skippable_result)
     );
@@ -10342,7 +10379,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -10395,6 +10432,10 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         .replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')\n",
             "true)\n",
+        )
+        .replace(
+            "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))\n",
+            "true))\n",
         );
         assert_ne!(
             unguarded, workflow,
@@ -53703,7 +53744,7 @@ does_not_prove = "It does not demonstrate compiled analyzer behavior."
 
 [[pack]]
 id = "release-package"
-paths = ["Cargo.toml", "Cargo.lock", "crates/ripr/Cargo.toml", "CHANGELOG.md", "editors/vscode/package.json", "editors/vscode/package-lock.json", ".github/workflows/publish-extension.yml", ".github/workflows/release-server-binaries.yml", ".github/workflows/package-family-qualification.yml"]
+paths = ["Cargo.toml", "Cargo.lock", "crates/ripr/Cargo.toml", "CHANGELOG.md", "editors/vscode/package.json", "editors/vscode/package-lock.json", ".github/workflows/publish-extension.yml", ".github/workflows/release-vsix.yml", ".github/workflows/release-server-binaries.yml", ".github/workflows/package-family-qualification.yml"]
 required_commands = ["cargo test --workspace", "cargo clippy --workspace --all-targets -- -D warnings", "cargo xtask check-pr", "cargo package -p ripr --list", "cargo xtask publish-dry-run", "cargo xtask release-readiness"]
 advisory_commands = []
 ci_lane = "release-readiness-proof"

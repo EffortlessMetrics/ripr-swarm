@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "RIPR-SPEC-0238 example 29: the related test calls a fake client's .patch(\"/x\") and asserts `parse_with_patch_call(\"1\") == 2`, which fails for 3. ripr reports static_unknown with mocked_module (limited, acceptable); the spec says a non-mock .patch call is no limit and credits exposed.",
+  "reasoning": "RIPR-SPEC-0238 example 29 credits the exact check of `parse_with_patch_call(\"1\") == 2`, which fails for 3. The fake HTTP client’s `.patch(\"/x\")` call does not patch a module.",
   "labeling_observation": {
     "ripr_commit": "127309619",
     "full_checkout_verdict": "limited",
@@ -44,5 +44,6 @@
   },
   "spec_examples": [
     "RIPR-SPEC-0238#29"
-  ]
+  ],
+  "record_evidence": true
 }

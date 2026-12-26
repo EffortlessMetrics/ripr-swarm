@@ -1330,3 +1330,63 @@ fn workflow_receipt_recognition_follows_producer_shape() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Each member the producer always writes is checked on its own: a receipt
+/// that is right everywhere else is still not the producer's.
+#[test]
+fn one_foreign_member_is_enough_to_refuse_a_workflow_receipt() -> Result<(), String> {
+    let verify: Value =
+        serde_json::from_str(agent_verify_json()).map_err(|error| error.to_string())?;
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let mut provenance = fixed_provenance();
+    provenance.before_artifact.sha256 = digest.clone();
+    provenance.after_artifact.sha256 = digest.clone();
+    provenance.verify_artifact.sha256 = digest;
+    let rendered = render_agent_receipt_value_json(
+        &verify,
+        "target/ripr/workflow/agent-verify.json".to_string(),
+        "seam-a",
+        Some("pricing_boundary"),
+        &["cargo test pricing_boundary".to_string()],
+        provenance,
+        AgentReceiptAnalysisOutcome::Present(Box::new(test_complete_analysis_outcome()?)),
+    )?;
+    let genuine: Value = serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+    assert!(is_agent_workflow_receipt(&genuine), "control: {genuine}");
+
+    let short = format!("sha256:{}", "a".repeat(63));
+    let not_hex = format!("sha256:{}", "g".repeat(64));
+    for (pointer, value) in [
+        ("/tool", "other"),
+        ("/schema_version", "0.0"),
+        ("/status", "invalid"),
+        ("/provenance/seam_id", "seam-b"),
+        ("/provenance/movement", "other"),
+        ("/verification/status", "passed"),
+        ("/seam/seam_id", " "),
+        ("/summary/next_action/kind", " "),
+        ("/inputs/before", " "),
+        ("/provenance/before_artifact/path", " "),
+        ("/provenance/after_artifact/sha256", &short),
+        ("/provenance/verify_artifact/sha256", &not_hex),
+    ] {
+        let mut document = genuine.clone();
+        *document
+            .pointer_mut(pointer)
+            .ok_or_else(|| format!("the producer writes {pointer}: {genuine}"))? =
+            Value::from(value);
+        assert!(!is_agent_workflow_receipt(&document), "{pointer}");
+    }
+    let mut numbered = genuine.clone();
+    numbered["test_changed"] = Value::from(1);
+    assert!(!is_agent_workflow_receipt(&numbered), "test_changed");
+    // The repair loop's receipt carries this member; the workflow's does not.
+    let mut other_kind = genuine.clone();
+    other_kind["canonical_gap_id"] = Value::from("gap:a");
+    assert!(!is_agent_workflow_receipt(&other_kind), "canonical_gap_id");
+    // A receipt that names no changed test is still the producer's.
+    let mut unnamed = genuine;
+    unnamed["test_changed"] = Value::Null;
+    assert!(is_agent_workflow_receipt(&unnamed));
+    Ok(())
+}

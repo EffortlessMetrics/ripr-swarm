@@ -1,0 +1,21 @@
+# A method result both branches of a changed comparison give (#20307).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/equal_branch_projection_20307.rs::a_projection_both_branches_answer_alike_is_not_an_exact_observation",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/operand_change/tests.rs::a_returned_value_also_reads_the_names_it_is_spelled_with",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/operand_change/body_owner.rs",
+]
+fixtures = [
+  "fixtures/equal_branch_length_not_exact",
+  "fixtures/branch_value_kept_apart_by_element",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/equal_branch_length_not_exact",
+  "fixtures/branch_value_kept_apart_by_element",
+]

@@ -1017,6 +1017,184 @@ fn a_test_with_one_result_for_both_values_does_not_clear_the_constant() -> Resul
     Ok(())
 }
 
+/// When the diff also edits the reader, the old value was read by another
+/// text, so a test of the new value may have passed before too. An edit to
+/// another function of the file takes nothing away.
+#[test]
+fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), String> {
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let source = |factor: u32, body: &str, rest: &str| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n{body}}}\n{rest}"
+        )
+    };
+    let read = "    n * FACTOR\n";
+    let old_reader = "\npub fn older(n: u32) -> u32 {\n    n + 1\n}\n";
+    for (old, new, cleared) in [
+        // `n * 5` becomes `n * FACTOR`: both versions return 10.
+        (source(3, "    n * 5\n", ""), source(5, read, ""), false),
+        (
+            source(3, "    let n = n + 1;\n    n * FACTOR + 1\n", ""),
+            source(5, "    n * FACTOR\n", ""),
+            false,
+        ),
+        // An attribute that leaves the body as written is no edit.
+        (
+            source(3, read, "").replace("pub fn", "#[allow(clippy::all)]\npub fn"),
+            source(5, read, "").replace("pub fn", "#[must_use]\npub fn"),
+            true,
+        ),
+        // A removed twin of the reader.
+        (
+            format!(
+                "{}\n#[cfg(not(windows))]\npub fn scale(n: u32) -> u32 {{\n    n * 5\n}}\n",
+                source(3, read, "").replace("pub fn", "#[cfg(windows)]\npub fn")
+            ),
+            source(5, read, ""),
+            false,
+        ),
+        (
+            source(3, read, old_reader),
+            source(5, read, &old_reader.replace("n + 1", "n + 2")),
+            true,
+        ),
+        // A comment is no edit of the reader.
+        (
+            source(3, read, "").replace("pub fn", "/// Times 3.\npub fn"),
+            source(5, read, "").replace("pub fn", "/// Times 5.\npub fn"),
+            true,
+        ),
+        (
+            source(3, "    n * FACTOR // three\n", ""),
+            source(5, "    n * FACTOR // five\n", ""),
+            true,
+        ),
+        // The name may have been the imported constant before.
+        (
+            format!(
+                "mod two {{\n    pub const FIVE: u32 = 5;\n}}\n#[cfg(not(windows))]\nuse two::FIVE as FACTOR;\n#[cfg(windows)]\n{}",
+                source(3, read, "")
+            ),
+            format!(
+                "mod two {{\n    pub const FIVE: u32 = 5;\n}}\n{}",
+                source(5, read, "")
+            ),
+            false,
+        ),
+        (
+            format!(
+                "mod two {{\n    pub const FACTOR: u32 = 3;\n}}\nmod five;\nuse five::FACTOR;\n{}",
+                source(3, read, "").replace("pub const FACTOR: u32 = 3;\n", "")
+            ),
+            format!("mod two {{}}\nmod five;\n{}", source(5, read, "")),
+            false,
+        ),
+        // The whole file may have been left out for a twin of it.
+        (
+            format!("#![cfg(windows)]\n{}", source(3, read, "")),
+            source(5, read, ""),
+            false,
+        ),
+        (
+            format!("#![cfg_attr(unix, cfg(windows))]\n{}", source(3, read, "")),
+            source(5, read, ""),
+            false,
+        ),
+        (
+            format!("#![cfg_attr(windows, no_std)]\n{}", source(3, read, "")),
+            format!("#![cfg_attr(windows, no_std)]\n{}", source(5, read, "")),
+            true,
+        ),
+        // The same name removed elsewhere is no edit of the reader.
+        (
+            source(3, read, "\npub const TWICE: u32 = FACTOR * 2;\n"),
+            source(5, read, "\npub const TWICE: u32 = 2 * FACTOR;\n"),
+            true,
+        ),
+    ] {
+        let repo = Repo::create(&old, &new, test)?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{new}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: the module of the constant and its reader may have been left out
+/// for a twin that already gave the new result.
+#[test]
+fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), String> {
+    let module = |factor: u32| {
+        format!(
+            "pub mod m {{\n    pub const FACTOR: u32 = {factor};\n    pub fn scale(n: u32) -> u32 {{\n        n * FACTOR\n    }}\n}}\n"
+        )
+    };
+    let twin = "#[cfg(not(windows))]\npub mod m {\n    pub fn scale(n: u32) -> u32 {\n        n * 5\n    }\n}\n";
+    let twin_by_import = "mod alt {\n    pub fn times(n: u32) -> u32 {\n        n * 5\n    }\n}\n#[cfg(not(windows))]\npub mod m {\n    pub use crate::alt::times as scale;\n}\n";
+    let test = "use fx::m::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    for (old, cleared) in [
+        (module(3), true),
+        (format!("#[doc(hidden)]\n{}", module(3)), true),
+        (format!("{twin}#[cfg(windows)]\n{}", module(3)), false),
+        (
+            format!("{twin_by_import}#[cfg(windows)]\n{}", module(3)),
+            false,
+        ),
+        (
+            format!(
+                "{twin_by_import}{}",
+                module(3).replace("mod m {\n", "mod m {\n    #![cfg(windows)]\n")
+            ),
+            false,
+        ),
+    ] {
+        let repo = Repo::create(&old, &module(5), test)?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{old}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: an unedited `format!` in the reader may have been the file's own
+/// macro, which gave the same text for the old value.
+#[test]
+fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> {
+    let test = "use fx::label;\n\n#[test]\nfn labels() {\n    assert_eq!(label(), \"v12\");\n}\n";
+    let source = |limit: u32| {
+        format!(
+            "pub const LIMIT: u32 = {limit};\n\npub fn label() -> String {{\n    format!(\"v{{}}\", LIMIT)\n}}\n"
+        )
+    };
+    let shadow = "macro_rules! format {\n    ($($t:tt)*) => { String::from(\"v12\") };\n}\n";
+    // A macro the reader does not call takes nothing away.
+    let other = "macro_rules! String {\n    () => { 3 };\n}\n";
+    for (old, cleared) in [
+        (source(10), true),
+        (format!("{other}{}", source(10)), true),
+        (format!("{shadow}{}", source(10)), false),
+        (
+            format!("{}{}", shadow.replace("format", "r#format"), source(10)),
+            false,
+        ),
+    ] {
+        let repo = Repo::create(&old, &source(12), test)?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with LIMIT = 12 and fails with 10"),
+            cleared,
+            "{old}\n{check}"
+        );
+    }
+    Ok(())
+}
+
 /// `demo::scale(..)` is the reader as much as an imported `scale(..)`, and an
 /// ignored sibling test takes nothing from the test that runs.
 #[test]

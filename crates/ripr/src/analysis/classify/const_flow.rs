@@ -19,7 +19,9 @@ mod admission;
 mod assoc;
 pub(super) mod expr;
 
-pub(in crate::analysis) use self::admission::{const_items_are_plain, test_calls_the_readers};
+pub(in crate::analysis) use self::admission::{
+    const_items_are_plain, readers_are_unedited, test_calls_the_readers,
+};
 pub(in crate::analysis) use self::assoc::associated_const_binding;
 use std::collections::BTreeMap;
 
