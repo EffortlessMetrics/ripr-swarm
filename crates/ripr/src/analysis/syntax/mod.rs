@@ -141,3 +141,6 @@ pub(crate) use source_snapshot::{
 };
 pub(crate) use tolerance_macro::{ToleranceCall, ToleranceOperand};
 pub(crate) use top_level_loads::rust_unconditional_top_level_loads;
+
+// History-sync join: names only the import uses, apart from the lists main edits.
+pub(crate) use owner_pin::source_item_builtin_name_holds;

@@ -35,7 +35,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: Size(size + 1_000_000)
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches returned value: Size(size + 1_000_000) (line 10)
   - related test src/lib.rs:23 test_comparison uses weak relational check oracle: assert!(Size::kb(1) < Size::eb(1)); misses: assertion too weak to tell the old behavior from the new
   - related test src/lib.rs:39 as_unit_conversions uses strong exact value oracle: assert_eq!(42.0, Size::kb(42).as_kb()); misses: no established call path to the changed code; linked by file location only

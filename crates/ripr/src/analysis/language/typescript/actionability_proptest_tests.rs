@@ -62,7 +62,7 @@ fn config() -> Config {
 /// step by the exhaustive match in `static_limit_kind_ordinal`: a new variant
 /// fails to compile there, and a variant added to the match but not to this
 /// array fails `static_limit_kind_list_is_complete_and_ordered`.
-const STATIC_LIMIT_KINDS: [StaticLimitKind; 41] = [
+const STATIC_LIMIT_KINDS: [StaticLimitKind; 42] = [
     StaticLimitKind::DynamicDispatch,
     StaticLimitKind::Metaprogramming,
     StaticLimitKind::MissingImportGraph,
@@ -93,6 +93,7 @@ const STATIC_LIMIT_KINDS: [StaticLimitKind; 41] = [
     StaticLimitKind::RustPinnedShapeUnresolved,
     StaticLimitKind::RustImplicitCallUnresolved,
     StaticLimitKind::RustIndirectOwnerCallUnresolved,
+    StaticLimitKind::RustObserverDispatchUnresolved,
     StaticLimitKind::RustCallerLoopSelectorUnresolved,
     StaticLimitKind::ProofHarnessNotEvaluated,
     StaticLimitKind::RustInherentReceiverUnestablished,
@@ -138,23 +139,24 @@ fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
         StaticLimitKind::RustPinnedShapeUnresolved => 27,
         StaticLimitKind::RustImplicitCallUnresolved => 28,
         StaticLimitKind::RustIndirectOwnerCallUnresolved => 29,
-        StaticLimitKind::RustCallerLoopSelectorUnresolved => 30,
-        StaticLimitKind::ProofHarnessNotEvaluated => 31,
-        StaticLimitKind::RustInherentReceiverUnestablished => 32,
-        StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 33,
-        StaticLimitKind::TypescriptWorkspaceReadLimited => 34,
-        StaticLimitKind::RustFutureNeverPolled => 35,
-        StaticLimitKind::ActivationBoundaryInputUnresolved => 36,
-        StaticLimitKind::RustGatedDoctestUnread => 37,
-        StaticLimitKind::RustUnownedLiteralReaderUnresolved => 38,
-        StaticLimitKind::TestActivationUnresolved => 39,
-        StaticLimitKind::RustComputedArmInput => 40,
+        StaticLimitKind::RustObserverDispatchUnresolved => 30,
+        StaticLimitKind::RustCallerLoopSelectorUnresolved => 31,
+        StaticLimitKind::ProofHarnessNotEvaluated => 32,
+        StaticLimitKind::RustInherentReceiverUnestablished => 33,
+        StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 34,
+        StaticLimitKind::TypescriptWorkspaceReadLimited => 35,
+        StaticLimitKind::RustFutureNeverPolled => 36,
+        StaticLimitKind::ActivationBoundaryInputUnresolved => 37,
+        StaticLimitKind::RustGatedDoctestUnread => 38,
+        StaticLimitKind::RustUnownedLiteralReaderUnresolved => 39,
+        StaticLimitKind::TestActivationUnresolved => 40,
+        StaticLimitKind::RustComputedArmInput => 41,
     }
 }
 
 /// The largest ordinal `static_limit_kind_ordinal` assigns. Keep it equal to
 /// the last arm; the test below checks the array reaches it.
-const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 40;
+const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 41;
 
 #[test]
 fn static_limit_kind_list_is_complete_and_ordered() {

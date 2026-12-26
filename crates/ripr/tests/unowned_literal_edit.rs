@@ -217,8 +217,16 @@ fn each_missing_link_keeps_its_own_reading() -> Result<(), String> {
         assert_ne!(class(finding), "static_unknown", "{finding}");
         assert_eq!(limit(finding), None, "{finding}");
     }
+    // The quoting assertion reaches the literal through
+    // assertion_target_affinity alone, which the #12010 identity gate does
+    // not take as sink identity, so it reads weak, not refused (#17712).
     assert!(
-        quoted.iter().any(|finding| class(finding) == "exposed"),
+        quoted
+            .iter()
+            .any(|finding| class(finding) == "weakly_exposed"
+                && finding["ripr"]["discriminate"]["summary"]
+                    .as_str()
+                    .is_some_and(|summary| summary.contains("(identity_unresolved)"))),
         "{quoted:?}"
     );
     Ok(())

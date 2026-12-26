@@ -900,13 +900,96 @@ fn inventory_classified_seams_report_collect(
             index_build,
             config,
             &analyzed_production_files,
-            limit_and_source.clone(),
-            repair_ceiling,
-        ) {
-            Ok(pair) => {
+            SeamInventoryBounds {
+                limit_and_source: limit_and_source.clone(),
+                repair_ceiling,
+            },
+            |classified, limit_info, lexical_fallback_files, _index, pass, _total| {
+                let store_key = match (repair_ceiling, &limit_and_source) {
+                    (Some(ceiling), Some((limit, _))) if classified.len() > *limit => {
+                        repair_key(&key, ceiling)
+                    }
+                    _ => key.clone(),
+                };
                 trace_latency_phase("cold_compute", "ok", compute_started.elapsed());
-                pair
-            }
+                // #13340: never persist a fail-closed pass's transient
+                // stand-ins.
+                if pass.warm_failed() {
+                    trace_latency_phase(
+                        "cache_store",
+                        "skipped_evidence_incomplete",
+                        Duration::ZERO,
+                    );
+                    return Ok(());
+                }
+                // #17492: the evidence pass reads the tree again after the
+                // hashing read (target digests, filesystem currentness), so an
+                // edit during the walk can shape the result while the key still
+                // names the bytes hashed before it. Such a result answers
+                // neither tree: store it only when the corpus still reads as
+                // hashed and no evidence was withdrawn for currentness;
+                // otherwise the next stable run recomputes.
+                #[cfg(test)]
+                between_passes::run_before_store(root);
+                if classified
+                    .iter()
+                    .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
+                    || !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())?
+                {
+                    trace_latency_phase("cache_store", "skipped_corpus_changed", Duration::ZERO);
+                    return Ok(());
+                }
+                // Best-effort write: a write failure does not fail analysis. The
+                // result is already in memory; the next run just sees a miss again.
+                // Persist the limit_info so a warm-path load returns the correct run_status.
+                let cached_limit_info: Option<CachedSeamLimitInfo> = limit_info.map(Into::into);
+                let store_started = Instant::now();
+                trace_latency_phase(
+                    "cache_store",
+                    &format!(
+                        "start_classified_{}_limit_{}",
+                        classified.len(),
+                        store_limit
+                    ),
+                    Duration::ZERO,
+                );
+                let (store_status, _stored) = match cache
+                    .store_classified_seams_with_limit_and_fallback(
+                        &store_key,
+                        classified,
+                        cached_limit_info.as_ref(),
+                        lexical_fallback_files,
+                        store_limit,
+                    ) {
+                    Ok(status) => {
+                        if let Some(advisory) = &status.advisory {
+                            eprintln!("ripr: {advisory}");
+                        }
+                        (status.label, true)
+                    }
+                    Err(reason) => {
+                        eprintln!("ripr: repo seam cache store ignored ({reason})");
+                        let label = cache_store_status_label(&reason);
+                        family_store_failures.record_store_failure(
+                            PathBuf::from(CLASSIFIED_SEAM_STORE_FAILURE_PATH),
+                            FileFactStoreError {
+                                stage: FileFactStoreStage::ClassifiedSeamStore,
+                                message: reason,
+                            },
+                        );
+                        (label, false)
+                    }
+                };
+                trace_latency_phase("cache_store", &store_status, store_started.elapsed());
+
+                // The compact-classified family is not derived or published
+                // here. The repo-exposure summary was its last production
+                // reader, and since #18294 the summary reads this complete
+                // classified report instead (#19043).
+                Ok(())
+            },
+        ) {
+            Ok(pair) => pair,
             Err(err) => {
                 trace_latency_phase("cold_compute", "error", compute_started.elapsed());
                 trace_latency_phase("total", "error", total_started.elapsed());
@@ -917,75 +1000,7 @@ fn inventory_classified_seams_report_collect(
         (Some(ceiling), Some((limit, _))) if classified.len() > limit => repair_key(&key, ceiling),
         _ => key,
     };
-    // Best-effort write: a write failure does not fail analysis. The
-    // result is already in memory; the next run just sees a miss again.
-    // Persist the limit_info so a warm-path load returns the correct run_status.
-    let cached_limit_info: Option<CachedSeamLimitInfo> = limit_info.as_ref().map(Into::into);
-    let store_started = Instant::now();
-    trace_latency_phase(
-        "cache_store",
-        &format!(
-            "start_classified_{}_limit_{}",
-            classified.len(),
-            store_limit
-        ),
-        Duration::ZERO,
-    );
-    // #13340: a walk whose shared-table warm panicked answered every seam with
-    // the fail-closed stand-in. That is one run's transient fault, not a
-    // property of the inputs the key names, so it is never stored: the next
-    // run recomputes instead of replaying the stand-in as the cached result.
-    //
-    // The evidence pass reads the tree again after the hashing read (target
-    // digests, filesystem currentness), so an edit during the walk can shape
-    // the result while the key still names the bytes hashed before it. Such a
-    // result answers neither tree: store it only when the corpus still reads
-    // as hashed and no evidence was withdrawn for currentness; otherwise the
-    // next stable run recomputes instead of replaying this run's timing.
-    #[cfg(test)]
-    between_passes::run_before_store(root);
-    let store_status = if !evidence_limitations.is_empty() {
-        "skipped_evidence_incomplete".to_owned()
-    } else if classified
-        .iter()
-        .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
-        || !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())?
-    {
-        "skipped_corpus_changed".to_owned()
-    } else {
-        match cache.store_classified_seams_with_limit_and_fallback(
-            &key,
-            &classified,
-            cached_limit_info.as_ref(),
-            &lexical_fallback_files,
-            store_limit,
-        ) {
-            Ok(status) => {
-                if let Some(advisory) = &status.advisory {
-                    eprintln!("ripr: {advisory}");
-                }
-                status.label
-            }
-            Err(reason) => {
-                eprintln!("ripr: repo seam cache store ignored ({reason})");
-                let label = cache_store_status_label(&reason);
-                family_store_failures.record_store_failure(
-                    PathBuf::from(CLASSIFIED_SEAM_STORE_FAILURE_PATH),
-                    FileFactStoreError {
-                        stage: FileFactStoreStage::ClassifiedSeamStore,
-                        message: reason,
-                    },
-                );
-                label
-            }
-        }
-    };
-    trace_latency_phase("cache_store", &store_status, store_started.elapsed());
-    // The compact-classified family is not derived or published here. The
-    // repo-exposure summary was its last production reader, and since #18294
-    // the summary reads this complete classified report instead. Deriving it
-    // re-walked every seam's evidence (143 s of a 381 s cold run on a 912
-    // file workspace) for an entry no run reads (#19043).
+
     trace_latency_phase("total", "computed", total_started.elapsed());
     Ok(ClassifiedSeamsReport {
         classified,
@@ -1401,15 +1416,31 @@ type ClassifiedSeamInventory = (
     Vec<AnalysisLimitation>,
 );
 
+struct SeamInventoryBounds {
+    limit_and_source: Option<(usize, SeamLimitSource)>,
+    repair_ceiling: Option<usize>,
+}
+
 fn inventory_classified_seams_from_state_with_config(
     state: &OwnedWorkspaceState,
     mut cached: super::facts::CachedRustIndex,
     index_build: Duration,
     config: &RiprConfig,
     production_files: &[PathBuf],
-    limit_and_source: Option<(usize, SeamLimitSource)>,
-    repair_ceiling: Option<usize>,
+    bounds: SeamInventoryBounds,
+    publish: impl for<'index> FnOnce(
+        &[ClassifiedSeam],
+        Option<&SeamLimitInfo>,
+        &[PathBuf],
+        &'index RustIndex,
+        &test_grip_evidence::EvidencePass<'index>,
+        usize,
+    ) -> Result<(), String>,
 ) -> Result<ClassifiedSeamInventory, String> {
+    let SeamInventoryBounds {
+        limit_and_source,
+        repair_ceiling,
+    } = bounds;
     trace_latency_phase(
         "file_fact_cache",
         &format!(
@@ -1476,12 +1507,11 @@ fn inventory_classified_seams_from_state_with_config(
         &format!("start_seams_{}", seams.len()),
         Duration::ZERO,
     );
-    let (evidence, evidence_limitations) =
-        test_grip_evidence::evidence_for_seams_reporting_failure_with_shared_context(
-            &seams,
-            &cached.index,
-            shared_context,
-        )?;
+    // The pass outlives evidence production because publication reads it;
+    // it reuses the admission's grip context when one was built (Wave F2a).
+    let pass = test_grip_evidence::EvidencePass::with_shared_context(&cached.index, shared_context);
+    let evidence = pass.recaptured_evidence_for(&seams)?;
+    let evidence_limitations = pass.limitations()?;
     cancellation::checkpoint()?;
     trace_latency_phase("evidence_for_seams", "ok", evidence_started.elapsed());
     let classify_started = Instant::now();
@@ -1494,6 +1524,15 @@ fn inventory_classified_seams_from_state_with_config(
     );
     cancellation::checkpoint()?;
     trace_latency_phase("classify_seams", "ok", classify_started.elapsed());
+    publish(
+        &classified,
+        limit_info.as_ref(),
+        &lexical_fallback_files,
+        &cached.index,
+        &pass,
+        bounded.total_unique,
+    )?;
+    cancellation::checkpoint()?;
     Ok((
         classified,
         limit_info,
@@ -4865,6 +4904,16 @@ impl FileSeamIndex {
         })
     }
 
+    /// Whether this index still holds the sources a bounded match-arm owner
+    /// receipt was issued for. A caller that acts on such a receipt asks this
+    /// of the index its seams were classified with.
+    pub(crate) fn holds_receipt_sources(
+        &self,
+        receipt: &super::match_arm_scope::MatchArmOwnerReceipt,
+    ) -> bool {
+        super::match_arm_scope::matches_index(receipt, &self.index)
+    }
+
     pub(crate) fn covers(&self, files: &[PathBuf]) -> bool {
         files.iter().all(|file| self.files.contains(file))
     }
@@ -5119,7 +5168,7 @@ fn seams_from_index_files_with_context<'index>(
             continue;
         }
         let owners = FileOwners {
-            lookup: rust_index::FileOwnerLookup::new(facts.functions.iter()),
+            lookup: rust_index::FileOwnerLookup::with_source(facts.functions.iter(), &facts.source),
             // #15000: one owner opt-out decision per file, the same one diff
             // scope applies, so a seam inside a skipped `impl`, `trait`,
             // inline module or file is withheld like a fn-level one.
@@ -5146,18 +5195,20 @@ fn seams_from_index_files_with_context<'index>(
                 &arm_ranges,
             )
         };
-        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, build);
+        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, |shape| {
+            build(shape).map(|(seam, _)| seam)
+        });
         // One seam is live at a time: the bounded collector's live-object
         // bound holds per seam, not per file (#4997, #16996).
         for (shape, twin) in facts.probe_shapes.iter().zip(&twins) {
             if *twin {
                 continue;
             }
-            let Some(seam) = build(shape) else {
+            let Some((seam, owner)) = build(shape) else {
                 continue;
             };
             let seam = shared.key(seam, &crlf_pairs);
-            if admission.admits(&seam, &facts.source, &owners.lookup)? {
+            if admission.admits(&seam, &facts.source, owner)? {
                 seams.push(seam);
             }
         }
@@ -5395,6 +5446,21 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
     }
     rust_index::eprint_index_limit_disclosures(index);
     let mut collector = BoundedSeamCollector::new(limit);
+    let shared_context = visit_inventory_seams(production_files, index, |seam| {
+        collector.push(seam);
+        Ok(())
+    })?;
+    Ok((collector.finish(), shared_context))
+}
+
+/// Shared construction authority; callers choose retention and publication.
+/// Returns the field admission's grip context when admission built one, so
+/// the evidence pass can reuse it (Wave F2a).
+fn visit_inventory_seams<'index>(
+    production_files: &[PathBuf],
+    index: &'index RustIndex,
+    mut visit: impl FnMut(RepoSeam) -> Result<(), String>,
+) -> Result<Option<test_grip_evidence::CompactGripContext<'index>>, String> {
     let admission = FieldSeamAdmission::new(index);
     for file in production_files {
         cancellation::checkpoint()?;
@@ -5405,7 +5471,7 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
             continue;
         }
         let owners = FileOwners {
-            lookup: rust_index::FileOwnerLookup::new(facts.functions.iter()),
+            lookup: rust_index::FileOwnerLookup::with_source(facts.functions.iter(), &facts.source),
             // #15000: one owner opt-out decision per file, the same one diff
             // scope applies, so a seam inside a skipped `impl`, `trait`,
             // inline module or file is withheld like a fn-level one.
@@ -5432,23 +5498,26 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
                 &arm_ranges,
             )
         };
-        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, build);
+        let shared = SharedOrigins::measure(&facts.probe_shapes, &twins, |shape| {
+            build(shape).map(|(seam, _)| seam)
+        });
         // One seam is live at a time: the bounded collector's live-object
         // bound holds per seam, not per file (#4997, #16996).
         for (shape, twin) in facts.probe_shapes.iter().zip(&twins) {
+            cancellation::checkpoint()?;
             if *twin {
                 continue;
             }
-            let Some(seam) = build(shape) else {
+            let Some((seam, owner)) = build(shape) else {
                 continue;
             };
             let seam = shared.key(seam, &crlf_pairs);
-            if admission.admits(&seam, &facts.source, &owners.lookup)? {
-                collector.push(seam);
+            if admission.admits(&seam, &facts.source, owner)? {
+                visit(seam)?;
             }
         }
     }
-    Ok((collector.finish(), admission.into_shared_context()))
+    Ok(admission.into_shared_context())
 }
 
 /// Test-only entry that feeds pre-built seams through the bounded
@@ -5571,7 +5640,7 @@ impl<'a> FieldSeamAdmission<'a> {
         &self,
         seam: &RepoSeam,
         source: &str,
-        owners: &rust_index::FileOwnerLookup<'_>,
+        owner: &rust_index::FunctionSummary,
     ) -> Result<bool, String> {
         if !written_field_is_nonpublic(seam, source) {
             return Ok(true);
@@ -5581,9 +5650,6 @@ impl<'a> FieldSeamAdmission<'a> {
         // known; an undeclared one, or one no relational assertion reads,
         // stays ungraded.
         let RequiredDiscriminator::FieldValue { field } = seam.required_discriminator() else {
-            return Ok(false);
-        };
-        let Some(owner) = owners.owner(seam.display_line()) else {
             return Ok(false);
         };
         // Cheap necessary conditions first; the exact start (the seam's own
@@ -5625,16 +5691,19 @@ struct FileOwners<'a> {
     opt_outs: owner_opt_out::FileOwnerOptOuts,
 }
 
-fn build_seam_from_shape(
+fn build_seam_from_shape<'a>(
     path: &Path,
     shape: &ProbeShapeFact,
-    owners: &FileOwners<'_>,
+    owners: &FileOwners<'a>,
     source: &str,
     line_starts: &[usize],
     crlf_pairs: &CrlfPairPositions,
     arm_ranges: &BTreeMap<usize, (usize, usize)>,
-) -> Option<RepoSeam> {
+) -> Option<(RepoSeam, &'a rust_index::FunctionSummary)> {
     let kind = seam_kind_from_probe_shape(shape.kind)?;
+    // Shape coordinates, rather than the last function on a shared line,
+    // bind both production eligibility and every downstream owner consumer.
+    let owner_fact = owners.lookup.production_owner_for_shape(shape)?;
     // RIPR-SPEC-0228 field writes (`self.count += 1`) get a seam only where
     // the diff-side rule (`assigned_field_path`) reads the write as the
     // owner's last word on one plain `self` field; that field is the
@@ -5644,10 +5713,7 @@ fn build_seam_from_shape(
     let written_field = if kind == SeamKind::FieldConstruction
         && crate::analysis::classify::field_assignment_target(&shape.text).is_some()
     {
-        Some(written_field_of_shape(
-            owners.lookup.owner(shape.start_line())?,
-            shape,
-        )?)
+        Some(written_field_of_shape(owner_fact, shape)?)
     } else {
         None
     };
@@ -5656,14 +5722,6 @@ fn build_seam_from_shape(
     // consumer's predicate, return or error seam carries that behavior
     // (#6677). Diff-scope `call_deletion` probes are unchanged.
     if kind == SeamKind::CallPresence && shape.value_consumed {
-        return None;
-    }
-    let owner_fact = owners.lookup.owner(shape.start_line())?;
-    // Skip shapes whose owner is itself a test function (e.g.,
-    // `#[test] fn ...` inside an in-file `#[cfg(test)] mod tests`).
-    // the source-role model already excludes physical test files;
-    // this catches inline test modules.
-    if owner_fact.source_role.is_evidence_role() {
         return None;
     }
     // `FunctionFact.id` is built from `path.display()`, which uses native
@@ -5736,7 +5794,7 @@ fn build_seam_from_shape(
     // The `match` keyword shape has no arm range and remains line-only.
     let (start_line, start_byte, end_byte) = if shape.kind == ProbeShapeKind::MatchArm {
         let Some(&(start, end)) = arm_ranges.get(&shape.start_byte()) else {
-            return Some(seam);
+            return Some((seam, owner_fact));
         };
         (
             line_starts.partition_point(|offset| *offset <= start),
@@ -5747,8 +5805,8 @@ fn build_seam_from_shape(
         (shape.start_line(), shape.start_byte(), shape.end_byte())
     };
     match byte_span_to_lines_with_starts(source, line_starts, start_line, start_byte, end_byte) {
-        Some(span) => Some(seam.with_span(span)),
-        None => Some(seam),
+        Some(span) => Some((seam.with_span(span), owner_fact)),
+        None => Some((seam, owner_fact)),
     }
 }
 

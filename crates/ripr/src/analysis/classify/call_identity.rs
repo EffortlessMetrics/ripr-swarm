@@ -194,11 +194,25 @@ pub(crate) struct CallIdentityMemos {
     /// a guard held across a query would serialize every worker and could
     /// re-enter on the rayon thread that steals a sibling seam mid-scan.
     pub(super) receiver_pin_syntax: super::OwnerPinSyntax,
+    /// Nominal dispatch and enum equality only, never assertion observation.
+    /// Cleared with the index and guarded by membership generation on hits.
+    pub(super) nominal_observers:
+        crate::analysis::sync_memo::SyncMemo<super::owner_pin::NominalObserverMemo>,
     /// #11509: the whole-workspace macro-site scan, parsed once per index and
     /// absorbed by every owner-pin syntax instance over it (the diff pass's
     /// candidate index, the seam walk, the receiver owner above, the seam
     /// inventory). Keyed by the index state it was computed under.
     pub(super) macro_site_scans: super::owner_pin::SharedMacroScans,
+    /// Complete all-files negative proof over immutable parser candidates.
+    pub(super) empty_macro_candidates: std::sync::OnceLock<bool>,
+    /// Exact index-owned enum expectation decisions, shared across seams.
+    pub(super) mapped_enum_decisions: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<super::owner_pin::MappedEnumDecisionKey, std::sync::Arc<bool>>,
+    >,
+    #[cfg(test)]
+    pub(super) mapped_enum_decision_builds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) empty_macro_candidate_scans: std::sync::atomic::AtomicUsize,
     /// #13754: every `matches` binding site in the workspace, for the
     /// `assert!(matches!(..))` argument check. Parsed once per index, not once
     /// per owner-pin syntax instance, so the diff pass, the seam walk and
@@ -228,6 +242,8 @@ pub(crate) struct CallIdentityMemos {
     /// file and masked initializer, built once per index on first use by
     /// the owner-return pin's self-computed expected-value check.
     constants: std::sync::OnceLock<ConstantTable>,
+    /// Standard bool-clone view, including importer and expansion authority.
+    pub(super) bool_clone_view: std::sync::OnceLock<bool>,
     /// #19210: whether a built `tests/` target loads each test file asked
     /// about, so the chain walk and manifest reads run once per file.
     loaded_test_files:
@@ -284,6 +300,17 @@ pub(crate) struct CallIdentityMemos {
     /// #10625: derive, blanket-impl and macro sources the index cannot list,
     /// read once per index for the sole-method credit.
     hidden_impls: std::sync::OnceLock<super::implicit_call::HiddenImpls>,
+    /// One fixed-set transparent-macro verdict, retaining its scope and
+    /// manifest authority so a replaced context cannot reuse a stale result.
+    transparent_macro_rebound: Mutex<
+        Option<(
+            BTreeSet<String>,
+            crate::analysis::facts::drop_in::DropInManifests,
+            bool,
+        )>,
+    >,
+    #[cfg(test)]
+    pub(super) transparent_macro_scans: std::sync::atomic::AtomicUsize,
     /// #10977: whole-index macro-rebound answers keyed by whether `#[macro_use]`
     /// modules resolve to their indexed files (#17911) and the requested name set, so the fixed-set production callers share one parser-backed
     /// scan per set instead of rescanning the corpus per probe.
@@ -405,6 +432,45 @@ pub(crate) struct CallIdentityMemos {
 }
 
 impl CallIdentityMemos {
+    pub(super) fn transparent_macro_rebound(
+        &self,
+        index: &RustIndex,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        let scope = index.macro_scope_crates();
+        let manifests = &index.drop_in_manifests;
+        // Verdict locks precede the outer memo lock. The underlying manifest
+        // readers never acquire the outer memo; the scan itself is below,
+        // after these guards have been dropped.
+        if let Some(Some(result)) = manifests.with_healthy_verdict_caches(|| {
+            let memo = self.transparent_macro_rebound.lock().ok()?;
+            let (old_scope, old_manifests, result) = memo.as_ref()?;
+            (old_scope == scope && old_manifests.same_authority(manifests)).then_some(*result)
+        }) {
+            return result;
+        }
+        // The scan is outside the lock; a panic cannot cache a false result.
+        // Concurrent misses may compute twice for the same immutable index.
+        let result = compute();
+        #[cfg(test)]
+        self.transparent_macro_scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = manifests.with_healthy_verdict_caches(|| {
+            if let Ok(mut memo) = self.transparent_macro_rebound.lock() {
+                *memo = Some((scope.clone(), manifests.clone(), result));
+            }
+        });
+        result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invalidate_empty_macro_candidates(&mut self) {
+        self.empty_macro_candidates.take();
+        self.bool_clone_view.take();
+        self.mapped_enum_decisions = Default::default();
+        self.transparent_macro_rebound = Default::default();
+    }
+
     /// The memoized test-file facts of `file`, built by `build` on first use
     /// (rebuilt, not cached, if the lock is poisoned).
     fn test_file_facts(
@@ -1761,10 +1827,26 @@ impl OwnerCallIdentity {
                 return from_globs.union(self.matches_module(base.map(<[String]>::to_vec)));
             }
             if scope.fn_body {
-                // A glob in a function body may bind the name there,
-                // shadowing every enclosing module.
+                // A top-level body glob binds before enclosing modules. Read
+                // its actual known module through the same import authority;
+                // nested-block globs already refused in block_binds above.
                 if !scope.globs.is_empty() {
-                    return Matches::Any;
+                    let mut matches = Matches::none();
+                    for glob in &scope.globs {
+                        let Some(glob) = glob else {
+                            return Matches::Any;
+                        };
+                        matches = matches.union(self.matches_module(use_target(
+                            glob,
+                            base,
+                            scope,
+                            crate_names,
+                        )));
+                    }
+                    return match matches {
+                        Matches::Some(set) if set.is_empty() => Matches::Any,
+                        other => other,
+                    };
                 }
                 continue;
             }
@@ -3856,7 +3938,21 @@ pub(super) fn library_module_path_is_bound(
     module
         .iter()
         .all(|segment| !module_declaration_is_ambiguous(index, segment, true, package.as_deref()))
-        && library_declaration_chain_reaches_file(index, &function.file, false)
+        && library_declaration_chain_reaches_file(index, &function.file, false, false)
+}
+
+/// As above, but require every out-of-line library module in the path to
+/// be unconditionally public to an integration-test crate.
+pub(super) fn public_library_module_path_is_bound(
+    index: &RustIndex,
+    function: &FunctionSummary,
+    module: &[String],
+) -> bool {
+    let package = package_key_in(index, &function.file);
+    module
+        .iter()
+        .all(|segment| !module_declaration_is_ambiguous(index, segment, true, package.as_deref()))
+        && library_declaration_chain_reaches_file(index, &function.file, false, true)
 }
 
 /// Whether a relative `self::`/`super::` import (`import_path`, unaliased) in a
@@ -3935,7 +4031,7 @@ pub(super) fn unit_test_relative_import_names_entry(
         .iter()
         .any(|segment| matches!(segment.as_str(), "self" | "super" | "crate"))
         || !library_module_path_is_bound(index, entry, &entry_module)
-        || !library_declaration_chain_reaches_file(index, test_file, true)
+        || !library_declaration_chain_reaches_file(index, test_file, true, false)
     {
         return false;
     }
@@ -4063,6 +4159,7 @@ fn library_declaration_chain_reaches_file(
     index: &RustIndex,
     file: &Path,
     unit_test_module: bool,
+    public_only: bool,
 ) -> bool {
     let package = package_key_in(index, file);
     declaration_chain_reaches_file(
@@ -4071,6 +4168,7 @@ fn library_declaration_chain_reaches_file(
         &library_root_path(package.as_deref()),
         ChainWalk::Library(unit_test_module),
         false,
+        public_only,
     )
 }
 
@@ -4103,6 +4201,7 @@ pub(super) fn declaration_chain_reaches_file_for_caller(
         root,
         ChainWalk::CallerBuild(in_test_build),
         false,
+        false,
     )
 }
 
@@ -4112,7 +4211,7 @@ pub(super) fn declaration_chain_reaches_file_from_root(
     file: &Path,
     root: &Path,
 ) -> bool {
-    declaration_chain_reaches_file(index, file, root, ChainWalk::Library(false), true)
+    declaration_chain_reaches_file(index, file, root, ChainWalk::Library(false), true, false)
 }
 
 /// Walk from `root` (`src/lib.rs` of the file's package) to `file`. With
@@ -4125,8 +4224,9 @@ fn declaration_chain_reaches_file(
     root: &Path,
     walk: ChainWalk,
     refuse_file_cfg: bool,
+    public_only: bool,
 ) -> bool {
-    use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
+    use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName, ast::HasVisibility};
     let Some(segments) = file_module_segments(file) else {
         return false;
     };
@@ -4167,6 +4267,21 @@ fn declaration_chain_reaches_file(
         let [declaration] = same_named.as_slice() else {
             return false;
         };
+        if public_only
+            && (declaration
+                .visibility()
+                .is_none_or(|visibility| visibility.syntax().text() != "pub")
+                || ast::HasAttrs::attrs(declaration).any(|attr| {
+                    attr.path().is_none_or(|path| {
+                        !matches!(
+                            path.syntax().text().to_string().as_str(),
+                            "doc" | "allow" | "warn" | "deny" | "forbid"
+                        )
+                    })
+                }))
+        {
+            return false;
+        }
         let established_for_caller = |item: &dyn ast::HasAttrs, in_test_build: bool| {
             ast::attrs_including_inner(item).all(|attr| {
                 crate::analysis::cfg_predicates::attribute_build_availability(
@@ -4627,7 +4742,7 @@ fn file_module_segments(file: &Path) -> Option<Vec<String>> {
 /// for a bare call, `Some([a, b])` for `a::b::name(..)`, `None` for a
 /// qualifier this scan cannot read (`<T as Tr>::name`, a generic segment).
 /// Method calls (`x.name(..)`) and the `fn name` definition are skipped.
-fn call_qualifiers(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
+pub(super) fn call_qualifiers(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
     call_sites(body, name, false)
         .into_iter()
         .map(|(qualifier, _)| qualifier)
@@ -4641,6 +4756,37 @@ fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<Str
         .into_iter()
         .map(|(qualifier, is_method, _)| (qualifier, is_method))
         .collect()
+}
+
+/// Whether `operand` is one whole path call of `name` (`a::T::name(..)`) and
+/// every mention of `name` in the test `body` is a call spelled with that same
+/// path. A relation the test holds through its owner calls then speaks about
+/// this operand: no bare call, method call, other path or uncalled mention
+/// could have earned it instead. Refuses a turbofish and any qualifier the
+/// scan cannot read. Which item the path names is the caller's authority.
+pub(super) fn operand_is_the_only_spelled_path_call(operand: &str, body: &str, name: &str) -> bool {
+    let operand = operand.trim();
+    let masked = mask_comments_and_strings(operand);
+    let Some(open) = masked.find('(') else {
+        return false;
+    };
+    let is_path = masked[..open]
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ':' | '#'));
+    if !is_path
+        || super::owner_pin::matching_close(&masked, open, b'(', b')') != Some(masked.len() - 1)
+    {
+        return false;
+    }
+    let [Some(spelled)] = &call_qualifiers(&masked[..=open], name)[..] else {
+        return false;
+    };
+    if spelled.is_empty() || path_qualified_call_types(body, name).is_none() {
+        return false;
+    }
+    call_qualifiers(body, name)
+        .iter()
+        .all(|qualifier| qualifier.as_ref() == Some(spelled))
 }
 
 /// Whether `text` calls `name` only as a function of a module
@@ -4820,6 +4966,26 @@ fn anchored_rest<'a>(
         .contains(first)
     };
     anchored.then_some(rest)
+}
+
+/// An explicitly crate-rooted associated call names this owner's module
+/// and self type. Unlike reach's no-rival fallback, identity requires the
+/// namespace to settle even when no rival definition is indexed.
+pub(super) fn rooted_associated_call_names_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    qualifier: &[String],
+) -> bool {
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some((named, module)) = qualifier.split_last() else {
+        return false;
+    };
+    named == self_type
+        && module_path_of(owner, true)
+            .is_some_and(|path| anchored_rest(index, owner, test, module) == Some(path.as_slice()))
 }
 
 /// Whether `masked[..name_start]` is a `fn` or `fn r#` declaration of `plain`.
@@ -7625,7 +7791,7 @@ fn exports_binding(
     }
 }
 
-fn qualified_call_names_owner(
+pub(super) fn qualified_call_names_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
@@ -8518,6 +8684,66 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
     }
     segments.reverse();
     Some(segments)
+}
+
+// A trait on Ref<Vec<_>> can intercept first/last before dereferencing to
+// the slice, even when its method declaration is outside the index. The
+// workspace import closure is deliberately conservative: an unread external
+// import (including a re-export in another indexed file) withholds this
+// projection witness. Ordinary field identity and closed standard imports
+// keep their existing admission.
+pub(in crate::analysis) fn closed_method_dispatch_imports(index: &RustIndex) -> bool {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{AstNode, ast};
+    // MemberCrates admits only a witnessed library target at src/lib.rs.
+    // A globally familiar crate name is not its binding in this importer:
+    // Cargo can bind the package's own name, or even `alloc`, to an outside
+    // dependency. Resolve each nonstandard root through manifest authority.
+    // The value-equality witness separately certifies the std/core roots.
+    let library_roots: Vec<_> = index
+        .files()
+        .iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.ends_with("src/lib.rs"))
+        .collect();
+    index.files().iter().all(|(file, facts)| {
+        let known = |root: &str| {
+            matches!(root, "std" | "core" | "crate" | "self" | "super")
+                || library_roots.iter().any(|library| {
+                    index
+                        .member_crates
+                        .import_names(file, library)
+                        .iter()
+                        .any(|bound| bound == root)
+                })
+        };
+        if crate::analysis::classify::reveal::flattened_use_paths(&facts.source)
+            .iter()
+            .any(|import| {
+                !known(
+                    import
+                        .path
+                        .trim_start_matches("::")
+                        .split("::")
+                        .next()
+                        .unwrap_or_default(),
+                )
+            })
+        {
+            return false;
+        }
+        if !facts.source.contains("extern") {
+            return true;
+        }
+        let Some(file) = parse_clean_source_file(&facts.source) else {
+            return false;
+        };
+        file.tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::ExternCrate::cast)
+            .all(|item| item.name_ref().is_some_and(|name| known(name.text())))
+    })
 }
 
 #[cfg(test)]

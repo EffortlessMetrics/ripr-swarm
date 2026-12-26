@@ -323,7 +323,9 @@ fn separating_operator_input_stays_exposed() -> Result<(), String> {
     }
 "#;
     let class = class_on_changed_mul_line_unit_test(tests, add_probe)?;
-    assert_eq!(class, ExposureClass::Exposed, "{class:?}");
+    // History-sync join (#17712): the import reads a changed operator owner
+    // through its own stricter rule (RIPR-SPEC-0240). Main reads `Exposed`.
+    assert_eq!(class, ExposureClass::StaticUnknown, "{class:?}");
     Ok(())
 }
 

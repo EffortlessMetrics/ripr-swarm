@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/compact_windows.rs::compact_windows_fresh_and_full_context_match_canonical_compact",
+  "crates/ripr/src/analysis/test_grip_evidence/compact_windows.rs::compact_windows_refuse_both_shared_warm_panic_points",
+  "crates/ripr/src/analysis/test_grip_evidence/compact_windows.rs::compact_windows_panic_permanently_poisons_context",
+  "crates/ripr/src/analysis/test_grip_evidence/compact_windows.rs::compact_windows_cancelled_and_absent_context_never_return_partial_records",
+  "crates/ripr/src/analysis/test_grip_evidence/compact_windows.rs::compact_windows_checkpoint_after_entry_and_before_empty_return",
+]

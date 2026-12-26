@@ -1,0 +1,16 @@
+<!-- section: Fixed -->
+- Keep a read through a binding weak: a same-line bound result lends its identity to an exact pin but never promotes a relational check to one (#12010).
+- Read a `matches!` operand through the repository's own macro reader, so a scrutinee inside a block, a group or a comment, or spelled through the standard library's root, still reads the owner (#12010).
+- Keep a proximity-related oracle's sink identity when the index shows the test may run the owner, so the #12010 identity cap withholds only proximity without reach evidence (#12010).
+- Keep strong Rust discrimination tied to the assertion that observes the changed result or effect; retain independently authenticated whole-return pins while keeping predicate oracles paired to their boundary calls, reject proximity-only oracles, unchanged return tokens, stale results and intercepted collection reads (including unread external trait dispatch and rebound crate-name imports) while retaining validated wrapper, array, async and error observers (#12010).
+- Retain the imported precise guarded-error-return limitation when only the return changes: name the unresolved producer edge and withhold an unverifiable test prescription (public `EffortlessMetrics/ripr#1579`, distinct from swarm #1579).
+- Keep the split-test predicate honesty control non-promoting while preserving the independently pinned whole-return positive required by RIPR-SPEC-0108 and RIPR-SPEC-0226 (#12010).
+- Preserve primitive boolean helper and eager-callback boundary observers only when the helper compares the exact returned value (#12010).
+- Bind a unit-error pattern to the first guarded return selected by its literal input, without lending that witness to a later identical return (#12010).
+- Refuse intercepted boolean Clone observers while preserving admitted whole-return pins; retain standard dispatch and unrelated nominal observers (#12010).
+- Resolve each constructor call before rejecting an unrelated same-named owner, retain anchored keyword paths, and preserve assertion-local identity through validated method forwarding and explicit `Err` type arguments (#12010).
+- Retain resolved body-glob and primitive getter observers under closed dispatch; pair method-entry boundary observations with the same assertion and keep borrowed helper expectations independent (#12010).
+- Refuse getter credit when standard trait defaults can intercept the observer; retain verified asserted effect calls and reject intervening unknown macro uses (#12010).
+- Authenticate pushed-record getters and literal expectations, withhold self-computed collection comparisons, retain closed inline parent-type imports, and avoid duplicate historical fields already represented by a current parsed edit (#12010).
+- Retain bounded standard split collectors, numeric From conversions, fresh RefCell counters and successful ledger observations under their explicit identity receipts; keep nested boundary inputs from lending credit to a masking outer call (#12010).
+- Preserve exact same-line collection observers and independent typed tuple-scalar expectations while refusing stale bindings, self-computed expectations and invalid integer literals (#12010).

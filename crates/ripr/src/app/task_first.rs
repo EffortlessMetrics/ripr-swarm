@@ -4126,6 +4126,43 @@ fn repair_route_lookup(
             file: gap.file.clone(),
         });
     }
+    // #11515: this next pass sees only the changed file and its related
+    // tests. An incomplete producer may have declined an unchanged rival
+    // outside that set; its omission cannot establish match-arm owner
+    // identity. Use the existing producer/after-phase completeness authority
+    // before the bounded handoff, without discovering any additional files.
+    // A complete outcome does not itself certify a workspace-complete index;
+    // the existing owner-binding and ambiguity gates still apply below.
+    if finding.probe.family == crate::domain::ProbeFamily::MatchArm {
+        let complete = output
+            .analysis_outcome
+            .as_ref()
+            .map(|outcome| outcome.kind.is_complete());
+        if !crate::agent::artifact::check_findings_outcome_is_complete(complete, None) {
+            return CheckRepairRoute::Refused(RepairRouteRefusal::AnalysisIncomplete {
+                limitation: incomplete_limitation_summary(output),
+            });
+        }
+    }
+    let owner_receipt = if finding.probe.family == crate::domain::ProbeFamily::MatchArm {
+        output.analysis_outcome.as_ref().and_then(|outcome| {
+            outcome.rust_match_arm_scope.as_ref().and_then(|scope| {
+                crate::analysis::match_arm_scope::receipt(
+                    scope,
+                    finding,
+                    outcome.identity.input_identity.as_deref(),
+                )
+            })
+        })
+    } else {
+        None
+    };
+    // Without an owner receipt no start may be offered for a match-arm
+    // finding, but the file is still classified below so a finding no seam
+    // binds keeps the untied-spot count (#12241) instead of the owner
+    // refusal; the refusal applies only when a seam would otherwise bind.
+    let owner_identity_missing =
+        finding.probe.family == crate::domain::ProbeFamily::MatchArm && owner_receipt.is_none();
     let Ok(config) = load_for_root(root) else {
         return CheckRepairRoute::Refused(RepairRouteRefusal::ConfigUnreadable);
     };
@@ -4164,8 +4201,22 @@ fn repair_route_lookup(
             },
         )
     else {
+        if owner_receipt.is_some() {
+            return CheckRepairRoute::Refused(RepairRouteRefusal::GapRouteUnavailable {
+                reason: "the bounded match-arm owner sources no longer match the producer authority",
+            });
+        }
         return CheckRepairRoute::Refused(RepairRouteRefusal::ClassificationFailed);
     };
+    if let Some(receipt) = owner_receipt
+        && seam_index
+            .as_ref()
+            .is_some_and(|index| !index.holds_receipt_sources(receipt))
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::GapRouteUnavailable {
+            reason: "the bounded match-arm owner sources no longer match the producer authority",
+        });
+    }
     match crate::analysis::repo_exposure_seam_limit() {
         Ok(Some((limit, _))) if seams_in_file > limit => {
             return CheckRepairRoute::Refused(RepairRouteRefusal::SeamLimit);
@@ -4214,6 +4265,11 @@ fn repair_route_lookup(
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoBindingSeam { seams_in_file });
     };
+    if owner_identity_missing {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::GapRouteUnavailable {
+            reason: "the producer did not establish the owner identity for this bounded match-arm scope",
+        });
+    }
     if bound.next().is_some() {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeveralBindingSeams);
     }

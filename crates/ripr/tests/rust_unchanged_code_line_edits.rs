@@ -249,10 +249,14 @@ fn line_ending_only_rewrites_report_nothing_and_an_edit_inside_one_still_does() 
         &source_with(LINES[1], "\n", false),
         "@@ -16 +16 @@\n-}\n+}\n\\ No newline at end of file\n",
     )?;
+    // History-sync join: line 16 is the `#[cfg(test)]` module's closing brace,
+    // which public ripr #1428 counts as test code. The run therefore also
+    // names the file as test-only (`evidence_only_change`, #18055); main, where
+    // the closing brace is production-eligible, reports `eol_only_churn` alone.
     failures.extend(expect_no_findings(
         "final newline removed",
         &final_newline,
-        &["eol_only_churn"],
+        &["eol_only_churn", "evidence_only_change"],
     ));
 
     if failures.is_empty() {

@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — literal_row_const_fold (3)
+
+Reason:
+RIPR-SPEC-0197: the joined identity gate names the refusal first; class unchanged
+
+Command:
+`cargo xtask goldens bless literal_row_const_fold --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

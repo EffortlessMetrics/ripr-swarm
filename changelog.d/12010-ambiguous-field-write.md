@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust owner that writes the same field twice — for example `self.n = 1 + 0;` before the changed `self.n = 1;` — no longer gives a changed field assignment exact-value credit through the value observer path, because the asserted value is undetermined once the changed write is deleted. The finding reads as a gap instead of `exposed`. An owner that writes the field once keeps its credit, including the rewrite of `self.balance += amount` as `self.balance = self.balance + amount`, which names the field twice but writes it once (#12010).

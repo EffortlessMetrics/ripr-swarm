@@ -4721,7 +4721,7 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
 /// producer's wording stays in `missing` (JSON, `human-full`) and every
 /// other change type keeps its stable token.
 #[test]
-fn default_text_plain_words_cover_only_the_two_fixed_forms() {
+fn default_text_plain_words_cover_only_the_fixed_forms() {
     use crate::domain::ProbeFamily;
     assert_eq!(
         super::evidence_lines::plain_default_missing("No strong discriminator was detected"),

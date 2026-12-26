@@ -144,7 +144,11 @@ fn assert_no_default_credit(items: &str, statements: &[&str]) -> Result<(), Stri
 
 fn assert_default_credit(items: &str, statements: &[&str]) -> Result<(), String> {
     let (class, reasons) = finding(items, statements)?;
-    if class != "exposed"
+    // #17712: on the public history join the #12010 identity gate has no
+    // route for a dot call on a receiver, so a call that runs the default
+    // reads weakly_exposed (swarm main: exposed). The relation still tells
+    // the default (direct_owner_call) from an override.
+    if class != "weakly_exposed"
         || reasons.is_empty()
         || reasons.iter().any(|reason| reason != "direct_owner_call")
     {

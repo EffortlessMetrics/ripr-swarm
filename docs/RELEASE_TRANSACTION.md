@@ -3,9 +3,32 @@
 Status: active operator runbook for the `0.11.0` live-head transaction and
 future releases using the same two-repository history model.
 
+For the current public → swarm → public sequence, start with the
+[staged sync guide](SOURCE_PROMOTION.md#staged-integration). Resolve public
+conflicts and repairs in swarm before qualifying the exact return candidate.
+The direct-J commands below retain their historical controller/pin/receipt
+contracts; see [required reconciliation](SOURCE_PROMOTION.md#existing-contract-reconciliation)
+before executing them for a staged candidate. This documentation changes no
+runtime gate, protected merge policy or publication authority.
+
 This document is the canonical lifecycle from the release boundary through
 reopened swarm development. It sequences existing verifier contracts; it does
 not replace their semantics or make publication implicit.
+
+Before P0, merge the source control repair that consumes preflight v2 / handoff
+acceptance v2, then drain the source-writing queue under #1814. A green producer
+gate or historical v1 receipt does not qualify the selected candidate. Native
+selection (#1609) and complete-bundle acceptance (#2769) must bind that exact
+candidate, manifest, owner roster and retained packet bytes. No acceptance
+record is manufactured by the controller or inferred from CI.
+
+Before entering the 0.11 transaction, consume the
+[RC authority reconciliation](release/0.11.0/rc-authority-reconciliation.md).
+The historical #1818 carrier, fresh #1768–#1773 second sync, #1467 source freeze,
+#1578 package qualification and public RC are separate subjects. An ordinary
+source merge or accepted RC placement syntax establishes none of the later
+states. The dated observation is not an activation packet; re-read the live
+#2379/#1606 rulings and exact public ref/release inventory before proceeding.
 
 ## Canonical `#2379` public → swarm → public order
 
@@ -62,8 +85,11 @@ Every command is marked:
   branch, or receipt file.
 - **[EXTERNAL-PUBLISHING]** — changes a remote ref, policy, tag, release,
   registry, marketplace, or other external state. Public artifact, tag,
-  release, and store operations require explicit channel authorization in
-  source issue [#1470](https://github.com/EffortlessMetrics/ripr/issues/1470);
+  release, and store operations require exact channel authorization: GitHub-only
+  public RC through the source [#1606](https://github.com/EffortlessMetrics/ripr/issues/1606)
+  ruling instantiated as a canonical #1651/#1652 packet/event and consumed by
+  [#1634](https://github.com/EffortlessMetrics/ripr/issues/1634), stable
+  channels through [#1470](https://github.com/EffortlessMetrics/ripr/issues/1470);
   control-plane ref and policy operations require owner approval and a receipt.
 
 Examples use POSIX shell syntax. On Windows, translate syntax but preserve
@@ -100,6 +126,11 @@ VERSION=0.11.0
 PACKET_ROOT="$(pwd)/target/ripr/release-transaction/${VERSION}"
 mkdir -p "$PACKET_ROOT"
 RELEASE_NOTES="$PACKET_ROOT/release-notes.md"
+NOTE_PACKET="$PACKET_ROOT/note-packet.json"
+RELEASE_NOTES_AUTHORITY="$PACKET_ROOT/release-notes-authority.json"
+ADMISSION_RECEIPT="$PACKET_ROOT/github-release-notes-admission.json"
+ADMITTED_RELEASE_NOTES="$PACKET_ROOT/admitted-release-notes.md"
+GITHUB_RELEASE_VERIFICATION_RECEIPT="$PACKET_ROOT/github-release-notes-verification.json"
 PUBLICATION_RECEIPT="$PACKET_ROOT/publication-receipt.json"
 POLICY_BEFORE="$PACKET_ROOT/policy-before.json"
 POLICY_EXCEPTION="$PACKET_ROOT/policy-temporary-exception.json"
@@ -118,7 +149,7 @@ wait_for_run_success() {
   run_id="$1"
   deadline=$(( $(date +%s) + RUN_WAIT_SECONDS ))
   while true; do
-    run_state="$(gh run view "$run_id" --repo EffortlessMetrics/ripr --json status,conclusion --jq '[.status, (.conclusion // "")] | @tsv')"
+    run_state="$(gh run view "$run_id" --repo github.com/EffortlessMetrics/ripr --json status,conclusion --jq '[.status, (.conclusion // "")] | @tsv')"
     status="${run_state%%$'\t'*}"
     conclusion="${run_state#*$'\t'}"
     if test "$status" = completed; then
@@ -138,7 +169,7 @@ bind_new_dispatch_run() {
   endpoint="$6"
   deadline=$(( $(date +%s) + 300 ))
   while test "$(date +%s)" -lt "$deadline"; do
-    gh api --paginate --slurp "$endpoint" | jq '[.[] | .workflow_runs[]]' > "$after_file"
+    gh api --hostname github.com --paginate --slurp "$endpoint" | jq '[.[] | .workflow_runs[]]' > "$after_file"
     jq -n --slurpfile before "$before_file" --slurpfile after "$after_file" \
       --arg sha "$sha" --arg ref "$ref" --arg since "$since" '
     ($before[0] | map(.id)) as $old_ids |
@@ -1041,6 +1072,92 @@ on the release head immediately before publishing and bind the kept stage to
 it; `ripr-contract` publishes first because `ripr` requires it exactly
 (ADR 0027).
 
+Before any GitHub Release mutation, retain the exact immutable #1469 note
+packet as `NOTE_PACKET` and its accepted machine-readable authority projection
+as `RELEASE_NOTES_AUTHORITY`. The projection must carry `authority_issue:
+1469`, the exact version/tag/target/candidate SHA/candidate tree, the packet
+and release-notes SHA-256 digests, the intended prerelease bit, the #1466 and
+#1805 acceptance identities, and substantive shipped-product, compatibility,
+and non-claims rows. It must already be accepted as the machine-readable
+projection of the retained packet. If that accepted projection does not exist,
+stop; do not manufacture editorial acceptance in the runbook. Admission checks
+consistency among the projection, packet bytes, notes bytes and Git candidate;
+it does not prove correct extraction or editorial acceptance. The projection
+is exactly one UTF-8 JSON object with no additional fields. Its `version` is
+the exact release placement named by `tag` (`0.11.0` for stable or
+`0.11.0-rc.N` for a release candidate), not an independently inferred product
+version:
+
+```json
+{
+  "schema": "ripr.github_release_notes_authority.v1",
+  "authority_issue": 1469,
+  "version": "0.11.0",
+  "tag": "v0.11.0",
+  "target_commitish": "<40 lowercase hex candidate SHA>",
+  "candidate_sha": "<the same 40 lowercase hex candidate SHA>",
+  "candidate_tree": "<40 lowercase hex candidate tree>",
+  "packet_sha256": "<64 lowercase hex SHA-256 of note-packet.json>",
+  "notes_sha256": "<64 lowercase hex SHA-256 of release-notes.md>",
+  "prerelease": false,
+  "copy_acceptance_issues": [1466, 1805],
+  "shipped_product": ["<accepted shipped-product packet rows>"],
+  "compatibility": ["<accepted compatibility packet rows>"],
+  "non_claims": ["<accepted non-claims packet rows>"]
+}
+```
+
+The source-owned admission step verifies the retained packet bytes and digest,
+resolves the candidate SHA/tree in the exact source checkout, requires the
+notes to bind the first active whitespace-delimited field containing a digit
+in the release-title Markdown heading to the authorized version or tag
+(incidental, struck-through, or image-alt later mentions do not count;
+text-producing inline markup is transparent, while inactive struck-through
+regions, images, embedded HTML or comments, footnote references, empty inline
+elements, and other non-text inline objects neither join nor split adjacent
+text fragments; hard breaks delimit fields; hidden or embedded HTML container
+contents are not active title text),
+rejects absent, empty/whitespace-only, unresolved-placeholder,
+wrong-version/ref, stale, or candidate-mismatched notes, and copies the
+accepted bytes once to `ADMITTED_RELEASE_NOTES` through no-clobber output
+installation (an identical rerun is idempotent; differing bytes are rejected
+rather than replaced, including for concurrent admissions).
+The source-owned create step revalidates that copy's digest, semantics, and
+release identity immediately before invoking the existing `gh release create`
+transport with `--notes-file -`, passing the exact validated bytes on standard
+input so a post-validation path replacement cannot substitute them. The create
+step requires the already pushed tag with `--verify-tag` and passes the
+authorized candidate SHA as `--target` for Release metadata consistency.
+Because `--target` does not retarget an existing tag, that metadata is not the
+target-identity proof; the verifier independently compares the post-publication
+tag-object readback with the authorized candidate. Release creation is not the
+tagging authority. Admission is machine validation, not a replacement for
+editorial review.
+
+Use a fresh admission receipt/copy pair for each packet. Positive admission
+preflights an existing incompatible receipt before installing the notes copy.
+If the copy install succeeds but receipt installation then fails (for example
+because another admission won that path concurrently), no publication occurred:
+retain the evidence, do not replace either output, and retry with fresh output
+paths. Remove the orphan copy only after the transaction owner establishes that
+no concurrent admission owns it.
+
+```bash
+set -euo pipefail
+# [LOCAL-MUTATING] repo=source exact release checkout + packet; admit exact GitHub Release notes before remote mutation
+assert_live_pin_guard
+test -s "$NOTE_PACKET"
+test -s "$RELEASE_NOTES_AUTHORITY"
+test -s "$RELEASE_NOTES"
+(cd "$SOURCE_ROOT" && cargo xtask github-release-notes admit \
+  --authority "$RELEASE_NOTES_AUTHORITY" \
+  --packet "$NOTE_PACKET" \
+  --notes-file "$RELEASE_NOTES" \
+  --receipt "$ADMISSION_RECEIPT" \
+  --admitted-notes "$ADMITTED_RELEASE_NOTES")
+jq -e --arg tag "v${VERSION}" --arg head "$SOURCE_RELEASE_HEAD" '.schema == "ripr.github_release_notes_admission.v1" and .status == "admitted" and .tag == $tag and .target_commitish == $head and (.violations | length) == 0' "$ADMISSION_RECEIPT" >/dev/null
+```
+
 ```bash
 set -euo pipefail
 # [LOCAL-MUTATING] repo=source; rehearse and bind the publish stage to the release head
@@ -1157,7 +1274,7 @@ git -C "$SOURCE_ROOT" push origin "$SOURCE_RELEASE_HEAD:refs/tags/v${VERSION}"
 ```bash
 set -euo pipefail
 # [LOCAL-MUTATING] repo=packet; capture the exact published tag target
-gh api "repos/EffortlessMetrics/ripr/git/ref/tags/v${VERSION}" --jq .object.sha > "$PACKET_ROOT/tag-object.sha"
+gh api --hostname github.com "repos/EffortlessMetrics/ripr/git/ref/tags/v${VERSION}" --jq .object.sha > "$PACKET_ROOT/tag-object.sha"
 test "$(tr -d '\r\n' < "$PACKET_ROOT/tag-object.sha")" = "$SOURCE_RELEASE_HEAD"
 ```
 
@@ -1170,16 +1287,48 @@ test "$(tr -d '\r\n' < "$PACKET_ROOT/tag-object.sha")" = "$SOURCE_RELEASE_HEAD"
 verify_publish_receipt
 verify_registry_response ripr-contract "$(jq -er .contract_sha256 "$PUBLISH_RECEIPT")" "$PACKET_ROOT/registry-ripr-contract-${VERSION}.json"
 verify_registry_response ripr "$(jq -er .ripr_sha256 "$PUBLISH_RECEIPT")" "$PACKET_ROOT/registry-ripr-${VERSION}.json"
-gh release create "v${VERSION}" --repo EffortlessMetrics/ripr --target "$SOURCE_RELEASE_HEAD" --title "ripr ${VERSION}" --notes-file "$RELEASE_NOTES"
+(cd "$SOURCE_ROOT" && cargo xtask github-release-notes create \
+  --admission "$ADMISSION_RECEIPT" \
+  --repo EffortlessMetrics/ripr)
 ```
 
 ```bash
 set -euo pipefail
-# [READ-ONLY] repo=source/public; receipt GitHub release before next channel
-gh release view "v${VERSION}" --repo EffortlessMetrics/ripr --json tagName,targetCommitish,isDraft,isPrerelease,assets,url
-gh release view "v${VERSION}" --repo EffortlessMetrics/ripr --json tagName,targetCommitish,isDraft,isPrerelease > "$PACKET_ROOT/github-release-receipt.json"
-jq -e --arg tag "v${VERSION}" --arg head "$SOURCE_RELEASE_HEAD" '.tagName == $tag and .targetCommitish == $head and .isDraft == false and .isPrerelease == false' "$PACKET_ROOT/github-release-receipt.json" >/dev/null
+# [READ-ONLY] repo=source/public; verify the public GitHub Release body and tag target before next channel
+if gh api --hostname github.com "repos/EffortlessMetrics/ripr/git/ref/tags/v${VERSION}" --jq .object.sha > "$PACKET_ROOT/github-tag-object-after-release.sha" 2> "$PACKET_ROOT/github-tag-object-readback.stderr"; then
+  rm -f "$PACKET_ROOT/github-tag-object-readback.status"
+else
+  tag_readback_status="$?"
+  printf '%s\n' "$tag_readback_status" > "$PACKET_ROOT/github-tag-object-readback.status"
+  rm -f "$PACKET_ROOT/github-tag-object-after-release.sha"
+fi
+if gh release view "v${VERSION}" --repo github.com/EffortlessMetrics/ripr --json tagName,targetCommitish,isDraft,isPrerelease,body > "$PACKET_ROOT/github-release-receipt.json" 2> "$PACKET_ROOT/github-release-readback.stderr"; then
+  rm -f "$PACKET_ROOT/github-release-readback.status"
+else
+  readback_status="$?"
+  printf '%s\n' "$readback_status" > "$PACKET_ROOT/github-release-readback.status"
+  rm -f "$PACKET_ROOT/github-release-receipt.json"
+fi
+(cd "$SOURCE_ROOT" && cargo xtask github-release-notes verify \
+  --admission "$ADMISSION_RECEIPT" \
+  --release-json "$PACKET_ROOT/github-release-receipt.json" \
+  --tag-object "$PACKET_ROOT/github-tag-object-after-release.sha" \
+  --receipt "$GITHUB_RELEASE_VERIFICATION_RECEIPT")
+jq -e --arg head "$SOURCE_RELEASE_HEAD" '.schema == "ripr.github_release_notes_verification.v1" and .status == "verified" and .byte_exact_body_match == true and .public_tag_object_target == $head and (.violations | length) == 0' "$GITHUB_RELEASE_VERIFICATION_RECEIPT" >/dev/null
 ```
+
+A failed, missing, or malformed body or tag-object readback is a
+post-publication verification failure and publication hold even when the tag or
+assets exist. A readback transport failure retains its exit status and stderr,
+then the verifier records the missing public proof in its own failure receipt.
+Stop later channels, retain the receipts and the public state, and obtain a
+corrective-release decision through #1470. Do not automatically edit the public
+Release body, retarget the tag, retry an irreversible mutation, or manufacture a
+rollback.
+
+The dispatched server workflow below does not create or edit a GitHub Release.
+The authorized ordering control is this runbook: dispatch it only after the
+byte-exact public body verification above.
 
 ```bash
 set -euo pipefail
@@ -1187,18 +1336,18 @@ set -euo pipefail
 require_authorized "server archive/manifest/SHA256SUMS upload"
 DISPATCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RELEASE_REF="v${VERSION}"
-test "$(gh api "repos/EffortlessMetrics/ripr/git/ref/tags/${RELEASE_REF}" --jq .object.sha)" = "$SOURCE_RELEASE_HEAD"
-gh api --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/release-server-binaries.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/server-runs-before.json"
-gh workflow run release-server-binaries.yml --repo EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION"
+test "$(gh api --hostname github.com "repos/EffortlessMetrics/ripr/git/ref/tags/${RELEASE_REF}" --jq .object.sha)" = "$SOURCE_RELEASE_HEAD"
+gh api --hostname github.com --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/release-server-binaries.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/server-runs-before.json"
+gh workflow run release-server-binaries.yml --repo github.com/EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION"
 ```
 
 ```bash
 set -euo pipefail
 # [LOCAL-MUTATING] repo=packet; paginate and bind the dispatched server run
-gh api --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/release-server-binaries.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/server-runs-after.json"
+gh api --hostname github.com --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/release-server-binaries.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/server-runs-after.json"
 SERVER_RUN_ID="$(bind_new_dispatch_run "$PACKET_ROOT/server-runs-before.json" "$PACKET_ROOT/server-runs-after.json" "$SOURCE_RELEASE_HEAD" "$RELEASE_REF" "$DISPATCHED_AT" "repos/EffortlessMetrics/ripr/actions/workflows/release-server-binaries.yml/runs?per_page=100&event=workflow_dispatch")"
 wait_for_run_success "$SERVER_RUN_ID"
-gh run view "$SERVER_RUN_ID" --repo EffortlessMetrics/ripr --json databaseId,headSha,status,conclusion,url > "$PACKET_ROOT/server-run-receipt.json"
+gh run view "$SERVER_RUN_ID" --repo github.com/EffortlessMetrics/ripr --json databaseId,headSha,status,conclusion,url > "$PACKET_ROOT/server-run-receipt.json"
 jq -e --arg sha "$SOURCE_RELEASE_HEAD" '.headSha == $sha and .status == "completed" and .conclusion == "success"' "$PACKET_ROOT/server-run-receipt.json" >/dev/null
 ```
 
@@ -1210,22 +1359,37 @@ SERVER_MANIFEST_SHA256="$(sha256sum "$PACKET_ROOT/ripr-server-manifest-v${VERSIO
 printf '%s\n' "$SERVER_MANIFEST_SHA256" > "$PACKET_ROOT/server-manifest.sha256"
 ```
 
+Before the source publisher can use the swarm workflows prepared under #9333,
+the source owner must adopt and verify them at the release commit.
+
 `publish-extension.yml` refuses a dispatch whose run commit is not `source_sha`
-or whose `v$VERSION` tag does not peel to it, re-downloads the manifest and
-every archive it names and compares them with `manifest_sha256`, requires
+or whose `v$VERSION` tag does not peel to it. The manifest's raw digest,
+product, repository, commit, tree, and target roster bind its relative
+subjects. Each expected archive must occur exactly once on the release and its
+size and SHA-256 must match the manifest. The workflow then requires
 `package.json` to equal the version, and downloads the VSIX that is already on
-the Release. Those bytes must match `vsix_sha256`, embed `manifest_sha256` and
-pass `cargo xtask vscode-verify-vsix`; each publish job re-checks their SHA-256.
-The workflow never builds a VSIX and never writes to the Release. The VSIX is
-built before publication by `release-vsix.yml`, whose artifact the ship packet
-records, and the GitHub release transaction uploads it. When VS Code Marketplace
-is withheld, skip its two blocks. A
-publish job treats a version already on its channel as published only when the
-channel serves this release's exact bytes; other bytes, an unexpected status or
-a failed fetch fail the job (see
-[RELEASE_MARKETPLACE.md](RELEASE_MARKETPLACE.md#ci-publish)). The workflow cannot prove
-equivalence with the swarm qualification archives, whose commit and URLs
-differ; that remains outside this control (#3807 R8-F2).
+the Release. Those bytes must match `vsix_sha256`, embed `manifest_sha256`,
+carry the catalog of this release and pass `cargo xtask vscode-verify-vsix`;
+each publish job re-checks their SHA-256. The workflow never builds a VSIX and
+never writes to the Release. When VS Code Marketplace is withheld, skip its two
+blocks.
+
+`release-vsix.yml` builds that VSIX before publication, its artifact is what
+the ship packet records, and the GitHub release transaction uploads it. It
+binds the receipted digest into the editor descriptor and runs
+`cargo xtask vscode-package --catalog` with the catalog from
+`cargo xtask release-distribution-catalog`. That catalog names the stable
+release first and the exact release candidate given as `rc_tag` as the only
+fallback, so the same file finds its server on the release candidate and, later,
+on the stable release (ripr#1639, ripr#1642). Another release candidate needs
+another VSIX.
+
+A publish job treats a version already on its channel as published only when
+the channel serves this release's exact bytes; other bytes, an unexpected
+status or a failed fetch fail the job (see
+[RELEASE_MARKETPLACE.md](RELEASE_MARKETPLACE.md#ci-publish)).
+Swarm qualification and source qualification have separate repository and
+commit identities (#3807 R8-F2).
 
 ```bash
 set -euo pipefail
@@ -1242,17 +1406,17 @@ set -euo pipefail
 # [EXTERNAL-PUBLISHING] repo=source; explicit #1470 VS Marketplace authorization only
 require_authorized "VS Code Marketplace publication"
 DISPATCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-gh api --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-before.json"
-gh workflow run publish-extension.yml --repo EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION" -f source_sha="$SOURCE_RELEASE_HEAD" -f manifest_sha256="$SERVER_MANIFEST_SHA256" -f vsix_sha256="$VSIX_SHA256" -f publish_vs_marketplace=true -f publish_open_vsx=false
+gh api --hostname github.com --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-before.json"
+gh workflow run publish-extension.yml --repo github.com/EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION" -f source_sha="$SOURCE_RELEASE_HEAD" -f manifest_sha256="$SERVER_MANIFEST_SHA256" -f vsix_sha256="$VSIX_SHA256" -f publish_vs_marketplace=true -f publish_open_vsx=false
 ```
 
 ```bash
 set -euo pipefail
 # [LOCAL-MUTATING] repo=packet; paginate and bind the dispatched VS Marketplace run
-gh api --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-after.json"
+gh api --hostname github.com --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-after.json"
 EXTENSION_RUN_ID="$(bind_new_dispatch_run "$PACKET_ROOT/extension-runs-before.json" "$PACKET_ROOT/extension-runs-after.json" "$SOURCE_RELEASE_HEAD" "$RELEASE_REF" "$DISPATCHED_AT" "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch")"
 wait_for_run_success "$EXTENSION_RUN_ID"
-gh run view "$EXTENSION_RUN_ID" --repo EffortlessMetrics/ripr --json databaseId,headSha,status,conclusion,url > "$PACKET_ROOT/vs-marketplace-run-receipt.json"
+gh run view "$EXTENSION_RUN_ID" --repo github.com/EffortlessMetrics/ripr --json databaseId,headSha,status,conclusion,url > "$PACKET_ROOT/vs-marketplace-run-receipt.json"
 jq -e --arg sha "$SOURCE_RELEASE_HEAD" '.headSha == $sha and .status == "completed" and .conclusion == "success"' "$PACKET_ROOT/vs-marketplace-run-receipt.json" >/dev/null
 ```
 
@@ -1261,17 +1425,17 @@ set -euo pipefail
 # [EXTERNAL-PUBLISHING] repo=source; explicit #1470 Open VSX authorization only
 require_authorized "Open VSX publication"
 DISPATCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-gh api --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-open-vsx-before.json"
-gh workflow run publish-extension.yml --repo EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION" -f source_sha="$SOURCE_RELEASE_HEAD" -f manifest_sha256="$SERVER_MANIFEST_SHA256" -f vsix_sha256="$VSIX_SHA256" -f publish_vs_marketplace=false -f publish_open_vsx=true
+gh api --hostname github.com --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-open-vsx-before.json"
+gh workflow run publish-extension.yml --repo github.com/EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION" -f source_sha="$SOURCE_RELEASE_HEAD" -f manifest_sha256="$SERVER_MANIFEST_SHA256" -f vsix_sha256="$VSIX_SHA256" -f publish_vs_marketplace=false -f publish_open_vsx=true
 ```
 
 ```bash
 set -euo pipefail
 # [LOCAL-MUTATING] repo=packet; paginate and bind the dispatched Open VSX run
-gh api --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-open-vsx-after.json"
+gh api --hostname github.com --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-open-vsx-after.json"
 OPENVSX_RUN_ID="$(bind_new_dispatch_run "$PACKET_ROOT/extension-runs-open-vsx-before.json" "$PACKET_ROOT/extension-runs-open-vsx-after.json" "$SOURCE_RELEASE_HEAD" "$RELEASE_REF" "$DISPATCHED_AT" "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch")"
 wait_for_run_success "$OPENVSX_RUN_ID"
-gh run view "$OPENVSX_RUN_ID" --repo EffortlessMetrics/ripr --json databaseId,headSha,status,conclusion,url > "$PACKET_ROOT/open-vsx-run-receipt.json"
+gh run view "$OPENVSX_RUN_ID" --repo github.com/EffortlessMetrics/ripr --json databaseId,headSha,status,conclusion,url > "$PACKET_ROOT/open-vsx-run-receipt.json"
 jq -e --arg sha "$SOURCE_RELEASE_HEAD" '.headSha == $sha and .status == "completed" and .conclusion == "success"' "$PACKET_ROOT/open-vsx-run-receipt.json" >/dev/null
 ```
 
@@ -1374,7 +1538,7 @@ printf '%s\n' "$SOURCE_RELEASE_HEAD" > "$PACKET_ROOT/SOURCE_RELEASE_HEAD"
 ```
 
 The exact-K contract is [`BACK_SYNC_VERIFIER.md`](BACK_SYNC_VERIFIER.md),
-[`RIPR-SPEC-0149`](specs/RIPR-SPEC-0149-back-sync-verifier.md), and
+[`RIPR-SPEC-0149`](specs/RIPR-SPEC-0149-back-sync-verifier.md) (renumbered from `RIPR-SPEC-0152` on the 0.11 J join to resolve the cross-repo number collision; content unchanged), and
 [#3100](https://github.com/EffortlessMetrics/ripr-swarm/issues/3100), merged
 at [`4589b85a`](https://github.com/EffortlessMetrics/ripr-swarm/commit/4589b85a8f63529c4838abe5ee54a78d28d989c7). Use its verifier and receipt;
 this runbook does not redefine its semantics.

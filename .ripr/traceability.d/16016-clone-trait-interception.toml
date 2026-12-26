@@ -1,0 +1,24 @@
+# A `.clone()` on the owner's result counts as the owner's result only when
+# the workspace's own trait methods named `clone` all belong to the standard
+# `Clone` trait. A workspace trait can supply a `clone` that does not return
+# its receiver, and then the call observes a value the owner never produced,
+# so the seam stays weakly gripped (#16016).
+#
+# RIPR-SPEC-0159 already reasons that a user type's `Display`, `Clone`,
+# `From` or `Add` impl may decide on the value, so an argument-free `clone`
+# on a user type is not a transparent hop.
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::committed_boundary_gap_fixture_stays_strongly_gripped",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::boundary_wrapper_pairing_uses_proven_same_file_edge",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::boundary_wrapper_branch_establishes_pin_and_pairing",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_two_owner_calls_on_one_test_line_when_second_hits_boundary_then_seam_reads_it",
+  "crates/ripr/src/analysis/test_grip_evidence/tests/predicate_boundary_pairing.rs::only_an_exact_boundary_result_closes_the_predicate_gap",
+]
+code = [
+  "crates/ripr/src/analysis/classify/boundary_pairing.rs",
+]
+fixtures = [
+  "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/bool-clone-trait-interception",
+]

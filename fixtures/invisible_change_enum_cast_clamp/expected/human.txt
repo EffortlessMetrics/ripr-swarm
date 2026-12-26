@@ -11,16 +11,17 @@ Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
   File: ./src/lib.rs:35
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change, but no assertion tells the old and new behavior apart
+  Static exposure: weak (severity: warning, confidence 0.84)
+  Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:rust:src/lib.rs:impl LevelFilter::to_level:return_value:return_value:level_from_usize*self_as_usize_.min_4
   Changed behavior: Level::from_usize((*self as usize).min(4))
-  Related test (1 of 3 matched rows): tests/level.rs:4 filters_map_to_their_levels
+  Missing check: No assertion was tied to the changed value
+  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
   Next step: The related test `filters_map_to_their_levels` already has an exact assertion; this
     does not establish observation of the returned value. Check whether the change can affect the
     returned value. If it can, add a separating input and assert the exact returned value. If it
     cannot, test the changed effect separately; another input cannot distinguish unchanged returns
-  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion not established
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach to_level: filters_map_to_their_levels
     - infection weak: Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a…

@@ -819,6 +819,10 @@ whose return is actually observed. It does not borrow an inner call from a call
 argument, arithmetic, a message or an unsupported wrapper/operator. A readable
 inner input remains evidence; a missing observer association is not a missing
 boundary input. An independently observed direct boundary call retains credit.
+A whole primitive-boolean negation retains that association only under the
+existing unshadowed primitive type authority; a nominal result or unresolved
+operator binding cannot borrow it.
+
 A record literal passed to an owner that reads its parameter only as
 `param.field` feeds the owner only the fields it reads (#17961). In
 `adult(&P { age: 40, score: 18 })` with owner `p.age > 18`, the `18` sits on

@@ -14,6 +14,7 @@
 mod always_failing_pin;
 mod boolean_boundary_pin;
 mod both_diff_versions;
+mod boundary_oracle_pairing;
 mod call_budget;
 mod claims_payload_pin;
 mod error_guard_pin;
@@ -44,7 +45,9 @@ pub(in crate::analysis) use error_guard_pin::VariantSites;
 pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
-pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
+pub(in crate::analysis) use both_diff_versions::{
+    baseline_owner, test_fails_on_both_diff_versions,
+};
 use local_operand_alias::boundary_local_operand_parameter_index;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
 use value_contradiction::{
@@ -57,10 +60,10 @@ pub(in crate::analysis) use value_contradiction::{
     asserted_operand_collapses_change, asserted_operand_separates_change,
     change_is_invisible_at_receiver, change_is_invisible_to_every_assertion,
     change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
-    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
-    owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached,
+    every_owner_call_separates, fold_boolean_owner_call, fold_owner_body_at,
+    owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
+    reached_tail_pin_operands, return_seam_tail_reached_by_call,
+    returned_tuple_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
@@ -415,15 +418,7 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     String,
 > {
     let pass = EvidencePass::with_shared_context(index, shared_context);
-    let mut evidence = pass.evidence_for(seams);
-    cancellation::checkpoint()?;
-    #[cfg(test)]
-    if let Some(action) = BEFORE_RECAPTURE.take() {
-        action();
-    }
-    if !pass.finalize_filesystem_currentness() {
-        EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
-    }
+    let evidence = pass.recaptured_evidence_for(seams)?;
     let limitations = pass.limitations()?;
     Ok((evidence, limitations))
 }
@@ -660,9 +655,9 @@ pub(crate) struct EvidencePass<'index> {
     /// The whole-index tables are paid once per pass, not per stage.
     shared_tables_warmed: std::sync::Once,
     pass_filesystem: Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
-    /// #11524: the shared-table warm panicked, so the memos it fills may be
-    /// incomplete. Once set, no seam reads them; every seam gets the fail-closed
-    /// stand-in instead.
+    /// A shared-table warm (#11524) or compact derivation panicked, so the
+    /// memos may be incomplete. Once set, no seam reads them; full evidence
+    /// returns fail-closed stand-ins and compact publication declines.
     warm_failed: std::sync::atomic::AtomicBool,
     /// Set once the terminal recapture found a changed input (#20747): the
     /// file that changed, when the recapture could name it.
@@ -680,6 +675,8 @@ pub(crate) struct EvidencePass<'index> {
     /// after the macro-site scan memo is populated and before the rest.
     #[cfg(test)]
     inject_warm_panic: std::sync::atomic::AtomicU8,
+    #[cfg(test)]
+    inject_compact_panic: std::sync::atomic::AtomicBool,
 }
 
 impl<'index> EvidencePass<'index> {
@@ -736,6 +733,8 @@ impl<'index> EvidencePass<'index> {
             inject_warm_panic: std::sync::atomic::AtomicU8::new(
                 THREAD_WARM_PANIC.with(|slot| slot.get()),
             ),
+            #[cfg(test)]
+            inject_compact_panic: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -997,9 +996,71 @@ impl<'index> EvidencePass<'index> {
         }
     }
 
+    /// Canonical compact evidence in input order, reusing this pass's context.
+    /// An unavailable or damaged context declines the entire window; opaque
+    /// stand-ins from the full path must never become compact cache entries.
+    /// Serial evaluation retains the caller's cancellation and source overlay.
+    #[cfg(test)]
+    pub(crate) fn compact_evidence_for(
+        &self,
+        seams: &[RepoSeam],
+    ) -> Result<Option<Vec<TestGripEvidence>>, String> {
+        cancellation::checkpoint()?;
+        let Some(context) = self.context.as_ref() else {
+            return Ok(None);
+        };
+        if self.warm_failed.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(seams.len());
+        for seam in seams {
+            cancellation::checkpoint()?;
+            let evidence = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(test)]
+                if self.inject_compact_panic.load(Ordering::Acquire) {
+                    std::panic::resume_unwind(Box::new("injected compact evidence panic"));
+                }
+                compact_evidence_for_seam(seam, context)
+            }));
+            // A panic can leave shared memos partially initialized. Poison the
+            // pass permanently, discarding both this window and its payload.
+            let evidence = match evidence {
+                Ok(evidence) => evidence,
+                Err(_) => {
+                    self.warm_failed.store(true, Ordering::Release);
+                    cancellation::checkpoint()?;
+                    return Ok(None);
+                }
+            };
+            cancellation::checkpoint()?;
+            out.push(evidence);
+        }
+        cancellation::checkpoint()?;
+        Ok(Some(out))
+    }
+
     #[cfg(test)]
     pub(crate) fn tracked_path_count(&self) -> usize {
         self.pass_filesystem.tracked_path_count()
+    }
+
+    /// Evidence for the whole pass, with its inputs checked again once it is
+    /// built: evidence read from a file that changed meanwhile is withdrawn
+    /// (#4292), and [`Self::limitations`] then says so (#20747).
+    pub(crate) fn recaptured_evidence_for(
+        &self,
+        seams: &[RepoSeam],
+    ) -> Result<Vec<TestGripEvidence>, String> {
+        let mut evidence = self.evidence_for(seams);
+        cancellation::checkpoint()?;
+        #[cfg(test)]
+        if let Some(action) = BEFORE_RECAPTURE.take() {
+            action();
+        }
+        if !self.finalize_filesystem_currentness() {
+            Self::withdraw_target_bearing_evidence(&mut evidence);
+        }
+        Ok(evidence)
     }
 
     /// Recapture every path admitted during this pass and emit the latency
@@ -1302,6 +1363,14 @@ fn refuses_other_function_oracle(
     }
 }
 
+/// Inline ErrorVariant pins of free owners refuse an oracle lent by another
+/// function for every relation: a discarded owner call grants reach, not
+/// custody of another call's asserted error. Authenticated read-local helpers
+/// are retained.
+fn refuses_lent_error_variant(seam: &RepoSeam) -> bool {
+    seam.kind() == SeamKind::ErrorVariant
+}
+
 /// #12060: the related tests as the stage evidence should read them. A match
 /// arm names an enum variant other functions also return, so a test related
 /// to the owner only by file or module cannot confirm the arm through an
@@ -1317,14 +1386,15 @@ fn refuses_other_function_oracle(
 /// once per call and pass the whole related set: ranking must not rebuild it
 /// with a one-element slice per related test (#12478).
 fn credited_related_tests<'a>(
+    seam: &RepoSeam,
     context: &CompactGripContext<'_>,
     owner_fn: Option<&FunctionSummary>,
     related: &[(&'a TestSummary, RelationReason)],
     refuse_other_function_oracle: bool,
-    seam_kind: SeamKind,
-    seam_expression: &str,
     claims_pin: Option<&claims_payload_pin::ClaimsPayloadPin<'_>>,
 ) -> Vec<std::borrow::Cow<'a, TestSummary>> {
+    let seam_kind = seam.kind();
+    let seam_expression = seam.expression();
     let owner_reach = refuse_other_function_oracle
         .then(|| {
             owner_fn.map(|owner| {
@@ -1406,27 +1476,37 @@ fn credited_related_tests<'a>(
                     seam_kind,
                     SeamKind::PredicateBoundary | SeamKind::ReturnValue
                 );
-            if let Some((owner, _)) = owner_reach.as_ref()
-                && (direct
-                    || reason.is_proximity_only()
-                    || *reason == RelationReason::AssertionTargetAffinity)
-            {
-                // One decision per oracle: the text it reads is rebuilt from
-                // the whole test body, so ask once and drop by position
-                // rather than once to detect and again to retain.
-                let pins: Vec<bool> = test
-                    .assertions
-                    .iter()
-                    .map(|oracle| {
+            if let Some((owner, owner_reach)) = owner_reach.as_ref() {
+                let pins_other = |oracle: &OracleFact| {
+                    if seam.kind() == SeamKind::ErrorVariant {
+                        // This increment binds inline pins of free owners;
+                        // bound values and other oracle families keep their
+                        // established authorities.
+                        matches!(
+                            owner.item.container,
+                            crate::analysis::facts::FunctionContainer::Free
+                        ) && crate::analysis::extract::inline_unwrap_err_owner_call(&oracle.text)
+                            .is_some_and(|(read, _)| {
+                                !context.inline_error_helper_reaches_owner(test, oracle, owner)
+                                    && owner_reach
+                                        .assertion_pins_other_function(owner, test, oracle, &read)
+                            })
+                    } else {
                         pins_other_function(owner, test, oracle, direct.then_some(seam_kind))
-                    })
-                    .collect();
-                if pins.contains(&true) {
-                    let mut position = 0;
-                    view.to_mut().assertions.retain(|_| {
-                        position += 1;
-                        !pins[position - 1]
-                    });
+                    }
+                };
+                if seam.kind() == SeamKind::ErrorVariant
+                    || direct
+                    || reason.is_proximity_only()
+                    || *reason == RelationReason::AssertionTargetAffinity
+                {
+                    let refused: Vec<bool> = test.assertions.iter().map(pins_other).collect();
+                    if refused.contains(&true) {
+                        let mut refused = refused.into_iter();
+                        view.to_mut()
+                            .assertions
+                            .retain(|_| !refused.next().unwrap_or(true));
+                    }
                 }
             }
             if let Some(parameters) = &constant_name_refusal
@@ -1530,7 +1610,7 @@ fn evidence_for_seam_with_context<'a>(
     context: &CompactGripContext<'_>,
     mut related_with_reason: Vec<(&'a CompactTest<'a>, RelationReason)>,
 ) -> TestGripEvidence {
-    let owner_fn = context.owner_function(seam.file(), seam.display_line());
+    let owner_fn = context.owner_for_seam(seam);
     let best_oracles =
         sort_related_tests_for_seam(seam, context, owner_fn, &mut related_with_reason);
     let related_indexed: Vec<&CompactTest<'_>> = related_with_reason
@@ -1580,6 +1660,7 @@ fn evidence_for_seam_with_context<'a>(
         related_reasons.iter().map(|(_, reason)| *reason),
         owner_fn.is_some(),
     );
+    let refuse = refuse || refuses_lent_error_variant(seam);
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
         owner_fn,
@@ -1587,25 +1668,47 @@ fn evidence_for_seam_with_context<'a>(
         related_reasons.iter().map(|(test, _)| *test),
     );
     let credited_views = credited_related_tests(
+        seam,
         context,
         owner_fn,
         &related_reasons,
         refuse,
-        seam.kind(),
-        seam.expression(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
     let propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
     let observe = observe_evidence(&credited);
-    let discriminate = discriminate_evidence(
+    let mut discriminate = discriminate_evidence(
         seam,
         &credited,
         owner_fn,
         context.index,
+        context,
         pin_syntax,
         before_arm.pairing_guard_input(&activate, &missing_discriminators),
     );
+    // The stage maxima cannot borrow an equality input from one test and an
+    // exact assertion from another. Apply the existing diff pairing authority
+    // and fail closed when that pairing cannot be established.
+    if matches!(
+        seam.kind(),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue
+    ) && activate.state == StageState::Yes
+        && discriminate.state == StageState::Yes
+        // The pairing refusal is a cross-check on a seam whose boundary
+        // activation is fully established. When the activation still misses a
+        // discriminator, that gap is already visible and is reported as a
+        // missing discriminator; a second, narrower pairing story would
+        // replace it with a vaguer one.
+        && missing_discriminators.is_empty()
+        && boundary_oracle_pairing::missing(seam, owner_fn, &credited, context, pin_syntax)
+    {
+        discriminate = StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            super::classify::same_test_pairing_missing_summary(),
+        );
+    }
 
     // One admission per test file for this seam: the verdict depends only on
     // the (test file, seam file) pair, and a file's tests share it (#5361).
@@ -1666,7 +1769,7 @@ fn evidence_for_seam_with_context<'a>(
         path_established.then_some(&discriminate),
         statically_contradicted_related_tests,
         owner_fn,
-        context.index,
+        context,
     ) {
         missing_discriminators.push(fact);
     }
@@ -1799,8 +1902,9 @@ fn return_value_missing_discriminator(
     discriminate: Option<&StageEvidence>,
     statically_contradicted_related_tests: usize,
     owner_fn: Option<&FunctionSummary>,
-    index: &RustIndex,
+    context: &CompactGripContext<'_>,
 ) -> Option<MissingDiscriminatorFact> {
+    let index = context.index;
     let AlignedRelatedTests {
         grips: related_tests,
         summaries: related_summaries,
@@ -1916,12 +2020,7 @@ fn return_value_missing_discriminator(
         // rebinds `assert!`/`assert_eq!`/`assert_ne!` (a `macro_rules!` or a
         // `use .. as assert`) may never evaluate the call: refuse, as the
         // check-side evidence reader does.
-        impl_identity_is_unambiguous(owner_fn, index)
-            && free_owner_name_is_unique(owner_fn, index)
-            && !crate::analysis::classify::macro_names_rebound(
-                index,
-                &["assert", "assert_eq", "assert_ne"],
-            )
+        match_arm_owner_identity_is_admitted(owner_fn, index)
             && related_tests
                 .iter()
                 .zip(related_summaries.iter())
@@ -1930,7 +2029,12 @@ fn return_value_missing_discriminator(
                     *passes_literal
                         && test.relation_reason == RelationReason::DirectOwnerCall
                         && test.test_target.is_some()
-                        && crate::analysis::classify::owner_call_is_direct(summary, owner_fn, index)
+                        && match_arm_owner_call_is_admitted(
+                            summary,
+                            owner_fn,
+                            index,
+                            context.pin_syntax(),
+                        )
                         && test_assertion_observes_owner(summary, owner_fn, index)
                 })
     } else {
@@ -1945,6 +2049,32 @@ fn return_value_missing_discriminator(
         shape: DiscriminatorShape::Other,
         drafted_boundary: None,
     })
+}
+
+/// The same owner-universe gate serves full evidence and the producer receipt.
+pub(in crate::analysis) fn match_arm_owner_identity_is_admitted(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    impl_identity_is_unambiguous(owner, index)
+        && free_owner_name_is_unique(owner, index)
+        && !crate::analysis::classify::macro_names_rebound(
+            index,
+            &["assert", "assert_eq", "assert_ne"],
+        )
+}
+
+pub(in crate::analysis) fn match_arm_owner_call_is_admitted(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    syntax: &crate::analysis::classify::OwnerPinSyntax,
+) -> bool {
+    crate::analysis::classify::owner_call_is_direct(test, owner, index)
+        && (owner.impl_context != FunctionImplContext::Free
+            || crate::analysis::classify::bound_free_owner_calls(
+                index, owner, test, &test.body, syntax,
+            ))
 }
 
 /// Whether `test` expects a panic, so passing means panicking (any
@@ -2381,7 +2511,9 @@ fn impl_identity_is_unambiguous(owner: &FunctionSummary, index: &RustIndex) -> b
 /// beside `a::rate`) can be what a bare `rate(..)` call reaches through a
 /// file-level import, which the call reader does not resolve, so the start
 /// withholds. A method owner passes: its receiver and impl type are checked
-/// by [`impl_identity_is_unambiguous`] and the direct-call relation.
+/// by [`impl_identity_is_unambiguous`] and the direct-call relation. A lexical
+/// fallback has unknown placement, so a same-named `Unknown` function is a
+/// possible free-function rival and withholds as well.
 fn free_owner_name_is_unique(owner: &FunctionSummary, index: &RustIndex) -> bool {
     !matches!(owner.impl_context, FunctionImplContext::Free)
         || index
@@ -2389,7 +2521,7 @@ fn free_owner_name_is_unique(owner: &FunctionSummary, index: &RustIndex) -> bool
             .iter()
             .filter(|function| {
                 function.name == owner.name
-                    && matches!(function.impl_context, FunctionImplContext::Free)
+                    && !matches!(function.impl_context, FunctionImplContext::Impl { .. })
             })
             .count()
             == 1
@@ -2783,7 +2915,11 @@ fn call_statement_admits(masked: &str, start: usize, end: usize, at: usize, clos
             return false;
         };
         let pattern = &rest[..eq];
+        // A mutable result may be overwritten or changed through a borrow
+        // before the observing assertion. This strict repair route refuses
+        // all mutable result bindings, including an unwritten one.
         if rest[eq + 1..].starts_with('=')
+            || mentions_identifier(pattern, "mut")
             || !pattern.chars().all(|ch| {
                 ch.is_alphanumeric() || ch == '_' || ch == ':' || ch == '&' || ch.is_whitespace()
             })
@@ -3334,7 +3470,7 @@ fn new_test_target_admission(
         | SeamKind::MatchArm => Some(new_test_target::admit_new_test_target(
             seam,
             context.index,
-            context.owner_function(seam.file(), seam.display_line()),
+            context.owner_for_seam(seam),
             &context.inline_unit_layouts,
         )),
         SeamKind::SideEffect | SeamKind::CallPresence => None,
@@ -3361,7 +3497,7 @@ pub(crate) fn compact_evidence_for_seam(
         .map(|(indexed, _reason)| *indexed)
         .collect();
     let related: Vec<&TestSummary> = related_indexed.iter().map(|indexed| indexed.test).collect();
-    let owner_fn = context.owner_function(seam.file(), seam.display_line());
+    let owner_fn = context.owner_for_seam(seam);
 
     let reach = reach_evidence(seam, &related_reasons, owner_fn, context);
     let (mut activate, mut missing_discriminators) =
@@ -3419,6 +3555,7 @@ pub(crate) fn compact_evidence_for_seam(
         related_reasons.iter().map(|(_, reason)| *reason),
         owner_fn.is_some(),
     );
+    let refuse = refuse || refuses_lent_error_variant(seam);
     let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
         owner_fn,
@@ -3426,25 +3563,47 @@ pub(crate) fn compact_evidence_for_seam(
         limited_reasons.iter().map(|(test, _)| *test),
     );
     let credited_views = credited_related_tests(
+        seam,
         context,
         owner_fn,
         &limited_reasons,
         refuse,
-        seam.kind(),
-        seam.expression(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
     let propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
     let observe = observe_evidence(&credited);
-    let discriminate = discriminate_evidence(
+    let mut discriminate = discriminate_evidence(
         seam,
         &credited,
         owner_fn,
         context.index,
+        context,
         pin_syntax,
         before_arm.pairing_guard_input(&activate, &missing_discriminators),
     );
+    // The stage maxima cannot borrow an equality input from one test and an
+    // exact assertion from another. Apply the existing diff pairing authority
+    // and fail closed when that pairing cannot be established.
+    if matches!(
+        seam.kind(),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue
+    ) && activate.state == StageState::Yes
+        && discriminate.state == StageState::Yes
+        // The pairing refusal is a cross-check on a seam whose boundary
+        // activation is fully established. When the activation still misses a
+        // discriminator, that gap is already visible and is reported as a
+        // missing discriminator; a second, narrower pairing story would
+        // replace it with a vaguer one.
+        && missing_discriminators.is_empty()
+        && boundary_oracle_pairing::missing(seam, owner_fn, &credited, context, pin_syntax)
+    {
+        discriminate = StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            super::classify::same_test_pairing_missing_summary(),
+        );
+    }
     let statically_contradicted_related_tests = related
         .iter()
         .filter(|test| test_has_contradicted_assertion(test, owner_fn, context.index))
@@ -4888,7 +5047,7 @@ pub(super) fn seam_owner_activation<'index>(
     seam: &RepoSeam,
     context: &CompactGripContext<'index>,
 ) -> Option<SeamOwnerActivation<'index>> {
-    let owner_fn = context.owner_function(seam.file(), seam.display_line())?;
+    let owner_fn = context.owner_for_seam(seam)?;
     if owner_fn.name.is_empty() {
         return None;
     }
@@ -6335,6 +6494,7 @@ fn discriminate_evidence(
     related: &[&TestSummary],
     owner_fn: Option<&FunctionSummary>,
     index: &RustIndex,
+    context: &CompactGripContext<'_>,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
     boundary_activated: bool,
 ) -> StageEvidence {
@@ -6452,14 +6612,11 @@ fn discriminate_evidence(
         && related
             .iter()
             .any(|test| test.body_calls().any(|call| call.name == owner.name))
-        && !boundary_oracle_paired(
-            seam,
-            owner,
-            related,
-            index,
-            pin_syntax,
-            boolean_pin.as_ref(),
-        )
+        // One pairing authority for the repo-seam path: the same chain-aware
+        // reading the compact path uses. The seam path's own per-test reading
+        // is one of that authority's inputs, so this refusal can only fire
+        // when no reading establishes the pairing.
+        && boundary_oracle_pairing::missing(seam, Some(owner), related, context, pin_syntax)
     {
         return StageEvidence::new(
             StageState::Weak,
@@ -6498,6 +6655,33 @@ fn discriminate_evidence(
         summary.push_str(&contradictions.join("; "));
     }
     StageEvidence::new(state, Confidence::Medium, summary)
+}
+
+/// The helper-argument pairing authority (#15664). A test-local asserting
+/// helper can receive the owner's result as a value; the helper's own
+/// comparison observes the value it was handed, so that pairing counts even
+/// when the owner's call is not a whole compared operand of the assertion.
+/// Every caller that decides whether a boundary oracle is paired shares this
+/// one authority, so a path cannot read as paired in one and missing in
+/// another.
+fn helper_argument_boundary_pairing(
+    probe: &crate::domain::Probe,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    activation: &crate::value_origins::LocatedActivationEvidence,
+    index: &RustIndex,
+    admitted: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+) -> bool {
+    // #15777: the shared authority in `boundary_pairing` decides whether the
+    // helper's assertion observes the routed boundary call.
+    test.assertions.iter().any(|oracle| {
+        !(test.start_line..=test.end_line).contains(&oracle.line)
+            && super::classify::assertion_is_discriminating(oracle)
+            && admitted(test, oracle)
+            && super::classify::same_file_helper_routes_boundary_pairing(
+                probe, owner, test, oracle, activation, index,
+            )
+    })
 }
 
 /// Judge each test's oracle against its own activation rows. An exact check
@@ -8609,6 +8793,8 @@ fn sort_value_facts(values: &mut Vec<ValueFact>) {
     });
 }
 
+#[cfg(test)]
+mod compact_windows;
 #[cfg(test)]
 pub(crate) mod tests;
 

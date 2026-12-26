@@ -39,20 +39,20 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: Size(size + 1_000_000)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"high"}
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach eb: test_comparison", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Size(size + 1_000_000)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "local flow reaches returned value: Size(size + 1_000_000) (line 10)", "related test src/lib.rs:23 test_comparison uses weak relational check oracle: assert!(Size::kb(1) < Size::eb(1));", "related test src/lib.rs:39 as_unit_conversions uses strong exact value oracle: assert_eq!(42.0, Size::kb(42).as_kb());", "related test src/lib.rs:28 test_default uses strong exact value oracle: assert_eq!(Size::default(), Size(0));", "related test src/lib.rs:33 test_sum uses strong exact value oracle: assert_eq!(sizes.iter().map(|size| size.0).sum::<u64>(), 3_000);", "source function argument value size = 1 at line 24", "source assertion argument value 0 at line 29", "source assertion argument value 0 at line 35", "source assertion argument value 3_000 at line 35", "source assertion argument value 42 at line 40", "source assertion argument value 42.0 at line 40"],
+      "evidence_path": ["reach yes: Related tests appear to reach eb: test_comparison", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Size(size + 1_000_000)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: Size(size + 1_000_000) (line 10)", "related test src/lib.rs:23 test_comparison uses weak relational check oracle: assert!(Size::kb(1) < Size::eb(1));", "related test src/lib.rs:39 as_unit_conversions uses strong exact value oracle: assert_eq!(42.0, Size::kb(42).as_kb());", "related test src/lib.rs:28 test_default uses strong exact value oracle: assert_eq!(Size::default(), Size(0));", "related test src/lib.rs:33 test_sum uses strong exact value oracle: assert_eq!(sizes.iter().map(|size| size.0).sum::<u64>(), 3_000);", "source function argument value size = 1 at line 24", "source assertion argument value 0 at line 29", "source assertion argument value 0 at line 35", "source assertion argument value 3_000 at line 35", "source assertion argument value 42 at line 40", "source assertion argument value 42.0 at line 40"],
       "flow_sinks": [
         {"kind":"return_value","text":"Size(size + 1_000_000)","line":10}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: Size(size + 1_000_000)", "Only relational oracle found; it may not discriminate the changed value exactly", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach eb: test_comparison"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: Size(size + 1_000_000)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach eb: test_comparison"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
         "24": "assert!(Size::kb(1) < Size::eb(1));",

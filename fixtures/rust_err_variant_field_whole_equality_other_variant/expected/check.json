@@ -39,7 +39,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: index: idx + 2"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no field-value assertion observes the constructed field"}
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator uncredited: strongest oracle reaches only through direct_owner_call linkage without sink-level evidence (identity_unresolved)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach check_pair: invalid_second_char_reports_its_index", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: index: idx + 2", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field", "local flow reaches constructed field: index: idx + 2 (line 12)", "related test src/lib.rs:23 invalid_second_char_reports_its_index uses strong exact error variant oracle: assert_eq!(\n            check_pair(b\"ag\", 2).unwrap_err(),\n            DecodeError::OddLength { index: 3 }\n        );", "source assertion argument value 3 at line 24", "source enum variant value DecodeError::OddLength at line 24", "source function argument value bytes = \"ag\" at line 25", "source function argument value idx = 2 at line 25", "missing discriminator index: idx + 2: No field-value assertion observes the constructed field: index: idx + 2"],
+      "evidence_path": ["reach yes: Related tests appear to reach check_pair: invalid_second_char_reports_its_index", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: index: idx + 2", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator uncredited: strongest oracle reaches only through direct_owner_call linkage without sink-level evidence (identity_unresolved)", "local flow reaches constructed field: index: idx + 2 (line 12)", "related test src/lib.rs:23 invalid_second_char_reports_its_index uses strong exact error variant oracle: assert_eq!(\n            check_pair(b\"ag\", 2).unwrap_err(),\n            DecodeError::OddLength { index: 3 }\n        );", "source assertion argument value 3 at line 24", "source enum variant value DecodeError::OddLength at line 24", "source function argument value bytes = \"ag\" at line 25", "source function argument value idx = 2 at line 25", "missing discriminator index: idx + 2: No field-value assertion observes the constructed field: index: idx + 2"],
       "flow_sinks": [
         {"kind":"struct_field","text":"index: idx + 2","line":12}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: index: idx + 2", "Discriminator unconfirmed: no field-value assertion observes the constructed field", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach check_pair: invalid_second_char_reports_its_index"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: index: idx + 2", "Discriminator uncredited: strongest oracle reaches only through direct_owner_call linkage without sink-level evidence (identity_unresolved)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach check_pair: invalid_second_char_reports_its_index"],
       "missing": ["Missing check value: index: idx + 2", "No strong discriminator was detected"],
       "assertion_texts": {
         "24": "assert_eq!(\n            check_pair(b\"ag\", 2).unwrap_err(),\n            DecodeError::OddLength { index: 3 }\n        );",

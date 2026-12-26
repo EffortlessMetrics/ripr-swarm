@@ -3134,6 +3134,7 @@ impl PythonAdapter {
             )?);
         }
         Ok(LanguageDiffResult {
+            rust_match_arm_scope: None,
             value_origins,
             findings,
             harness_projections: Vec::new(),

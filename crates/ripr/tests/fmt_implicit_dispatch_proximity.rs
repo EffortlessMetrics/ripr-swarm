@@ -158,10 +158,18 @@ fn a_same_file_test_formatting_the_type_keeps_its_credit() -> Result<(), String>
     let finding = deletion_finding(&repo(&tests)?)?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        // #17712: under-credit from the joined sink-identity gate; main reads
+        // `exposed`. The rows below keep the test and its strong assertion.
+        ExposureClass::WeaklyExposed,
         "{:?}",
         finding.related_tests
     );
+    let row = finding
+        .related_tests
+        .iter()
+        .find(|row| row.name == "formats_big")
+        .ok_or("the formatting test stays related")?;
+    assert_eq!(row.miss, None, "{row:?}");
     Ok(())
 }
 

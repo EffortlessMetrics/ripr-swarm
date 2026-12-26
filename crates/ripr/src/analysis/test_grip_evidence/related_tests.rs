@@ -183,7 +183,7 @@ pub(super) fn related_tests_in<'context, 'index>(
         return (Vec::new(), true);
     }
     let inaccessible_direct: BTreeSet<usize> = context
-        .owner_function(seam.file(), seam.display_line())
+        .owner_for_seam(seam)
         .map(|function| {
             candidates
                 .keys()
@@ -292,7 +292,7 @@ pub(super) fn related_tests_in<'context, 'index>(
         });
     } else if owner.free_function
         && owner.same_name_count > 1
-        && let Some(owner_fn) = context.owner_function(seam.file(), seam.display_line())
+        && let Some(owner_fn) = context.owner_for_seam(seam)
     {
         // #10855: no identity exists when the only rival sits in another
         // crate class (an integration test's own module). A test whose every
@@ -314,7 +314,7 @@ pub(super) fn related_tests_in<'context, 'index>(
     // bound by a test-local `const`, `static` or tuple `struct` of that name
     // runs the item, not the owner: the same rule diff-mode applies.
     if owner.free_function
-        && let Some(owner_fn) = context.owner_function(seam.file(), seam.display_line())
+        && let Some(owner_fn) = context.owner_for_seam(seam)
     {
         candidates.retain(|test_index, reason| {
             *reason == RelationReason::HelperOwnerCall
@@ -334,7 +334,7 @@ pub(super) fn related_tests_in<'context, 'index>(
     // A policy-modified fact must not become ordinary when its exact receipt
     // no longer matches; registration provenance and authority are distinct.
     // Ordinary relation rows retain their existing rules.
-    let owner_fn = context.owner_function(seam.file(), seam.display_line());
+    let owner_fn = context.owner_for_seam(seam);
     candidates.retain(|test_index, _| {
         context.tests.get(*test_index).is_some_and(|indexed| {
             !context.index.is_registered_proptest(indexed.test)
@@ -415,7 +415,7 @@ impl<'index> OwnerContext<'index> {
     }
 
     pub(super) fn resolve(seam: &RepoSeam, context: &CompactGripContext<'index>) -> Self {
-        let owner_fn = context.owner_function(seam.file(), seam.display_line());
+        let owner_fn = context.owner_for_seam(seam);
         let name = owner_fn.map(|f| f.name.as_str()).unwrap_or("").to_string();
         let name_lower = name.to_ascii_lowercase();
         let owner_file = owner_fn.map(|f| f.file.as_path());
@@ -1420,7 +1420,7 @@ pub(super) fn find_related_tests_ranked<'a>(
     context: &'a CompactGripContext<'_>,
 ) -> Vec<(&'a CompactTest<'a>, RelationReason)> {
     let mut related = find_related_tests_with_context(seam, context);
-    let owner_fn = context.owner_function(seam.file(), seam.display_line());
+    let owner_fn = context.owner_for_seam(seam);
     let _best_oracles = sort_related_tests_for_seam(seam, context, owner_fn, &mut related);
     related
 }
@@ -1463,6 +1463,7 @@ pub(super) fn sort_related_tests_for_seam<'a>(
         related.iter().map(|(_, reason)| *reason),
         owner_fn.is_some(),
     );
+    let refuse = refuse || super::refuses_lent_error_variant(seam);
     let claims_pin = super::claims_payload_pin::ClaimsPayloadPin::establish(
         seam,
         owner_fn,
@@ -1491,12 +1492,11 @@ pub(super) fn sort_related_tests_for_seam<'a>(
                 .map(|&(indexed, reason)| (indexed.test, reason))
                 .collect();
             super::credited_related_tests(
+                seam,
                 context,
                 owner_fn,
                 &related_pairs,
                 refuse,
-                seam.kind(),
-                seam.expression(),
                 claims_pin.as_ref(),
             )
         });

@@ -79,7 +79,6 @@ fn an_operand_that_keeps_old_and_new_apart_is_credited() -> Result<(), String> {
     for assertion in [
         "assert_eq!(size(100), 2);",
         "assert_eq!(size(100).max(1), 2);",
-        "assert_eq!(size(100) * 3, 6);",
     ] {
         assert_eq!(
             class_with(assertion)?,
@@ -87,6 +86,13 @@ fn an_operand_that_keeps_old_and_new_apart_is_credited() -> Result<(), String> {
             "the operand differs between the two versions: {assertion}"
         );
     }
+    // #17712: on the public history join the #12010 identity gate has no
+    // route for arithmetic around the owner call, so this row reads
+    // `weakly_exposed` (swarm main: `exposed`).
+    assert_eq!(
+        class_with("assert_eq!(size(100) * 3, 6);")?,
+        ExposureClass::WeaklyExposed
+    );
     Ok(())
 }
 

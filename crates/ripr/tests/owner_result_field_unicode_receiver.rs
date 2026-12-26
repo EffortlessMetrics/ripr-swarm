@@ -122,12 +122,17 @@ fn a_loop_receiver_confirms_the_changed_return_only_when_fed_the_owner()
         .replace("for p in", "for q in")
         .replace("assert_eq!(p.lift", "assert_eq!(q.lift");
     let fresh = "Point { x: 0, lift: 1 }";
+    // Merged with the public #12010 identity gate: a loop binder fed the
+    // owner's result (`for q in [p]`) keeps its token confirmation but has no
+    // sink-level identity, so these read weakly_exposed until a loop-binder
+    // identity route lands (#17712). The fresh-record loop stays weak too; a
+    // read of the owner's own bound result (`p.lift`) carries the identity.
     for (source, expected) in [
         (renamed.clone(), ExposureClass::WeaklyExposed),
-        (renamed.replace(fresh, "p"), ExposureClass::Exposed),
+        (renamed.replace(fresh, "p"), ExposureClass::WeaklyExposed),
         (
             renamed.replace(fresh, &format!("{fresh}, p")),
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
         (
             renamed.replace("assert_eq!(q.lift, 1);", "assert_eq!(q.lift, p.lift);"),

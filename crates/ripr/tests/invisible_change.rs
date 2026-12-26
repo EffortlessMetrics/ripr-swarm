@@ -293,10 +293,15 @@ pub fn fee(a: Money, b: Money) -> Money {
         };
         let plain = classes("", separates, &[])?;
         // The predicate probe of a returned `||` is not credited either way.
+        // History-sync join (#17712): the imported identity gate does not credit
+        // a compared tuple struct, so that row reads below main's `exposed`.
+        let credited = if owner == MONEY {
+            ExposureClass::WeaklyExposed
+        } else {
+            ExposureClass::Exposed
+        };
         assert!(
-            plain
-                .iter()
-                .any(|(_, class)| *class == ExposureClass::Exposed),
+            plain.iter().any(|(_, class)| *class == credited),
             "{separates}: {plain:?}"
         );
         for (prelude, modules) in [
@@ -624,7 +629,19 @@ fn an_assertion_that_reads_the_changed_default_keeps_the_credit() -> Result<(), 
         "use invisible::Builder;\n\n#[test]\nfn url_kept() {\n    assert_eq!(Builder::new(\"http://x\").build().url, \"http://x\");\n}\n\n#[test]\nfn default() {\n    assert_eq!(Builder::new(\"u\").build().timeout_ms, 3_000);\n}\n",
     )?;
     let finding = return_value(&findings)?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // The default is read, so the invisible-change refusal stays away. The
+    // owner is a method, whose bare name the #12010 identity gate does not
+    // resolve to this impl, so the discriminator reads weak (#17712).
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(
+        finding
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("(identity_unresolved)"),
+        "{finding:?}"
+    );
     Ok(())
 }
 

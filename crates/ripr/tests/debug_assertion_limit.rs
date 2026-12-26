@@ -358,7 +358,7 @@ fn a_debug_check_never_earns_exposed_in_any_family() -> Result<(), String> {
 /// `check` on lines 3-8: an early `Err` exit (line 5) beside an `Ok` tail.
 fn check_source(body: &str) -> String {
     format!(
-        "pub enum E {{ Bad, Worse }}
+        "#[derive(Debug, PartialEq)] pub enum E {{ Bad, Worse }}
 
 pub fn check(x: u32) -> Result<u32, E> {{
     if x > 10 {{

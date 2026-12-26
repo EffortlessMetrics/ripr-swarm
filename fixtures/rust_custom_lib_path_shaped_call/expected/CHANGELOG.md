@@ -56,3 +56,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_custom_lib_path_shaped_call (6)
+
+Reason:
+RIPR-SPEC-0411: history-sync join with main (#16016); the joined tree reproduces main's expected output or keeps the import's classification with main's refusal wording
+
+Command:
+`cargo xtask goldens bless rust_custom_lib_path_shaped_call --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

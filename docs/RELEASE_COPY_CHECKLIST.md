@@ -62,6 +62,48 @@ questions, not new wording, heading, or badge-count gates.
 - [ ] Counts name their basis. Static audit counts are not coverage, runtime
       mutation results, or test-adequacy claims.
 
+## GitHub Release admission and public readback
+
+- [ ] The exact immutable `#1469` note packet and its accepted machine-readable
+      authority projection are retained in the release packet before any
+      GitHub Release mutation. The projection names the exact version, tag,
+      target commit, candidate SHA/tree, packet digest, notes digest,
+      prerelease state, `#1466`/`#1805` acceptance, and substantive
+      shipped-product/compatibility/non-claims rows.
+- [ ] `cargo xtask github-release-notes admit` accepts the exact notes file
+      before `gh release create`. The body binds the first active
+      whitespace-delimited field containing a digit in its release-title
+      Markdown heading to the authorized version or tag; incidental,
+      struck-through, or image-alt later mentions do not count. Text-producing
+      inline markup is transparent, while inactive struck-through regions,
+      images, embedded HTML or comments, footnote references, empty inline
+      elements, and other non-text inline objects neither join nor split
+      adjacent text fragments; hard breaks delimit fields; hidden or embedded
+      HTML container contents are not active title text. Absent,
+      empty/whitespace-only, unresolved-placeholder, wrong-version/ref,
+      stale-digest, or candidate-mismatched input is a pre-publication stop,
+      not a publish retry.
+- [ ] Admission receipt/copy output paths are fresh. If copy installation
+      succeeds but receipt installation fails, publication has not occurred;
+      preserve the evidence, do not replace either output, and retry admission
+      with fresh output paths.
+- [ ] `cargo xtask github-release-notes create` revalidates the immutable
+      admitted copy named in the admission receipt immediately before invoking
+      the existing `gh release create` transport. `--notes-file -` passes the
+      exact validated bytes on standard input, never a mutable working file or
+      path that could be replaced after validation. `--verify-tag` requires
+      the already pushed candidate-bound tag, and `--target` passes the
+      authorized candidate SHA for Release metadata consistency. That metadata
+      is not target-identity proof because it does not retarget an existing
+      tag; release creation is not the tagging authority.
+- [ ] After publication, `cargo xtask github-release-notes verify` compares
+      GitHub's actual API `body`, `tagName`, `targetCommitish`, draft state,
+      prerelease state, and post-publication tag-object target against the
+      admitted copy and authorized candidate before later channels. A missing,
+      empty, truncated, or mismatched public body or tag target is a
+      publication hold requiring a corrective-release decision, not an
+      automatic edit or rollback.
+
 ## VS Marketplace and Open VSX
 
 - [ ] `editors/vscode/package.json` uses a readable `displayName` consistent with
@@ -120,6 +162,14 @@ questions, not new wording, heading, or badge-count gates.
       the GitHub Release assets. Dependent workflows must consume the right set.
 - [ ] `publish-extension.yml` is dispatched with the authorized `vsix_sha256`, so it
       publishes the VSIX on this release and no other build.
+- [ ] The 0.11 draft names both selected alpha adapters, PyPI `ripr-rs` and npm
+      `@effortlessmetrics/ripr`. Check the frozen-candidate installs, wheelhouse,
+      isolated npm registry, and same-target archive/wheel/npm payloads in the
+      [selection packet](../policy/release-selection.json) against the actual
+      candidate and advertised targets. Keep analyzer support claims separate.
+- [ ] Before adding a registry install command, confirm its package name,
+      published version or dist-tag, and installed result on that channel under
+      the [source release authority](RELEASE_TRANSACTION.md#npm-and-pypi).
 
 ## When something slips
 
@@ -156,6 +206,14 @@ rendering, or working examples. A terminology link helps navigation; it is not
 proof that the text explains the user's task. Review those properties directly.
 Use existing link, README-state, and documentation checks for their mechanical
 contracts; do not freeze prose to compensate for missing editorial review.
+
+`cargo xtask github-release-notes admit`, `create`, and `verify` are separate
+exact-release controller checks, not prose-quality or editorial-review
+replacements. Admission binds the accepted bytes to the retained `#1469`
+packet before mutation; creation revalidates those bytes at the transport
+boundary; verification compares the public GitHub API body byte-for-byte
+afterward. They complement this checklist and do not weaken the human copy
+review above.
 
 ## Origin
 

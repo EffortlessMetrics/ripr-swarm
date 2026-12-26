@@ -18,7 +18,10 @@ The edit changes the returned `Point.lift` from 0 to 1. Inside the test, `Point`
 
 ## Then
 
-Both `field_construction` and `return_value` read `exposed`.
+Both `field_construction` and `return_value` read `exposed`. On the composed
+history-sync tree (#16016) the #12010 sink-identity rule first read this
+closure-projected field read as `weakly_exposed`; the record-field credit
+route now resolves it, matching main (#17109).
 
 ## Must Not
 

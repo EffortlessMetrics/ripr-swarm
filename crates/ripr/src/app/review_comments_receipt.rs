@@ -9,11 +9,12 @@ use crate::output::review_comments_receipt::{
     REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY, REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_LIMITATION_CATEGORY, REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_REPAIR_ROUTE, REVIEW_GUIDANCE_OVERSIZED_LIMITATION_CATEGORY,
-    ReviewCommentsPhaseTiming, ReviewCommentsReceiptLimitation, ReviewCommentsRunReceipt,
-    ReviewCommentsStepTiming, WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
-    WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM, WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
-    WORKTREE_HEAD_UNVERIFIED_NON_CLAIM,
+    ReviewCommentsPhaseEvidence, ReviewCommentsPhaseTiming, ReviewCommentsReceiptLimitation,
+    ReviewCommentsRunReceipt, ReviewCommentsStepTiming,
+    WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY, WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM,
+    WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY, WORKTREE_HEAD_UNVERIFIED_NON_CLAIM,
 };
+use crate::review_input::canonical_root_identity;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write as _;
@@ -103,6 +104,10 @@ impl ReviewCommentsReceiptRun {
                 root_identity,
                 base_sha,
                 head_sha,
+                requested_mode: crate::app::Mode::Fast.as_str().to_string(),
+                analysis_identity: None,
+                phase_evidence: Vec::new(),
+                primary_failure: None,
                 configured_timeout_ms: timeout_ms,
                 last_completed_phase: None,
                 active_phase: Some("input_validation".to_string()),
@@ -154,6 +159,7 @@ impl ReviewCommentsReceiptRun {
     }
 
     pub(crate) fn phase(&mut self, completed: &str, active: &str) {
+        self.finish_phase(completed, false, None, "complete", None);
         self.close_phase(completed, true);
         self.phase_open = true;
         self.receipt.last_completed_phase = Some(completed.to_string());
@@ -177,6 +183,9 @@ impl ReviewCommentsReceiptRun {
     }
 
     pub(crate) fn complete(&mut self, artifacts: &[String]) {
+        if let Some(active) = self.receipt.active_phase.clone() {
+            self.finish_phase(&active, false, Some(artifacts.len()), "complete", None);
+        }
         let active_phase = self
             .receipt
             .active_phase
@@ -190,6 +199,51 @@ impl ReviewCommentsReceiptRun {
         self.receipt.canonical_analysis_evaluated_seams = None;
         self.receipt.completed_artifacts = artifacts.to_vec();
         self.receipt.missing_artifacts.clear();
+    }
+
+    /// [`Self::new`] for the mode the caller asked for; `new` alone says `fast`.
+    pub(crate) fn new_in_mode(
+        mode: &crate::app::Mode,
+        root: &Path,
+        base: &str,
+        head: &str,
+        timeout_ms: u64,
+        expected_artifacts: &[String],
+        revision_budget: Option<Duration>,
+    ) -> Self {
+        let mut run = Self::new(
+            root,
+            base,
+            head,
+            timeout_ms,
+            expected_artifacts,
+            revision_budget,
+        );
+        run.receipt.requested_mode = mode.as_str().to_string();
+        run
+    }
+
+    fn finish_phase(
+        &mut self,
+        phase: &str,
+        reused: bool,
+        subject_count: Option<usize>,
+        stop_reason: &str,
+        input_identity_digest: Option<String>,
+    ) {
+        // One clock for both records: `close_phase` restarts it, so the
+        // evidence row is taken first.
+        let duration_ms = elapsed_ms(self.phase_started);
+        self.receipt
+            .phase_evidence
+            .push(ReviewCommentsPhaseEvidence {
+                phase: phase.to_string(),
+                duration_ms,
+                reused,
+                subject_count,
+                stop_reason: stop_reason.to_string(),
+                input_identity_digest,
+            });
     }
 
     /// The repair route a timeout in `active_phase` records, shared by the
@@ -487,18 +541,6 @@ impl ReviewCommentsReceiptRun {
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
-fn canonical_root_identity(root: &Path) -> String {
-    let normalized = root
-        .canonicalize()
-        .unwrap_or_else(|_| root.to_path_buf())
-        .to_string_lossy()
-        .replace('\\', "/");
-    normalized
-        .strip_prefix("//?/")
-        .unwrap_or(&normalized)
-        .to_string()
 }
 
 pub(crate) fn reusable_cache_identity(root: &str, base: &str, head: &str) -> String {

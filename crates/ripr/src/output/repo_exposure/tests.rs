@@ -32,6 +32,11 @@ fn write_fixture_file(path: &std::path::Path, content: &str) -> Result<(), Strin
     std::fs::write(path, content).map_err(|err| format!("write {}: {err}", path.display()))
 }
 
+/// Count the compact-family entries the production reader counts. A
+/// completed compact generation may be monolithic (one file in the plain
+/// layer) or windowed (one manifest per key in the sharded layer), so the
+/// count comes from the production counter rather than a second, narrower
+/// directory listing that cannot see a windowed publication.
 fn list_compact_family_entries(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
     let layer = root
         .join("target")

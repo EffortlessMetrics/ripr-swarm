@@ -143,6 +143,17 @@ fn a_change_inside_an_admitted_adaptor_closure_reads_exposed() -> Result<(), Str
         "lines.iter().map(|l| l.cents + 51).sum::<u64>()",
         PINS,
     )?;
-    assert_eq!(finding["classification"], "exposed", "{finding}");
+    // #7914 witnesses the closure value all the way to the result, but the
+    // public observation cap still finds no assertion that names the changed
+    // expression, so the pinned assertion reads weak (#17712). It is not a
+    // refusal: the witness stays complete.
+    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+    assert_eq!(finding["ripr"]["propagate"]["state"], "yes", "{finding}");
+    assert!(
+        finding["ripr"]["discriminate"]["summary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains("(observation_unverified)")),
+        "{finding}"
+    );
     Ok(())
 }

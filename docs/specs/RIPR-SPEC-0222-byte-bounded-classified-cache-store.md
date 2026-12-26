@@ -257,3 +257,23 @@ proving a universal RSS threshold.
   per worker (at most four) + bounded metadata
 - Host-scoped 10k/self-dogfood store-phase RSS remains
   `not_established` in this change; #3794 retains that observation
+
+## Windowed compact publication is not wired to classified runs (#12506, #19043)
+
+The public history import carried a prefill that published the compact family
+from a successful cold classified run. Since #18294 every production format,
+the repo-exposure summary included, reads the complete classified report, and
+#19043 stopped the classified walk from deriving or publishing the compact
+family. The joined tree follows #19043: a classified run publishes no compact
+entry and never refuses a run for a compact publication reason.
+
+The sequential windowed compact store and the windowed compact evidence
+producer remain as test-only code with their own tests, like the compact
+reader. The store keeps its contract: each producer result must contain the
+exact requested number of records, each encoded shard must fit the configured
+byte ceiling, and a decline, wrong count, error or cancellation removes the
+unpublished generation and leaves the previous valid entry unchanged. Only the
+final checksummed manifest commits a complete generation.
+
+This adds no output-schema or classification change. It establishes no
+large-repository latency/RSS improvement without a measured receipt.

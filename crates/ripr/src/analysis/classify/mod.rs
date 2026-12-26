@@ -4,7 +4,7 @@ mod argument_fold;
 mod arm_selection;
 mod binding_return_flow;
 mod boundary_pairing;
-mod builder_override;
+pub(in crate::analysis) mod builder_override;
 pub(in crate::analysis) mod byte_peek;
 mod call_identity;
 mod caller_loop_selector;
@@ -12,8 +12,8 @@ mod changed_span;
 mod const_flow;
 mod constant_tail_change;
 pub(in crate::analysis) use constant_tail_change::{
-    ConstantTailChange, DeletedGuardAgreement, base_side_may_rebind_trusted_macros,
-    constant_tail_change, deleted_guard_agreement, distinct_local_unit_variants,
+    ConstantTailChange, DeletedGuardReturn, base_side_may_rebind_trusted_macros,
+    constant_tail_change, deleted_guard_return, distinct_local_unit_variants,
     is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
@@ -72,6 +72,18 @@ mod other_receiver_method;
 mod out_parameter;
 mod owner_baseline;
 mod owner_pin;
+
+#[cfg(test)]
+pub(in crate::analysis) fn nominal_observer_trace_decisions(
+    owner: &crate::analysis::facts::FunctionSummary,
+    qualifier: &str,
+    index: &crate::analysis::facts::RustIndex,
+) -> (bool, bool) {
+    (
+        owner_pin::getter_dispatch_is_unambiguous(owner, index),
+        owner_pin::error_enum_compares_payload(qualifier, index),
+    )
+}
 mod owner_prelude;
 mod owner_shape;
 mod owner_value;
@@ -189,6 +201,7 @@ pub(in crate::analysis) use flow::{
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
 };
+pub(in crate::analysis) use gap_admission::withhold_configured_error_projection_gap;
 pub(in crate::analysis) use gap_admission::{
     CALL_BUDGET_SATURATED, DEBUG_ASSERT_EQ_PIN_PREFIX, MIXED_REFUSAL_IS_ANALYZER_LIMIT,
     REFUSALS_ARE_ANALYZER_LIMITS, assertion_confirms_captured_log_exact_membership, is_ignored,
@@ -201,7 +214,6 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
-pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
@@ -374,3 +386,30 @@ pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg
 pub(in crate::analysis) use related_tests::call_text_only_calls_free_function;
 pub(in crate::analysis) use related_tests::call_text_spells_bare_free_call;
 pub(in crate::analysis) use related_tests::free_function_call_text;
+
+// History-sync join: names only the import uses, apart from the lists main edits.
+pub(in crate::analysis) use activation::{
+    mutation_read_keeps_assigned_field_rules, owner_writes_field_more_than_once,
+    pushed_collection_compared_whole_with_getter, unresolved_guard_error_edge,
+};
+pub(in crate::analysis) use boundary_pairing::{
+    assertion_reads_bound_boundary_bool, has_wrapper_boundary_oracle_pairing,
+    returned_boundary_probe, same_file_helper_routes_boundary_pairing,
+};
+pub(in crate::analysis) use effect_carrier::{
+    ArgumentReceiver, RefCellCounter, RefCellObserverDispatchRefusal, successful_push_call,
+};
+pub(in crate::analysis) use element_field_pin::observes_returned_array_value;
+pub(in crate::analysis) use helper_transfer::{
+    ARITHMETIC_FIELD_LIMIT_PREFIX, transformed_field_arithmetic_observer,
+};
+pub(in crate::analysis) use helper_transfer::{
+    asserting_entry_result_identity, free_mapped_entry_result_identity,
+    method_entry_result_identity, receivers_are_entry_type, resolve_repo_boundary_chain,
+};
+pub(in crate::analysis) use owner_pin::{
+    assertion_has_independent_record_collection, boolean_projection_matches_versions,
+    current_unwrapped_error_binding, mapped_boolean_assertion,
+    primitive_bool_projected_result_identity, selected_unit_error_return,
+};
+pub(in crate::analysis) use related_tests::assertion_observes_named_add_result;
