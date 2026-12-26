@@ -551,6 +551,10 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             out.push('\n');
         }
     }
+    if let Some((label, case)) = super::boundary_case::line(finding) {
+        out.push_str(&wrap_human_prose(&case, &format!("  {label}: "), "    "));
+        out.push('\n');
+    }
     // The digest prints only the first two evidence lines, so either wording
     // renders the same text here; the check flag keeps the historical form.
     let evidence = evidence_path_lines(finding, JsonPointerWording::CheckFlag);

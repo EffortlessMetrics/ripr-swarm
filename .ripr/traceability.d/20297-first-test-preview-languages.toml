@@ -1,0 +1,12 @@
+# Registers the first-test wording for Python and TypeScript projects without tests.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/first_test_preview_languages.rs::a_python_project_without_tests_is_asked_for_a_first_test",
+  "crates/ripr/tests/first_test_preview_languages.rs::a_typescript_project_without_tests_is_asked_for_a_first_test",
+  "crates/ripr/tests/first_test_preview_languages.rs::a_project_that_may_hold_tests_keeps_the_ordinary_wording",
+]
+code = [
+  "crates/ripr/src/analysis/language/first_test.rs",
+  "crates/ripr/src/output/human/no_path_note.rs",
+]

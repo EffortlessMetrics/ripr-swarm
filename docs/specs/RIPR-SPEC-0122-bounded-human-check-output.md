@@ -960,6 +960,33 @@ with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
 literal the owner does not return are refused by name.
 
+### The boundary case of a first test
+
+In a Python, TypeScript or JavaScript project where ripr found no tests, the
+digest names the input a first test of a changed `<`, `<=`, `>` or `>=`
+comparison should include, below the Next step (#20297): ``Case to include:
+`age == max_age`; there `>` and `>=` can differ``.
+
+- The old line and the new one must agree everywhere outside that comparison.
+  An edit elsewhere on the line, two changed comparisons, or an added line that
+  replaces none names no case, because the line would then guess which is meant.
+- The line needs a plain comparison in the condition of an `if`, `elif`, `while`
+  or `a ? b : c`, or in a returned or asserted value. Each side of an `and` or
+  `or` is read on its own. A side with a second comparison, text, a comment, a
+  regular expression or two numbers names none, and neither does a `while`
+  bounded by a collection's length.
+- It says `can`, because an earlier line or the rest of the condition may take
+  that input first.
+- ripr says that it found no tests only when it passed over no place that may
+  hold them: a folder it skips by name (`build`, `dist`, `vendor`), a file that
+  `excluded_file_patterns` names, or a source that shows a test library. It then
+  keeps the ordinary wording and names no case.
+- It never prints when the project may hold a test, because ripr cannot tell
+  then that the case is missing: on 45 real pull requests, all five cases it
+  would have named were tested (#21432). A Rust finding carries none, since a
+  crate without Rust tests may be tested from Python.
+- `human-full`, JSON, SARIF and agent output do not carry it.
+
 ### Triage states
 
 | State | Meaning |

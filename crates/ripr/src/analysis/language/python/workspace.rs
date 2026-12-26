@@ -67,18 +67,27 @@ pub(super) fn collect_workspace_python_files_with_handwritten(
 }
 
 /// Streams each admitted file to `sink` in directory order, so a caller
-/// that bounds what it keeps never holds the whole walk (#10594).
+/// that bounds what it keeps never holds the whole walk (#10594). Returns
+/// whether it passed over a place that may hold the project's own tests: a
+/// folder named like build output, vendored code or an environment that is
+/// none, a file `excluded_file_patterns` names, a test file with a generated
+/// name, a link, or a folder or entry it could not read.
 pub(super) fn visit_workspace_with_handwritten(
     root: &Path,
     dir: &Path,
     handwritten: &[String],
     excluded_file_patterns: &[String],
     sink: &mut dyn FnMut(PathBuf),
-) {
+) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+        return true;
     };
-    for entry in entries.flatten() {
+    let mut skipped_test_places = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            skipped_test_places = true;
+            continue;
+        };
         let path = entry.path();
         let name = path
             .file_name()
@@ -93,14 +102,18 @@ pub(super) fn visit_workspace_with_handwritten(
         if is_python_excluded_dir_everywhere(name)
             && !crate::config::declared_python_handwritten_under(handwritten, &relative)
         {
+            skipped_test_places |= may_hold_own_tests(name, &path);
             continue;
         }
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
-            Err(_) => continue,
+            Err(_) => {
+                skipped_test_places = true;
+                continue;
+            }
         };
         if file_type.is_dir() {
-            visit_workspace_with_handwritten(
+            skipped_test_places |= visit_workspace_with_handwritten(
                 root,
                 &path,
                 handwritten,
@@ -119,8 +132,24 @@ pub(super) fn visit_workspace_with_handwritten(
                     || crate::config::is_declared_handwritten_python_path(handwritten, &relative))
             {
                 sink(relative);
+            } else if adapter.accepts_path(&path) {
+                skipped_test_places |= !is_detectable_generated_python_path(&path)
+                    || super::source_utils::is_test_file(&relative);
             }
+        } else if file_type.is_symlink() {
+            skipped_test_places |= path.is_dir() || PythonAdapter.accepts_path(&path);
         }
+    }
+    skipped_test_places
+}
+
+/// Whether the excluded folder `path` may hold the project's own tests. The
+/// folders a tool names never do, nor does a virtual environment.
+fn may_hold_own_tests(name: &str, path: &Path) -> bool {
+    match name {
+        "build" | "dist" | "vendor" => path.is_dir(),
+        "env" | "venv" => path.is_dir() && !path.join("pyvenv.cfg").exists(),
+        _ => false,
     }
 }
 
