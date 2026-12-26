@@ -1,5 +1,4 @@
-//! The methods of `str` and `String`, and what an iterator over parts of a
-//! text gives (#21639).
+//! The methods of `str` and `String` (#21639).
 
 use super::values::{Data, length, optional};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -12,7 +11,6 @@ const MAX_TEXT: usize = 1_024;
 /// version gives the answer.
 pub(super) fn method(name: &str, text: &str, arguments: &[Data]) -> Option<Data> {
     let part = |part: &str| Data::Text(part.to_string());
-    let bounded = |built: String| (built.len() <= MAX_TEXT).then_some(Data::Text(built));
     match arguments {
         [] => Some(match name {
             "len" => return length(text.len()),
@@ -60,16 +58,22 @@ pub(super) fn method(name: &str, text: &str, arguments: &[Data]) -> Option<Data>
             })
         }
         [pattern, Data::Text(other)] if name == "replace" => {
-            bounded(text.replace(&pattern.as_pattern()?, other))
+            let replaced = text.replace(&pattern.as_pattern()?, other);
+            bounded(&replaced).then_some(Data::Text(replaced))
         }
         _ => None,
     }
 }
 
+/// Whether a text is short enough to go on with.
+pub(super) fn bounded(text: &str) -> bool {
+    text.len() <= MAX_TEXT
+}
+
 /// `left + right`.
 pub(super) fn joined(left: &str, right: &str) -> Option<Data> {
     let joined = format!("{left}{right}");
-    (joined.len() <= MAX_TEXT).then_some(Data::Text(joined))
+    bounded(&joined).then_some(Data::Text(joined))
 }
 
 /// `Some(None)` for a pattern that is nowhere in the text.
@@ -78,28 +82,6 @@ fn position(found: Option<usize>) -> Option<Option<Data>> {
         Some(found) => Some(Some(length(found)?)),
         None => Some(None),
     }
-}
-
-/// A method of an iterator that no local holds, or of a list. `next` and
-/// `nth` take parts out of an iterator, so a local one would hold others
-/// afterwards.
-pub(super) fn part_of(name: &str, parts: &[Data], arguments: &[Data]) -> Option<Data> {
-    match (name, arguments) {
-        ("next" | "first", []) => Some(optional(parts.first().cloned())),
-        ("last", []) => Some(optional(parts.last().cloned())),
-        ("count", []) => length(parts.len()),
-        ("rev", []) => Some(Data::Array(parts.iter().rev().cloned().collect())),
-        ("nth", [Data::Int(place, _)]) => {
-            let place = usize::try_from(*place).ok()?;
-            Some(optional(parts.get(place).cloned()))
-        }
-        _ => None,
-    }
-}
-
-/// Whether the method takes parts out of the iterator it is called on.
-pub(super) fn advances(name: &str) -> bool {
-    matches!(name, "next" | "nth")
 }
 
 impl Data {
@@ -139,7 +121,7 @@ pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
         if texts.len() == most {
             break;
         }
-        if text.len() <= MAX_TEXT && !texts.contains(&text) {
+        if bounded(&text) && !texts.contains(&text) {
             texts.push(text);
         }
     }

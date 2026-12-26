@@ -609,3 +609,118 @@ fn a_text_that_is_not_evaluated_keeps_its_reading() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21646: lists, iterators and closures.
+
+#[test]
+fn a_list_that_both_versions_treat_alike_is_not_exposed() -> Result<(), String> {
+    for (signature, change, agrees, separates) in [
+        (
+            "v: &[i32]) -> Option<i32>",
+            ("v.first().copied()", "v.last().copied()"),
+            ("&[3]", "Some(3)"),
+            ("&[3, 4]", "Some(4)"),
+        ),
+        (
+            "v: &[i32]) -> i32",
+            ("v[0]", "v[v.len() - 1]"),
+            ("&[3]", "3"),
+            ("&[3, 4]", "4"),
+        ),
+        (
+            "v: &[i32]) -> Vec<i32>",
+            ("v.to_vec()", "v.iter().rev().copied().collect()"),
+            ("&[3]", "vec![3]"),
+            ("&[3, 4]", "vec![4, 3]"),
+        ),
+        (
+            "v: &[i32]) -> Vec<i32>",
+            (
+                "v.iter().map(|x| x * 2).collect()",
+                "v.iter().map(|x| x + 2).collect()",
+            ),
+            ("&[2]", "vec![4]"),
+            ("&[3]", "vec![5]"),
+        ),
+        (
+            "v: &[&str]) -> String",
+            ("v.concat()", "v.join(\"-\")"),
+            ("&[\"a\"]", "\"a\""),
+            ("&[\"a\", \"b\"]", "\"a-b\""),
+        ),
+        (
+            "v: &str) -> String",
+            ("v.chars().rev().collect()", "v.chars().collect()"),
+            ("\"a\"", "\"a\""),
+            ("\"ab\"", "\"ab\""),
+        ),
+    ] {
+        let lib = format!("pub fn pick({signature} {{\n    {}\n}}\n", change.1);
+        for ((input, expected), credited) in [(agrees, false), (separates, true)] {
+            let test = format!("assert_eq!(pick({input}), {expected});");
+            assert_eq!(exposed(&lib, change, &test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_list_built_in_place_is_evaluated() -> Result<(), String> {
+    let lib = "pub fn long_ones(words: &[&str], least: usize) -> String {
+    let mut found = Vec::new();
+    for word in words {
+        if word.len() >= least {
+            found.push(word.to_string());
+        }
+    }
+    found.sort();
+    found.join(\"-\")
+}
+";
+    let change = ("found.concat()", "found.join(\"-\")");
+    for (words, expected, credited) in [
+        ("\"b\", \"abd\"", "abd", false),
+        ("\"b\", \"abd\", \"abc\"", "abc-abd", true),
+    ] {
+        let test = format!("assert_eq!(long_ones(&[{words}], 2), {expected:?});");
+        assert_eq!(exposed(lib, change, &test)?, credited, "{test}");
+    }
+    Ok(())
+}
+
+/// The versions agree everywhere, a set has an order of its own, or a method
+/// is not read.
+#[test]
+fn a_list_that_is_not_evaluated_keeps_its_reading() -> Result<(), String> {
+    for (returns, change, expected) in [
+        (
+            "Vec<i32>",
+            ("v.to_vec()", "v.iter().copied().collect()"),
+            "vec![3]",
+        ),
+        (
+            "std::collections::HashSet<i32>",
+            (
+                "v.iter().copied().collect()",
+                "v.iter().rev().copied().collect()",
+            ),
+            "std::collections::HashSet::from([3])",
+        ),
+        (
+            "Vec<i32>",
+            (
+                "v.iter().copied().rev().collect()",
+                "v.iter().copied().cycle().take(1).collect()",
+            ),
+            "vec![3]",
+        ),
+    ] {
+        let lib = format!(
+            "pub fn pick(v: &[i32]) -> {returns} {{\n    {}\n}}\n",
+            change.1
+        );
+        let test = format!("assert_eq!(pick(&[3]), {expected});");
+        assert!(exposed(&lib, change, &test)?, "{lib}{test}");
+    }
+    Ok(())
+}

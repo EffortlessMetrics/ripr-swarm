@@ -6108,7 +6108,10 @@ The run reads `let`, assignments to a local or a part of it, `if`, `if let`,
 `match`, `while`, `loop`, `for` over a range or list, unlabelled `break` and
 `continue`, `return`, `?` except on an error, integer casts and `from`,
 the operators, shared references, a short list of standard methods, and for a
-text the methods that search, cut, split or recase it (#21639). It
+text the methods that search, cut, split or recase it (#21639). For a list it
+reads the methods that pick, reorder, map, filter or total its parts, `collect`
+into a `Vec` or a `String`, and `push`, `sort` and the like on a local
+(#21646). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct
@@ -6118,12 +6121,12 @@ neither its lines nor the ones beside them.
 
 A constant that the test imports from the owner's file is read too (#21596).
 It gives no answer for another imported constant or function,
-any other call, method or macro, `&mut`, a closure, an
+any other call, method or macro, `&mut`, a closure that assigns, an
 attribute in a body, a valued or labelled `break`, a panic, a failing
 assertion, more than 1,024 steps, or a test with parameters or with an
 attribute other than `#[test]`. No answer keeps the reading the change had. An
 equivalent rewrite keeps it too: the versions must differ at one of a grid of
-at most four integer, `bool` or string inputs.
+at most four integer, `bool`, string or list inputs.
 
 This run and the statement run above give no answer when an item outside the
 functions uses the owner or renames it (a `static` table, a `const` value, an

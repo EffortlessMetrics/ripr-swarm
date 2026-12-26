@@ -1,5 +1,6 @@
 //! Runs what the reader read.
 
+use super::lists::{self, MAX_PARTS};
 use super::reader::{
     Arm, Block, Expression, Function, Pattern, Program, Statement, Step, Test, Type,
 };
@@ -12,9 +13,6 @@ const MAX_STEPS: usize = 1_024;
 
 /// How deep expressions nest, over every function that is running.
 const MAX_NESTING: usize = 64;
-
-/// The parts of one array.
-const MAX_PARTS: usize = 256;
 
 /// What evaluating an expression did, when it is known.
 enum Outcome {
@@ -191,8 +189,12 @@ impl<'p> Machine<'p> {
             Expression::Record(..)
             | Expression::Tuple(_)
             | Expression::Array(_)
+            | Expression::Range(..)
             | Expression::Variant(..) => self.composite(expression),
-            Expression::Call(..) | Expression::Method(..) => self.invocation(expression),
+            Expression::Call(..)
+            | Expression::Method(..)
+            | Expression::Total(..)
+            | Expression::Change(..) => self.invocation(expression),
             _ => self.value(expression),
         }
     }
@@ -217,7 +219,6 @@ impl<'p> Machine<'p> {
             Expression::Not(inner) => values::not(&value_of!(self.expression(inner)))?,
             // A pattern in a condition binds for the branch it guards.
             Expression::Matches(..) => return None,
-            Expression::Range(..) => return None,
             Expression::Return(value) => {
                 return Some(Outcome::Return(match value {
                     Some(value) => value_of!(self.expression(value)),
@@ -414,6 +415,12 @@ impl<'p> Machine<'p> {
                 }
                 Data::Array(found)
             }
+            // As the iterator that a method is called on.
+            Expression::Range(start, end, inclusive) => {
+                let start = value_of!(self.expression(start));
+                let end = value_of!(self.expression(end));
+                numbers(&start, &end, *inclusive)?
+            }
             Expression::Variant(name, payload) => Data::Variant(
                 name,
                 match payload {
@@ -437,6 +444,10 @@ impl<'p> Machine<'p> {
             }
             Expression::Method(name, receiver, arguments, places) => {
                 let mut found = vec![value_of!(self.expression(receiver))];
+                let (closure, arguments) = match arguments.split_last() {
+                    Some((closure @ Expression::Closure(..), before)) => (Some(closure), before),
+                    _ => (None, arguments.as_slice()),
+                };
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
                 }
@@ -445,13 +456,67 @@ impl<'p> Machine<'p> {
                     _ if places.iter().any(|(ty, _)| ty.is_empty()) => return None,
                     _ => None,
                 };
-                match place {
-                    Some((_, place)) => self.at((*place)?, found)?,
-                    None => values::method(name, found.first()?, found.get(1..)?)?,
+                match (place, closure) {
+                    (Some(_), Some(_)) => return None,
+                    (Some((_, place)), None) => self.at((*place)?, found)?,
+                    (None, Some(closure)) => {
+                        self.adapted(name, found.first()?, found.get(1..)?, closure)?
+                    }
+                    (None, None) => values::method(name, found.first()?, found.get(1..)?)?,
                 }
+            }
+            // An empty list has no part to take the type from.
+            Expression::Total(op, ty, list) => {
+                let Data::Array(parts) = value_of!(self.expression(list)) else {
+                    return None;
+                };
+                let neutral = Data::Int(i128::from(*op == ArithOp::Mul), None);
+                let mut total = typed(ty, neutral)?;
+                for part in &parts {
+                    total = values::arithmetic(*op, &total, part, self.program.unlinked)?;
+                }
+                total
+            }
+            Expression::Change(name, steps, method, arguments) => {
+                let mut found = Vec::new();
+                for argument in arguments {
+                    found.push(value_of!(self.expression(argument)));
+                }
+                let mut path = Vec::new();
+                for step in steps {
+                    path.push(match step {
+                        Step::Field(field) => PathStep::Field(field),
+                        Step::Index(index) => {
+                            PathStep::Index(value_of!(self.expression(index)).index()?)
+                        }
+                    });
+                }
+                lists::change(method, self.at_place(name, &path)?, found)?
             }
             _ => return None,
         }))
+    }
+
+    /// What `closure` gives for `arguments`.
+    pub(super) fn apply(&mut self, closure: &Expression, arguments: Vec<Data>) -> Option<Data> {
+        let Expression::Closure(parameters, body) = closure else {
+            return None;
+        };
+        if parameters.len() != arguments.len() {
+            return None;
+        }
+        let outer = self.locals.len();
+        for ((pattern, ty), argument) in parameters.iter().zip(arguments) {
+            if !self.binds(pattern, &typed(ty, argument)?)? {
+                return None;
+            }
+        }
+        let outcome = self.expression(body);
+        self.locals.truncate(outer);
+        match outcome? {
+            Outcome::Value(value) | Outcome::Return(value) => Some(value),
+            Outcome::Break | Outcome::Continue => None,
+        }
     }
 
     /// A condition, whose `let` patterns bind what follows them.
@@ -524,14 +589,8 @@ impl<'p> Machine<'p> {
         })
     }
 
-    fn assign(
-        &mut self,
-        name: &str,
-        path: &[PathStep<'_>],
-        op: Option<ArithOp>,
-        right: Data,
-    ) -> Option<()> {
-        let unlinked = self.program.unlinked;
+    /// The part of a local that `path` names.
+    fn at_place(&mut self, name: &str, path: &[PathStep<'_>]) -> Option<&mut Data> {
         let (_, mut place) = self
             .locals
             .iter_mut()
@@ -540,6 +599,18 @@ impl<'p> Machine<'p> {
         for step in path {
             place = part(place, step)?;
         }
+        Some(place)
+    }
+
+    fn assign(
+        &mut self,
+        name: &str,
+        path: &[PathStep<'_>],
+        op: Option<ArithOp>,
+        right: Data,
+    ) -> Option<()> {
+        let unlinked = self.program.unlinked;
+        let place = self.at_place(name, path)?;
         let value = match op {
             Some(op) => values::arithmetic(op, place, &right, unlinked)?,
             // The place keeps the type its value had.
@@ -629,6 +700,21 @@ fn part<'d>(whole: &'d mut Data, step: &PathStep<'_>) -> Option<&'d mut Data> {
     }
 }
 
+/// The integers from `start` to `end`.
+fn numbers(start: &Data, end: &Data, inclusive: bool) -> Option<Data> {
+    let (Data::Int(from, from_type), Data::Int(to, to_type)) = (start, end) else {
+        return None;
+    };
+    let ty = from_type.or(*to_type);
+    let end = if inclusive { to.checked_add(1)? } else { *to };
+    if end.checked_sub(*from)? > i128::try_from(MAX_PARTS).ok()? {
+        return None;
+    }
+    Some(Data::Array(
+        (*from..end).map(|value| Data::Int(value, ty)).collect(),
+    ))
+}
+
 /// `value` as a value of the declared type.
 fn typed(ty: &Type, value: Data) -> Option<Data> {
     match (ty, &value) {
@@ -638,9 +724,14 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
             }
             Some(Data::Int(*number, Some(*ty)))
         }
+        (Type::List(ty), Data::Array(parts) | Data::Gathered(parts)) => {
+            let parts = parts.iter().map(|part| typed(ty, part.clone()));
+            Some(Data::Array(parts.collect::<Option<_>>()?))
+        }
+        (Type::Text, Data::Gathered(parts)) => lists::gathered_text(parts).map(Data::Text),
         (Type::Bool, Data::Bool(_)) | (Type::Text, Data::Text(_)) => Some(value),
         (Type::Record(name), Data::Record(shape, _)) if shape.name == *name => Some(value),
-        (Type::Other, _) => Some(value),
+        (Type::Other, _) => value.settled().then_some(value),
         _ => None,
     }
 }

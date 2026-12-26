@@ -7,13 +7,16 @@
 //!
 //! Everything a run could do that the sources do not decide gives no answer: a
 //! function outside the owner's module, a method beyond a short list, another
-//! macro, a mutable reference, an attribute, a closure, and an input where the
+//! macro, a mutable reference, an attribute, a closure that assigns, a `collect`
+//! into anything but a list or a text, and an input where the
 //! arithmetic leaves its type or anything else panics. The reading only
 //! withholds credit, so no answer keeps the reading of the test as it was.
 
+mod closures;
 mod context;
 mod grid;
 mod imports;
+mod lists;
 mod machine;
 mod reader;
 mod texts;
@@ -25,6 +28,7 @@ use crate::analysis::facts::{FunctionSummary, TestSummary};
 use context::Context;
 use grid::separation_grid;
 use imports::Imports;
+use lists::example_lists;
 use machine::Machine;
 use ra_ap_syntax::AstNode;
 use reader::{Program, Type};
@@ -149,6 +153,8 @@ enum Input {
     Integer,
     Bool,
     Text,
+    /// One of these lists.
+    List(Vec<Data>),
 }
 
 /// Whether the two versions return different values at some input.
@@ -165,8 +171,16 @@ fn versions_differ(
             .map(|ty| example(ty, context, false, MAX_INPUTS))
             .collect::<Option<Vec<Data>>>()?;
         let mut inputs = Vec::new();
-        for zero in &zeros {
-            collect_inputs(zero, &mut inputs);
+        let mut integers = separation_grid(1, current_text, baseline_text);
+        integers.extend(SIGN_AND_WIDTH);
+        for (ty, zero) in types.zip(&zeros) {
+            match ty {
+                Type::List(part) => {
+                    let spelled = spelled_parts(part, &integers, [current_text, baseline_text]);
+                    inputs.push(Input::List(example_lists(part, &spelled)));
+                }
+                _ => collect_inputs(zero, &mut inputs),
+            }
         }
         if inputs.len() > MAX_INPUTS {
             return None;
@@ -180,6 +194,7 @@ fn versions_differ(
                 Input::Integer => integers.len(),
                 Input::Bool => 2,
                 Input::Text => texts.len(),
+                Input::List(lists) => lists.len(),
             })
             .collect();
         for mut call in 0..sizes.iter().product::<usize>() {
@@ -190,7 +205,15 @@ fn versions_differ(
             }
             let mut chosen = chosen.into_iter();
             let mut arguments = zeros.clone();
-            for argument in &mut arguments {
+            let mut lists = inputs.iter().filter_map(|input| match input {
+                Input::List(lists) => Some(lists),
+                _ => None,
+            });
+            for (argument, (_, ty)) in arguments.iter_mut().zip(parameters) {
+                if matches!(ty, Type::List(_)) {
+                    *argument = lists.next()?.get(chosen.next()?)?.clone();
+                    continue;
+                }
                 fill(argument, (&integers, &texts), &mut chosen)?;
             }
             let new = Machine::owner_at(current, arguments.clone());
@@ -204,6 +227,21 @@ fn versions_differ(
         None
     };
     differ().is_some()
+}
+
+/// The integers that fit the type, or the texts, that the versions spell.
+fn spelled_parts(part: &Type, integers: &[i128], versions: [&str; 2]) -> Vec<Data> {
+    match part {
+        Type::Int(ty) => {
+            let fitting = integers.iter().filter(|value| ty.holds(**value));
+            fitting.map(|value| Data::Int(*value, Some(*ty))).collect()
+        }
+        Type::Text => {
+            let texts = example_texts(1, versions).into_iter();
+            texts.map(Data::Text).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// A value of the type, with zero, `false` and `""` for its inputs: what
@@ -228,6 +266,7 @@ fn example(ty: &Type, context: &Context<'_>, derived: bool, depth: usize) -> Opt
             });
             Data::Record(record.shape(), fields.collect::<Option<_>>()?)
         }
+        Type::List(_) => Data::Array(Vec::new()),
         Type::Other => return None,
     })
 }
