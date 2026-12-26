@@ -1,0 +1,13 @@
+diff --git a/app/cache.py b/app/cache.py
+index 3a1778d..4b2098e 100644
+--- a/app/cache.py
++++ b/app/cache.py
+@@ -8,7 +8,7 @@ class View:
+     max_age = 30
+ 
+     def patch_cache_headers(self, response):
+-        cacheable = response.status_code in (200, 500) and self.max_age
++        cacheable = response.status_code in (200,) and self.max_age
+         if cacheable:
+             response["Cache-Control"] = f"public, max-age={self.max_age}"
+         else:

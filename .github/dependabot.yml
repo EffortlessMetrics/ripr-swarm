@@ -33,6 +33,19 @@ updates:
       # remove both pins and both ignores in one deliberate PR.
       - dependency-name: "unicode-ident"
       - dependency-name: "unicode-properties"
+      # zip is an xtask-only dependency held at 9.4.1 in Cargo.lock. From
+      # 9.4.2 it requires zeroize with `derive`, which gives `syn` the `visit`
+      # feature in the xtask graph only, so the #8512 guard
+      # (`linux_cli_and_xtask_share_product_dependency_features`) refuses
+      # every cargo group PR that carries a newer zip (#16848, #17295, #20023).
+      # Hold it out of the weekly group until #17049 picks a route (upstream
+      # makes zeroize optional again, or xtask leaves zip out of the shared
+      # graph); then remove this ignore in the PR that moves zip. Check zip
+      # advisories by hand while it is held (none known for 9.4.1 on
+      # 2026-12-24).
+      - dependency-name: "zip"
+        versions:
+          - ">= 9.4.2"
     groups:
       cargo-minor-patch:
         patterns:
