@@ -99,12 +99,38 @@ const STRONG_ASSERTION_ENTRY: &str = "No strong assertion was detected";
 const ERROR_VARIANT_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
 const ERROR_VARIANT_ASSERTION_ENTRY: &str = "No assertion of the exact error variant was detected";
 
+/// Other fixed classifier and adapter phrases that name the internal noun
+/// "discriminator" (#11619). JSON `missing` and `--format human-full` keep
+/// them byte-for-byte; the default digest and Hidden list say what a test
+/// would assert instead. A display mapping only: it decides nothing.
+const PLAIN_MISSING_PHRASES: &[(&str, &str)] = &[
+    (STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY),
+    (
+        ERROR_VARIANT_DISCRIMINATOR_ENTRY,
+        ERROR_VARIANT_ASSERTION_ENTRY,
+    ),
+    (
+        "an exact-value assertion for the changed discriminator",
+        "an exact-value assertion for the changed value",
+    ),
+    (
+        "already observes the changed discriminator",
+        "already checks the changed value",
+    ),
+    (
+        "generated cases include the changed discriminator",
+        "generated cases include the changed value",
+    ),
+];
+
 pub(crate) fn plain_default_missing(text: &str) -> String {
-    text.replace(STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY)
-        .replace(
-            ERROR_VARIANT_DISCRIMINATOR_ENTRY,
-            ERROR_VARIANT_ASSERTION_ENTRY,
-        )
+    let mut plain = text.to_string();
+    for (internal, replacement) in PLAIN_MISSING_PHRASES {
+        if plain.contains(internal) {
+            plain = plain.replace(internal, replacement);
+        }
+    }
+    plain
 }
 
 /// The next-step phrases `exact_oracle_gap_next_step` uses when a related test

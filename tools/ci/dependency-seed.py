@@ -45,6 +45,9 @@ EXPANDED_LIMIT = 1536 * 1024 * 1024
 MANIFEST_LIMIT = 4 * 1024 * 1024
 MEMBER_LIMIT = 20000
 CARGO_MESSAGES_LIMIT = 16 * 1024 * 1024
+# The shard build has three phases (#20418). A report over the last two alone is
+# still valid; an unset capture path is refused as a missing file, not skipped.
+BUILD_CAPTURE_COUNTS = (2, 3)
 PRODUCER_SECONDS = 120  # Freeze budget; the upload has a separate one-minute cap.
 READER_SECONDS = 90
 PAX_LIMIT = 2048
@@ -315,7 +318,7 @@ def cargo_messages(paths):
 
 
 def build_observations(paths):
-    require(paths and len(paths) == 2, "missing_build_observations")
+    require(paths and len(paths) in BUILD_CAPTURE_COUNTS, "missing_build_observations")
     phases = []
     for path in paths:
         counts = {kind: {"fresh": 0, "rebuilt": 0} for kind in ("registry", "workspace", "other")}
@@ -335,7 +338,7 @@ def executable_footprint(root, paths):
     result = {"scope": "cargo_compiler_artifact_executable_fields", "status": "unavailable",
               "nextest_coverage": "not_assessed", "byte_semantics": "logical_size_once_per_unique_path"}
     try:
-        require(paths and len(paths) == 2, "missing_build_observations")
+        require(paths and len(paths) in BUILD_CAPTURE_COUNTS, "missing_build_observations")
         root = canonical_directory(root)
         target = canonical_directory(root / "target")
         captures, executables, seen_captures = [], {}, set()
