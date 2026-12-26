@@ -7,8 +7,9 @@
 //! ("no Python or TypeScript project markers were found"), because its root
 //! admission, packet project row and ledger route only looked for markers at
 //! the root itself. The positives assert the gap is selected through both
-//! the supplied check output and `--run-chain`. The negatives keep the root
-//! refused when nothing declares the nested language for this root, and
+//! the supplied check output and `--run-chain`. Without a `ripr.toml` the
+//! nested packages turn Python on themselves (#20828). The negatives keep the
+//! root refused when its `ripr.toml` leaves the nested language out, and
 //! assert the refusal names the nested package instead of denying it exists.
 //!
 //! Every case first asserts the fixture: `ripr check` sees the one changed
@@ -269,11 +270,23 @@ fn run_chain_builds_the_ledger_from_check_output_not_repo_exposure() -> Result<(
     Ok(())
 }
 
+/// #20828: with no `ripr.toml`, `ripr check` reads the nested package from the
+/// top, so first-pr admits the same root and offers the start there.
+#[cfg(feature = "lang-python")]
 #[test]
-fn without_root_config_the_root_stays_wrong_and_names_the_package() -> Result<(), String> {
+fn without_root_config_the_nested_package_is_admitted_as_check_reads_it() -> Result<(), String> {
     let repo = Repo::nested_python(&[("README.md", "docs\n")])?;
-    let (packet, screen) = repo.first_pr(&[])?;
-    assert_wrong_root_naming_py(&packet, &screen)
+    let check = repo.check_output()?;
+    let check = check.display().to_string();
+    let (packet, screen) = repo.first_pr(&["--check-output", &check])?;
+    assert_top_gap(&packet, &screen)?;
+    if packet["selected"]["recommended_repair_command"]
+        .as_str()
+        .is_none_or(|command| !command.starts_with("ripr agent repair --gap-id "))
+    {
+        return Err(format!("the top must recommend a repair start:\n{screen}"));
+    }
+    Ok(())
 }
 
 #[test]
