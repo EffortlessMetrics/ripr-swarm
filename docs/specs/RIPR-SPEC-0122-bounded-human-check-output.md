@@ -1609,6 +1609,23 @@ producer's display limit cut any, only the headline test is listed and
   `--suppression-policy` is refused for this format because the replay cannot
   apply the policy.
 
+When every remaining finding of a `check --format agent` run is limited and
+some but not all of them carry one unresolved-edge guidance, the terminal
+`stop=` states the guidance the largest group shares, prefixed with how many
+carry it (`stop=<n> of <m> remaining findings share one analyzer limit: ...`), then counts
+the findings that name another untraced path and those that name none, and
+points at `--format json` for the list (#20723). A small group still prints
+with its count, because the generic co-located-test line would contradict a
+finding whose own step says tests through the public API cannot close the
+limit. Under that counted line the members of that group print first, so
+the rows and the `next=` drill-in show the cause the line states. When all
+carry the same guidance the line states it without a count. A computed-arm
+limit joins no group and a selected one keeps its own line. The generic
+"ripr cannot tell from reading the code" line prints when no limited finding
+names an edge. The line never says a test reaches the change; it says which
+path ripr could not trace and that the limit does not establish a missing
+test.
+
 A `check --format agent` explain drill-in retains `--format agent` for a
 selected gap, a reach-limited open finding, or a stopped limited finding. It
 uses the existing navigation command unchanged apart from that option, so the

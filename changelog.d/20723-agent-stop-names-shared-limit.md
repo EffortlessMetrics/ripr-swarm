@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check --format agent`: when every remaining finding is a static limit and some of them name a path ripr cannot trace (for example a helper path from the tests), the `stop=` line now states the cause the largest group shares, how many findings carry it and how many do not, and the rows and `next=` lead with one of them. Before, the line came from one selected finding, so a run could end on the generic "ripr cannot tell" text while most findings named the untraced path (#20723).

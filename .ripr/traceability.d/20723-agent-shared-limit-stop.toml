@@ -1,0 +1,6 @@
+# Registers the #20723 shared static-limit stop line test under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/agent_tests.rs::all_limited_stop_names_the_cause_most_findings_share",
+]
