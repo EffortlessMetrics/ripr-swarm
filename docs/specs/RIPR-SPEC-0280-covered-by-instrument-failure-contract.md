@@ -347,9 +347,6 @@ build and list every applicable selector.
 
 ### Rule 10 — Complementary native inventories in Linux qualification
 
-This rule applies when the packed route is selected. Until its activation,
-the installed workflow continues to run the full standalone policy.
-
 `ci-policy-native gate` runs the hosted policy composition. Before Cargo
 enumeration it validates every selector declaration and the ordinary source
 and path rules. It enumerates all entries except the applicable explicit

@@ -59,9 +59,8 @@ together; retain discriminating tests for the propositions.
    its complete obligations remain pending on H and required on G. Carry them
    into G's plan. Prove cold admission makes no product or product-test compiler
    invocation, and that failed source checks refuse admission.
-2. **Connect the staged plan.** Integrate `cargo policy qualification-plan`
-   with the trusted controller so `ProductGatePlan` emits
-   the producer/consumer graph and expected finalizer rows before allocation.
+2. **Verify the plan.** The protected controller runs `cargo policy qualification-plan`
+   before allocation. Result checks the same bytes against this attempt's jobs and steps.
    Bind the protected starting base, complete membership, actual G/tree,
    accepted controller generation and effective build domains. Runtime files,
    generated inputs, subprocess owners and absent-file dependencies participate

@@ -14,12 +14,13 @@ use std::{
 const OWNER: &str = ".github/workflows/rust-gates.yml";
 const PRODUCT_CONTRACT: &str = ".ci/contabo-product-contract.json";
 const COMMAND_RECEIPT: &str = "target/ripr/contabo/commands.json";
+const POLICY_STEP: &str = "Repository policy preflight";
 const CLIPPY_BUILD_JOBS: &str = "${{ inputs.use-scratch && inputs.cargo-build-jobs || '3' }}";
 const PORTFOLIO: &[&str] = &[
     "Formatting preflight",
     "Agent skill contracts",
     "Prepare locked owner-return fixture dependencies",
-    "Repository policy preflight",
+    POLICY_STEP,
     "Evidence promotion honesty",
     "Strict all-features ripr Clippy",
     "Strict workspace Clippy",
@@ -121,6 +122,13 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
                 .split_once(':')
                 .ok_or("malformed step environment")?;
             let value = value.trim().trim_matches('"');
+            if key == "RIPR_PLAN_DIGEST" {
+                if *name != POLICY_STEP {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // Checked with the exact command below. Never forward this input.
+                continue;
+            }
             let formatting_projection = match key {
                 "NATIVE_FORMATTING_RECEIPT" => {
                     Some(("${{ inputs.native-formatting-receipt }}", ""))
@@ -242,9 +250,26 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
         if runs[0].text.contains("${{") {
             return Err(format!("unsupported run expression: {name}"));
         }
+        let script = if *name == POLICY_STEP {
+            // A detached run owes both inventories. Bind the full owner step and
+            // extracted Bash before switching to the unsplit command.
+            let script = &runs[0].text;
+            let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+            if digest(block) != "30e76c20857be65693b11fb6b57f819c332e25d9403d4ae3207b3d14b1f232ef"
+                || digest(script)
+                    != "52077bf186d300b7020745107e8996c966b74a57fdfe6e938d4e7303ddc65a14"
+            {
+                return Err("unsupported detached policy owner".into());
+            }
+            script.replacen("ci-policy-native gate", "ci-policy", 1)
+        } else if runs[0].text.contains("ci-policy-native") {
+            return Err(format!("misplaced native policy command: {name}"));
+        } else {
+            runs[0].text.clone()
+        };
         result.push(Step {
             name: (*name).to_owned(),
-            script: runs[0].text.clone(),
+            script,
             environment,
         });
     }
@@ -308,6 +333,9 @@ fn execute(step: &Step, base: &str, head: &str) -> Result<i32, String> {
             &step.script,
         ])
         .envs(step.environment.iter().cloned())
+        .env_remove("RIPR_PLAN_DIGEST")
+        .env_remove("PACKED_PRODUCER")
+        .env("RIPR_LIB_TEST_AREAS", "")
         .env("BASE_SHA", base)
         .env("HEAD_SHA", head)
         .env("GITHUB_PR_LABELS", "")
@@ -697,6 +725,59 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn detached_policy_uses_only_the_complete_command_and_receipt() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let policy = portfolio(&source, jobs)?
+            .into_iter()
+            .find(|step| step.name == POLICY_STEP)
+            .ok_or("missing policy step")?;
+        let key = "RIPR_POLICY_PREFLIGHT_RECEIPT";
+        let receipt = "target/ripr/reports/policy-preflight.json";
+        assert_eq!(policy.environment, [(key.into(), receipt.into())]);
+        let row = command_row(&policy, 0, 1);
+        assert_eq!(row["command"], policy.script);
+        // The complete pre-split Bash from c138abcdaa, including the capture
+        // and native exit. The receipt must describe the projected command.
+        assert_eq!(
+            row["command_sha256"],
+            "15e94463860c514d23c14bfa327d38ee2d90aef31147d2dbf002b31ef21d00f9"
+        );
+        let field = "          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}";
+        let native = "ci-policy-native gate";
+        let exit = "          exit \"$native_exit\"";
+        let honesty = "          RIPR_HONESTY_PROFILE:";
+        let twice = format!("{native}\n            cargo xtask {native}");
+        for (from, to) in [
+            (field, ""),
+            (field, &format!("{field}\n{field}")),
+            (field, "          RIPR_PLAN_DIGEST: unreviewed"),
+            (honesty, &format!("{field}\n{honesty}")),
+            ("RIPR_POLICY_PREFLIGHT_RECEIPT:", "OTHER_RECEIPT:"),
+            ("id: precommit", "id: other"),
+            (exit, &format!("{exit}\n        env:\n{field}")),
+            ("check-evidence-promotion-honesty", native),
+            (native, "ci-policy"),
+            (native, "ci-policy-native ripr"),
+            (native, "ci-policy-native gate || true"),
+            (native, &twice),
+            (exit, "          exit 0"),
+        ] {
+            let changed = source.replace(from, to);
+            assert_ne!(changed, source);
+            let error = portfolio(&changed, jobs).err().ok_or("policy accepted")?;
+            let refusals = [
+                "unsupported detached policy owner",
+                "unsupported event projection: RIPR_PLAN_DIGEST",
+                "misplaced native policy command: Evidence promotion honesty",
+            ];
+            assert!(refusals.contains(&error.as_str()), "{error}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn unsupported_owner_projections_and_metadata_refuse() -> Result<(), String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -1249,6 +1330,35 @@ mod linux_shell_tests {
                 clippy.script
             );
             assert_eq!(execute(&clippy, "base", "head")?, native_exit);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_policy_preserves_native_failure_without_split_authority() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        for (native, capture) in [(0, 0), (37, 0), (0, 29), (37, 29)] {
+            let mut policy = portfolio(&source, self_hosted_build_jobs("true", "6")?)?
+                .into_iter()
+                .find(|step| step.name == POLICY_STEP)
+                .ok_or("missing policy step")?;
+            for key in ["RIPR_PLAN_DIGEST", "PACKED_PRODUCER", "RIPR_LIB_TEST_AREAS"] {
+                policy.environment.push((key.into(), "foreign".into()));
+            }
+            policy.script = format!(
+                r#"GITHUB_OUTPUT=/dev/null
+cargo() {{
+    [[ ! -v RIPR_PLAN_DIGEST && ! -v PACKED_PRODUCER && -z "$RIPR_LIB_TEST_AREAS" ]] || return 96
+    [[ "$RIPR_POLICY_PREFLIGHT_RECEIPT" == target/ripr/reports/policy-preflight.json ]] || return 97
+    [[ "$#" == 6 && "$*" == 'run -p xtask --message-format=json-render-diagnostics -- ci-policy' ]] || return 98
+    return {native}
+}}
+python3() {{ return {capture}; }}
+{}"#,
+                policy.script
+            );
+            assert_eq!(execute(&policy, "base", "head")?, native);
         }
         Ok(())
     }

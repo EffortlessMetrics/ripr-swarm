@@ -143,6 +143,33 @@ fn refused(output: Output, reason: &str) {
 }
 
 #[test]
+fn empty_diff_from_any_landed_prefix_keeps_editor_proof() -> TestResult {
+    for advance in [false, true] {
+        let (repo, protected) = fixture()?;
+        if advance {
+            write(&repo, "other.rs", "retained\n")?;
+            commit(&repo, "earlier (#6)")?;
+        }
+        write(&repo, "input.rs", "edited\n")?;
+        let base = commit(&repo, "edit (#7)")?;
+        write(&repo, "input.rs", "original\n")?;
+        let head = commit(&repo, "revert (#8)")?;
+        repo.git(&["checkout", "-q", "--detach", &protected])?;
+        let (_, plan) = Request {
+            repo: &repo,
+            protected: &protected,
+            base: &base,
+            head: &head,
+            constituents: json!([member(8)]),
+        }
+        .issued()?;
+        assert_eq!(plan["expected_results"]["vscode-e2e"], "success");
+        assert_eq!(plan["selection"]["rust"], true);
+    }
+    Ok(())
+}
+
+#[test]
 fn pending_edit_revert_behind_docs_tip_cannot_hide_required_jobs() -> TestResult {
     let (repo, protected) = fixture()?;
     repo.git(&["mv", "input.rs", "README.md"])?;

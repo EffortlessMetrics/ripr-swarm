@@ -20,7 +20,7 @@ mod tests {
     const MEASURED_POLICY_PREFLIGHT: &str =
         "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
     const MEASURED_CI_POLICY: &str =
-        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate";
 
     /// Shell command lines with `run:` unwrapped and the two exact measured
     /// alias expansions mapped to their existing owners. Decorations and other

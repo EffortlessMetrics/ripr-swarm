@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
@@ -46,6 +47,9 @@ from pathlib import Path
 with open(os.environ['MARKER'], 'a') as out:
  out.write(json.dumps(dict(path=sys.argv[0], args=sys.argv[1:], token=os.environ.get('GH_TOKEN'), github_token=os.environ.get('GITHUB_TOKEN'))) + '\\n')
 Path('target/nextest/ci/shards-summary.txt').write_text('fixture summary\\n')
+for report in ('junit.xml', 'run-context.txt'):
+ if report != os.environ.get('MISSING'):
+  Path('target/nextest/ci', report).write_text('fixture\\n')
 sys.exit(int(os.environ.get('STUB_EXIT', '0')))
 ''').encode()
         self._stub("git", '#!/bin/sh\nprintf "%s\\n" "' + SHA + '"\n')
@@ -72,7 +76,11 @@ else:
                         MARKER=str(self.marker), FIXTURE=str(self.root), GH_TOKEN='read-only-fixture',
                         GITHUB_TOKEN='second-read-only-fixture', GITHUB_REPOSITORY='owner/repo',
                         GITHUB_RUN_ID='27', GITHUB_RUN_ATTEMPT='2', RUNNER_TEMP=str(self.runner),
-                        ARTIFACT_PREFIX='proof', GITHUB_STEP_SUMMARY=str(self.root/'summary'))
+                        ARTIFACT_PREFIX='proof', GITHUB_STEP_SUMMARY=str(self.root/'summary'),
+                        PACKED_PRODUCER='a' * 64, RIPR_PLAN_DIGEST='b' * 64, GITHUB_SHA=SHA,
+                        ONE="2001", TWO="2002", COMBINED="2003", GITHUB_OUTPUT=str(self.root/'output'))
+        self.partitions = [dict(id=2000+n, name=f'proof-nextest-shard-{n}-2', expired=False,
+                                digest='sha256:'+'d'*64) for n in (1, 2)]
 
     def _stub(self, name, body):
         path = self.bin / name
@@ -105,8 +113,11 @@ else:
 
     def execute(self, workflow=True):
         self.responses['repos/owner/repo/actions/runs/27'] = self.run
+        partitions = [dict(row, workflow_run=dict(id=27, head_sha=self.run["head_sha"],
+                           repository_id=42, head_repository_id=42)) for row in self.partitions]
+        inventory = self.artifacts + partitions
         self.responses['repos/owner/repo/actions/runs/27/artifacts?per_page=100'] = [dict(
-            total_count=len(self.artifacts), artifacts=self.artifacts)]
+            total_count=len(inventory), artifacts=inventory)]
         (self.root / 'responses.json').write_text(json.dumps(self.responses))
         if workflow:
             source = (ROOT / '.github/workflows/rust-test-shards.yml').read_text()
@@ -116,7 +127,7 @@ else:
             args = ['bash', '-e', '-o', 'pipefail', '-c', command]
         else:
             args = [sys.executable, str(SCRIPT), 'launch', '--repository', 'owner/repo', '--run-id', '27',
-                    '--attempt', '2', '--sha', SHA, '--prefix', 'proof', '--runner-temp', str(self.runner),
+                    '--attempt', self.env['GITHUB_RUN_ATTEMPT'], '--sha', SHA, '--prefix', 'proof', '--runner-temp', str(self.runner),
                     '--provenance', 'target/nextest/ci/verifier-artifact.json', '--', 'verify-test-shards']
         result = subprocess.run(args, cwd=self.checkout, env=self.env, text=True, capture_output=True, timeout=10)
         self.assertEqual(list(self.runner.iterdir()), [], 'temporary executable archive leaked')
@@ -136,11 +147,54 @@ else:
         self.assertEqual(len(calls), 1)
         self.assertTrue(Path(calls[0]['path']).is_relative_to(self.runner))
         self.assertEqual(calls[0]['args'][0], 'verify-test-shards')
+        self.assertEqual(calls[0]['args'][1:6], ['--packed', '--producer-id', 'a' * 64,
+                                               '--plan-digest', 'b' * 64])
         self.assertIsNone(calls[0]['token'])
         self.assertIsNone(calls[0]['github_token'])
         provenance = json.loads((self.checkout/'target/nextest/ci/verifier-artifact.json').read_text())
         self.assertEqual((provenance['artifact_id'], provenance['producer_attempt'], provenance['run_attempt']), (100,2,2))
+        self.assertEqual(provenance['partition_artifact_ids'], [2001, 2002])
         self.assertIn('/artifacts/100/zip', (self.root/'requests').read_text())
+
+    def test_partition_uploads_require_exact_ids_and_attempt_before_launch(self):
+        self.artifact()
+        for change in (dict(name="proof-nextest-shard-2-1"), dict(id=2004), dict(expired=True)):
+            with self.subTest(change=change):
+                old = self.partitions[1]
+                self.partitions[1] = dict(old, **change)
+                self.refused('missing or foreign partition 2 upload')
+                self.partitions[1] = old
+        self.env.update(ONE="2002", TWO="2001")
+        self.refused('missing or foreign partition 1 upload')
+        self.env.update(ONE="2001")
+        self.refused('invalid partition upload IDs')
+
+    def test_success_without_complete_combined_reports_fails(self):
+        self.artifact()
+        self.env["MISSING"] = "junit.xml"
+        self.assertNotEqual(self.execute().returncode, 0)
+
+    def test_only_a_current_distinct_pair_and_combined_upload_can_emit_the_receipt(self):
+        source = (ROOT / '.github/workflows/rust-test-shards.yml').read_text()
+        def invoke(step, **overrides):
+            block = source.split(f'      - name: {step}\n')[1].split('        run: |\n')[1].split('\n\n')[0]
+            command = '\n'.join(line[10:] for line in block.splitlines())
+            return subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', command], cwd=self.checkout,
+                                  env={**self.env, **overrides}, capture_output=True, timeout=5)
+        before = "Validate partition upload IDs"
+        after = "Publish verified test receipt"
+        self.assertEqual(invoke(before).returncode, 0)
+        for bad in ("", "0", "-1", "2002", "01", "1,2", "3garbage", "9007199254740992"):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(invoke(before, ONE=bad).returncode, 0)
+                self.assertNotEqual(invoke(after, COMBINED=bad).returncode, 0)
+        for change in (dict(GITHUB_SHA='2'*40), dict(RIPR_PLAN_DIGEST='F'*64),
+                       dict(PACKED_PRODUCER=""), dict(TWO="2001"), dict(COMBINED="2001")):
+            self.assertNotEqual(invoke(after, **change).returncode, 0)
+        path = Path(self.env['GITHUB_OUTPUT'])
+        self.assertFalse(path.exists())
+        self.assertEqual(invoke(after).returncode, 0)
+        self.assertEqual(path.read_text(), f"verified=verified-v1:owner/repo:{SHA}:27:2:{'b'*64}:{'a'*64}:2001:2002:2003\n")
 
     def test_sparse_verifier_checkout_runs_only_the_group_launcher(self):
         workflow = (ROOT / '.github/workflows/rust-test-shards.yml').read_text()
@@ -187,7 +241,8 @@ else:
         self.expected['run_attempt'] = self.run['run_attempt'] = 11
         self.env['GITHUB_RUN_ATTEMPT'] = '11'
         for attempt in [2, 10, 1]: self.artifact(attempt)
-        result = self.execute()
+        self.refused('packed verifier missing from current attempt')
+        result = self.execute(workflow=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         provenance = json.loads((self.checkout/'target/nextest/ci/verifier-artifact.json').read_text())
         self.assertEqual((provenance['producer_attempt'], provenance['run_attempt']), (10,11))
@@ -432,6 +487,461 @@ class PackedLink(unittest.TestCase):
                 effective = {"RIPR_PACKED_TESTS_ROOT": inherited}
                 effective.update(line.split("=", 1) for line in lines)
                 self.assertEqual(effective, {"existing": "1", "RIPR_PACKED_TESTS_ROOT": ""})
+
+
+class PackedProductFixture(unittest.TestCase):
+    """Drive the actual adapter. Only the native tools and their output are fixtures."""
+
+    def checkout(self, root):
+        self.cwd = root / "checkout"
+        target = self.cwd / "target"
+        self.prepared = target / "nextest/ci/prepared"
+        self.tools = root / "bin"
+        self.tools.mkdir()
+        cli = target / "debug/ripr"
+        cli.parent.mkdir(parents=True)
+        tool_test = target / "debug/tool-test"
+        for path in (cli, target / "debug/xtask", target / "debug/test", tool_test):
+            path.write_bytes(path.name.encode())
+            path.chmod(0o755)
+        (self.cwd / ".config").mkdir()
+        (self.cwd / ".config/nextest.toml").touch()
+        (self.cwd / ".gitignore").write_text("/target/\n")
+        (self.cwd / "Cargo.lock").touch()
+        (self.cwd / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.0"\n')
+        (self.cwd / "crates/ripr").mkdir(parents=True)
+        (self.cwd / "crates/ripr/Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
+        self.env = dict(PATH=f"{self.tools}:{os.defpath}", HOME=str(root), RUNNER_TEMP=str(root),
+                        GITHUB_JOB="rust-test-shard", GITHUB_WORKSPACE=str(self.cwd), CARGO_PROFILE_DEV_DEBUG="0",
+                        GITHUB_OUTPUT=str(root / "output"), GITHUB_REPOSITORY="fixture/repo",
+                        GITHUB_RUN_ID="17", GITHUB_RUN_ATTEMPT="2", RIPR_PLAN_DIGEST="a" * 64,
+                        GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(root / "event"),
+                        CARGO_TERM_COLOR="always", RIPR_LIB_TEST_AREAS="",
+                        RIPR_PACKED_CRATE_ROOT=str(self.cwd / "crates/ripr"))
+        for name in ("tools/ci/run-packed-partitions.sh", "tools/ci/packed-nextest.py",
+                     ".github/workflows/rust-gates.yml", ".github/workflows/rust-test-shards.yml"):
+            (self.cwd / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, self.cwd / name)
+        for args in [["init", "-q"], ["add", "."], ["-c", "user.name=fixture", "-c",
+                     "user.email=fixture@localhost", "commit", "-qm", "fixture"]]:
+            subprocess.run(["git", *args], cwd=self.cwd, env=self.env, check=True)
+        self.env["GITHUB_SHA"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.cwd, text=True).strip()
+        (root / "event").write_text(json.dumps({"merge_group": {"head_sha": self.env["GITHUB_SHA"]}}))
+        package_id = "path+" + (self.cwd / "crates/ripr").as_uri() + "#0.1.0"
+        graph = dict(workspace_root=str(self.cwd), target_directory=str(target),
+                     packages=[dict(id=package_id, name="ripr", manifest_path=str(self.cwd / "crates/ripr/Cargo.toml"))])
+        units = [dict(reason="build-script-executed", package_id=package_id, cfgs=[])]
+        for kind, path in (("lib", target / "debug/test"), ("bin", cli)):
+            units.append(dict(reason="compiler-artifact", package_id=package_id, executable=str(path), fresh=True,
+                              profile=dict(test=kind == "lib"), target=dict(kind=[kind], name="ripr"),
+                              features=["default", "lang-python", "lang-rust", "lang-typescript"]))
+        bins = {"rust-binaries":{"ripr":{"binary-id":"ripr", "binary-path":str(target / "debug/test"), "package-id":package_id}},
+                "rust-build-meta":{"target-directory":str(target), "build-script-out-dirs":{}, "linked-paths":{},
+                                   "non-test-binaries":{package_id:[{"kind":"bin-exe", "path":f"debug/{bin}"}
+                                                               for bin in ("ripr", "xtask")]}}}
+        units[-1]["target"].update(crate_types=["bin"], src_path=str(self.cwd / "crates/ripr/src/main.rs"))
+        units[-1]["profile"].update(opt_level="0", debuginfo=0, debug_assertions=True, overflow_checks=True)
+        units[-1]["filenames"] = [str(cli)]
+        (root / "graph").write_text(json.dumps(graph))
+        # Same direct CLI features, different dependency resolution and CLI bytes.
+        dep = dict(units[1], package_id="dep", executable=None, profile=dict(test=False), features=[])
+        package = [units[0], dep, units[-1], dict(reason="build-finished", success=True)]
+        (root / "package").write_text("".join(json.dumps(u) + "\n" for u in package))
+        units.append(dict(dep, features=["sibling"]))
+        units.append(dict(units[1], package_id="tool", executable=str(tool_test)))
+        bins["rust-binaries"]["xtask::bin/xtask"] = {
+            "binary-id":"xtask::bin/xtask", "binary-path":str(tool_test), "package-id":"tool"}
+        units.append(package[-1])  # Both streams must end with build-finished.
+        (root / "units").write_text("".join(json.dumps(u) + "\n" for u in units))
+        (root / "inventory").write_text(json.dumps(bins))
+        self.calls = root / "calls"
+        self.calls.touch()
+        (self.tools / "rustc").write_text("#!/bin/sh\necho rustc 1.100.0 fixture\n")
+        (self.tools / "ldd").write_text("#!/bin/sh\nexit 0\n")
+        (self.tools / "cargo").write_text('''#!/bin/sh
+case "$*" in
+  --version) echo cargo-fixture ;;
+  metadata) cat "$HOME/graph" ;;
+  build*) echo "$*" >> "$HOME/calls"; printf package > target/debug/ripr; cat "$HOME/package" ;;
+  *) echo "$*" >> "$HOME/calls"; printf workspace > target/debug/ripr; cat "$HOME/units" ;;
+esac
+''')
+        (self.tools / "cargo-nextest").write_text('''#!/usr/bin/env bash
+set -eu
+case "$*" in
+  *--version) echo cargo-nextest 0.9.149 ;;
+  "nextest --color auto list "*--list-type*)
+    "$CARGO" metadata >/dev/null
+    "$CARGO" --color=auto test --no-run --message-format json-render-diagnostics --workspace --locked >/dev/null
+    cat "$HOME/inventory" ;;
+  *) echo "$*" >> "$HOME/calls"; test -x "$RIPR_TEST_BINARY"; test "$(cat "$RIPR_TEST_BINARY")" = package ;;
+esac
+[[ -n "${STAGE_CASE:-}" ]] || exit 0
+case "$*" in
+  *" list "*) echo 'bin test' ;;
+  *" run "*)
+    n=$RIPR_PACKED_TEST_PARTITION
+    [[ "$RIPR_PACKED_PARTITION_TMP" == "$PWD/target/ripr-partition-$n."* ]]
+    touch "$RIPR_PACKED_PARTITION_TMP/test-owned-file"
+    [[ "$*" == *"--partition hash:$n/2 --config target/nextest/ci/packed-partition-$n.toml" ]]
+    [[ "$STAGE_CASE:$n" != signal:1 ]] || kill -TERM "$$"
+    if [[ "$STAGE_CASE:$n" != missing-junit:1 ]]; then
+      echo '<testsuites name="test" tests="1"/>' > target/nextest/ci/junit.xml
+    fi
+    if [[ "$STAGE_CASE:$n" == mutated-index:1 ]]; then
+      echo changed > Cargo.lock
+    fi
+    if [[ "$STAGE_CASE:$n" == broken-index:1 || "$STAGE_CASE:$n" == mutated-index:1 ]]; then
+      printf invalid > .git/index
+    fi ;;
+esac
+''')
+        for tool in self.tools.iterdir():
+            tool.chmod(0o755)
+
+    def invoke(self, *args, ok=True, **env):
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT.with_name("packed-nextest.py")), *args],
+                                cwd=self.cwd, env={**self.env, **env}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode == 0, ok, result.stderr)
+        if ok and args[0] == "read":
+            rows = [s.split() for s in result.stderr.splitlines() if s.startswith("packed-sample ")]
+            self.assertEqual([s[4] for s in rows if s[1:4] == list(args)], ["start", "hash", "hashed", "exec"])
+            self.assertNotIn("packed-sample ", result.stdout)
+        return result.stdout
+
+    def refuse_changed(self, path, *args):
+        data, stamp = path.read_bytes(), path.stat()
+        def write(body):
+            path.chmod(stamp.st_mode | stat.S_IWUSR)
+            path.write_bytes(body)
+            path.chmod(stamp.st_mode)
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        write(data + b"!")
+        self.invoke(*args, ok=False)
+        write(data)
+
+    def prepare_pair(self, join=True, enable_links=False):
+        root = self.calls.parent
+        self.invoke("package", GITHUB_JOB="rust-gates", GITHUB_OUTPUT=str(root / "issued"))
+        package = root / "ripr-package"
+        (package / "ripr").chmod(0o644)  # Artifact downloads do not preserve execute bits.
+        if enable_links:
+            self.env["RIPR_PACKED_TESTS_ROOT"] = self.env["RIPR_PACKED_CRATE_ROOT"]
+        self.invoke("produce", GITHUB_OUTPUT=str(root / "staged"))
+        self.env.update(PACKED_WORKSPACE=(root / "staged").read_text().strip().removeprefix("workspace="),
+                        PACKAGE_ID="24")
+        self.assertFalse((self.prepared / "producer.json").exists())
+        if join:
+            self.invoke("join-package")
+            result = json.loads((self.prepared / "producer.json").read_bytes())["package_cli"]
+            issued = (root / "issued").read_text().strip().removeprefix("receipt=")
+            self.assertEqual(result["transfer"] + ":" + result["sha256"], "24:" + issued)
+            self.prepare_readers()
+
+    def prepare_readers(self):
+        self.env["PACKED_PRODUCER"] = Path(self.env["GITHUB_OUTPUT"]).read_text().strip().removeprefix("producer=")
+        tool = self.calls.parent / "ripr-packed-list-config.toml"
+        workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        config = workflow.split("<<'NEXTEST_LIST_CONFIG'\n")[1].split("          NEXTEST_LIST_CONFIG")[0]
+        tool.write_text("".join(line.removeprefix("          ") for line in config.splitlines(keepends=True)))
+        self.env["RIPR_PACKED_LIST_CONFIG"] = str(tool)
+
+
+class PackedNextest(PackedProductFixture):
+    def setUp(self):
+        self.checkout(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
+
+    def test_gate_cli_is_required_without_a_second_build(self):
+        self.prepare_pair(join=False)
+        calls = self.calls.read_bytes()
+        folder = self.calls.parent / "ripr-package"
+        receipt = folder / "package.json"
+        original = receipt.read_bytes()
+        doc = json.loads(original)
+        subject, product = doc["subject"], doc["product"]
+        for row, key, value in (
+            (subject, "job", "rust-test-shard"), (subject, "attempt", "3"), (subject, "run", "18"),
+            (subject, "plan_digest", "b" * 64), (subject, "repository", "other/repo"),
+            (subject["build_settings"], "RIPR_PACKED_TESTS_ROOT", ""),
+            (product, "cargo_exit", False), (product, "cargo_exit", 0.0),
+            (product["units"][0]["profile"], "test", 0),
+        ):
+            with self.subTest(key=key, value=value), mock.patch.dict(row, {key: value}):
+                receipt.write_text(json.dumps(doc))
+                self.invoke("join-package", ok=False)
+                self.assertFalse((self.prepared / "producer.json").exists())
+                if key == "RIPR_PACKED_TESTS_ROOT":
+                    self.assertFalse((self.prepared / "ripr").exists())
+                (self.prepared / "ripr").unlink(missing_ok=True)
+        receipt.write_bytes(original)
+        for key, value in [("PACKAGE_ID", ""), ("PACKAGE_ID", "0"), ("PACKED_WORKSPACE", "a" * 64)]:
+            self.invoke("join-package", ok=False, **{key: value})
+        binary = folder / "ripr"
+        binary.unlink()
+        self.invoke("join-package", ok=False)
+        binary.write_bytes(b"workspace")
+        self.invoke("join-package", ok=False)
+        (self.prepared / "ripr").unlink()
+        binary.write_bytes(b"package")
+        receipt.write_text(json.dumps(dict(doc, libraries={"/other": {}})))
+        self.invoke("join-package", ok=False)
+        self.assertFalse((self.prepared / "producer.json").exists())
+        self.assertEqual(self.calls.read_bytes(), calls)
+
+    def test_crate_identity_and_optional_test_link_setting_are_distinct(self):
+        self.env.update(RIPR_PACKED_TESTS_ROOT=self.env["RIPR_PACKED_CRATE_ROOT"])
+        self.invoke("package", ok=False, GITHUB_JOB="rust-gates")
+        self.invoke("check-source", ok=False, RIPR_PACKED_TESTS_ROOT=str(self.cwd / "foreign"))
+        self.invoke("check-source", ok=False, RIPR_PACKED_CRATE_ROOT="")
+        self.env.pop("RIPR_PACKED_TESTS_ROOT")
+        self.prepare_pair(join=False)
+        # The gate CLI does not build test harnesses and has no shard opt-in.
+        self.invoke("join-package", ok=False, RIPR_PACKED_TESTS_ROOT="")
+        self.invoke("join-package")
+        self.prepare_readers()
+        self.invoke("verify-product")
+        for value in ("", self.env["RIPR_PACKED_CRATE_ROOT"]):
+            self.invoke("verify-product", ok=False, RIPR_PACKED_TESTS_ROOT=value)
+
+    def test_gate_transfer_to_a_worker_with_smaller_links(self):
+        self.prepare_pair(enable_links=True)
+        self.invoke("verify-product")
+        self.env.pop("RIPR_PACKED_TESTS_ROOT")
+        self.invoke("verify-product", ok=False)
+
+    def test_lookup_requires_one_current_gate_upload(self):
+        root = self.calls.parent
+        run = dict(id=17, run_attempt=2, event="merge_group", head_sha=self.env["GITHUB_SHA"],
+                   repository=dict(id=3, full_name="fixture/repo"), head_repository=dict(id=3))
+        item = dict(id=24, name="ripr-package-17-2", expired=False, size_in_bytes=512, digest="sha256:" + "a"*64,
+                    workflow_run=dict(id=17, repository_id=3, head_repository_id=3, head_sha=run["head_sha"]))
+        gh = self.tools / "gh"
+        gh.write_text("""#!/bin/sh
+case "$4" in
+  repos/fixture/repo/actions/runs/17/artifacts\\?name=ripr-package-17-2\\&per_page=2) cat "$HOME/record" ;;
+  repos/fixture/repo/actions/runs/17) cat "$HOME/run" ;;
+  *) exit 1 ;;
+esac
+""")
+        gh.chmod(0o755)
+        (root / "run").write_text(json.dumps(run))
+        for items in [[item, item], [dict(item, expired=True)], [dict(item, name="wrong")],
+                      [dict(item, digest=None)], [dict(item, workflow_run=dict(item["workflow_run"], id=18))],
+                      [dict(item, id=2**53)], [item]]:
+            (root / "record").write_text(json.dumps(dict(total_count=len(items), artifacts=items)))
+            self.invoke("locate", ok=items == [item])
+        self.assertEqual((root / "output").read_text(), "id=24\n")
+        for wrong in (dict(run_attempt=3), dict(event="workflow_dispatch"), dict(head_sha="f" * 40)):
+            (root / "run").write_text(json.dumps(dict(run, **wrong)))
+            altered = dict(item, workflow_run=dict(item["workflow_run"], head_sha=wrong.get("head_sha", run["head_sha"])))
+            (root / "record").write_text(json.dumps(dict(total_count=1, artifacts=[altered])))
+            self.invoke("locate", ok=False)
+        # The Actions API names the PR head even when the checkout uses its preview.
+        Path(self.env["GITHUB_EVENT_PATH"]).write_text(json.dumps({"pull_request":{"head":{"sha":"d"*40}}}))
+        for event, expected in [("workflow_dispatch", run["head_sha"]), ("pull_request", "d"*40)]:
+            for sha in (expected, "f"*40):
+                (root / "run").write_text(json.dumps(dict(run, event=event, head_sha=sha)))
+                artifact = dict(item, workflow_run=dict(item["workflow_run"], head_sha=sha))
+                (root / "record").write_text(json.dumps(dict(total_count=1, artifacts=[artifact])))
+                self.invoke("locate", GITHUB_EVENT_NAME=event, ok=sha == expected)
+
+    def test_guide_uses_only_the_exact_locked_offline_package(self):
+        self.prepare_pair()
+        package = self.prepared / "ripr"
+        manifest = self.prepared / "producer.json"
+        initial = manifest.read_bytes()
+        self.env.update(PACKED_PRODUCER=hashlib.sha256(initial).hexdigest(),
+                        RIPR_PACKED_TEST_PARTITION="2", RIPR_TEST_BINARY=str(package),
+                        RIPR_PACKED_CLI_SHA256=hashlib.sha256(package.read_bytes()).hexdigest())
+        calls = self.calls.read_bytes()
+        self.assertEqual(self.invoke("select-guide", LD_LIBRARY_PATH=str(self.cwd / "target/debug")).strip(),
+                         str(package))
+        self.assertEqual(package.read_bytes(), b"package")
+        self.assertEqual((self.cwd / "target/debug/ripr").read_bytes(), b"workspace")
+        for key, value in [("RIPR_TEST_BINARY", str(self.cwd / "target/debug/ripr")),
+                           ("RIPR_PACKED_CLI_SHA256", "a" * 64), ("RIPR_PACKED_TEST_PARTITION", ""),
+                           ("GITHUB_JOB", "foreign"), ("GITHUB_RUN_ATTEMPT", "3"),
+                           ("GITHUB_REPOSITORY", "other/repo"), ("GITHUB_SHA", "3" * 40),
+                           ("PACKED_PRODUCER", "c" * 64), ("RIPR_PLAN_DIGEST", "b" * 64)]:
+            with self.subTest(key=key):
+                self.invoke("select-guide", ok=False, **{key: value})
+        for mutation in ("online", "other-source", "other-profile", "shadow-lib"):
+            changed = json.loads(initial)
+            cli = changed["package_cli"]
+            unit = next(u for u in cli["units"] if u["executable"])
+            if mutation == "online":
+                cli["cargo_argv"].remove("--offline")
+            elif mutation == "other-source":
+                unit["target"]["src_path"] += ".other"
+            elif mutation == "other-profile":
+                unit["profile"]["opt_level"] = "3"
+            else:
+                (self.tools / "ldd").write_text("#!/bin/sh\necho 'lib.so => /tmp/foreign (0x1)'\n")
+            manifest.write_text(json.dumps(changed))
+            self.invoke("select-guide", ok=False, PACKED_PRODUCER=hashlib.sha256(manifest.read_bytes()).hexdigest())
+        manifest.write_bytes(initial)
+        (self.tools / "ldd").write_text("#!/bin/sh\nexit 0\n")
+        for path in [self.cwd / "Cargo.lock", self.prepared / "cargo.json", package]:
+            self.refuse_changed(path, "select-guide")
+        package.unlink()
+        self.invoke("select-guide", ok=False)
+        self.assertEqual(self.calls.read_bytes(), calls)
+
+    def test_workspace_capture_requires_unique_test_images_and_a_complete_stream(self):
+        for case in ("missing", "duplicate", "early", "failed", "repeated image"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                self.checkout(Path(tmp).resolve())
+                records = self.calls.parent / "units"
+                *units, done = records.read_text().splitlines(keepends=True)
+                changed = {"missing": units, "duplicate": [*units, done, done], "early": [done, *units],
+                           "failed": [*units, done.replace("true", "false")], "repeated image": [*units, units[1], done]}
+                records.write_text("".join(changed[case]))
+                self.invoke("produce", ok=False)
+
+    def test_refuses_partial_library_even_with_nominally_full_environment(self):
+        self.invoke("produce", ok=False, RIPR_LIB_TEST_AREAS="cli")
+        self.invoke("produce", ok=False, GITHUB_SHA="0" * 40)
+        units = self.calls.parent / "units"
+        units.write_text(units.read_text().replace('"cfgs": []', '"cfgs": ["ripr_lib_tests"]'))
+        self.invoke("produce", ok=False)
+        self.assertFalse((self.prepared / "producer.json").exists())
+
+    def test_foreign_crate_root_refused_before_package_build(self):
+        for root in ("", "crates/ripr", str(self.cwd / "foreign/ripr")):
+            with self.subTest(root=root):
+                self.invoke("produce", ok=False, RIPR_PACKED_CRATE_ROOT=root)
+                self.assertFalse(self.prepared.exists())
+
+    def test_package_build_failure_cannot_fall_back_to_workspace_cli(self):
+        (self.calls.parent / "package").write_text('{"reason":"build-finished","success":false}\n')
+        self.invoke("package", ok=False, GITHUB_JOB="rust-gates")
+        self.assertFalse((self.prepared / "producer.json").exists())
+
+    def test_stale_or_aliased_preparation_directory_refuses_before_build(self):
+        empty = self.prepared.with_name("empty")
+        empty.mkdir(parents=True)
+        self.prepared.symlink_to(empty, target_is_directory=True)
+        self.invoke("produce", ok=False)
+        self.prepared.unlink()
+        self.prepared.mkdir()
+        (self.prepared / "stale").touch()
+        self.invoke("produce", ok=False)
+        self.assertFalse(self.calls.read_bytes())
+
+    def test_one_build_per_domain_then_only_pinned_reads(self):
+        self.prepared.mkdir(parents=True)  # Restored empty by rust-cache.
+        self.prepare_pair()
+        self.invoke("verify-product")
+        for partition in ("1", "2"):
+            tmp = self.cwd / "target" / f"ripr-partition-{partition}.X"
+            tmp.mkdir(parents=True)
+            self.env["RIPR_PACKED_PARTITION_TMP"] = str(tmp)
+            config = self.prepared.parent / f"packed-partition-{partition}.toml"
+            config.write_text("[env]\n" + "".join(
+                f"{key} = {{value = {json.dumps(str(tmp))}, relative = false, force = true}}\n"
+                for key in ("TMPDIR", "TMP", "TEMP")))
+            for operation in (["list", "all", "run"] if partition == "1" else ["list", "run"]):
+                images = [self.cwd / "target/debug" / name for name in ("test", "tool-test")]
+                before = [image.stat().st_ino for image in images]
+                self.invoke("read", partition, operation)
+                self.assertEqual([ino != image.stat().st_ino for ino, image in zip(before, images)],
+                                 [operation == "run"] * len(images))
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(len(calls), 7)
+        self.assertEqual(calls[0], "build --locked --offline -p ripr --bin ripr --message-format=json-render-diagnostics")
+        self.assertIn("test --no-run", calls[1])
+        self.assertTrue(all("--cargo-metadata " in c and "--binaries-metadata " in c for c in calls[2:]))
+        self.assertEqual(json.loads((self.prepared / "producer.json").read_bytes())["package_cli"]["units"][0]["features"], [])
+        self.assertEqual((self.cwd / "target/debug/ripr").read_bytes(), b"workspace")
+        for key, value in [("GITHUB_RUN_ATTEMPT", "3"), ("PACKED_PRODUCER", "f"*64),
+                           ("RIPR_PLAN_DIGEST", "b"*64), ("CARGO_PROFILE_DEV_DEBUG", "2"),
+                           ("RIPR_PACKED_CRATE_ROOT", str(self.cwd / "elsewhere")),
+                           ("RIPR_LIB_TEST_AREAS", "none"), ("RUSTFLAGS", "--cfg ripr_lib_tests")]:
+            with self.subTest(key=key):
+                self.invoke("read", "2", "run", ok=False, **{key:value})
+        for rel in ["producer.json", "binaries.json", "compiler-artifacts.json", "cargo.json", "ripr",
+                    "../../../debug/xtask", "../../../debug/test", "../../../../Cargo.lock"]:
+            with self.subTest(path=rel):
+                self.refuse_changed(self.prepared / rel, "read", "2", "run")
+        self.invoke("verify-product")
+        self.assertEqual(self.calls.read_text().splitlines(), calls)
+
+
+class PackedPartitionReceipts(PackedProductFixture):
+    def test_parallel_reader_limit_is_bound_before_environment_handoff(self):
+        launch = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
+        self.assertEqual([line.strip() for line in launch.splitlines() if "NEXTEST_TEST_THREADS" in line],
+                         ["export NEXTEST_TEST_THREADS=3"])
+        self.assertLess(launch.index("export NEXTEST_TEST_THREADS"), launch.index("env -0 >"))
+
+    def test_namespace_init_opens_a_visible_session_before_the_worker(self):
+        launch = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
+        self.assertIn("/usr/bin/env -i /usr/bin/setsid /bin/bash tools/ci/run-packed-partitions.sh enter", launch)
+        self.assertLess(launch.index("os.getsid(0) != 1"), launch.index("run-packed-partitions.sh worker"))
+
+    def test_launcher_reaps_cached_reader_statuses(self):
+        launch = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
+        reap = launch[launch.index("  failed=0"):launch.index("  if [[ $1 == probe ]]")]
+        script = """set -euo pipefail
+declare -A live
+(exit "$1") & live[$!]=1
+(exit 0) & live[$!]=2
+sleep 0.1
+""" + reap + 'exit "$failed"'
+        for status in (0, 37, 127):
+            result = subprocess.run(["bash", "-c", script, "reap", str(status)], text=True, timeout=5,
+                                    capture_output=True, env=dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"))
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertCountEqual(result.stdout.splitlines(),
+                                  [f"native partition 1 exited {status}", "native partition 2 exited 0"])
+
+    def test_script_stages_each_native_status_and_continues_after_failure(self):
+        for case, first_status, expected in [
+            ("success", 0, 0), ("signal", 143, 1), ("missing-junit", 0, 1),
+            ("broken-index", 0, 1), ("mutated-index", 0, 1)
+        ]:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                self.checkout(Path(tmp).resolve())
+                (self.tools / "python3").symlink_to(sys.executable)
+                self.prepare_pair()
+                repo, runner = self.cwd, self.calls.parent
+                sibling = repo / "target/ripr-partition-1.unrelated"
+                sibling.mkdir()
+                (sibling / "keep").touch()
+                output = runner / "evidence"
+                env = dict(self.env, STAGE_CASE=case, GITHUB_OUTPUT=str(output))
+                script = "tools/ci/run-packed-partitions.sh"
+                subprocess.run(["bash", script, "prepare"], cwd=repo, env=env, check=True)
+                stage = Path(output.read_text().strip().removeprefix("path="))
+                self.assertEqual(stage.parent, runner)
+                env["PACKED_EVIDENCE"] = str(stage)
+                identity_failure = case in {"broken-index", "mutated-index"}
+                for partition, code in [(1, expected), (2, 1 if identity_failure else 0)]:
+                    result = subprocess.run(["bash", script, str(partition)], cwd=repo,
+                                            env=env, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    if case == "success":
+                        self.assertEqual(re.findall(r"packed-total read %s (\w+) wall=" % partition, result.stderr),
+                                         ["list", "all", "run"] if partition == 1 else ["list", "run"])
+                    self.assertEqual(list(sibling.parent.glob("ripr-partition-*")), [sibling])
+                    self.assertTrue((sibling / "keep").is_file())
+                if identity_failure:
+                    self.assertFalse((stage / "shard-2").exists())
+                for shard, status in [(1, first_status), (2, 0)]:
+                    if shard == 2 and identity_failure:
+                        continue
+                    receipts = stage / f"shard-{shard}/nextest/ci"
+                    if shard == 1:
+                        for member in ("producer.json", "compiler-artifacts.json", "binaries.json", "cargo.json"):
+                            self.assertEqual((receipts / "producer" / member).read_bytes(), (self.prepared / member).read_bytes())
+                    else:
+                        self.assertFalse((receipts / "producer").exists())
+                    argv = (receipts / "native-argv-run.bin").read_bytes().decode().split("\0")
+                    self.assertEqual(argv[-5:], ["--partition", f"hash:{shard}/2", "--config",
+                                                f"target/nextest/ci/packed-partition-{shard}.toml", ""])
+                    self.assertEqual((receipts / f"shard-{shard}.status").read_text(), f"{status}\n")
+                    self.assertIn(f"nextest_exit={status}\n", (receipts / "run-context.txt").read_text())
+                    self.assertEqual((receipts / "junit.xml").exists(), shard == 2 or case not in {"signal", "missing-junit"})
 
 
 if __name__ == '__main__':

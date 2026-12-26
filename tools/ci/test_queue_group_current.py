@@ -22,6 +22,7 @@ BOUNDARIES = {
     ),
     ".github/workflows/rust-gates.yml": (
         "Verify admitted integration before proof",
+        "Prepare the locked package CLI",
         "Repository policy preflight",
         "Strict all-features ripr Clippy",
         "Verdict corpora",
@@ -29,7 +30,7 @@ BOUNDARIES = {
     ),
     ".github/workflows/rust-test-shards.yml": (
         "Build the test binaries one memory-heavy crate at a time",
-        "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+        "Prepare packed partition receipts",
     ),
 }
 SHARDS = ".github/workflows/rust-test-shards.yml"
@@ -57,7 +58,9 @@ def condition_allows(step, outcomes, shard=2, cancelled=False, prior_failure=Fal
     terms = matches[0].split(" && ")
     values = []
     for term in terms:
-        if term == "matrix.shard == 2":
+        if term == "(github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success' || steps.rust-test-shard.outcome == 'failure')":
+            values.append(outcomes.get("event", "merge_group") != "merge_group" or outcomes.get("rust-test-shard") in ("success", "failure"))
+        elif term == "matrix.shard == 2":
             values.append(shard == 2)
         elif term == "!cancelled()":
             values.append(not cancelled)
@@ -585,29 +588,32 @@ class QueueGroupCurrent(unittest.TestCase):
             ("Check native queue group before test build", "queue-build-current"),
             ("Check native queue group before required tests", "queue-test-current"),
             ("Check native queue group before Rust-only Clippy", "queue-clippy-current"),
+            ("Check native queue group before Perl library tests", "queue-perl-current"),
         ):
             step = named_step(SHARDS, name)
             self.assertIn("\n        id: " + identifier + "\n", step)
             self.assertIn("\n        uses: ./.github/actions/queue-group-current\n", step)
 
-    def shard_row(self, shard, guard="failure", test="skipped"):
-        name = f"Ripr Rust Small tests on GitHub Hosted / Rust tests shard {shard} of 2"
+    def shard_row(self, guard="failure", test="skipped"):
+        name = "Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace"
         return {
-            "name": name,
+            "name": name, "run_id": 100, "run_attempt": 2, "head_sha": "a" * 40, "status": "completed",
             "conclusion": "failure" if guard == "failure" else "success",
             "steps": [
+                {"name": "Check native queue group before test build", "conclusion": "success"},
                 {"name": "Check native queue group before required tests", "conclusion": guard},
-                {"name": f"Required Rust tests (shard {shard} of 2)", "conclusion": test},
+                {"name": "Required Rust tests (concurrent native partitions)", "conclusion": test},
             ],
         }
 
-    def shard_classification(self, jobs):
+    def shard_classification(self, jobs, *, count=None):
         f = Fixture()
         output = f.root / "output"
-        f.frame.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
+        f.frame.write_text(json.dumps({"total_count": len(jobs) if count is None else count, "jobs": jobs}))
         result = f.execute(
             workflow_run_shell(SHARDS, "Classify shards never started after queue supersession"),
-            {"GITHUB_OUTPUT": str(output), "GITHUB_RUN_ID": "100", "REPOSITORY": REPOSITORY},
+            {"GITHUB_OUTPUT": str(output), "REPOSITORY": REPOSITORY, "GITHUB_SHA": "a" * 40,
+             "GITHUB_RUN_ID": "100", "GITHUB_RUN_ATTEMPT": "2"},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(output.exists(), result.stderr)
@@ -619,20 +625,44 @@ class QueueGroupCurrent(unittest.TestCase):
             "conclusion": None,
             "steps": [{"name": "Stop the obsolete group", "conclusion": None}],
         }
-        f, output = self.shard_classification([self.shard_row(1), self.shard_row(2), pending_stop_job])
+        f, output = self.shard_classification([self.shard_row(), pending_stop_job])
         self.assertEqual(output, "state=never_started")
         self.assertIn("missing shard artifacts are not a shard-cover failure", f.summary.read_text())
         self.assertEqual(f.calls.read_bytes().split(b"\0")[:-1], [
             b"api", b"--hostname", b"github.com",
-            b"repos/" + REPOSITORY.encode() + b"/actions/runs/100/jobs?per_page=100",
+            b"repos/" + REPOSITORY.encode() + b"/actions/runs/100/attempts/2/jobs?per_page=100",
         ])
 
+    def test_shard_classifier_needs_an_exact_job_count_even_when_build_is_withheld(self):
+        early = self.shard_row()
+        early["steps"][0]["conclusion"] = "failure"
+        early["steps"][1]["conclusion"] = "skipped"
+        self.assertEqual(self.shard_classification([early])[1], "state=never_started")
+        for count in (0, 2):
+            with self.subTest(count=count):
+                _, state = self.shard_classification([early], count=count)
+                self.assertEqual(state, "state=unknown")
+
     def test_shard_classifier_keeps_started_or_unproven_work_on_the_verifier(self):
+        build, failed, skipped = self.shard_row()["steps"]
         cases = (
-            [self.shard_row(1, test="success"), self.shard_row(2)],
-            [self.shard_row(1, test="failure"), self.shard_row(2)],
-            [self.shard_row(1, guard="success", test="skipped"), self.shard_row(2)],
-            [self.shard_row(1)],
+            [dict(self.shard_row(), run_id=101)],
+            [dict(self.shard_row(), run_attempt=1)],
+            [dict(self.shard_row(), run_attempt="2")],
+            [dict(self.shard_row(), head_sha="b" * 40)],
+            [dict(self.shard_row(), status="in_progress")],
+            [dict(self.shard_row(), steps=[build, failed, failed, skipped])],
+            [dict(self.shard_row(), steps=[build, build, failed, skipped])],
+            [dict(self.shard_row(), steps=[failed, skipped])],
+            [dict(self.shard_row(), steps=[build, failed])],
+            [dict(self.shard_row(), steps=[build, failed, skipped, skipped])],
+            [dict(self.shard_row(), steps=[dict(failed, name="Check native queue group before Rust-only Clippy"), skipped])],
+            [dict(self.shard_row(), conclusion="success")],
+            [self.shard_row(test="success")],
+            [self.shard_row(test="failure")],
+            [self.shard_row(guard="success", test="skipped")],
+            [],
+            [self.shard_row(), self.shard_row()],
         )
         for jobs in cases:
             with self.subTest(jobs=jobs):
@@ -640,19 +670,21 @@ class QueueGroupCurrent(unittest.TestCase):
                 self.assertNotEqual(output, "state=never_started")
 
     def test_shard_classifier_treats_malformed_step_conclusions_as_unknown(self):
-        malformed = self.shard_row(1)
+        malformed = self.shard_row()
         malformed["steps"][0]["conclusion"] = 7
-        _, output = self.shard_classification([malformed, self.shard_row(2)])
+        _, output = self.shard_classification([malformed])
         self.assertEqual(output, "state=unknown")
 
     def test_never_started_classification_disables_download_verify_and_combined_upload(self):
         text = (ROOT / SHARDS).read_text()
+        step = named_step(SHARDS, "Classify shards never started after queue supersession")
+        self.assertIn("\n        if: ${{ needs.rust-test-shard.result == 'failure' }}\n", step)
         condition = "${{ steps.shards-never-started.outputs.state != 'never_started' }}"
         for fragment in (
             "uses: actions/download-artifact@",
             "name: Check the shards are a complete, disjoint, green cover",
         ):
-            index = text.index(fragment)
+            index = text.index(fragment, text.index("\n  rust-test-shards-verify:"))
             self.assertIn(condition, text[index:index + 240])
         upload = text.index("name: Upload combined test results")
         self.assertIn(
@@ -718,7 +750,7 @@ class QueueGroupCurrent(unittest.TestCase):
     def run_post_test_clippy(self, fixture, outcomes, shard=2, cancelled=False, prior_failure=True):
         guard = named_step(SHARDS, "Check native queue group before Rust-only Clippy")
         lint = named_step(SHARDS, CLIPPY)
-        states = dict(outcomes)
+        states = {"rust-test-shard": "failure" if prior_failure else "success", **outcomes}
         fixture.marker.unlink(missing_ok=True)
         fixture.calls.unlink(missing_ok=True)
         if condition_allows(guard, states, shard, cancelled, prior_failure):
@@ -736,6 +768,14 @@ class QueueGroupCurrent(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         return states
 
+    def test_queue_avoids_lint_after_a_failed_transfer_but_keeps_manual_diagnostics(self):
+        for event in ("merge_group", "workflow_dispatch"):
+            f = Fixture()
+            f.respond([f.row()])
+            states = self.run_post_test_clippy(f, {"rust-test-shard": "skipped", "event": event})
+            self.assertEqual(states["queue-clippy-current"], "skipped" if event == "merge_group" else "success")
+            self.assertEqual(f.marker.exists(), event == "workflow_dispatch")
+
     def test_post_test_clippy_preserves_ordinary_failures_current_and_unknown(self):
         for status in ("current", "unknown"):
             for prior_test_guard in ("success", "skipped"):
@@ -744,12 +784,13 @@ class QueueGroupCurrent(unittest.TestCase):
                     f.respond([f.row()] if status == "current" else [], status="200 OK" if status == "current" else "503 Error")
                     states = self.run_post_test_clippy(f, {
                         "queue-build-current": "success", "queue-test-current": prior_test_guard,
+                        "queue-perl-current": prior_test_guard,
                     })
                     self.assertEqual(states["queue-clippy-current"], "success")
                     self.assertTrue(f.marker.exists(), "ordinary failed proof must still reach retained lint")
 
     def test_post_test_clippy_withholds_fresh_or_previously_proven_obsolete_work(self):
-        for failed_guard in (None, "queue-build-current", "queue-test-current"):
+        for failed_guard in (None, "queue-build-current", "queue-test-current", "queue-perl-current"):
             with self.subTest(failed_guard=failed_guard):
                 f = Fixture()
                 f.respond([], status="503 Error" if failed_guard else "200 OK")
@@ -762,14 +803,16 @@ class QueueGroupCurrent(unittest.TestCase):
                 if failed_guard:
                     self.assertFalse(f.calls.exists(), "later unknown must not re-enable previously obsolete work")
 
-    def test_post_test_clippy_remains_shard_two_only_and_respects_cancellation(self):
-        for shard, cancelled in ((1, False), (2, True)):
-            with self.subTest(shard=shard, cancelled=cancelled):
-                f = Fixture()
-                f.respond([f.row()])
-                self.run_post_test_clippy(f, {"queue-build-current": "success", "queue-test-current": "success"}, shard, cancelled)
-                self.assertFalse(f.marker.exists())
-                self.assertFalse(f.calls.exists())
+    def test_packed_clippy_runs_once_and_respects_cancellation(self):
+        workflow = (ROOT / SHARDS).read_text()
+        job = workflow.split("  rust-test-shard:\n", 1)[1].split("  rust-test-shards-verify:\n", 1)[0]
+        self.assertNotIn("\n    strategy:", job)
+        self.assertEqual(job.count("      - name: " + CLIPPY + "\n"), 1)
+        f = Fixture()
+        f.respond([f.row()])
+        self.run_post_test_clippy(f, {"queue-build-current": "success", "queue-test-current": "success"}, cancelled=True)
+        self.assertFalse(f.marker.exists())
+        self.assertFalse(f.calls.exists())
 
     def test_native_context_is_bound_inside_the_composite(self):
         text = ACTION.read_text()
@@ -1361,10 +1404,12 @@ class QueuePredecessorResult(unittest.TestCase):
     def test_all_digit_commit_names_compare_as_text(self):
         source = predecessor_guard()
         self.assertIn('$0 "" == main ""', source)
+        self.assertIn('$0 "" == main ""', actual_guard())
 
     def test_only_requested_phases_read_the_groups_ahead(self):
         requested = {
             ".github/workflows/rust-gates.yml": (
+                "Check native queue group before package CLI",
                 "Check native queue group before repository policy",
                 "Check native queue group before goldens",
                 "Check native queue group before Clippy",
@@ -1402,6 +1447,8 @@ class QueuePredecessorResult(unittest.TestCase):
         self.assertIn("persist-credentials: false", checkout)
         self.assertLess(admission.index(checkout), admission.index(early))
         self.assertLess(admission.index("Select native proof phase"), admission.index(step))
+        self.assertLess(admission.index("git fetch --unshallow"), admission.index(step))
+        self.assertLess(admission.index(step), admission.index("Compile and bind the protected qualification plan"))
         download = admission.index('--unshallow origin "$GROUP_HEAD_SHA"')
         complete = admission.index("queue history remains shallow")
         self.assertLess(admission.index(early), download)

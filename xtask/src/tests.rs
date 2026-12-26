@@ -6737,6 +6737,9 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(non_rust_programming_retention_reason(".ci/contabo-product.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/contabo-result.sh").is_some());
     assert!(non_rust_programming_retention_reason(".ci/arbitrary.sh").is_none());
+    assert!(non_rust_programming_retention_reason("tools/ci/packed-nextest.py").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/run-packed-partitions.sh").is_some());
+    assert!(non_rust_programming_retention_reason("tools/ci/other-partitions.sh").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/arbitrary.sh").is_none());
@@ -9555,9 +9558,12 @@ fn routed_rust_workflow_contract_accepts_reusable_implementation_authority() {
 on:
   merge_group:
     types: [checks_requested]
-env:
-  GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
 jobs:
+  admission:
+    steps:
+      - name: Resolve queued PR
+        env:
+          GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
   detect-docs-only:
     name: Detect Docs-Only Surface
     timeout-minutes: 10
@@ -10120,9 +10126,10 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         "extra merge_group activity types must fail: {:?}",
         routed_rust_ready_event_contract_violations(&queue_widened)
     );
-    let queue_unbound = workflow.replace(
+    let queue_unbound = workflow.replacen(
         "GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}",
         "GROUP_HEAD_REF: ''",
+        1,
     );
     assert_ne!(queue_unbound, workflow, "fixture must unbind the queued PR");
     assert!(
@@ -54830,16 +54837,15 @@ fn nextest_ci_hang_windows(config: &str) -> Result<(u64, Vec<(String, u64)>), St
     Ok((profile_window, overrides))
 }
 
-/// The `timeout-minutes` of the first step whose `- name:` contains
-/// `name_fragment` in a workflow, in seconds.
-fn workflow_step_timeout_seconds(workflow: &str, name_fragment: &str) -> Result<u64, String> {
+/// Read the timeout in seconds from the named workflow step.
+fn workflow_step_timeout_seconds(workflow: &str, name: &str) -> Result<u64, String> {
     let mut in_step = false;
     for line in workflow.lines() {
         if line.starts_with("      - ") {
             if in_step {
                 break;
             }
-            in_step = line.contains(name_fragment);
+            in_step = line.strip_prefix("      - name: ") == Some(name);
             continue;
         }
         if in_step && let Some(value) = line.trim().strip_prefix("timeout-minutes: ") {
@@ -54851,13 +54857,16 @@ fn workflow_step_timeout_seconds(workflow: &str, name_fragment: &str) -> Result<
         }
     }
     Err(format!(
-        "rust-test-shards.yml has no step named like {name_fragment:?} with a timeout-minutes"
+        "rust-test-shards.yml has no step named {name:?} with a timeout-minutes"
     ))
 }
 
 fn check_nextest_hang_window_budget(config: &str, shard_workflow: &str) -> Result<(), String> {
     let (window, overrides) = nextest_ci_hang_windows(config)?;
-    let cap = workflow_step_timeout_seconds(shard_workflow, "Required Rust tests")?;
+    let cap = workflow_step_timeout_seconds(
+        shard_workflow,
+        "Required Rust tests (concurrent native partitions)",
+    )?;
 
     if window <= NEXTEST_CI_SLOWEST_LEGITIMATE_TEST_SECONDS {
         return Err(format!(
@@ -54927,8 +54936,23 @@ fn nextest_hang_window_fits_the_shard_step_budget() -> Result<(), String> {
     check_nextest_hang_window_budget(&config, &shard_workflow)
 }
 
-const SAMPLE_SHARD_WORKFLOW_40M: &str =
-    "      - name: Required Rust tests\n        timeout-minutes: 40\n";
+const SAMPLE_SHARD_WORKFLOW_40M: &str = "      - name: Required Rust tests (concurrent native partitions)\n        timeout-minutes: 40\n";
+
+#[test]
+fn nextest_hang_window_requires_the_real_parallel_step_and_its_deadline() -> Result<(), String> {
+    let config = include_str!("../../.config/nextest.toml");
+    check_nextest_hang_window_budget(config, SAMPLE_SHARD_WORKFLOW_40M)?;
+    for (before, after) in [
+        ("timeout-minutes: 40", ""),
+        ("timeout-minutes: 40", "timeout-minutes: 1"),
+        ("concurrent native partitions", "diagnostic only"),
+    ] {
+        let changed = SAMPLE_SHARD_WORKFLOW_40M.replace(before, after);
+        assert_ne!(changed, SAMPLE_SHARD_WORKFLOW_40M);
+        assert!(check_nextest_hang_window_budget(config, &changed).is_err());
+    }
+    Ok(())
+}
 
 #[test]
 fn nextest_ci_hang_windows_reads_dotted_key_override() -> Result<(), String> {
@@ -55097,7 +55121,7 @@ fn require_single_bare_precommit_line(lines: &[String], context: &str) -> Result
 /// reusable workflow, not inline a lane-only gate command where it could drift
 /// from `.github/workflows/rust-gates.yml`. The reusable workflow enumerates
 /// standalone producers; dependency, process and network policy remain required
-/// inside `ci-policy`. The producer shape (exact command, unconditional, ordered,
+/// inside `ci-policy-native gate`. The producer shape (exact command, unconditional, ordered,
 /// outcome-reported) and collected leaf ownership are guarded by
 /// `xtask/tests/rust_gate_workflow_contract.rs`. `cargo xtask precommit` and
 /// the lightweight `cargo policy preflight` stay inline in the docs-gate job,
@@ -55158,51 +55182,96 @@ fn routed_rust_precommit_invocation_count_matches_delegated_owner() -> Result<()
     let workflow = routed_rust_workflow_text()?;
     let reusable = reusable_rust_workflow_text()?;
     let routed_count = workflow.matches("cargo xtask precommit").count();
-    let reusable_count = required_ci_policy_invocation_count(&reusable);
-    if routed_count != 1 || reusable_count != 1 {
+    let reusable_count = native_command_count(&reusable, NATIVE_GATE);
+    let packed_count = native_command_count(
+        include_str!("../../.github/workflows/rust-test-shards.yml"),
+        NATIVE_READER,
+    );
+    if routed_count != 1 || reusable_count != 1 || packed_count != 1 {
         return Err(format!(
-            "delegated Rust proof must invoke `cargo xtask precommit` once in routed-rust.yml (docs-gate) and once as ci-policy in rust-gates.yml, found routed={routed_count}, reusable={reusable_count}"
+            "expected one docs precommit, one native gate and one prepared reader, found docs={routed_count}, gate={reusable_count}, reader={packed_count}"
         ));
     }
     Ok(())
 }
 
-fn required_ci_policy_invocation_count(workflow: &str) -> usize {
+const NATIVE_GATE: &str =
+    "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate";
+const NATIVE_READER: &str = "target/debug/xtask ci-policy-native ripr";
+
+fn native_command_count(workflow: &str, command: &str) -> usize {
     workflow
         .lines()
         .map(str::trim)
         .map(|line| line.strip_prefix("run: ").unwrap_or(line))
-        .filter(|line| {
-            matches!(
-                *line,
-                "cargo xtask ci-policy"
-                    | "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy"
-            )
-        })
+        .filter(|line| *line == command)
         .count()
 }
 
 #[test]
 fn ci_policy_invocation_count_requires_one_exact_workflow_command() {
-    let workflow = include_str!("../../.github/workflows/rust-gates.yml");
-    let measured = "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+    let gates = include_str!("../../.github/workflows/rust-gates.yml");
+    let shards = include_str!("../../.github/workflows/rust-test-shards.yml");
+    check_native_command(gates, NATIVE_GATE, "gate");
+    check_native_command(shards, NATIVE_READER, "ripr");
+}
+
+fn check_native_command(workflow: &str, measured: &str, side: &str) {
     assert_eq!(workflow.matches(measured).count(), 1);
-    assert_eq!(required_ci_policy_invocation_count(workflow), 1);
-    let canonical = workflow.replace(measured, "cargo xtask ci-policy");
-    assert_eq!(required_ci_policy_invocation_count(&canonical), 1);
+    assert_eq!(native_command_count(workflow, measured), 1);
+    assert!(
+        super::ci_enforced_xtask_invocations(workflow)
+            .contains(&("ci-policy-native".to_string(), side.to_string()))
+    );
     for replacement in [
         "echo omitted".to_string(),
         format!("# {measured}"),
         format!("{measured} || true"),
         format!("{measured} --skip"),
-        measured.replace("-p xtask", "-p other"),
+        measured.replace("xtask", "other"),
+        format!("cargo xtask ci-policy-native {side}"),
     ] {
         let changed = workflow.replace(measured, &replacement);
         assert_ne!(changed, workflow);
-        assert_eq!(required_ci_policy_invocation_count(&changed), 0);
+        assert_eq!(native_command_count(&changed, measured), 0);
+        assert!(super::workflow_run_xtask_invocation(&replacement).is_none());
     }
     let duplicated = workflow.replace(measured, &format!("{measured}\n          {measured}"));
-    assert_eq!(required_ci_policy_invocation_count(&duplicated), 2);
+    assert_eq!(native_command_count(&duplicated, measured), 2);
+    for standalone in [
+        "cargo xtask ci-policy",
+        "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+    ] {
+        assert_eq!(native_command_count(workflow, standalone), 0);
+    }
+}
+
+#[test]
+fn only_the_complete_required_native_pair_expands_the_precommit_table() {
+    let workflow = format!(
+        "jobs:\n  policy:\n    steps:\n      - run: {NATIVE_GATE}\n      - run: {NATIVE_READER}\n"
+    );
+    for partial in [
+        workflow.replace(NATIVE_GATE, "echo omitted"),
+        workflow.replace(NATIVE_READER, "echo omitted"),
+        workflow.replace(NATIVE_GATE, &format!("{NATIVE_GATE} || true")),
+        workflow.replace(
+            NATIVE_READER,
+            &format!("{NATIVE_READER}\n        continue-on-error: true"),
+        ),
+    ] {
+        let mut enforced = super::ci_enforced_xtask_invocations(&partial);
+        super::expand_precommit_ci_invocations(&mut enforced);
+        assert!(!enforced.contains(&("check-file-policy".to_string(), String::new())));
+    }
+    let mut enforced = super::ci_enforced_xtask_invocations(&workflow);
+    super::expand_precommit_ci_invocations(&mut enforced);
+    for gate in super::PRECOMMIT_GATE_COMMANDS {
+        assert!(
+            enforced.contains(&(gate.to_string(), String::new())),
+            "{gate}"
+        );
+    }
 }
 
 /// Pins the drift-check expansion table to the precommit report so the two

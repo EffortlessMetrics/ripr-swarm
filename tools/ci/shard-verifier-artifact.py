@@ -92,12 +92,30 @@ def select(pages, expected, prefix, run):
     artifact = candidates[attempt]
     require(artifact["expired"] is False, "selected executable artifact expired")
     require(type(artifact["size_in_bytes"]) is int and 0 < artifact["size_in_bytes"] <= LIMIT, "artifact size outside bound")
+    check_source(artifact, expected, run)
+    return artifact, attempt
+
+
+def check_source(artifact, expected, run):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"] or "") is not None, "missing artifact digest")
     producer = artifact["workflow_run"]
     require(producer["id"] == expected["run_id"] and producer["head_sha"] == run["head_sha"]
             and producer["repository_id"] == run["repository"]["id"]
             and producer["head_repository_id"] == run["head_repository"]["id"], "wrong artifact run/source")
-    return artifact, attempt
+
+
+def checked_partitions(pages, expected, prefix, run):
+    # Download by ID can warn about a partially missing pair. Reconcile the
+    # actual IDs with the complete same-run API inventory before launch.
+    ids = [positive(os.environ[key]) for key in ("ONE", "TWO")]
+    require(len(set(ids)) == 2 and max(ids) < 2**53, "invalid partition upload IDs")
+    for shard, artifact_id in enumerate(ids, 1):
+        name = f"{prefix}-nextest-shard-{shard}-{expected['run_attempt']}"
+        rows = [a for page in pages for a in page["artifacts"] if a["name"] == name]
+        require(len(rows) == 1 and rows[0]["id"] == artifact_id and rows[0]["expired"] is False,
+                f"missing or foreign partition {shard} upload")
+        check_source(rows[0], expected, run)
+    return ids
 
 
 def unpack(archive, destination, artifact, expected):
@@ -133,7 +151,12 @@ def launch(expected, prefix, runner_temp, provenance, command, github=None):
     require(not temp_root.is_relative_to(checkout), "runner temp must be outside checkout")
     github = github or GitHub(expected["repository"])
     run = github.api(f"runs/{expected['run_id']}")
-    artifact, attempt = select(github.api(f"runs/{expected['run_id']}/artifacts?per_page=100", paginate=True), expected, prefix, run)
+    pages = github.api(f"runs/{expected['run_id']}/artifacts?per_page=100", paginate=True)
+    artifact, attempt = select(pages, expected, prefix, run)
+    partitions = []
+    if "--packed" in command:
+        require(attempt == expected["run_attempt"], "packed verifier missing from current attempt")
+        partitions = checked_partitions(pages, expected, prefix, run)
     artifact_id = positive(artifact["id"])
     require(github.api(f"artifacts/{artifact_id}") == artifact, "artifact metadata changed")
     with tempfile.TemporaryDirectory(prefix="ripr-shard-verifier-", dir=temp_root) as temporary:
@@ -147,10 +170,12 @@ def launch(expected, prefix, runner_temp, provenance, command, github=None):
                 and current_run["head_sha"] == run["head_sha"], "run superseded before launch")
         provenance.parent.mkdir(parents=True, exist_ok=True)
         provenance.write_text(json.dumps({**expected, "artifact_id": artifact_id, "artifact_name": artifact["name"],
+            "partition_artifact_ids": partitions,
             "artifact_digest": artifact["digest"], "producer_attempt": attempt, "binary_sha256": digest(binary),
             "authority": "unprivileged-transport-only"}, sort_keys=True) + "\n")
         binary.chmod(0o500)
-        child_env = {k: v for k, v in os.environ.items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}}
+        private = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"}
+        child_env = {k: v for k, v in os.environ.items() if k not in private}
         return subprocess.run([str(binary), *command], env=child_env, check=False).returncode
 
 

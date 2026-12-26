@@ -93,6 +93,10 @@ on:
         required: false
         default: ''
         type: string
+      plan-digest:
+        description: SHA-256 of the issued plan for this qualification attempt.
+        required: true
+        type: string
       native-formatting-receipt:
         description: Successful same-attempt hosted formatting; empty retains local formatting.
         required: false
@@ -135,6 +139,15 @@ on:
         default: ''
         type: string
     outputs:
+      cli-binding:
+        description: Upload ID, package receipt digest and executable digest.
+        value: ${{ jobs.rust-gates.outputs.cli-binding }}
+      native-inventory:
+        description: Native gate policy inventory for Result.
+        value: ${{ jobs.rust-gates.outputs.native-inventory }}
+      native-artifact:
+        description: Uploaded gate inventory ID for this attempt.
+        value: ${{ jobs.rust-gates.outputs.native-artifact }}
       group_digest:
         description: Hosted gates checkout and admission observation for this attempt.
         value: ${{ jobs.rust-gates.outputs.group_digest }}
@@ -166,12 +179,18 @@ jobs:
       actions: read
       checks: read
     outputs:
+      cli-binding: ${{ steps.publish-cli.outputs.artifact-id }}:${{ steps.package.outputs.receipt }}
+      native-inventory: ${{ steps.precommit.outputs.native_inventory }}
+      native-artifact: ${{ steps.native-upload.outputs.artifact-id }}
       group_digest: ${{ steps.group_receipt.outputs.digest }}
       scratch_status: ${{ steps.scratch.outputs.status }}
       scratch_message: ${{ steps.scratch.outputs.message }}
       pr_evidence: ${{ steps.pr_evidence.outputs.evidence }}
     env:
       CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
+      # Preserve empty vs unset across inventory and later Cargo builds (#20328).
+      RIPR_LIB_TEST_AREAS: ''
+      RIPR_PACKED_CRATE_ROOT: ${{ inputs.test-shards == 2 && format('{0}/crates/ripr', github.workspace) || '' }}
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -547,11 +566,7 @@ jobs:
       # a lost runner. It only adds memory: every target and pass stays as it
       # is. The scratch route keeps its own configured capacity.
       #
-      # #19714: the policy preflight builds the same `ripr` lib-test unit for
-      # its covered_by combined build (`cargo test --no-run -p ripr --lib
-      # --test ...`) beside the integration tests, so the swap goes in before
-      # it. On 2026-12-16 five queue groups lost their runner (exit 143) in that
-      # build while the swap still waited for the lint steps.
+      # The packed worker lists the RIPR tests. Retain swap here for policy and lint (#19714).
       - name: Add swap headroom for the memory-heavy builds
         if: ${{ !inputs.use-scratch }}
         run: |
@@ -564,6 +579,32 @@ jobs:
           fi
           free -m
 
+      - name: Check native queue group before package CLI
+        uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
+
+      - name: Prepare the locked package CLI
+        if: inputs.test-shards == 2
+        id: package
+        env:
+          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}
+        run: |
+          set -euo pipefail
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+          python3 -I tools/ci/packed-nextest.py package
+
+      - name: Publish the package CLI for this attempt
+        if: inputs.test-shards == 2
+        id: publish-cli
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ripr-package-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ripr-package/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
       - name: Check native queue group before repository policy
         uses: ./.github/actions/queue-group-current
         with:
@@ -572,6 +613,7 @@ jobs:
       - name: Repository policy preflight
         id: precommit
         env:
+          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
         # Includes dependency, process (with CLI exit vocabulary), and network
         # policy. Preserve their original reports without launching them twice.
@@ -579,13 +621,22 @@ jobs:
         run: |
           set +e
           {
-            cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
+            cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate
           } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
           outcomes=("${PIPESTATUS[@]}")
           native_exit=${outcomes[0]}
           set -e
           if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
           exit "$native_exit"
+
+      - name: Retain native gate policy inventory
+        id: native-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: policy-gate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ripr/reports/file-policy-native-gate.json
+          if-no-files-found: error
+          retention-days: 5
 
       - name: Evidence promotion honesty
         id: promotion_honesty
@@ -816,7 +867,7 @@ jobs:
       # is a supported configuration, and between Nov 11 and Nov 18 main added
       # seven preview-only items that warned there because nothing failed. Lint
       # its library here on routes that run tests in this job; with
-      # `test-shards: 2` shard 2 of rust-test-shards.yml runs the same command,
+      # `test-shards: 2` the packed rust-test-shards.yml job runs the same command,
       # off this job's critical path. Library only: test helpers still warn.
       - name: Strict Rust-only ripr library Clippy
         id: rust_only_clippy

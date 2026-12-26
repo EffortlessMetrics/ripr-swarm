@@ -545,7 +545,7 @@ class WorkflowControls(unittest.TestCase):
         shard = self.job(workflow, "rust-test-shard")
         names = ["Restore landed dependency seed", "Build the test binaries one memory-heavy crate at a time",
                  "Freeze registry dependency seed", "Retain dependency seed observations",
-                 "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+                 "Required Rust tests (concurrent native partitions)",
                  "Upload dependency seed candidate"]
         offsets = [shard.index(f"      - name: {name}\n") for name in names]
         self.assertEqual(offsets, sorted(offsets))
@@ -564,12 +564,13 @@ class WorkflowControls(unittest.TestCase):
         self.assertIn("        timeout-minutes: 2\n", restore)
         self.assertIn("        timeout-minutes: 2\n", freeze)
         self.assertIn("        timeout-minutes: 1\n", upload)
-        self.assertIn("if: github.event_name == 'merge_group' && matrix.shard == 1 && github.run_attempt == 1", freeze)
-        self.assertIn("if: success() && github.event_name == 'merge_group' && matrix.shard == 1 && github.run_attempt == 1", upload)
+        self.assertIn("if: github.event_name == 'merge_group' && github.run_attempt == 1", freeze)
+        self.assertIn("if: success() && github.event_name == 'merge_group' && github.run_attempt == 1", upload)
         self.assertIn("steps.dependency-snapshot.outputs.directory != ''", upload)
         self.assertIn("          retention-days: 1\n", upload)
         self.assertIn("          compression-level: 0\n", upload)
-        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}", workflow)
+        self.assertNotIn("\n    strategy:", shard)
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", workflow)
         self.assertNotIn("checks: write", workflow)
         self.assertIn("      checks: read\n", workflow)
         caller = re.split(r"\n  [^ ]", (ROOT / ".github/workflows/routed-rust.yml").read_text().split("  rust-github-tests:\n", 1)[1], maxsplit=1)[0]
@@ -589,7 +590,12 @@ class WorkflowControls(unittest.TestCase):
         self.assertIn('--messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK"', retain)
         self.assertIn('--messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"', freeze)
         self.assertIn("target/nextest/ci/build-metrics/", retain)
-        self.assertIn("            target/nextest/ci/build-metrics/\n", workflow)
+        runner = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
+        self.assertIn('cp -R -- target/nextest/ci/build-metrics "$stage/nextest/ci/"', runner)
+        for partition in (1, 2):
+            upload = self.step(shard, f"Upload partition {partition} results")
+            self.assertIn("path: ${{ steps.packed-partitions.outputs.path }}/shard-" + str(partition) + "/", upload)
+            self.assertIn("if-no-files-found: error", upload)
         self.assertNotIn("            ${{ runner.temp }}", workflow)
 
     def test_optional_steps_cannot_move_to_verifier_or_observe_after_tests(self):
@@ -617,10 +623,10 @@ class WorkflowControls(unittest.TestCase):
         commands = [line for line in script.splitlines() if line.startswith("build_phase ")]
         expected = ["test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics",
                     "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
-                    "test --no-run --locked --workspace --message-format=json-render-diagnostics"]
+                    "-I tools/ci/packed-nextest.py produce"]
         self.assertEqual(commands, ["build_phase library-tests cargo " + expected[0],
                                     "build_phase without-xtask cargo " + expected[1],
-                                    "build_phase workspace cargo " + expected[2]])
+                                    "build_phase workspace python3 " + expected[2]])
         with tempfile.TemporaryDirectory(prefix="dependency-shell-") as temporary:
             root = Path(temporary)
             binary = root / "bin"
@@ -633,6 +639,9 @@ class WorkflowControls(unittest.TestCase):
                 path = binary / name
                 path.write_text(body)
                 path.chmod(0o700)
+            py = binary / "python3"
+            py.write_text('#!/bin/bash\nif [[ "$2" == tools/ci/packed-nextest.py ]]; then exec "$(dirname "$0")/cargo" "$@"; fi\nexec "$REAL_PYTHON" "$@"\n')
+            py.chmod(0o700)
             for library, first, second, unavailable in (
                     (0, 0, 0, ""), (0, 37, 0, ""), (0, 0, 37, ""), (37, 0, 0, ""),
                     (0, 0, 0, "open"), (0, 37, 0, "open"),
@@ -652,6 +661,7 @@ class WorkflowControls(unittest.TestCase):
                 env = {**SEED.clean_environment(), "PATH": str(binary) + os.pathsep + os.environ["PATH"],
                        "TRACE": str(case / "trace"), "LIBRARY_EXIT": str(library),
                        "FIRST_EXIT": str(first), "SECOND_EXIT": str(second),
+                       "REAL_PYTHON": sys.executable,
                        "GITHUB_REPOSITORY": "fixture/repo", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1",
                        "GITHUB_OUTPUT": str(case / "step-outputs")}
                 for name in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"):
@@ -726,7 +736,7 @@ class GateWorkflowControls(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
         for name, phase, command in (
             ("Agent skill contracts", "agent-skills", "run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight"),
-            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy"),
+            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate"),
         ):
             script = self.script(self.step(workflow, name))
             for native_exit in (0, 23, 101, 143):
@@ -1047,8 +1057,8 @@ class ArchiveControls(SourceFixture):
 
 
 class NativeFactsControls(SourceFixture):
-    def native(self):
-        facts = NATIVE_FIXTURES.fixture()
+    def native(self, facts=None):
+        facts = NATIVE_FIXTURES.fixture() if facts is None else facts
         sha = NATIVE_FIXTURES.SHA
         anchor = "f" * 40
         facts[NATIVE_FIXTURES.MAIN]["object"]["sha"] = anchor
@@ -1152,6 +1162,39 @@ class NativeFactsControls(SourceFixture):
         run, observed = SEED.landed_native(api, sha)
         self.assertEqual(run["id"], NATIVE_FIXTURES.RUN)
         self.assertEqual(observed, anchor)
+
+    def test_complete_packed_producer_restores_and_rechecks_the_native_attempt(self):
+        self.check_native_restore(NATIVE_FIXTURES.packed_fixture())
+
+    def test_packed_seed_still_requires_complete_native_rust_qualification(self):
+        api, _, _, _, _ = self.native(NATIVE_FIXTURES.packed_fixture())
+        jobs = api.facts[NATIVE_FIXTURES.JOBS]
+        packed = NATIVE_FIXTURES.job(api.facts, SEED.NATIVE.PACKED)
+        steps = packed["steps"]
+        partition = next(s for s in steps if s["name"] == "Required Rust tests (concurrent native partitions)")
+        parallel = NATIVE_FIXTURES.job(NATIVE_FIXTURES.fixture(), f"{SEED.NATIVE.TESTS} / Rust tests shard 2 of 2")
+        for label, row, updates in (
+            ("missing step", packed, dict(steps=steps[:-1])),
+            ("duplicate step", packed, dict(steps=[*steps, steps[-1]])),
+            ("reordered steps", packed, dict(steps=steps[::-1])),
+            ("skipped partition", partition, dict(conclusion="skipped")),
+            ("failed partition", partition, dict(conclusion="failure")),
+            ("cancelled producer", packed, dict(conclusion="cancelled")),
+            ("missing proof", NATIVE_FIXTURES.job(api.facts, SEED.NATIVE.VERIFY), dict(steps=[])),
+            ("failed result", NATIVE_FIXTURES.job(api.facts, SEED.NATIVE.RESULT), dict(conclusion="failure")),
+            ("mixed layouts", jobs, dict(jobs=[*jobs["jobs"], parallel], total_count=jobs["total_count"] + 1)),
+        ):
+            with self.subTest(label=label), mock.patch.dict(row, updates), self.assertRaises(ValueError):
+                SEED.eligible_artifact(api, KEY)
+
+    def test_green_docs_only_qualification_cannot_publish_a_rust_seed(self):
+        facts = NATIVE_FIXTURES.fixture(docs=True)
+        observed = SEED.NATIVE.observe(SEED.NATIVE.REPOSITORY, NATIVE_FIXTURES.SHA,
+                                       NATIVE_FIXTURES.NativeAPI(facts))
+        self.assertEqual(observed["verdict"], "green")
+        api, _, _, sha, _ = self.native(facts)
+        with self.assertRaisesRegex(ValueError, "producer_not_qualified_shards"):
+            SEED.landed_native(api, sha)
 
     def test_green_attempt_two_artifact_cannot_suppress_a_new_seed(self):
         api, _, _, sha, _ = self.native()
@@ -1438,12 +1481,18 @@ class NativeFactsControls(SourceFixture):
                                      else "artifact_changed_after_download")
 
     def test_validated_download_restores_only_dependencies_and_fences_late_change(self):
-        api, _, archive, _, _ = self.native()
+        self.check_native_restore(NATIVE_FIXTURES.fixture())
+
+    def check_native_restore(self, facts):
+        api, artifact, archive, sha, anchor = self.native(facts)
+        selected, run, observed = SEED.eligible_artifact(api, KEY)
+        self.assertEqual((selected, run["id"], observed), (artifact, NATIVE_FIXTURES.RUN, anchor))
         shutil.rmtree(self.target)
         def download(_artifact, destination):
             shutil.copyfile(archive, destination)
         result = SEED.restore(self.root, KEY, api, self.root, download)
         self.assertEqual(result["status"], "hit")
+        self.assertEqual((result["artifact_id"], result["producer"]["sha"]), (artifact["id"], sha))
         self.assertEqual(result["members"], len(self.files))
         self.assertFalse((self.target / "debug" / "product").exists())
         self.assertFalse((self.target / "credentials").exists())

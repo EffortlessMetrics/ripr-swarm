@@ -1,9 +1,22 @@
-# Shard verifier executable transport
+# Required Linux test partitions
+
+`packed-nextest.py produce` binds the graph, binaries, libraries, settings, plan, checkout and attempt in a fresh directory.
+`read` and `verify-product` check `PACKED_PRODUCER` without compiling.
+The gate fetches dependencies and runs `cargo build --locked --offline -p ripr --bin ripr`.
+A one-day upload supplies SARIF, mixed-language, pilot, report, scoreboard and both portable Guide compiles with that CLI.
+Result checks both transfers and reconstructs the receipt from the CLI, Cargo units and linked libraries.
+Measure preparation, compression, upload, wait, download and validation separately.
+
+`run-packed-partitions.sh parallel` mounts private copies of the checkout, target and Git state in two PID namespaces.
+The parent reaps both unprivileged readers and cleans scratch. Only queue failures stop a sibling.
+On a clean Linux runner with `target` present, run `bash tools/ci/run-packed-partitions.sh probe` to check isolation, privileges and cleanup.
+
+## Shard verifier executable transport
 
 `shard-verifier-artifact.py` is the unprivileged executable handoff in
 `rust-test-shards.yml` (#14580). It adds no build or workflow trigger.
 
-Shard 1 retains its stripped `xtask` and an identity document containing the
+The producer retains its stripped `xtask` and an identity document containing the
 repository, run, producer attempt, actual checkout SHA and binary SHA-256.
 It stages those two files in a fresh `RUNNER_TEMP` directory and passes that
 exact path to the upload step; restored build-cache payloads cannot be reused.
@@ -11,6 +24,9 @@ The verifier resolves a complete same-run artifact inventory, chooses the
 highest canonical positive attempt at or below its current attempt, then
 re-reads that artifact by exact ID. Ambiguous, future, expired or malformed
 candidates refuse; a bad newest candidate never falls back to an older one.
+
+After verification and upload, `verified-v1` binds the checked repository, run,
+checkout, attempt, plan and producer digests and all three distinct report IDs.
 
 The ZIP is downloaded by that ID and checked against GitHub's SHA-256 digest.
 Its only members must be regular `xtask` and `identity.json` files. The producer
@@ -33,9 +49,9 @@ source binding and authoritative producer job/attempt supersession remain
 that a newer producer never failed or was cancelled. Current attempt is
 reobserved before launch, but this is not an atomic finalization transaction.
 
-Earlier-attempt reuse is supported only when that artifact has the identity
-format above. Old-format or expired artifacts fail closed: rerun the producer
-through the normal authorized route instead of falling back to arbitrary files.
+Only legacy callers may reuse an earlier attempt. Packed verification needs the
+executable and both partitions from this attempt. Rerun producer and verifier
+together if any artifact has expired or uses the old format.
 The changed workflow is itself an existing shard evidence input, so mixed old
 and new producer generations do not silently qualify.
 
@@ -58,18 +74,18 @@ local transport controls, not observed hosted downloads or queue qualification.
 ## Landed dependency seed
 
 `dependency-seed.py` (#7827) adds an opportunistic reader and a producer inside
-the already required hosted shard jobs. The hosted gate job also reads the same
+the required hosted test job. The hosted gate job also reads the same
 qualified dependency domain before its first target-producing Cargo build;
 `cargo fmt` runs earlier. It never supplies workspace binaries,
 test executables, source trees, incremental state, credentials or test receipts.
-Both serialized Cargo preparation commands, both full nextest partitions, their
+All three Cargo preparation phases, both full Nextest partitions, their
 complete/disjoint verifier and every other required gate still run.
 
 The reader leaves any existing target directory untouched. An exact compatibility
 key includes Rust and Cargo versions, the hosted image, canonical workspace and
 Cargo-home paths, build environment, tracked Cargo manifests/locks/configuration,
 and the reader/workflow/native-qualification generations. This first version
-supports Cargo 1.95 on Linux's existing `target/debug` layout. There is no prefix
+supports Cargo 1.100.0 on Linux's existing `target/debug` layout. There is no prefix
 or cross-platform fallback. Product source alone may change without changing the
 key; Cargo must still rebuild changed workspace units. Effective ancestor and
 Cargo-home configuration is also hashed. Custom compiler and wrapper indirection
@@ -100,12 +116,12 @@ bounded cold miss. Writer presence alone does not establish continuity under
 concurrent queue load; acceptance requires a distinct compatible full group to
 report an actual validated hit and pass.
 
-Only shard 1 of merge-group attempt 1 may produce. After a cold build it freezes
+Only the single producer on merge-group attempt 1 may write. After a cold build it freezes
 units identified by Cargo's actual JSON messages and locked metadata as crates.io
 registry dependencies, before tests can modify runtime state. Explicit library,
 proc-macro and dependency build-script units retain their opaque fingerprint,
 regular-file bytes, modes and nanosecond timestamps. Workspace/path packages,
-namespace collisions, links and unknown layout refuse. The successful shard
+namespace collisions, links and unknown layout refuse. The successful producer
 uploads its immutable candidate after required work; consumers additionally
 require the complete native group to succeed and land. PRs never produce seeds,
 and ordinary Actions cache save guards stay unchanged.
@@ -156,7 +172,7 @@ has read-only contents/actions/checks permissions; Cargo children lose token
 environment variables. No schedule, warmer, settings change or extra job is
 introduced. A cache observation is never qualification authority.
 
-The hosted gate caller and both shard preparations use three Cargo build jobs.
+The hosted gate caller and the worker use three Cargo build jobs.
 The gate reader inherits that real job environment; it does not override its
 compatibility key independently of compilation. Scratch execution retains its
 configured capacity. `rust-gates.yml` participates in the same generation hash

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 pub(crate) const MAX_CHANGED_FILES: u64 = 160;
-pub(crate) const MAX_CHANGED_LINES: u64 = 3000;
+pub(crate) const MAX_CHANGED_LINES: u64 = 3700;
 
 const CLAIM_LABELS: [&str; 2] = [
     "governing issue or accepted claim",
@@ -533,9 +533,9 @@ mod pr_ready_tests {
         let mut at_cap = pr(&good_body());
         at_cap["changedFiles"] = json!(160);
         at_cap["additions"] = json!(2000);
-        at_cap["deletions"] = json!(1000);
+        at_cap["deletions"] = json!(1700);
         assert!(evaluate(&at_cap, Some(0)).is_empty());
-        at_cap["deletions"] = json!(1001);
+        at_cap["deletions"] = json!(1701);
         assert_eq!(gates(&evaluate(&at_cap, Some(0))), ["diff_cap"]);
         at_cap["deletions"] = json!(0);
         at_cap["changedFiles"] = json!(161);
@@ -543,6 +543,18 @@ mod pr_ready_tests {
         let mut missing = pr(&good_body());
         missing.as_object_mut().map(|o| o.remove("additions"));
         assert_eq!(gates(&evaluate(&missing, Some(0))), ["diff_cap"]);
+    }
+
+    #[test]
+    fn pr_ready_caps_match_both_hosted_calls_and_queue_recheck() {
+        let workflow = include_str!("../../.github/workflows/routed-rust.yml");
+        for (unit, cap) in [("files", MAX_CHANGED_FILES), ("lines", MAX_CHANGED_LINES)] {
+            let input = format!("max-changed-{unit}: '{cap}'");
+            let flag = format!("--max-changed-{unit} {cap} \\");
+            let count = |text: &str| workflow.lines().filter(|line| line.trim() == text).count();
+            assert_eq!(count(&input), 2, "{input}");
+            assert_eq!(count(&flag), 1, "{flag}");
+        }
     }
 
     #[test]

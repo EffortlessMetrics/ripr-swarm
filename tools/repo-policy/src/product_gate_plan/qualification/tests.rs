@@ -30,6 +30,7 @@ fn portfolio(
         labels: &labels.iter().map(|s| (*s).to_owned()).collect(),
         scope: &scope,
         pr_delta: None,
+        repeats_tree: false,
         docs_eligible: true,
         transaction: "o/r/head/17/1",
     })

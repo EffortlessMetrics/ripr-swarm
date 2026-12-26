@@ -41,12 +41,9 @@ Opted-in `run-context.txt` declares
 `native_list_supervision=native-list-v1`. Its `command` is the selected test
 set, not the full argv. The verifier requires the exact scoped configuration
 and a NUL-delimited argv receipt for the partition list, full list on shard 1,
-and run. Each receipt is the step's declaration, written with `printf` just
-before the native call. It is not an observation of the process that ran
-(#17205). The verifier requires each declaration to equal the canonical argv,
-and `xtask/tests/rust_gate_workflow_contract.rs` requires the three native call
-lines in the committed step to be the canonical commands, so the declared and
-executed text agree in the authenticated workflow blob. Nothing in the lane
+and run. `tools/ci/packed-nextest.py` writes the declaration from the list passed
+to `execvp`. The verifier checks the canonical argv and both metadata paths.
+This remains a candidate declaration (#17205). Nothing in the lane
 records the argv a selection command received; the `discovery/` frames observe
 the listing of each test binary only. Ephemeral configuration paths may differ
 between shards; each shard must use one path consistently. The same four commit-bound input blobs remain
@@ -193,9 +190,8 @@ fails any other way, returns several frames or answers with another ref or a
 non-commit leaves that run alone, a refused
 cancel is skipped, and nothing is cancelled unless the run's own live ref first
 reads back exactly. Each case still succeeds. A queue edit rebuilds every later
-composition under new refs, so this stops the old compositions' three hosted
-jobs within about a minute instead of at their next guard boundary (3 to 20
-minutes later). The main-health observer accepts the job as optional
+composition under new refs. Obsolete jobs can stop before reaching the
+next guard. The main-health observer accepts the job as optional
 housekeeping outside the required checks.
 
 #### Queue API bounds for merge groups
@@ -204,25 +200,26 @@ Use the row for the PR evidence layout in `rust-gates.yml`. The totals
 include both admission checks, goldens and Perl. They bound aggregate
 runner time waiting for the API. Local validation takes extra time.
 
-| Two-shard layout | Ref checks | Predecessor checks |
+| Packed layout | Ref checks | Predecessor checks |
 | --- | ---: | ---: |
-| PR evidence in the gates job | 28 reads in 168 s | 32 reads in 288 s |
-| PR evidence in a separate job with its own setup guard | 30 reads in 180 s | 36 reads in 324 s |
+| PR evidence in the gates job | 26 reads in 156 s | 28 reads in 252 s |
+| PR evidence in a separate job with its own setup guard | 28 reads in 168 s | 32 reads in 288 s |
 
 **Product subtotal excluding admission, goldens and Perl**
 
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
-PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
-Clippy. Ordinary test failure still reaches that lint; an earlier guard's
+PR evidence, as well as package CLI preparation. The packed worker checks
+before the build, the two readers and the post-test Rust-only
+Clippy. Ordinary test failure still reaches that lint. An earlier guard's
 supersession cannot be cleared by a later unknown read. Each invocation makes
 at most two GETs, each limited to five seconds plus one second of termination
-grace, with no retries. A full two-shard qualification therefore adds at most
-twenty reads and 120 raw runner-seconds of API wait; local validation is
+grace, with no retries. These steps allow up to 18 reads and 108 runner-seconds
+for inline evidence, or 20 and 120 for a separate job. Local validation is
 additional. Logs and step summaries report the decision, reason, call count
 and measured API seconds.
 
 Four other ref checks run on this route. Two run in admission, one before
-goldens and one on shard 1 before Perl. These add at
+goldens and one on the packed worker before Perl. These add at
 most eight reads and 48 runner-seconds. A depth-one checkout has no parent
 to inspect, so its first admission check only reads the queue namespace.
 The docs route uses the two admission checks and a check before precommit.
@@ -236,16 +233,16 @@ ordinary hosted or sharded-test failure remains the primary message and the
 supersession evidence is appended rather than hidden; when only queue guards
 failed, supersession itself is the failure cause. Shard verification uses the
 same narrow evidence to skip artifact download/cover verification only when
-both shards never started after guard failure. A malformed or incomplete jobs
+a guard withheld the packed test step. A malformed or incomplete jobs
 frame still requires full verification.
 
 For the predecessor subtotal below, count each product stage once by name.
-Each shard runs both its build and its test check. Admission has its own
+One packed job checks before build and tests. Admission has its own
 predecessor check after history resolution.
 
-Five of those checkpoints also read the groups ahead (#17438): repository
-policy, goldens and Clippy in the gates job, and the build and the tests in each
-shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+The gates job checks before package CLI preparation, repository policy,
+goldens and Clippy. A separate PR evidence job checks before its producers.
+Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
@@ -270,8 +267,9 @@ that is not the parent, a `main` that is not among the 257 commits behind the
 head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
-eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 28 reads; the first group of a window adds one per
+eight seconds plus one second of termination grace, so a packed
+qualification adds up to 24 reads for inline evidence, or 28 with a
+separate evidence job. The first group of a window adds one per
 checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
 can fail its own job without cancelling other work.
 
@@ -935,7 +933,15 @@ and single-platform CI was the root cause enabling both.
   in 25.6 minutes. A sidecar from another report cannot qualify changed bytes even
   when both reports have valid coverage rows. Uploading
   the path with `if-no-files-found: ignore` is not admission.
-- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. The build step compiles the library test targets first, then the rest of the workspace without `xtask`, then `xtask`: the `ripr` library test is one compiler process that needs most of the runner's memory, and building it beside the integration targets kept it in swap for 21 to 28 minutes against 9 to 10 alone (#20418). Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished. The build step's 45 minute limit and the shard job's 90 minute limit are hang guards set from measurement (#19632): on 2026-12-17, 116 green merge-group builds took 16.6 to 27.8 minutes and green shard jobs up to 59.2, so the former 30 and 60 minute limits ejected an entry whenever a hosted runner was slow. Change the two together.
+- **[Rust Test Shards](../tools/ci/README.md#required-linux-test-partitions)** runs beside `rust-gates.yml` when
+  [the plan](ci/PRODUCT_GATE_PLAN.md#hosted-qualification-plan) selects `test-shards: 2`.
+  The worker builds library tests, non-xtask targets and the workspace in order. Each reader has three threads.
+  Reader one lists the full suite. Both use the gate CLI. Perl and Rust-only Clippy run separately.
+  The verifier runs stripped producer xtask on a separate runner and checks both partitions, commands, Cargo products and Git inputs.
+  Either reader or verifier failure blocks `Ripr Rust Small Result`. Both producers require `RIPR_PACKED_CRATE_ROOT`.
+  Readers must match the worker link setting, including absence. The worker sets `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`.
+  Build, test and job limits are 45, 40 and 90 minutes (#19632). Self-hosted gates retain one command.
+  Only selected manual main runs save `ripr-swarm-rust-shards`.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
@@ -1428,7 +1434,7 @@ its own preview.
 Only exit zero with the same clean tracked checkout before and after the command
 emits a formatting receipt, bound to repository, checkout, run, attempt and
 pinned toolchain. Result requires that exact receipt for full proof and refuses
-one on H or docs-only proof. The hosted two-shard gate validates the same-run
+one on H or docs-only proof. The hosted gate validates the same-run
 handoff instead of repeating formatting. Empty handoffs retain the mandatory
 local formatter for legacy, unsharded and scratch callers; invalid nonempty
 handoffs fail. Rollback must restore the local check and remove the shared
@@ -1590,7 +1596,7 @@ The reusable `rust-gates.yml` retains its scratch inputs for explicitly selected
 manual callers. The [self-hosted proof runbook](swarm-development.md#self-hosted-proof-runbook)
 applies to that separate diagnostic work; it does not select required execution.
 
-In the qualification phase, the protected `Ripr Rust Small Result` job also requires applicable VS Code extension e2e on admitted bootstrap `merge-ready` and native merge-group requests (#12122, #12252, #8082). Ordinary H admission allocates neither extension job and defers that product proof to G. The e2e is a job of `routed-rust.yml`'s own run: `vscode surface` classifies the admitted PR diff or, for merge groups, the diff from G's unique common ancestor with a freshly fetched destination tip, and `vscode extension e2e` calls the reusable `vscode-e2e.yml` when it selects. A queue request tests `github.sha`, the admitted composition G, so an earlier constituent's extension change is included even when the tip PR is Rust-only. Admission supplies the union of constituent labels. The Result lists both jobs in `needs`, so it reads this run's results by construction and no other request's run can be mistaken for it. `vscode surface` selects on the `full-ci` or `vscode` label, on any change under `editors/vscode/` or to `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml`, and on every doubt (missing or malformed identities, unavailable history, several merge bases, a failed or empty diff). Missing merge-group identities never fall back to the tip PR's diff. The Result fails closed unless the selection succeeded and either it selected and the e2e succeeded, or it did not select and the e2e was skipped; a selected e2e that failed, was cancelled or skipped, an unselected e2e that ran, or an unreadable selection all fail. Manual-dispatch results do not require it. The extension qualification contract remains unchanged; the retained label interface is a separate retirement. The `CI` workflow retains manual dispatch and its frozen `subject_sha` callable path; its ordinary PR and main-push triggers are retired.
+In the qualification phase, the protected `Ripr Rust Small Result` job also requires applicable VS Code extension e2e on admitted bootstrap `merge-ready` and native merge-group requests (#12122, #12252, #8082). Ordinary H admission allocates neither extension job and defers that product proof to G. The e2e is a job of `routed-rust.yml`'s own run: `vscode surface` classifies the admitted PR diff or, for merge groups, the diff from G's unique common ancestor with a freshly fetched destination tip, and `vscode extension e2e` calls the reusable `vscode-e2e.yml` when it selects. A queue request tests `github.sha`, the admitted composition G, so an earlier constituent's extension change is included even when the tip PR is Rust-only. Admission supplies the union of constituent labels. The Result lists both jobs in `needs`, so it reads this run's results by construction and no other request's run can be mistaken for it. `vscode surface` selects on the `full-ci` or `vscode` label, on any change under `editors/vscode/` or to `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml`, and on every doubt (missing or malformed identities, unavailable history, several merge bases, a failed or empty diff). The planner retains Rust and editor proof when G repeats any pending entry's base tree, since that prefix can land before detection. A broader plan is honored. If detection requires proof that the plan omitted, confirmation fails. Missing merge-group identities never fall back to the tip PR's diff. The Result fails closed unless the selection succeeded and either it selected and the e2e succeeded, or it did not select and the e2e was skipped; a selected e2e that failed, was cancelled or skipped, an unselected e2e that ran, or an unreadable selection all fail. Manual-dispatch results do not require it. The extension qualification contract remains unchanged; the retained label interface is a separate retirement. The `CI` workflow retains manual dispatch and its frozen `subject_sha` callable path; its ordinary PR and main-push triggers are retired.
 
 On the hosted test shards the existing #19021 link option is scoped to
 RIPR integration tests in this checkout. When the test profile disables
@@ -1613,7 +1619,7 @@ keep their file and line; set `CARGO_PROFILE_TEST_STRIP=none` to name backtrace
 frames.
 
 Separate gate/shard caches restore compatible default-branch entries. Only
-selected manual main qualification may save (shard 1 for tests); no PR/G write
+selected manual main qualification may save (one producer for tests). No PR/G write
 or automatic warmer is added. Missing, incompatible or evicted entries require
 cold recomputation. #7827 pins these domains and mandatory consumers; #7685 owns
 contamination controls. Hit rates, persistence and cold cost require native proof;
@@ -2192,7 +2198,7 @@ an H admission Result cannot open or heal the monitor.
 
 `tools/ci/main-qualification.py` requires exact G=M, one native routed run,
 current attempt, complete jobs, the authenticated Actions Result and local
-workflow sources at M. Result owns applicability; hosted two-shard and docs-only
+workflow sources at M. Result owns applicability. Hosted packed, parallel and docs-only
 layouts are supported. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
@@ -3890,7 +3896,7 @@ clearing action here and in their detail text.
 | `claim_identity_missing` | Governing claim or acceptance delta is missing or a placeholder. | Copy the named PR-template lines into the body with a real claim and acceptance delta. |
 | `competing_candidate` | Trusted candidates share a claim and delta. | Record the accepted winner/losing disposition or a proposed replacement in the winning PR body before qualification. |
 | `generated_scope_oversized` | Declared generated lines exceed 40,000. | Split oversized regeneration from the hand-written change while preserving both caps. |
-| `qualification_scope_oversized` | Counted hand-written files/lines exceed 160/3,700 (the values `routed-rust.yml` passes). | Shrink or recompose handwritten scope, or add the exact data family declaration to both `.gitattributes` and `GENERATED_DECLARATION_ALLOWED`, validate with `--check-attributes`, and land that policy separately. After green qualification, re-apply `merge-ready` and enqueue through the native queue. |
+| `qualification_scope_oversized` | Counted hand-written files/lines exceed 160/3,700 (the values `routed-rust.yml` passes). Local `pr-ready` checks the raw totals before hosted exemptions. | Shrink or recompose handwritten scope, or add the exact data family declaration to both `.gitattributes` and `GENERATED_DECLARATION_ALLOWED`, validate with `--check-attributes`, and land that policy separately. After green qualification, re-apply `merge-ready` and enqueue through the native queue. |
 | `generated_declaration_invalid` | `.gitattributes` declares an unsupported shape. | Remove the declaration, or add the exact data-only family and producer to `GENERATED_DECLARATION_ALLOWED`; run `--check-attributes` on the corrected file. |
 | `token_missing` | Read-only GitHub token is absent. | Supply the read-only token and retry. |
 | `repository_missing` | Repository identity is absent. | Supply `<owner>/<repository>` and retry. |
