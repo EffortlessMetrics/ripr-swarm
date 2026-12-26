@@ -238,6 +238,11 @@ non-claim: the limitation does not establish a missing test. Class,
 in another file, and the integration public-API limit, keep the earlier
 wording.
 
+A doc example is compiled as its own crate and cannot call a private owner
+(#20671). When the witness is a doc example in the owner's file, the route
+names the first ordinary test of that file instead, and is omitted when the
+file has none.
+
 ## Non-Goals
 
 - Promoting `no_static_path` to `weakly_exposed` or higher — that is the next P3 slice.

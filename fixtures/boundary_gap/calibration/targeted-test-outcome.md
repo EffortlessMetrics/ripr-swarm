@@ -5,6 +5,7 @@ Status: advisory
 Inputs:
 - before: `fixtures/boundary_gap/calibration/before-targeted-test.repo-exposure.json`
 - after: `fixtures/boundary_gap/calibration/after-targeted-test.repo-exposure.json`
+- repository heads: neither snapshot carries a head SHA, so the receipt cannot confirm the pair came from the same repository
 
 ## Summary
 
@@ -108,6 +109,7 @@ None.
 ### Reviewer may believe
 
 - RIPR compared only the listed static snapshots: fixtures/boundary_gap/calibration/before-targeted-test.repo-exposure.json and fixtures/boundary_gap/calibration/after-targeted-test.repo-exposure.json.
+- At least one snapshot does not carry a repository head, so this receipt cannot confirm the pair came from the same repository.
 - The listed focused-proof signals are static evidence visible after a test or output proof changed outside RIPR.
 - The movement and remaining-weak sections define the static claim boundary for this receipt.
 

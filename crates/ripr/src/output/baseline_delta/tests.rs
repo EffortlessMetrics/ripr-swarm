@@ -2505,6 +2505,70 @@ fn baseline_update_reports_preserved_not_evaluated_entries() -> Result<(), Strin
     Ok(())
 }
 
+/// #20367: the whole-workspace ledger lists every seam, so a closed gap leaves
+/// an `already_observed` row on the same seam. That row must not keep the entry
+/// alive; any other state on the seam must.
+#[test]
+fn an_already_observed_row_resolves_its_entry_only_inside_the_scope() -> Result<(), String> {
+    let baseline = r#"{
+          "schema_version": "0.1",
+          "kind": "gate_baseline",
+          "entries": [
+            {"identity": {"canonical_gap_id": "gap:debt", "seam_id": "seam-1"}, "path": "src/fixed.rs", "line": 3, "static_class": "weakly_gripped", "decision": "advisory"}
+          ]
+        }"#;
+    for (gap_state, scope_file, resolved) in [
+        ("already_observed", "src/fixed.rs", 1),
+        ("already_observed", "src/elsewhere.rs", 0),
+        ("static_limitation", "src/fixed.rs", 0),
+        ("actionable", "src/fixed.rs", 0),
+    ] {
+        let mut current: Value = serde_json::from_str(&scoped_gate_decision(&[scope_file]))
+            .map_err(|err| err.to_string())?;
+        current["decisions"] = serde_json::json!([{
+            "decision": "not_applicable",
+            "canonical_gap_id": "gap:rust:seam-1",
+            "seam_id": "seam-1",
+            "gap_state": gap_state,
+            "placement": {"path": "src/fixed.rs", "line": 3},
+        }]);
+        let current = current.to_string();
+        let report = build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(baseline.to_string()),
+            current_gate_decision_json: Ok(current.clone()),
+        });
+        let delta: Value = serde_json::from_str(&render_baseline_delta_json(&report)?)
+            .map_err(|err| err.to_string())?;
+        assert_eq!(
+            delta["delta"]["resolved"], resolved,
+            "{gap_state} {scope_file}: {delta}"
+        );
+        let update = crate::output::baseline_update::build_baseline_update_remove_resolved(
+            crate::output::baseline_update::BaselineUpdateInput {
+                baseline_path: "baseline.json".to_string(),
+                current_gate_decision_path: "current.json".to_string(),
+                baseline_json: baseline.to_string(),
+                current_gate_decision_json: current,
+                remove_resolved: true,
+                migrate_legacy_identities: false,
+            },
+        )?;
+        let updated: Value = serde_json::from_str(
+            &crate::output::baseline_update::render_baseline_update_json(&update)?,
+        )
+        .map_err(|err| err.to_string())?;
+        assert_eq!(
+            updated["entries"].as_array().map(Vec::len),
+            Some(1 - resolved),
+            "{gap_state} {scope_file}: {updated}"
+        );
+    }
+    Ok(())
+}
+
 fn repo_root() -> Result<PathBuf, String> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -2614,4 +2678,107 @@ fn baseline_causal_subject_reads_the_gate_decision_producer_subject() {
         super::baseline_causal_subject(root, Err(&unreadable)),
         fallback
     );
+}
+
+fn delta_for(baseline: &Value, current: &Value) -> Result<Value, String> {
+    let report = build_baseline_delta_report(BaselineDeltaInput {
+        root: ".".to_string(),
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: Ok(baseline.to_string()),
+        current_gate_decision_json: Ok(current.to_string()),
+    });
+    serde_json::from_str(&render_baseline_delta_json(&report)?).map_err(|err| err.to_string())
+}
+
+#[test]
+fn a_seam_join_across_diverged_canonical_ids_is_stale_and_new() -> Result<(), String> {
+    // #20364: an edited predicate keeps its offset, and so its seam id.
+    let baseline = json!({"schema_version": "0.1", "entries": [
+        {"identity": {"canonical_gap_id": "gap:10", "seam_id": "seam:a", "source_id": "review:a"}},
+    ]});
+    let decision = |canonical: &str| {
+        json!({"schema_version": "0.1", "decisions": [
+            {"decision": "blocking", "canonical_gap_id": canonical, "seam_id": "seam:a", "source_id": "review:a"},
+        ]})
+    };
+    let edited = delta_for(&baseline, &decision("gap:500"))?;
+    assert_eq!(edited["delta"]["still_present"], 0, "{edited}");
+    assert_eq!(edited["delta"]["stale_baseline_entry"], 1, "{edited}");
+    assert_eq!(edited["delta"]["new_policy_eligible"], 1, "{edited}");
+    assert!(edited.to_string().contains("gap:10 -> gap:500"), "{edited}");
+
+    let unchanged = delta_for(&baseline, &decision("gap:10"))?;
+    assert_eq!(unchanged["delta"]["still_present"], 1, "{unchanged}");
+    Ok(())
+}
+
+#[test]
+fn moved_gaps_that_share_an_id_stay_present_while_each_has_an_entry() -> Result<(), String> {
+    let entry = |seam: &str| json!({"identity": {"canonical_gap_id": "gap:10", "seam_id": seam}});
+    let decision =
+        |seam: &str| json!({"decision": "blocking", "canonical_gap_id": "gap:10", "seam_id": seam});
+    let current =
+        json!({"schema_version": "0.1", "decisions": [decision("new:a"), decision("old:b")]});
+
+    // `old:b` belongs to the second entry even though the first is read first.
+    let covered = delta_for(
+        &json!({"schema_version": "0.1", "entries": [entry("old:a"), entry("old:b")]}),
+        &current,
+    )?;
+    assert_eq!(covered["delta"]["still_present"], 2, "{covered}");
+    assert_eq!(covered["delta"]["new_policy_eligible"], 0, "{covered}");
+
+    // #20365: one entry covers one of them.
+    let exceeded = delta_for(
+        &json!({"schema_version": "0.1", "entries": [entry("old:b")]}),
+        &current,
+    )?;
+    assert_eq!(exceeded["delta"]["still_present"], 1, "{exceeded}");
+    assert_eq!(exceeded["delta"]["new_policy_eligible"], 1, "{exceeded}");
+    Ok(())
+}
+
+#[test]
+fn a_whole_repository_baseline_joins_by_the_check_gap_id() -> Result<(), String> {
+    // #20363: the entry names the gap as `ripr check` does and records no
+    // producing build.
+    let baseline = json!({"schema_version": "0.1", "mode": "whole_repo_check", "entries": [
+        {"identity": {"canonical_gap_id": "gap:rust:src/lib.rs:f:x"}, "path": "src/lib.rs"},
+        {"identity": {"canonical_gap_id": "gap:rust:src/lib.rs:g:y"}, "path": "src/lib.rs"},
+        {"identity": {"canonical_gap_id": "gap:rust:src/other.rs:h:z"}, "path": "src/other.rs"},
+    ]});
+    let current = json!({
+        "schema_version": "0.1",
+        "subject": {"analyzer_version": "0.11.0+abc"},
+        "analysis_scope": {"scope": "diff_scoped_changed_files", "changed_production_files": ["src/lib.rs"], "cap_omitted_seams": 0, "omitted_by_policy": 0},
+        "decisions": [{
+            "decision": "advisory",
+            "canonical_gap_id": "gap:hash",
+            "check_gap_id": "gap:rust:src/lib.rs:f:x",
+            "seam_id": "seam:a",
+            "placement": {"path": "src/lib.rs", "line": 5},
+        }],
+    });
+    let delta = delta_for(&baseline, &current)?;
+    assert_eq!(delta["delta"]["still_present"], 1, "{delta}");
+    assert_eq!(delta["delta"]["new_policy_eligible"], 0, "{delta}");
+    let bucket_of = |id: &str| {
+        delta["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["identity"]["canonical_gap_id"] == id)
+            .map(|item| (item["bucket"].clone(), item["reason"].to_string()))
+            .ok_or_else(|| format!("no item for {id}: {delta}"))
+    };
+    // Inside the analyzed file the absence is stale, and no build change is claimed.
+    let (bucket, reason) = bucket_of("gap:rust:src/lib.rs:g:y")?;
+    assert_eq!(bucket, "stale_baseline_entry");
+    assert!(reason.contains("builds cannot be compared"), "{reason}");
+    assert!(!reason.contains("build changed"), "{reason}");
+    // Outside it the entry was not evaluated.
+    let (_, reason) = bucket_of("gap:rust:src/other.rs:h:z")?;
+    assert!(!reason.contains("analyzer build"), "{reason}");
+    Ok(())
 }

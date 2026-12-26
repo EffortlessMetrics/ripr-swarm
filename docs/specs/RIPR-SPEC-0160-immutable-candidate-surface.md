@@ -20,6 +20,10 @@ parsing command construction.
   empty tree). Both flags are scope providers. `--diff` and `--base`
   conflicts fail at binding with the R1 named errors before any
   analysis; malformed OIDs/treeishes fail construction.
+- `<TREE>` is a full object ID or the exact spelling `HEAD` (#20658), which
+  the CLI resolves to the current commit's tree before constructing the
+  subject. The identity block records that tree object ID, never `HEAD`. Any
+  other revision spelling is refused, as is `HEAD` when it does not resolve.
 - Execution routes through the R2 producer exactly as the internal
   path does: identities resolve from Git objects, the diff is derived
   tree-to-tree, and the materialized candidate root is analyzed. The
@@ -44,6 +48,8 @@ parsing command construction.
   blob) changes neither the identities nor the findings.
 - CLI fail-closed controls: `--diff` conflict, `--base` conflict, and
   a malformed OID all fail naming the subject boundary.
+- `--candidate-tree HEAD` records the same `candidate_tree` as the explicit
+  tree ID; an unresolvable `HEAD` and other revision spellings are refused.
 - The app-layer identity projection test (`subject_kind`, both trees,
   `sha256:` diff identity).
 - Golden blast radius: every fixture whose check JSON carries the
