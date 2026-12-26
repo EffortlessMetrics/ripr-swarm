@@ -4,10 +4,13 @@
 //! the launching client dies without closing stdio, nothing on the wire
 //! signals teardown. On Unix, the kernel reparents the server and
 //! [`parent_id`](std::os::unix::process::parent_id) changes; detecting that
-//! drift runs the same session-end hook and exits the process.
+//! drift runs the same session-end hook, waits briefly for the cancelled
+//! analysis to stop, and exits the process.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use super::analysis_thread::AnalysisThread;
 use super::session_end::SessionEnd;
 
 const DEFAULT_PROBE_MS: u64 = 250;
@@ -46,7 +49,11 @@ pub(super) fn initial_parent_process_id() -> Option<u32> {
     parent_process_id()
 }
 
-pub(super) fn spawn_parent_death_watchdog(session_end: SessionEnd, watched_parent: Option<u32>) {
+pub(super) fn spawn_parent_death_watchdog(
+    session_end: SessionEnd,
+    analysis_thread: Arc<AnalysisThread>,
+    watched_parent: Option<u32>,
+) {
     let Some(initial) = watched_parent else {
         return;
     };
@@ -57,6 +64,10 @@ pub(super) fn spawn_parent_death_watchdog(session_end: SessionEnd, watched_paren
             ticker.tick().await;
             if parent_death_detected(initial, parent_process_id()) {
                 session_end.signal();
+                // Let the cancelled analysis stop its Git child (#20780).
+                let _ =
+                    tokio::task::spawn_blocking(move || analysis_thread.finish_cancelled_jobs())
+                        .await;
                 std::process::exit(0);
             }
         }

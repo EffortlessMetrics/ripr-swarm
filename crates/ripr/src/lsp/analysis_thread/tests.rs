@@ -6,6 +6,7 @@ const ANALYSIS_THREAD_NAME: &str = "ripr-lsp-analysis";
 
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .build()
         .map_err(|err| err.to_string())
 }
@@ -100,4 +101,40 @@ fn a_job_sent_after_the_thread_is_gone_starts_a_fresh_one() -> Result<(), String
         assert_eq!(worker.job_threads_for_test().len(), 2);
         Ok(())
     })
+}
+
+/// #20780: the wait an exiting server makes ends when the running job ends,
+/// covers a job still queued behind it, and gives up at its limit.
+#[test]
+fn waiting_for_idle_covers_running_and_queued_jobs_and_is_bounded() -> Result<(), String> {
+    use std::time::Duration;
+    let worker = AnalysisThread::default();
+    assert!(
+        worker.wait_until_idle(Duration::ZERO),
+        "no job was accepted"
+    );
+    let (release, held) = mpsc::channel::<()>();
+    let runtime = runtime()?;
+    runtime.block_on(async {
+        let mut running = Box::pin(worker.run(move || held.recv().is_ok()));
+        let mut queued = Box::pin(worker.run(|| ()));
+        // Poll each once: the job is submitted on the first poll, and dropping
+        // the futures below leaves both jobs with nobody waiting, as `exit` does.
+        let step = Duration::from_millis(1);
+        assert!(
+            tokio::time::timeout(step, running.as_mut()).await.is_err(),
+            "the wait ended while a job was running"
+        );
+        assert!(
+            tokio::time::timeout(step, queued.as_mut()).await.is_err(),
+            "the wait ended while a job was queued"
+        );
+    });
+    assert!(
+        !worker.wait_until_idle(Duration::from_millis(50)),
+        "a held job must not read as idle"
+    );
+    release.send(()).map_err(|err| err.to_string())?;
+    assert!(worker.wait_until_idle(Duration::from_secs(30)));
+    Ok(())
 }

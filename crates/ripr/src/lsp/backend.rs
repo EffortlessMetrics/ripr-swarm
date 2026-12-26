@@ -987,6 +987,12 @@ impl Backend {
         })
     }
 
+    /// The thread that owns every refresh analysis, and with it any Git child
+    /// an analysis is waiting on.
+    pub(super) fn analysis_thread(&self) -> Arc<super::analysis_thread::AnalysisThread> {
+        self.refresh.scheduler.analysis_thread()
+    }
+
     #[cfg(test)]
     pub(super) fn refresh_scheduler_for_test(&self) -> &RefreshScheduler {
         &self.refresh.scheduler
