@@ -105,9 +105,15 @@ pub(super) enum Expression {
     Array(Vec<Expression>),
     Variant(&'static str, Option<Box<Expression>>),
     Call(usize, Vec<Expression>),
-    /// `receiver.name(..)` where `name` is the owner, a method of this type.
-    OwnerMethod(String, Vec<Expression>),
-    Method(String, Box<Expression>, Vec<Expression>),
+    /// `receiver.name(..)`, and the places of the functions it may run by the
+    /// type of the receiver. One that is not read has none, and an empty type
+    /// stands for all that are no record of the file.
+    Method(
+        String,
+        Box<Expression>,
+        Vec<Expression>,
+        Vec<(String, Option<usize>)>,
+    ),
     /// `assert!`, or `assert_eq!`/`assert_ne!` as the comparison it makes.
     Assert(Box<Expression>),
 }
@@ -507,6 +513,12 @@ impl Reader<'_, '_> {
             if let Some(variant) = prelude_variant(&name) {
                 return (variant == "None").then_some(Expression::Variant(variant, None));
             }
+            // A record without fields.
+            if let Some(record) = self.context.record(&name)
+                && record.fields().is_empty()
+            {
+                return Some(Expression::Record(record.shape(), Vec::new(), None));
+            }
             if self.in_test {
                 if starts_lower(&name) && !imported_in_a_block(&self.node_of(path), &name) {
                     return Some(Expression::Local(name));
@@ -720,20 +732,14 @@ impl Reader<'_, '_> {
         let place = if name == self.context.owner() && of_the_owner {
             0
         } else if let Some(ty) = holder {
-            let known = format!("{ty}::{name}");
-            match self.library.names.iter().position(|name| *name == known) {
-                Some(place) => place,
-                None => match self.context.associated(ty, &name) {
-                    Some(function) => {
-                        read_function(&function, Some(ty), self.context, self.library, depth)?
-                    }
-                    None if name == "default" && arguments.is_empty() => {
-                        let ty = Type::Record(ty.to_string());
-                        let value = super::example(&ty, self.context, true, super::MAX_INPUTS)?;
-                        return Some(Expression::Constant(value));
-                    }
-                    None => return None,
-                },
+            match self.context.associated(ty, &name) {
+                Some(function) => self.member(ty, &function, depth)?,
+                None if name == "default" && arguments.is_empty() => {
+                    let ty = Type::Record(ty.to_string());
+                    let value = super::example(&ty, self.context, true, super::MAX_INPUTS)?;
+                    return Some(Expression::Constant(value));
+                }
+                None => return None,
             }
         } else {
             if self.in_test {
@@ -756,13 +762,48 @@ impl Reader<'_, '_> {
         }
         let name = call.name_ref()?.text().to_string();
         let receiver = self.expression(&call.receiver()?, depth)?;
-        let mut arguments = self.all(call.arg_list()?.args(), depth)?;
-        if name == self.context.owner() {
-            arguments.insert(0, receiver);
-            let ty = self.context.self_type()?.to_string();
-            return Some(Expression::OwnerMethod(ty, arguments));
+        let arguments = self.all(call.arg_list()?.args(), depth)?;
+        let mut places = Vec::new();
+        for member in self.context.members(&name) {
+            let owners = name == self.context.owner()
+                && self.context.self_type() == Some(member.ty.as_str());
+            let place = if owners {
+                member.alone.then_some(0)
+            } else {
+                member
+                    .function
+                    .and_then(|function| self.member(&member.ty, &function, depth))
+            };
+            let of_a_record = self.context.record(&member.ty).is_some();
+            places.push((member.ty.clone(), place));
+            if !of_a_record {
+                // `impl Trait for str`, under no name of a record.
+                places.push((String::new(), None));
+            }
         }
-        Some(Expression::Method(name, Box::new(receiver), arguments))
+        Some(Expression::Method(
+            name,
+            Box::new(receiver),
+            arguments,
+            places,
+        ))
+    }
+
+    /// The place of `function`, an associated one of `ty`. One that is not
+    /// read leaves nothing behind.
+    fn member(&mut self, ty: &str, function: &ast::Fn, depth: usize) -> Option<usize> {
+        let name = format!("{ty}::{}", function.name()?.text());
+        if let Some(place) = self.library.names.iter().position(|known| *known == name) {
+            return Some(place);
+        }
+        self.context.record(ty)?;
+        let known = self.library.names.len();
+        let place = read_function(function, Some(ty), self.context, self.library, depth);
+        if place.is_none() {
+            self.library.names.truncate(known);
+            self.library.functions.truncate(known);
+        }
+        place
     }
 
     /// `vec![..]`, and in a test the assertions. An assertion's message is
