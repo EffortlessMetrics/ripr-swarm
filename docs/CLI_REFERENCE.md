@@ -1091,7 +1091,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -1212,7 +1212,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -1628,6 +1628,9 @@ Options:
                            Use --diff - to read from stdin (e.g.
                            `git diff origin/main | ripr check --diff -`).
   --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           TREE is a full object ID, or HEAD for the tree of
+                           the current commit, resolved when the check starts;
+                           outputs record the tree object ID.
                            Derives the diff from Git objects alone; the
                            worktree and index are never consulted. Mutually
                            exclusive with --diff and --base.
@@ -2050,8 +2053,11 @@ Options:
 
 Read-only inspection of the resolved workspace root, governing ripr.toml (or
 built-in defaults), active languages and whether each is `explicit` or
-`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
-reports.max_related_tests, and suppressions.path. Exits 0 on valid
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests,
+analysis.base_ref, oracles, severity, lsp, reports.max_related_tests,
+suppressions.path and [typescript]. Also listed when the file sets them:
+analysis.production_like_targets, analysis.test_harnesses, the [languages.*]
+tables, [perl], [profiles.bun_ub] and [[overrides]]. Exits 0 on valid
 configuration and 2 on invalid configuration or usage errors.
 
 Examples:
