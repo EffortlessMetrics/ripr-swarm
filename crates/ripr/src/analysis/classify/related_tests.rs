@@ -8317,7 +8317,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                     index,
                     test,
                     name,
-                    owner,
+                    (owner, impl_type),
                     ty == BODY_PARENT_GLOB_VALUE_REQUEST,
                 )
             });
@@ -10827,7 +10827,7 @@ fn body_parent_glob_adds_nothing(
     index: &RustIndex,
     test: &TestSummary,
     name: &str,
-    owner: Option<&FunctionSummary>,
+    (owner, impl_type): (Option<&FunctionSummary>, &str),
     called: bool,
 ) -> bool {
     // The probed method must sit in this file, or a same-named type beside
@@ -10893,7 +10893,18 @@ fn body_parent_glob_adds_nothing(
     };
     let parent_holds_owner = parent.children().filter_map(ast::Impl::cast).any(|block| {
         let range = block.syntax().text_range();
-        block.trait_().is_none()
+        // `impl real::Name` is another type than the parent's `Name`.
+        let bare_owner = block.self_ty().is_some_and(|ty| {
+            let text = ty.syntax().text().to_string();
+            text.split('<')
+                .next()
+                .unwrap_or(&text)
+                .trim()
+                .trim_start_matches("r#")
+                == impl_type.trim_start_matches("r#")
+        });
+        bare_owner
+            && block.trait_().is_none()
             && !gated(block.syntax())
             && line_of(range.start())
                 .zip(line_of(range.end()))
@@ -10955,14 +10966,18 @@ fn body_parent_glob_adds_nothing(
                     .to_string()
                     .split_whitespace()
                     .collect();
-                // A path through `std` or `core` cannot be a local macro; a
-                // bare name can, when this file declares or imports one.
-                let text = text.strip_prefix("::").unwrap_or(&text);
-                match text
-                    .strip_prefix("std::")
-                    .or_else(|| text.strip_prefix("core::"))
-                {
-                    Some(leaf) => BODY_PLAIN_MACROS.contains(&leaf),
+                // A bare name, or `std`/`core` themselves, can be local when
+                // this file declares or imports that name; `::std` cannot.
+                let (absolute, text) = match text.strip_prefix("::") {
+                    Some(rest) => (true, rest),
+                    None => (false, text.as_str()),
+                };
+                match text.split_once("::") {
+                    Some((root_crate @ ("std" | "core"), leaf)) => {
+                        BODY_PLAIN_MACROS.contains(&leaf)
+                            && (absolute || !file_rebinds_macro(&root, root_crate))
+                    }
+                    Some(_) => false,
                     None => BODY_PLAIN_MACROS.contains(&text) && !file_rebinds_macro(&root, text),
                 }
             })
@@ -10975,27 +10990,49 @@ fn body_parent_glob_adds_nothing(
     module_is_quiet && parent_declares_type && parent_holds_owner && body_is_quiet
 }
 
-/// Whether the file under `root` declares a `macro_rules!` named `name`, or
-/// holds an import that may bind `name`, so a bare `name!` call there may not
-/// be the std macro.
+/// Whether the file under `root` gives `name` a meaning of its own: any
+/// declaration or alias of that name (a `macro_rules!`, a module, a rename),
+/// or an import that may bind it. An unaliased import of the same leaf from
+/// another crate (`use pretty_assertions::assert_eq;`) is the one import
+/// passed over: its root must be no `crate`/`self`/`super` and no name this
+/// file declares.
 fn file_rebinds_macro(root: &SyntaxNode, name: &str) -> bool {
-    root.descendants().any(|node| {
-        if let Some(rules) = ast::MacroRules::cast(node.clone()) {
-            rules.name().is_some_and(|bound| bound.text() == name)
-        } else if let Some(item) = ast::Use::cast(node) {
+    let declared = |wanted: &str| {
+        root.descendants()
+            .filter_map(ast::Name::cast)
+            .any(|bound| bound.text().trim_start_matches("r#") == wanted)
+    };
+    declared(name)
+        || root.descendants().filter_map(ast::Use::cast).any(|item| {
             let imports = super::reveal::flattened_use_paths(&item.syntax().text().to_string());
             imports.is_empty()
                 || imports.iter().any(|import| {
-                    import
+                    let segments: Vec<&str> = import
+                        .path
+                        .split("::")
+                        .map(|segment| segment.trim().trim_start_matches("r#"))
+                        .filter(|segment| !segment.is_empty())
+                        .collect();
+                    let leaf = segments.last().copied().unwrap_or("*");
+                    // A glob cannot stand in for a std macro: the bare
+                    // call would be ambiguous and not compile.
+                    if leaf == "*" {
+                        return false;
+                    }
+                    let alias = import
                         .alias
                         .as_deref()
-                        .unwrap_or_else(|| import.path.rsplit("::").next().unwrap_or(&import.path))
-                        == name
+                        .map(|alias| alias.trim_start_matches("r#"));
+                    if alias.unwrap_or(leaf) != name {
+                        return false;
+                    }
+                    let foreign = segments.len() >= 2
+                        && segments.first().is_some_and(|first| {
+                            !matches!(*first, "crate" | "self" | "super") && !declared(first)
+                        });
+                    alias.is_some() || !foreign
                 })
-        } else {
-            false
-        }
-    })
+        })
 }
 
 /// Std macros that expand to no item and no import, so a test body may use

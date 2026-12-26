@@ -335,6 +335,70 @@ pub mod owner;
 }
 
 #[test]
+fn a_parent_impl_written_by_path_is_not_the_parents_type() -> Result<(), String> {
+    // The changed method is on `real::Set`; the test's `Set` is the tuple
+    // struct beside it.
+    let file = "pub struct Set(pub String);
+impl std::ops::Deref for Set {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+impl Set {
+    pub fn empty() -> Set {
+        Set(String::new())
+    }
+}
+pub mod real {
+    pub struct Set {
+        pub len: usize,
+    }
+}
+impl real::Set {
+    pub fn is_empty(&self) -> bool {
+        self.len != 0
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        use super::*;
+        let subject: Set = Set::empty();
+        assert_eq!(subject.is_empty(), true);
+    }
+}
+";
+    let found = findings(file)?;
+    assert!(!calls_owner(&found), "{found:?}");
+    Ok(())
+}
+
+#[test]
+fn a_std_macro_name_the_file_respells_stays_unestablished() -> Result<(), String> {
+    let alias = "type Set = crate::other::Set;";
+    for (before, body) in [
+        (
+            RIVAL.to_string(),
+            format!(
+                "{GLOB}        macro_rules! r#dbg {{\n            () => {{\n                {alias}\n            }};\n        }}\n        dbg!();\n{TYPED}{CALL}"
+            ),
+        ),
+        (
+            format!(
+                "{RIVAL}pub mod fake {{\n    #[macro_export]\n    macro_rules! fake_dbg {{\n        () => {{\n            {alias}\n        }};\n    }}\n    pub use fake_dbg as dbg;\n}}\nuse crate::fake as core;\n"
+            ),
+            format!("{GLOB}        core::dbg!();\n{TYPED}{CALL}"),
+        ),
+    ] {
+        let found = findings(&lib(&before, "", &body))?;
+        assert!(!calls_owner(&found), "{body}{found:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn ordinary_spellings_around_a_body_parent_glob_keep_the_call() -> Result<(), String> {
     let factory = "pub fn make() -> Set {\n    Set::empty()\n}\n";
     for (before, body) in [
@@ -344,6 +408,11 @@ fn ordinary_spellings_around_a_body_parent_glob_keep_the_call() -> Result<(), St
         (
             "",
             format!("{GLOB}{TYPED}        std::assert_eq!(subject.is_empty(), true);\n"),
+        ),
+        // An assertion macro imported from another crate.
+        (
+            "",
+            format!("        use std::assert_eq;\n{GLOB}{TYPED}{CALL}"),
         ),
         // A receiver the parent's own factory returns.
         (
