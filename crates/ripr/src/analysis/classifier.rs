@@ -776,6 +776,11 @@ fn classify_with_owner(
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
     context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
+    context.whole_body_tail_unpaired = !bare_name_tail
+        && context.owner_removes_unpaired
+        && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+            super::classify::whole_body_tail_lost_its_old_return(probe, owner, changed)
+        });
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,

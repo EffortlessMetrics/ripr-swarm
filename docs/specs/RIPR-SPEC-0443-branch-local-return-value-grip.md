@@ -407,6 +407,12 @@ return the diff deletes beside the tail, may have returned the pinned value
 too, so propagation stays unknown (`bare_name_tail_unpaired`). A new owner,
 with nothing removed inside it, has no old return to agree with. A prefix `-`/`!` deleted from the name stays
 with the #14815 unary-tail reader.
+A tail of any other shape that is the owner's whole body (`self.0 >= 10`)
+follows the same rule (`whole_body_tail_unpaired`, #20644), unless every
+removed line inside the owner reads as the old tail or as a line that cannot
+decide its value: a comment, a blank line, a `println!`-family, `log::` or
+`tracing::` print whose arguments make no call, or a plain `let` that neither
+the old tail nor the new owner names.
 A trailing comment on the tail (`amount /* unchanged */`) is not part of the
 probe's expression, so the sink and the token refusal below read the same
 bare name.
