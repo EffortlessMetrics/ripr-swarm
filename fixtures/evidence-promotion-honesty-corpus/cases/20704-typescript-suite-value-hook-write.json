@@ -1,0 +1,23 @@
+{
+  "id": "typescript_suite_value_hook_write",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_suite_value_hook_write",
+  "vector": "describe_value_a_hook_writes_is_not_credited",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

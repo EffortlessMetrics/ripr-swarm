@@ -579,3 +579,111 @@ fn a_test_file_the_reader_cannot_account_for_keeps_exposed() -> Result<(), Strin
     }
     Ok(())
 }
+
+#[test]
+fn a_module_that_loads_itself_keeps_exposed() -> Result<(), String> {
+    let inside = owner(
+        "",
+        "value.size === 0",
+        "    run: async (name: string) => (await import('./m'))[name]().match(new Set()),\n",
+    );
+    let outside = format!(
+        "{}export const run = async (name: string) => (await import('./m'))[name]();\n",
+        plain_owner()
+    );
+    for (label, source) in [("self-load-inside", inside), ("self-load-outside", outside)] {
+        assert_kept(label, &finding(label, &source, &one_test(MISS))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_owner_module_that_binds_a_trusted_global_keeps_exposed() -> Result<(), String> {
+    let test = one_test("  expect(setOf(1).match(1)).toEqual({ matched: false });\n");
+    let control = one_test("  expect(setOf().match('a')).toEqual({ matched: false });\n");
+    let guarded = |header: &str| owner(header, "value === undefined", "");
+    assert_kept(
+        "undefined-parameter",
+        &finding("undefined-parameter", &guarded("undefined: any"), &test)?,
+    );
+    assert_withdrawn(
+        "undefined-global",
+        &finding("undefined-global", &guarded(""), &control)?,
+        "value === undefined",
+    );
+    let module_binding = format!("const undefined = 'a';\n{}", guarded(""));
+    assert_kept(
+        "undefined-binding",
+        &finding("undefined-binding", &module_binding, &control)?,
+    );
+    Ok(())
+}
+
+#[test]
+fn a_changed_built_in_keeps_exposed_and_a_plain_use_does_not() -> Result<(), String> {
+    for (label, line) in [
+        (
+            "assigned",
+            "Set.prototype.add = function () { return this; };",
+        ),
+        ("deleted", "delete (Set.prototype as any).add;"),
+        (
+            "defined",
+            "Object.defineProperty(Set.prototype, 'add', { value: () => undefined });",
+        ),
+        (
+            "copied-over",
+            "Object.assign(Set.prototype, { add: () => undefined });",
+        ),
+        ("is-array", "Array.isArray = (() => false) as any;"),
+        (
+            "aliased",
+            "const S = Set;\nS.prototype.add = () => undefined as any;",
+        ),
+        (
+            "through-an-instance",
+            "Object.getPrototypeOf(new Set()).add = () => undefined;",
+        ),
+    ] {
+        let test = one_test(MISS).replace("\nit('d'", &format!("\n{line}\nit('d'"));
+        assert!(test.contains(line), "{label}");
+        assert_kept(label, &finding(label, &plain_owner(), &test)?);
+    }
+    let plain = one_test(&format!(
+        "  const other: Set<number> = new Set([2]);\n  const plain = other instanceof Set && Array.isArray([]);\n{MISS}"
+    ));
+    assert_withdrawn(
+        "plain-use",
+        &finding("plain-use", &plain_owner(), &plain)?,
+        "value.size === 0",
+    );
+    Ok(())
+}
+
+#[test]
+fn a_large_set_is_counted_by_value() {
+    use super::super::guard_entry_guard::{CallInputs, GuardCondition, call_excludes_arm};
+    let numbers: Vec<String> = (0..20_000).map(|n| n.to_string()).collect();
+    let numbers = numbers.join(", ");
+    let params = ["value".to_string()];
+    for (elements, size) in [
+        (format!("{numbers}, {numbers}"), "20000"),
+        ("1, '1', 0, -0".to_string(), "3"),
+    ] {
+        let arguments = [format!("new Set([{elements}])")];
+        let inputs = CallInputs {
+            owner_source: "function f(value) {\n}",
+            params: &params,
+            defaults: &[false],
+            options: &[],
+            arguments: &arguments,
+            test_file: Path::new("tests/m.test.ts"),
+        };
+        let guard = |want| {
+            let text = format!("value.size === {size}");
+            GuardCondition::entry(text, want, "function f(value) {".len()).counting_new_sets()
+        };
+        assert!(!call_excludes_arm(&inputs, &[guard(true)]), "{size}");
+        assert!(call_excludes_arm(&inputs, &[guard(false)]), "{size}");
+    }
+}

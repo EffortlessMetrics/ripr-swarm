@@ -1922,6 +1922,93 @@ impl CallInputs<'_> {
             })
     }
 
+    /// String indexing selects a UTF-16 code unit. An absent index can
+    /// fall through to the prototype, and an isolated surrogate cannot be
+    /// represented by a Rust string. Neither establishes a missed guard.
+    fn string_index(&self, text: &str) -> Option<Lit> {
+        let (name, index) = text.strip_suffix(']')?.split_once('[')?;
+        let name = name.trim();
+        let index = index.trim();
+        if !is_plain_identifier(name)
+            || !self.params.iter().any(|param| param == name)
+            || !index.bytes().all(|byte| byte.is_ascii_digit())
+            || (index.len() > 1 && index.starts_with('0'))
+        {
+            return None;
+        }
+        // A default can reassign an earlier parameter before the body
+        // runs. Sloppy arguments aliasing, eval and escaped identifiers
+        // can also bypass the ordinary direct-write check in lookup.
+        if !self.options.is_empty()
+            || self.defaults.iter().any(|default| *default)
+            || self.owner_source.contains('\\')
+            || ["arguments", "eval", "with"].iter().any(|word| {
+                !super::mock_payload_guard::identifier_offsets(self.owner_source, word).is_empty()
+            })
+        {
+            return None;
+        }
+        // A comma in a TypeScript type argument can split a single
+        // expression into several apparent arguments. Require a simple
+        // literal at every position before trusting the selected slot.
+        if !self
+            .arguments
+            .iter()
+            .all(|arg| parse_literal(arg).is_some())
+        {
+            return None;
+        }
+        let position = index.parse::<usize>().ok()?;
+        let Lit::Str(value) = self.lookup(name)? else {
+            return None;
+        };
+        // A template literal normalizes source line endings.
+        if value.contains('\r') {
+            return None;
+        }
+        let unit = value.encode_utf16().nth(position)?;
+        Some(Lit::Str(char::from_u32(u32::from(unit))?.to_string()))
+    }
+
+    /// #21649: `param.size` for a `new Set(..)` argument of primitive
+    /// literals (or none), at an entry guard. A `Set` counts each distinct
+    /// value once. Reached only for a condition marked
+    /// [`GuardCondition::counting_new_sets`], whose caller checked that the
+    /// test file neither binds nor changes `Set`; other readers make no such check.
+    fn set_size_of(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
+        entry.filter(|scope| scope.counts_new_sets)?;
+        let receiver = text.strip_suffix(".size")?.trim();
+        let index = self.params.iter().position(|param| param == receiver)?;
+        let inner = self.arguments.get(index)?.trim().strip_prefix("new Set")?;
+        let inner = after_simple_type_arguments(inner)?
+            .strip_prefix('(')?
+            .strip_suffix(')')?
+            .trim();
+        if inner.is_empty() {
+            return Some(Lit::Num(0.0));
+        }
+        let elements = inner.strip_prefix('[')?.strip_suffix(']')?.trim();
+        if !elements.is_empty() && !commas_separate_elements(elements) {
+            return None;
+        }
+        // Keyed by the literal's debug text, which keeps `1` and `'1'` apart.
+        let mut distinct = std::collections::HashSet::new();
+        let parts = split_top_level(elements, ",").unwrap_or_else(|| vec![elements]);
+        for (at, part) in parts.iter().enumerate() {
+            // An empty list, or a trailing comma, adds no element.
+            if part.trim().is_empty() && at + 1 == parts.len() {
+                continue;
+            }
+            let literal = parse_literal(part)?;
+            distinct.insert(match literal {
+                // `-0 + 0` is `0`: a `Set` holds one zero.
+                Lit::Num(number) => format!("{:?}", Lit::Num(number + 0.0)),
+                other => format!("{other:?}"),
+            });
+        }
+        Some(Lit::Num(distinct.len() as f64))
+    }
+
     /// #17978: `param.length` for a text literal argument, or for an array
     /// literal argument at an entry guard (before the body can grow or
     /// shrink the array). Text of other than ASCII characters, an array with
@@ -1954,42 +2041,6 @@ impl CallInputs<'_> {
             !element.is_empty() && !element.starts_with("...")
         });
         plain.then_some(Lit::Num(elements.len() as f64))
-    }
-
-    /// #21649: `param.size` for a `new Set(..)` argument of primitive
-    /// literals (or none), at an entry guard. A `Set` counts each distinct
-    /// value once. Reached only for a condition marked
-    /// [`GuardCondition::counting_new_sets`], whose caller checked that the
-    /// test file does not bind `Set`; other readers make no such check.
-    fn set_size_of(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
-        entry.filter(|scope| scope.counts_new_sets)?;
-        let receiver = text.strip_suffix(".size")?.trim();
-        let index = self.params.iter().position(|param| param == receiver)?;
-        let inner = self.arguments.get(index)?.trim().strip_prefix("new Set")?;
-        let inner = after_simple_type_arguments(inner)?
-            .strip_prefix('(')?
-            .strip_suffix(')')?
-            .trim();
-        if inner.is_empty() {
-            return Some(Lit::Num(0.0));
-        }
-        let elements = inner.strip_prefix('[')?.strip_suffix(']')?.trim();
-        if !elements.is_empty() && !commas_separate_elements(elements) {
-            return None;
-        }
-        let mut distinct: Vec<Lit> = Vec::new();
-        let parts = split_top_level(elements, ",").unwrap_or_else(|| vec![elements]);
-        for (at, part) in parts.iter().enumerate() {
-            // An empty list, or a trailing comma, adds no element.
-            if part.trim().is_empty() && at + 1 == parts.len() {
-                continue;
-            }
-            let literal = parse_literal(part)?;
-            if !distinct.contains(&literal) {
-                distinct.push(literal);
-            }
-        }
-        Some(Lit::Num(distinct.len() as f64))
     }
 
     /// The shape of a guard operand: at entry a parameter, derived local or
@@ -2042,11 +2093,14 @@ impl CallInputs<'_> {
             let kind = self.operand_shape(name, entry)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
         }
-        if let Some(length) = self.length_of(text, entry) {
-            return Some(length);
-        }
         if let Some(size) = self.set_size_of(text, entry) {
             return Some(size);
+        }
+        if let Some(value) = self
+            .length_of(text, entry)
+            .or_else(|| self.string_index(text))
+        {
+            return Some(value);
         }
         if let Some(scope) = entry {
             return match self.entry_value(scope, text)? {

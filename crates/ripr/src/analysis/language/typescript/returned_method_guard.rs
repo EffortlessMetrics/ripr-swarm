@@ -20,7 +20,10 @@
 //! a workspace that may hold component files, refuses too. Anything
 //! else (the object or a method passed on, an inherited method such as
 //! `valueOf`, `setOf.call(..)`, a method call on a method's result, an alias,
-//! a computed argument, a mock, a helper import) keeps the existing verdict.
+//! a computed argument, a mock, a helper import, an owner module that loads
+//! itself, a test file or owner module that binds or changes a built-in the
+//! argument reader trusts) keeps the existing verdict. So does a workspace
+//! over the configured read limits.
 //!
 //! Known limits, where a caller may exist and credit is still withdrawn: the
 //! scan does not follow a computed specifier that no directory listing
@@ -33,11 +36,12 @@
 use std::path::{Path, PathBuf};
 
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, BindingIdentifier, CallExpression, Declaration,
-    ExportAllDeclaration, ExportDefaultDeclarationKind, ExportNamedDeclaration, Expression,
-    FunctionBody, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
-    ImportExpression, ObjectPropertyKind, PropertyKey, PropertyKind, Statement,
-    TSExternalModuleReference, VariableDeclarationKind, VariableDeclarator,
+    Argument, ArrowFunctionExpression, BinaryExpression, BindingIdentifier, CallExpression,
+    Declaration, ExportAllDeclaration, ExportDefaultDeclarationKind, ExportNamedDeclaration,
+    Expression, FunctionBody, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
+    ImportExpression, NewExpression, ObjectPropertyKind, Program, PropertyKey, PropertyKind,
+    Statement, StaticMemberExpression, TSExternalModuleReference, TSTypeName,
+    VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -79,8 +83,8 @@ impl MethodGuard {
     pub(crate) fn excluded_by(&self, arguments: &[String], test_file: &Path) -> bool {
         let defaults = vec![false; self.params.len()];
         // The caller read the calls with `method_calls_on_owner_values`,
-        // which refuses a test file that binds `Set`, so `new Set(..)` is
-        // the global and its size may be counted.
+        // which refuses a test file that binds or changes `Set`, so
+        // `new Set(..)` is the global and its size may be counted.
         let condition = GuardCondition::entry(self.condition.clone(), self.want, self.entry_at)
             .counting_new_sets();
         let inputs = CallInputs {
@@ -116,9 +120,9 @@ pub(crate) fn returned_method_guard(
     let start = line_at + line.len() - line.trim_start().len();
     let span = (start, start + wanted.len());
     let masked = ts_mask_literals_and_comments(owner_source);
-    // With `this` (or a dynamic reader) a sibling property could call the
-    // method on the object.
-    if ["this", "super", "arguments", "eval"]
+    // With `this`, a dynamic reader or a module load a sibling property could
+    // call the method on the object.
+    if ["this", "super", "arguments", "eval", "import", "require"]
         .iter()
         .any(|word| !super::mock_payload_guard::identifier_offsets(&masked, word).is_empty())
     {
@@ -376,7 +380,8 @@ pub(crate) fn method_calls_on_owner_values(
                     | Statement::ExportAllDeclaration(_)
                     | Statement::TSExportAssignment(_)
             )
-        }) {
+        }) || !BuiltIns::kept_by(&parsed.program)
+        {
             return None;
         }
         let mut uses = Uses {
@@ -475,6 +480,94 @@ const OPAQUE_NAMES: [&str; 7] = [
 /// Globals the argument reader takes at their word.
 const UNSHADOWED_NAMES: [&str; 5] = ["Set", "Array", "undefined", "NaN", "Infinity"];
 
+/// Whether the module leaves the globals the argument reader trusts as they
+/// are: it declares none of their names, and uses `Set` and `Array` only in
+/// types, in `new Set(..)`, in `x instanceof Set` and to call a static method
+/// (`Array.isArray(x)`). A file that does not parse does not.
+pub(crate) fn keeps_built_ins(file: &Path, source: &str) -> bool {
+    parse_on_worker(file, source, |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        !parsed.panicked && parsed.errors.is_empty() && BuiltIns::kept_by(&parsed.program)
+    })
+    .unwrap_or(false)
+}
+
+#[derive(Default)]
+struct BuiltIns {
+    changed: bool,
+    /// Where each harmless use of `Set` or `Array` starts.
+    harmless: Vec<u32>,
+    /// Where every use of `Set` or `Array` starts.
+    uses: Vec<u32>,
+}
+
+impl BuiltIns {
+    fn kept_by(program: &Program<'_>) -> bool {
+        let mut found = Self::default();
+        found.visit_program(program);
+        // `Set.prototype.add = ..`, `delete Array.isArray`,
+        // `Object.assign(Set.prototype, ..)` and `const S = Set` all leave a
+        // use that is not harmless.
+        !found.changed && found.uses.iter().all(|at| found.harmless.contains(at))
+    }
+
+    fn harmless_name(&mut self, expression: &Expression<'_>) {
+        if let Expression::Identifier(id) = expression {
+            self.harmless.push(id.span.start);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for BuiltIns {
+    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+        self.changed |= UNSHADOWED_NAMES.contains(&identifier.name.as_str());
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        match identifier.name.as_str() {
+            "Set" | "Array" => self.uses.push(identifier.span.start),
+            // The global object holds the built-ins as properties.
+            "globalThis" | "global" | "window" | "self" => self.changed = true,
+            _ => {}
+        }
+    }
+
+    fn visit_ts_type_name(&mut self, name: &TSTypeName<'a>) {
+        if let TSTypeName::IdentifierReference(id) = name {
+            self.harmless.push(id.span.start);
+        }
+        walk::walk_ts_type_name(self, name);
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.harmless_name(&new.callee);
+        walk::walk_new_expression(self, new);
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        if binary.operator.as_str() == "instanceof" {
+            self.harmless_name(&binary.right);
+        }
+        walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(member) = &call.callee {
+            self.harmless_name(&member.object);
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        // Ways to a built-in or its prototype that do not spell its name.
+        self.changed |= matches!(
+            member.property.name.as_str(),
+            "constructor" | "__proto__" | "getPrototypeOf" | "setPrototypeOf"
+        );
+        walk::walk_static_member_expression(self, member);
+    }
+}
+
 #[derive(Default)]
 struct Uses<'s> {
     source: &'s str,
@@ -529,12 +622,7 @@ impl Uses<'_> {
     }
 
     fn calls_of(self, method: &str, members: &[String]) -> Option<Vec<Vec<String>>> {
-        if self.opaque
-            || self
-                .bindings
-                .iter()
-                .any(|name| UNSHADOWED_NAMES.contains(&name.as_str()))
-        {
+        if self.opaque {
             return None;
         }
         let declared = |name: &str| self.bindings.iter().filter(|bound| *bound == name).count();

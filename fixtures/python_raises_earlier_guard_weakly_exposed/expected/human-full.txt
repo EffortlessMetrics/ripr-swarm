@@ -45,7 +45,7 @@ Evidence
   - observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
   - discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape
   - local flow reaches unknown sink: scaled = result * 3 (line 5) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_lib.py:10 test_wrong_type uses no oracle
+  - related test tests/test_lib.py:10 test_wrong_type uses exact error variant oracle, not graded against this probe: pytest.raises(TypeError, match="Expected an int"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/test_lib.py:6 test_ok uses smoke only oracle: assert total(1, 2); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
