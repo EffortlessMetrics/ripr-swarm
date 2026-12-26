@@ -424,3 +424,170 @@ fn a_moved_statement_is_not_credited_for_its_presence() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// Every finding of the helper stays `static_unknown`, with no evaluation.
+fn withheld(label: &str, findings: &[(u64, String, bool)]) {
+    assert!(!findings.is_empty(), "{label}: no finding");
+    assert!(
+        findings
+            .iter()
+            .all(|(_, class, evaluated)| class == "static_unknown" && !evaluated),
+        "{label}: {findings:?}"
+    );
+}
+
+const SUITE_IMPORTS: &str =
+    "import { describe, expect, it } from 'vitest';\nimport { show } from '../src/lib';\n";
+
+/// A `describe` body, or the file, that can stop before it registers the test
+/// runs no assertion.
+#[test]
+fn a_registration_that_may_not_happen_earns_nothing() -> Result<(), String> {
+    let case = format!("it('shows', () => {{ {AT_BOUNDARY} }});");
+    let suite =
+        |head: &str| format!("{SUITE_IMPORTS}describe('d', () => {{\n{head}\n{case}\n}});\n");
+    // Everything the reading continues past.
+    let read = suite(
+        "  const k = 1;\n  let s = 'x';\n  function twice(n: number) { return n * 2; }\n  interface Shape { n: number }\n  type Name = string;\n  it('other', () => { if (k) return; });\n  describe('inner', () => {});",
+    );
+    let findings = helper_findings(OLD, &added(), &read)?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+
+    for head in [
+        "  if (!process.env.RUN_ME) return;",
+        "  if (true) return;",
+        "  { return; }",
+        "  for (const x of [1]) return;",
+        "  while (true) { return; }",
+        "  switch (process.env.MODE) { case 'fast': case undefined: return; }",
+        "  try { return; } finally {}",
+        "  label: return;",
+        "  return;",
+        "  throw new Error('x');",
+        "  setup();",
+        "  const skipped = bail();",
+        "  class C { static { throw 1; } }",
+        "  describe('inner', () => { if (true) throw new Error('x'); });",
+        "  describe('inner', async () => { await ready; });",
+    ] {
+        let findings = helper_findings(OLD, &added(), &suite(head))?;
+        withheld(head, &findings);
+    }
+    for (label, test) in [
+        (
+            "an outer describe returns",
+            format!(
+                "{SUITE_IMPORTS}describe('o', () => {{\n  if (true) return;\n  describe('d', () => {{ {case} }});\n}});\n"
+            ),
+        ),
+        (
+            "a mocha function form",
+            format!(
+                "{SUITE_IMPORTS}describe('d', function () {{\n  if (!process.env.RUN_ME) {{ return; }}\n  {case}\n}});\n"
+            ),
+        ),
+        (
+            "a top-level condition",
+            format!("{SUITE_IMPORTS}if (process.env.RUN_ME) {{ run(); }}\n{case}\n"),
+        ),
+        (
+            "a later throw at the top",
+            format!("{SUITE_IMPORTS}{case}\nthrow new Error('x');\n"),
+        ),
+        (
+            "a required patch",
+            format!("{SUITE_IMPORTS}require('../src/patch');\n{case}\n"),
+        ),
+        (
+            "a bound required patch",
+            format!("{SUITE_IMPORTS}const p = require('../src/patch');\n{case}\n"),
+        ),
+        (
+            "a dynamic import",
+            format!("{SUITE_IMPORTS}await import('../src/patch');\n{case}\n"),
+        ),
+        (
+            "a side-effect import",
+            format!("import '../src/patch';\n{SUITE_IMPORTS}{case}\n"),
+        ),
+        (
+            "an exit in another test",
+            format!("{SUITE_IMPORTS}it('ends', () => {{ process.exit(0); }});\n{case}\n"),
+        ),
+        (
+            "a skip in another test",
+            format!("{SUITE_IMPORTS}it('ends', function () {{ this.skip(); }});\n{case}\n"),
+        ),
+        (
+            "a deleted built-in",
+            format!("{SUITE_IMPORTS}it('patches', () => {{ delete Math.round; }});\n{case}\n"),
+        ),
+    ] {
+        let findings = helper_findings(OLD, &added(), &test)?;
+        withheld(label, &findings);
+    }
+    Ok(())
+}
+
+/// An assertion after one that fails never runs.
+#[test]
+fn an_assertion_after_a_failing_or_unread_one_earns_nothing() -> Result<(), String> {
+    let held = test_of(&format!("expect(show(3)).toBe('3u');\n  {AT_BOUNDARY}"));
+    let findings = helper_findings(OLD, &added(), &held)?;
+    assert_eq!(credited(&findings), [4, 5], "{findings:?}");
+    for first in [
+        "expect(1).toBe(2);",
+        "expect(show(3)).toBe('4u');",
+        "expect(show(3)).toContain('u');",
+        "expect(other()).toBe(1);",
+    ] {
+        let test = test_of(&format!("{first}\n  {AT_BOUNDARY}"));
+        let findings = helper_findings(OLD, &added(), &test)?;
+        withheld(first, &findings);
+    }
+    Ok(())
+}
+
+/// Two changed lines that cancel each other: each one taken back alone differs,
+/// the old module does not.
+#[test]
+fn a_change_the_whole_old_module_does_not_show_earns_nothing() -> Result<(), String> {
+    let new = "const K = 0;
+
+function helper(n: number): string {
+  return `${n + K + 1}u`;
+}
+
+export function show(n: number): string {
+  return helper(n);
+}
+";
+    let change = "diff --git a/src/lib.ts b/src/lib.ts
+--- a/src/lib.ts
++++ b/src/lib.ts
+@@ -1,5 +1,5 @@
+-const K = 1;
++const K = 0;
+ 
+ function helper(n: number): string {
+-  return `${n + K}u`;
++  return `${n + K + 1}u`;
+ }
+";
+    let test = test_of("expect(show(1)).toBe('2u');");
+    // With only the helper line changed, the same assertion is credited.
+    let one_line = "diff --git a/src/lib.ts b/src/lib.ts
+--- a/src/lib.ts
++++ b/src/lib.ts
+@@ -3,3 +3,3 @@
+ function helper(n: number): string {
+-  return `${n + K}u`;
++  return `${n + K + 1}u`;
+ }
+";
+    let findings = findings_for(one_line, new, &test)?;
+    assert_eq!(credited(&findings), [4], "{findings:?}");
+    let findings = findings_for(change, new, &test)?;
+    withheld("cancelling lines", &findings);
+    Ok(())
+}

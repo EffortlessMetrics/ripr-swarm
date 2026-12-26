@@ -2649,6 +2649,12 @@ the module evaluates and no assertion tells the versions apart.
   Each alteration needs an assertion that tells it from the written module.
   The whole base file is not the alteration: in one added run with several
   arms, a test of one arm must not credit another.
+- **Old module.** The same assertion must also tell the whole old module from
+  the written one: every added line of the file dropped and every removed line
+  put back together. The old module must load under the same rules and give a
+  value other than the expected literal. Changes that cancel each other on the
+  asserted input therefore earn nothing, although each differs when taken back
+  alone.
 - **Assertion.** `expect(<call>).toBe|toEqual|toStrictEqual(<literal>)` or
   `assert.strictEqual|deepStrictEqual(<call>, <literal>)`, where `<call>`
   calls a named or default import, from a relative specifier naming only the
@@ -2656,19 +2662,31 @@ the module evaluates and no assertion tells the versions apart.
   literals and plain object literals). The written module gives exactly the
   expected literal (`Object.is`) and the altered module completes with a
   different value.
-- **The assertion runs.** It is in the body of a parameterless `it`/`test`
-  callback reached through `describe` calls, and every earlier statement of
-  that body is another assertion or a literal declaration. The test file
-  imports only runner and assertion modules and the owner's module; holds no
-  mock, spy, hook, focus or skip-capable name (`vi`, `jest`, `before*`,
-  `only`, `extend` and the like) or reflective global; assigns no member of
-  `Math` or `Number`; and declares none of the names the case is read through.
-  A related test with a module or setup-file mock refuses.
+- **The assertion runs.** The test file's top level, and the body of every
+  `describe` in it, hold only imports (top level), function, type and interface
+  declarations, `const`/`let` declarations of literals, and `describe`, `it` or
+  `test` calls with a written title, a function and at most a numeric timeout.
+  Any other statement anywhere there (an `if`, loop, `switch`, `try`, block,
+  `return`, `throw`, other call, `require`, `await`, class) refuses the whole
+  file, because it could skip a registration or fail the load. The assertion is
+  a direct statement of a parameterless `it`/`test` callback reached through
+  parameterless `describe` calls. Every earlier statement of that body is a
+  literal declaration or an assertion of the form above that the written module
+  satisfies. A related test under a conditional-registration marker refuses.
+  The test file imports only runner and assertion modules and the owner's
+  module; holds no mock, spy, hook, focus or skip name (`vi`, `jest`,
+  `before*`, `only`, `skip`, `skipIf`, `runIf`, `extend` and the like),
+  `process` or reflective global; writes or deletes no member of `Math` or
+  `Number`; and declares none of the names the case is read through. A related
+  test with a module or setup-file mock refuses. Runner configuration and setup
+  files are otherwise not read here.
 - **The module is closed.** Its top level holds only function declarations,
   `const` declarations whose values the evaluator computes or inert literals,
   type declarations, type-only imports and export lists. No value import, `let`,
   `var`, class, enum or load-time statement; nothing reassigns a top-level
-  name; `Math` and `Number` appear only as property reads.
+  name; `Math` and `Number` appear only as property reads. Declarations are
+  taken in source order: an initializer that reads or calls a later `const`
+  refuses, as Node throws while loading it.
 - **Evaluation.** Number, string, boolean, `null`, `undefined` and literal
   object values; `const`/`let` declarations, blocks, `if` and `return`;
   `+ - * / %`, relational operators on numbers, `===`, `!==`, `!`, unary
@@ -2678,10 +2696,15 @@ the module evaluates and no assertion tells the versions apart.
   `isInteger`, and calls of the module's own functions with plain parameters.
   A number is turned into text only where the JavaScript spelling is certain
   (safe integers, the non-finite values and short decimals). Anything else, a
-  `throw`, or a spent step or depth budget gives no value and no credit.
+  `throw`, or a spent budget gives no value and no credit. The budgets are
+  20,000 steps and 16 calls deep per evaluation, 2,000,000 steps for all
+  evaluations of one module, 2,000 bytes per string, 256 values per object
+  counted as a tree, 1,000,000 bytes of values constructed or copied per
+  evaluation and 256 declared names per block.
 
 The finding names the test, its assertion, the alteration and the value the
-altered module gives. This is a reading of the source under a stated subset,
+altered module gives, spelled as JavaScript spells it on one line and cut with
+`...` past 120 characters. This is a reading of the source under a stated subset,
 not a test run.
 
 ### Observation guard

@@ -11,4 +11,12 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::unmodeled_constructs_give_no_value",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::a_module_with_unmodeled_load_effects_is_not_read",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::only_a_pure_insertion_or_a_one_line_replacement_is_an_edit",
+  "crates/ripr/tests/typescript_entry_differential.rs::a_registration_that_may_not_happen_earns_nothing",
+  "crates/ripr/tests/typescript_entry_differential.rs::an_assertion_after_a_failing_or_unread_one_earns_nothing",
+  "crates/ripr/tests/typescript_entry_differential.rs::a_change_the_whole_old_module_does_not_show_earns_nothing",
+  "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::a_doubling_object_chain_is_refused_quickly",
+  "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::text_is_bounded_when_built_and_when_copied",
+  "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::a_constant_is_not_readable_before_its_declaration",
+  "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::a_value_is_shown_as_javascript_spells_it_on_one_bounded_line",
+  "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::the_old_module_takes_every_changed_line_back",
 ]

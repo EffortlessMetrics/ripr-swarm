@@ -550,6 +550,15 @@ fn rebinds_nothing(program: &oxc_ast::ast::Program<'_>) -> bool {
             walk::walk_assignment_target(self, target);
         }
 
+        fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
+            if unary.operator == oxc_ast::ast::UnaryOperator::Delete
+                && let Some(member) = unary.argument.as_member_expression()
+            {
+                self.built_in_member(member.object());
+            }
+            walk::walk_unary_expression(self, unary);
+        }
+
         fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
             if let Some(Expression::Identifier(id)) = target
                 .as_member_expression()

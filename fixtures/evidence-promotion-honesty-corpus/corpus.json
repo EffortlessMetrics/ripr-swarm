@@ -29408,6 +29408,30 @@
           "class": "static_unknown"
         }
       ]
+    },
+    {
+      "id": "typescript_entry_differential_unregistered_suite",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_unregistered_suite",
+      "vector": "an_exact_assertion_in_a_describe_that_returns_before_registering_it_does_not_credit_the_changed_helper_arm",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
     }
   ]
 }

@@ -2,7 +2,7 @@
 //! the differential reading refuses. Each expected value in `NODE_ROWS` was
 //! printed by Node 22 for the same function body and arguments.
 
-use super::machine::{Module, Value, literal_value};
+use super::machine::{Module, Value, literal_value, shown};
 use super::*;
 
 fn text(value: &str) -> Value {
@@ -250,4 +250,82 @@ fn only_a_pure_insertion_or_a_one_line_replacement_is_an_edit() {
     assert_eq!(runs(&[3], &[4]).edit_at(3), None);
     // A line the diff did not add.
     assert_eq!(runs(&[3], &[]).edit_at(9), None);
+}
+
+/// Objects that reuse objects double as trees at every line, so the size
+/// budget refuses long before the values are built out.
+#[test]
+fn a_doubling_object_chain_is_refused_quickly() {
+    let chain = |lines: usize| {
+        let mut body = String::from("const a0 = { x: 1 }; ");
+        for line in 1..=lines {
+            let last = line - 1;
+            body.push_str(&format!("const a{line} = {{ p: a{last}, q: a{last} }}; "));
+        }
+        module_with(&format!("{body}return 'k'"))
+    };
+    assert_eq!(run(&chain(3), "1, 2"), Some(text("k")));
+    let started = std::time::Instant::now();
+    for lines in [25, 200] {
+        assert_eq!(run(&chain(lines), "1, 2"), None, "{lines}");
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[test]
+fn text_is_bounded_when_built_and_when_copied() {
+    let long = "x".repeat(2_001);
+    assert_eq!(run(&module_with(&format!("return '{long}'")), "1, 2"), None);
+    // 2,000 bytes copied 600 times spends the byte budget.
+    let copies = "c; ".repeat(600);
+    let body = format!("const c = '{}'; {copies}return 'k'", &long[1..]);
+    assert_eq!(run(&module_with(&body), "1, 2"), None);
+    let few = format!("const c = '{}'; c; c; return 'k'", &long[1..]);
+    assert_eq!(run(&module_with(&few), "1, 2"), Some(text("k")));
+}
+
+/// Node throws when loading a module that reads a `const` before it.
+#[test]
+fn a_constant_is_not_readable_before_its_declaration() {
+    let body = "export function f() { return A }";
+    let ordered = format!("const g = () => 'k';\nconst A = g();\n{body}");
+    assert_eq!(run(&ordered, ""), Some(text("k")));
+    let hoisted = format!("const A = g();\nfunction g() {{ return 'k' }}\n{body}");
+    assert_eq!(run(&hoisted, ""), Some(text("k")));
+    for head in [
+        "const A = g();\nconst g = () => 'k';",
+        "const A = g();\nfunction g() { return B }\nconst B = 'k';",
+    ] {
+        assert_eq!(run(&format!("{head}\n{body}"), ""), None, "{head}");
+    }
+}
+
+#[test]
+fn a_value_is_shown_as_javascript_spells_it_on_one_bounded_line() {
+    for (value, expected) in [
+        (Value::Number(f64::INFINITY), "Infinity"),
+        (Value::Number(f64::NEG_INFINITY), "-Infinity"),
+        (Value::Number(f64::NAN), "NaN"),
+        (Value::Number(-0.0), "-0"),
+        (Value::Number(0.0), "0"),
+        (Value::Number(1.5), "1.5"),
+        (Value::Number(1e21), "1e+21"),
+        (Value::Number(1.5e-7), "1.5e-7"),
+        (Value::Number(1e20), "100000000000000000000"),
+    ] {
+        assert_eq!(value.describe(), expected);
+    }
+    assert_eq!(text("a`\n").describe(), "\"a\\u0060\\n\"");
+    let long = text(&"y".repeat(500)).describe();
+    assert_eq!(long, format!("\"{}...", "y".repeat(119)));
+    assert_eq!(shown("a\u{2028}`b\n"), "a\\u2028\\u0060b\\u000a");
+}
+
+#[test]
+fn the_old_module_takes_every_changed_line_back() {
+    let runs = ChangedLineRuns {
+        added: [2, 4].into_iter().collect(),
+        removed: vec![(2, "B\r".to_string()), (6, "F".to_string())],
+    };
+    assert_eq!(runs.old_source("a\nb\nc\nd\ne"), "a\nB\nc\ne\nF");
 }
