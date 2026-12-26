@@ -3773,7 +3773,7 @@ fn self_comparing_matcher_argument(
 /// Token sequence with whitespace outside string literals removed. Quotes and
 /// escapes inside a string literal are preserved so two spellings that differ
 /// only inside a string never compare equal.
-fn normalized_token_sequence(text: &str) -> String {
+pub(crate) fn normalized_token_sequence(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut quote: Option<char> = None;
     let mut escaped = false;

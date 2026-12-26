@@ -3079,6 +3079,27 @@ value may call nothing but the owner directly, and `0` versus `-0` counts
 as different values. An additional mixed-case probe can distinguish case conversions
 when the asserted printable ASCII inputs contain no letters (#18256).
 
+A strong equality assertion with the same literal on both sides
+(`expect("0 items").toEqual("0 items")`) always passes, holds no owner result,
+and is skipped by this rule, so it cannot keep the existing verdict beside
+other assertions that agree on both versions (#21629). The two sides must be
+spelled alike. An array or object literal counts only when the matcher name
+read is `toEqual`, `toStrictEqual`, `deepEqual`, `deepStrictEqual`, `eql` or
+`eqls`; chai's `to.deep.equal` is read as `equal`, so a container under it is
+not skipped. It is not skipped when the test body counts its assertions
+(`expect.assertions`, `expect.hasAssertions`, `plan`), holds `throw`,
+`.fail(..)`, `.unreachable(..)`, `.ifError(..)` or `process.exit`, or calls
+`fail(..)`, `done` with an argument or `reject(..)`, since the test may then
+fail because of where the assertion sits.
+Different literals (`expect(true).toBe(false)`, a failure marker) and a
+literal beside a computed side (`expect("0 items").toEqual(plural(0))`) are
+never skipped, and a local bound to a literal is not read as a literal. A test
+holding only the discarded call and the tautology, with no other test, reads
+`weakly_exposed` because no assertion observes the owner. Stated limit: only
+the test body is read, so an assertion count declared in a hook or setup file
+is not seen. A test that fails by another unlisted means (a `done` that is
+never called, a helper that throws) is also a limit.
+
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
 boolean `return`, the first line, or a `? ...` / `: ...` arm of a conditional

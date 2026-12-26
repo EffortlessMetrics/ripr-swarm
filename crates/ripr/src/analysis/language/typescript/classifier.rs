@@ -3299,6 +3299,15 @@ pub(crate) fn ts_returned_expression_unexercised(
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 return false;
             };
+            // #21629: an assertion comparing a literal with that same
+            // literal always passes, so it neither discriminates the change
+            // nor makes it undecidable. A test that can fail some other way
+            // (an assertion count, a `throw`) may rely on it and keeps it.
+            if is_same_literal_equality(assertion, observed)
+                && !can_fail_apart_from_assertions(&candidate.test.body_text)
+            {
+                continue;
+            }
             // A partial read may hide another call that returns -0.
             if numeric_identity
                 && !observed_is_one_owner_call_spelling(observed, &owner.name, &receivers)
@@ -6838,6 +6847,67 @@ fn is_literal_matcher_chain(text: &str, body_constants: &[String]) -> bool {
         }
     }
     true
+}
+
+/// `true` for an assertion that always passes: an equality matcher with the
+/// same literal on both sides. String contents are masked for the literal
+/// check, so `"0 items (none)"` is still a literal. An array or object literal
+/// counts only under a deep matcher, since `[1] === [1]` is false.
+fn is_same_literal_equality(assertion: &TypeScriptAssertion, observed: &str) -> bool {
+    let deep = matches!(
+        assertion.matcher.as_str(),
+        "toEqual" | "toStrictEqual" | "deepEqual" | "deepStrictEqual" | "eql" | "eqls"
+    );
+    let scalar = matches!(
+        assertion.matcher.as_str(),
+        "toBe" | "equal" | "equals" | "eq" | "strictEqual" | "is"
+    );
+    let masked = ts_mask_literals_and_comments(observed);
+    (deep || (scalar && !masked.contains(['[', '{'])))
+        && !assertion.has_dynamic_matcher_arg
+        && assertion
+            .expected_value_or_variant
+            .as_deref()
+            .is_some_and(|expected| {
+                normalized_token_sequence(expected) == normalized_token_sequence(observed)
+            })
+        && is_literal_argument_text(&masked, &[])
+}
+
+/// `true` when the test body holds a listed way to fail apart from its
+/// assertions: an assertion count (`expect.assertions(1)`, `t.plan(1)`),
+/// `throw`, `.fail(..)`, `.unreachable(..)`, `.ifError(..)`, `process.exit`,
+/// or a call of `fail(..)`, `done(err)` or `reject(..)`.
+fn can_fail_apart_from_assertions(body: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(body);
+    let part = oxc_syntax::identifier::is_identifier_part;
+    // A call of `name` as a whole word; `done()` with no argument passes.
+    let called = |name: &str, needs_argument: bool| {
+        masked.match_indices(name).any(|(at, _)| {
+            !masked[..at].ends_with(part)
+                && masked[at + name.len()..]
+                    .trim_start()
+                    .strip_prefix('(')
+                    .is_some_and(|rest| !needs_argument || !rest.trim_start().starts_with(')'))
+        })
+    };
+    [
+        ".assertions(",
+        ".hasAssertions(",
+        ".plan(",
+        ".fail(",
+        ".unreachable(",
+        ".ifError(",
+        "process.exit",
+    ]
+    .iter()
+    .any(|call| masked.contains(call))
+        || called("fail", false)
+        || called("done", true)
+        || called("reject", false)
+        || masked
+            .split(|ch: char| !part(ch))
+            .any(|word| word == "throw")
 }
 
 /// `true` when matcher-argument `text` holds only literals: numbers,
