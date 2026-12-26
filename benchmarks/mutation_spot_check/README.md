@@ -208,6 +208,44 @@ All are advisory, bound to the recorded revisions, and not suite adequacy. To
 refresh a recorded receipt without re-running mutation testing:
 `cargo xtask mutation-spot-check --rederive-summaries metrics/public-proof/mutation-spot-check.json --committed-language rust`.
 
+## Reading mixed findings in the diff reports
+
+`rust_diff_mode_verdict` and `synthetic_diff_verdict` (Stryker, mutmut and
+cosmic-ray) each keep the strict class-and-owner join. A missed mutant with
+both `weakly_exposed` and `exposed` on the changed lines still contributes one
+`ambiguous_verdict` and no strict agreement pair.
+
+The separate `best_class` table counts that mutant once in the `exposed`
+row and the `missed` column. It uses the first recognized class in this
+order across all findings on the mutated lines of the same file, regardless
+of owner or repeated findings.
+
+1. `exposed`
+2. `weakly_exposed`
+3. `infection_unknown`
+4. `propagation_unknown`
+5. `static_unknown`
+6. `reachable_unrevealed`
+7. `no_static_path`
+
+This order is diagnostic. The classes describe static findings. The
+mutation tool supplies the caught or missed outcome. Unknown classes
+stay visible and carry no agreement claim.
+
+In `best_class.exposed_on_missed`, divide `missed_with_exposed` by
+`mutants_with_exposed` (caught plus missed with at least one observed
+`exposed` finding). The resulting `share_of_exposed` is null, rendered
+as n/a, when that denominator is zero. `missed_total` separately counts
+all recorded misses in the section, including unjoined and unsampled
+mutants. An unchecked mutant has no observed class.
+
+`classified` plus the counts in `best_class.excluded` equals the section's
+`records_total`. The JSONL row for each diff mutant adds `best_class`
+(null when unavailable). A mutmut record with no diff stays in
+`records_without_diff`. The diagnostic changes no Rust span-join, recall,
+or score threshold. Re-deriving summaries preserves an existing table.
+Older receipts lack the findings required to reconstruct it.
+
 ## What is scored
 
 The receipt is `ripr-mutation-spot-check-v2`. `ripr calibrate cargo-mutants`

@@ -42,6 +42,7 @@
 //! outcomes (see [`pilot`]), because a wrong top recommendation is the error a
 //! developer meets first.
 
+mod best_class;
 mod cargo_mutants_diff;
 mod cosmic_ray;
 mod feature_gate;
@@ -325,7 +326,7 @@ fn records_jsonl(repos: &[RepoRun]) -> String {
     let mut out = String::new();
     for repo in repos {
         for record in &repo.records {
-            let line = json!({
+            let mut line = json!({
                 "repo": repo.name,
                 "language": repo.language,
                 "disposition": record.disposition,
@@ -340,6 +341,9 @@ fn records_jsonl(repos: &[RepoRun]) -> String {
                 "mutant": record.mutant,
                 "genre": normalized_genre(&record.genre),
             });
+            if record.join_method == synthetic_diff::AGREEMENT_METHOD {
+                line["best_class"] = json!(record.best_class());
+            }
             out.push_str(&line.to_string());
             out.push('\n');
         }
@@ -1318,6 +1322,9 @@ struct Record {
     /// ripr's own classification token for a synthetic-diff record; empty for
     /// the Rust span join, whose `grip_class` is the seam's.
     verdict_token: String,
+    /// Only ambiguous diff joins need additional information. Precise joins
+    /// already retain the sole class, and span joins have no diff findings.
+    ambiguous_best_class: Option<&'static str>,
     /// The mutation genre retained from the producing tool: the
     /// cargo-mutants `genre` for a Rust span-join record, or the producing
     /// tool's mutator name for a synthetic-diff record. Empty when the
@@ -1537,6 +1544,7 @@ fn classify_records(
             mutant,
             operator_token,
             verdict_token: String::new(),
+            ambiguous_best_class: None,
             genre: genre.to_string(),
         });
     }
@@ -1556,6 +1564,7 @@ fn classify_records(
             mutant,
             operator_token: "not_applicable",
             verdict_token: String::new(),
+            ambiguous_best_class: None,
         }
     };
     for (key, disposition) in [
@@ -2057,6 +2066,7 @@ fn synthetic_section(repos: &[&RepoRun], examples: usize) -> Value {
         "excluded": exclusions,
         "scored_families": families,
         "verdict_tokens_by_outcome": tokens,
+        "best_class": best_class::summary(repos),
         "outcomes_by_disposition_and_grip_class": outcomes,
         "outcomes_by_disposition_and_genre": synthetic_by_disposition_genre,
         "outcomes_by_grip_class_and_genre": synthetic_by_grip_genre,
@@ -3086,6 +3096,9 @@ fn synthetic_markdown(report: &Value, key: &str, title: &str) -> String {
         "\n## {title} (real mutants, {})\n\n",
         languages.into_iter().collect::<Vec<_>>().join(", ")
     );
+    if section.get("best_class").is_some() {
+        out.push_str("### Strict join by class and owner\n\n");
+    }
     if let Some(boundary) = section.get("claim_boundary").and_then(Value::as_str) {
         out.push_str(&format!("{boundary}\n\n"));
     }
@@ -3160,6 +3173,9 @@ fn synthetic_markdown(report: &Value, key: &str, title: &str) -> String {
         for row in rows.as_array().into_iter().flatten() {
             out.push_str(&format!("- **{verdict}** {}\n", example_line(row)));
         }
+    }
+    if let Some(best) = section.get("best_class") {
+        out.push_str(&best_class::markdown(best));
     }
     out
 }
@@ -3359,6 +3375,8 @@ fn example_line(row: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod best_class_report;
+
     use super::*;
 
     fn baseline_outcomes() -> Value {
@@ -4814,9 +4832,11 @@ exit 2
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["repo"], "demo");
         assert_eq!(lines[0]["verdict_token"], "no_static_path");
+        assert_eq!(lines[0]["best_class"], "no_static_path");
         assert_eq!(lines[0]["grip_class"], "ungripped");
         assert_eq!(lines[0]["outcome"], "caught");
         assert_eq!(lines[1]["disposition"], "no_finding_on_mutated_lines");
+        assert_eq!(lines[1].get("best_class"), Some(&Value::Null));
         assert_eq!(lines[1]["mutant"], "src/a.ts:2:1: M [missed] id=1");
         Ok(())
     }
@@ -4839,6 +4859,7 @@ exit 2
             mutant: format!("src/a.ts:2:1: M [{outcome}] id=1"),
             operator_token: "not_applicable",
             verdict_token: token.to_string(),
+            ambiguous_best_class: None,
             genre: "EqualityOperator".to_string(),
         }
     }
@@ -4984,6 +5005,7 @@ exit 2
             mutant: "src/a.rs:3:7: replace > with < in f".to_string(),
             operator_token: "present",
             verdict_token: String::new(),
+            ambiguous_best_class: None,
             genre: "BinaryOperator".to_string(),
         }
     }
@@ -5091,6 +5113,24 @@ exit 2
             serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
                 .map_err(|err| err.to_string())?;
         assert_eq!(out["recall_of_missed"], with["recall_of_missed"]);
+        assert_eq!(
+            out[RUST_DIFF_MODE_SECTION]["best_class"],
+            section["best_class"]
+        );
+        // Older v2 reports never observed the classes discarded by strict joins.
+        let mut legacy = with;
+        legacy[RUST_DIFF_MODE_SECTION]
+            .as_object_mut()
+            .ok_or("missing diff section")?
+            .remove("best_class")
+            .ok_or("missing best-class table")?;
+        fs::write(&path, legacy.to_string()).map_err(|err| err.to_string())?;
+        rederive_summaries(&path, &BTreeSet::new())?;
+        let legacy: Value =
+            serde_json::from_str(&fs::read_to_string(&path).map_err(|err| err.to_string())?)
+                .map_err(|err| err.to_string())?;
+        assert!(legacy[RUST_DIFF_MODE_SECTION].get("best_class").is_none());
+        assert!(!spot_check_markdown(&legacy).contains("### Best class"));
         fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
         Ok(())
     }
