@@ -46,7 +46,7 @@ pub(in super::super) fn equal_answers(
     candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
 ) -> Option<PythonTermEvidence> {
-    let (_, all_tests) = run;
+    let (owners, all_tests) = run;
     let tests: Vec<&PythonTest> = all_tests
         .iter()
         .filter(|test| {
@@ -72,8 +72,15 @@ pub(in super::super) fn equal_answers(
         for test in &tests {
             reader.test(test)?;
         }
-        // Another test may give a name the runs read another value.
-        let replaced = |name: &String| tests.iter().any(|test| may_replace(test, name));
+        // Another test, or another module (`demo.LIMIT = 3`), may give a name
+        // the runs read another value.
+        let module = owners
+            .iter()
+            .find(|module| module.is_module_owner() && module.file == owner.file)?;
+        let replaced = |name: &String| {
+            module.foreign_writes.may_rebind(name, &owner.file)
+                || tests.iter().any(|test| may_replace(test, name))
+        };
         if reader.seen.is_empty() || reader.read.iter().any(replaced) {
             return None;
         }

@@ -3346,7 +3346,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     (a loop of the function, a list or dict of its module, a method, an imported
     call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
-    a test may replace a name the function reads, and when a test could tell
+    a test or another module may replace a name the function reads
+    (`demo.LIMIT = 3`), and when a test could tell
     equal values apart: `2` and `2.0` are one value only to `==`, and a list and
     its copy only where the test does nothing but compare. A rewrite that keeps
     a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound

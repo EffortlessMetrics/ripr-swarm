@@ -4,6 +4,7 @@
 use crate::analysis::language::python::classify::{
     PythonNoBehaviorContext, classify_change_with_context,
 };
+use crate::analysis::language::python::module_value::ForeignWrites;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
@@ -11,6 +12,17 @@ use std::path::Path;
 /// The finding for the edit `old` to `new` of the one line of `source` that
 /// holds `EDIT`.
 fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
+    finding_beside("", source, old, new, tests)
+}
+
+/// [`finding`] with another module of the text `other`.
+fn finding_beside(
+    other: &str,
+    source: &str,
+    old: &str,
+    new: &str,
+    tests: &str,
+) -> Result<Finding, String> {
     let (file, test_file) = (Path::new("src/m.py"), Path::new("tests/test_m.py"));
     let at = source
         .lines()
@@ -19,12 +31,21 @@ fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, S
     let template = source.lines().nth(at).ok_or("the edited line")?;
     let (old_line, new_line) = (template.replace("EDIT", old), template.replace("EDIT", new));
     let source = source.replace("EDIT", new);
+    let mut owners = extract_owners(file, &source);
+    let writes = ForeignWrites::scan(
+        file,
+        [(Path::new("src/other.py"), other)].into_iter(),
+        false,
+    );
+    for module in owners.iter_mut().filter(|owner| owner.is_module_owner()) {
+        module.foreign_writes = writes.clone();
+    }
     classify_change_with_context(
         file,
         at + 1,
         &new_line,
         Some(&old_line),
-        &extract_owners(file, &source),
+        &owners,
         &extract_tests(test_file, tests),
         PythonNoBehaviorContext {
             sole_line_replacement: true,
@@ -415,5 +436,51 @@ fn a_table_of_the_module_is_not_read() -> Result<(), String> {
         )?,
         Vec::<String>::new()
     );
+    Ok(())
+}
+
+#[test]
+fn a_name_another_module_writes_keeps_the_credit() -> Result<(), String> {
+    let constant = "LIMIT = 2\n\n\ndef f(n):\n    return EDIT\n";
+    let function = "def base(n):\n    return 2\n\n\ndef f(n):\n    return EDIT\n";
+    let wrote = ExposureClass::Exposed;
+    let read = ExposureClass::WeaklyExposed;
+    for (source, name, other, wanted) in [
+        (
+            constant,
+            "LIMIT",
+            "import src.m\n\nsrc.m.LIMIT = 3\n",
+            &wrote,
+        ),
+        (
+            constant,
+            "LIMIT",
+            "import src.m\n\nTOP = src.m.LIMIT\n",
+            &read,
+        ),
+        (
+            function,
+            "base(n)",
+            "import src.m\n\nsrc.m.base = lambda n: 3\n",
+            &wrote,
+        ),
+        (
+            function,
+            "base(n)",
+            "import src.m\n\nsetattr(src.m, \"base\", int)\n",
+            &wrote,
+        ),
+        (
+            function,
+            "base(n)",
+            "import src.m\n\nTOP = src.m.base(1)\n",
+            &read,
+        ),
+    ] {
+        let (old, new) = (format!("n * {name}"), format!("n + {name}"));
+        let tests = test_of("assert f(2) == 4");
+        let class = finding_beside(other, source, &old, &new, &tests)?.class;
+        assert_eq!(class, *wanted, "{other}");
+    }
     Ok(())
 }
