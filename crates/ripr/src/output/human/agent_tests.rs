@@ -3414,6 +3414,165 @@ fn human_note(output: &CheckOutput) -> String {
         .unwrap_or_default()
 }
 
+/// #20723: the selected finding names no unresolved edge, but most of the
+/// limited findings do. The terminal line states their shared cause and how
+/// many carry it, instead of the generic "cannot tell" line that reads the
+/// same when no test reaches the change at all.
+#[test]
+fn all_limited_stop_names_the_cause_most_findings_share() {
+    let mut plain = finding("probe:plain", ExposureClass::StaticUnknown, 3);
+    plain.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    // Confidence ranks before class, so the finding that names no edge is
+    // the selected one, as in the semver run this pins.
+    plain.confidence = 0.99;
+    let mut other_edge = analyzer_limited_no_path("probe:other", 9);
+    other_edge.evidence = vec![format!(
+        "{}entry `min_version` -> owner `next_above` through a transitive Rust helper path",
+        crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX
+    )];
+    // The smaller group comes first in finding order, so taking the first
+    // group instead of the largest would print the wrong cause.
+    let check = rendered(&output(vec![
+        plain.clone(),
+        other_edge,
+        analyzer_limited_no_path("probe:a", 7),
+        analyzer_limited_no_path("probe:b", 8),
+    ]));
+    let stop = check
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .unwrap_or_default();
+    assert!(
+        stop.starts_with(
+            "stop=2 of 4 remaining findings share one analyzer limit: Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `assert_match_all` -> owner `matches_caret`"
+        ),
+        "{check}"
+    );
+    assert!(
+        stop.ends_with("This limitation does not establish a missing test; 1 more names another untraced path; 1 other does not share it (`--format json` lists all); static advisory, not runtime proof"),
+        "{stop}"
+    );
+    assert!(!stop.contains("co-located test"), "{stop}");
+    // The rows and the drill-in lead with a finding the line is about, not
+    // with the selected finding that names no edge.
+    let first_row = check.lines().nth(1).unwrap_or_default();
+    assert!(first_row.ends_with("|id=probe:a"), "{check}");
+    let next = check
+        .lines()
+        .find(|line| line.starts_with("next="))
+        .unwrap_or_default();
+    assert!(next.ends_with(" probe:a"), "{check}");
+
+    // A small group still prints with its count: the generic co-located-test
+    // line would contradict that finding's own step (#17221).
+    let mut second_plain = plain.clone();
+    second_plain.id = "probe:plain2".to_string();
+    second_plain.probe.location.line = 4;
+    let mut third_plain = plain.clone();
+    third_plain.id = "probe:plain3".to_string();
+    third_plain.probe.location.line = 5;
+    let minority = rendered(&output(vec![
+        plain.clone(),
+        second_plain,
+        third_plain,
+        analyzer_limited_no_path("probe:a", 7),
+    ]));
+    assert!(
+        minority.contains(
+            "stop=1 of 4 remaining findings share one analyzer limit: Tests through the public API cannot close"
+        ) && minority.contains("; 3 others do not share it (`--format json` lists all)"),
+        "{minority}"
+    );
+    assert!(!minority.contains("co-located test"), "{minority}");
+
+    // A computed-arm limit is not an untraced path. Unselected, it joins no
+    // group and counts among the findings that do not share the cause.
+    let mut computed = analyzer_limited_no_path("probe:arm", 2);
+    computed.static_limit_kind = Some(StaticLimitKind::RustComputedArmInput);
+    computed.recommended_next_step = Some("the arm's own producer step".to_string());
+    let beside = rendered(&output(vec![
+        plain.clone(),
+        computed.clone(),
+        analyzer_limited_no_path("probe:a", 7),
+        analyzer_limited_no_path("probe:b", 8),
+    ]));
+    assert!(
+        beside.contains(
+            "stop=2 of 4 remaining findings share one analyzer limit: Tests through the public API cannot close"
+        ) && beside.contains("missing test; 2 others do not share it (`--format json` lists all)"),
+        "{beside}"
+    );
+    assert!(!beside.contains("another untraced path"), "{beside}");
+    assert!(!beside.contains("the arm's own producer step"), "{beside}");
+
+    // Selected, it keeps its own advice and no count.
+    computed.confidence = 1.0;
+    let mixed = rendered(&output(vec![
+        computed,
+        analyzer_limited_no_path("probe:a", 7),
+        analyzer_limited_no_path("probe:b", 8),
+    ]));
+    let stop = mixed
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .unwrap_or_default();
+    assert!(stop.contains("the arm's own producer step"), "{mixed}");
+    assert!(
+        !stop.contains(" remaining findings share one analyzer limit"),
+        "{mixed}"
+    );
+
+    // A preview gap that carries a missing discriminator keeps its row
+    // ahead of a group large enough to fill the row cap: the header counts
+    // it, so the body must list it.
+    let mut crowded = vec![plain.clone(), preview_weak_gap("probe:py", 30)];
+    for line in 10..16 {
+        crowded.push(analyzer_limited_no_path(&format!("probe:g{line}"), line));
+    }
+    let crowded = rendered(&output(crowded));
+    assert!(
+        crowded.contains("stop=6 of 8 remaining findings share one analyzer limit:"),
+        "{crowded}"
+    );
+    assert!(crowded.contains("|id=probe:py"), "{crowded}");
+    assert!(crowded.contains("|id=probe:g10"), "{crowded}");
+    // The same holds for a preview gap with no discriminator: the header
+    // still counts it as an unconfirmed gap.
+    let mut bare_py = preview_weak_gap("probe:barepy", 31);
+    bare_py.activation.missing_discriminators.clear();
+    let mut crowded_bare = vec![plain.clone(), bare_py];
+    for line in 10..16 {
+        crowded_bare.push(analyzer_limited_no_path(&format!("probe:g{line}"), line));
+    }
+    let crowded_bare = rendered(&output(crowded_bare));
+    assert!(
+        crowded_bare.contains("stop=6 of 8 remaining findings share one analyzer limit:"),
+        "{crowded_bare}"
+    );
+    assert!(crowded_bare.contains("id=probe:barepy"), "{crowded_bare}");
+    assert!(crowded_bare.contains("|id=probe:g10"), "{crowded_bare}");
+
+    // No finding names an edge: the generic line stays, unchanged.
+    let generic = rendered(&output(vec![plain]));
+    assert!(
+        generic.contains("stop=ripr cannot tell from reading the code whether tests would notice"),
+        "{generic}"
+    );
+
+    // Every limited finding carries the same edge: the line is true of each
+    // and takes no count.
+    let uniform = rendered(&output(vec![
+        analyzer_limited_no_path("probe:a", 7),
+        analyzer_limited_no_path("probe:b", 8),
+    ]));
+    assert!(
+        uniform.contains(
+            "stop=Tests through the public API cannot close this static-analysis limitation"
+        ),
+        "{uniform}"
+    );
+}
+
 #[test]
 fn analyzer_limitation_agent_and_human_surfaces_name_one_route() {
     let limited = analyzer_limited_no_path("probe:np", 7);
