@@ -104,6 +104,21 @@ impl Repo {
         ))
     }
 
+    /// Like [`Self::ripr`], with the cache trace on standard error.
+    fn ripr_traced(&self, args: &[&str]) -> Result<String, String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .env("RIPR_REPO_EXPOSURE_LATENCY_TRACE", "1")
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+
     fn check(&self) -> Result<String, String> {
         self.ripr(&["check", "--base", "HEAD~1"])
     }
@@ -304,17 +319,40 @@ fn stored_result_does_not_outlive_a_caller_added_to_a_skipped_file() -> Result<(
     // The claim about `is_prerelease`; `label` below has no caller either.
     const CLAIM: &str =
         "\"value\": \"!self.pre.is_empty()\", \"reason\": \"nothing in the workspace calls";
+    const HIT: &str = "phase=total status=cache_hit";
     for name in ["generated", "other"] {
         let file = format!("src/{name}.rs");
         let module = format!("\npub mod {name};\n{TESTS}");
         let repo = Repo::create_with(ADDED, &module, &[(&file, PLAIN)])?;
         let check = repo.check()?;
         for run in ["first", "stored"] {
-            let report = repo.ripr(&REPORT)?;
+            let report = repo.ripr_traced(&REPORT)?;
             assert!(report.contains(CLAIM), "{file}, {run}: {report}");
+            // The second run must be served from the store, or the test
+            // proves nothing. A build from an uncommitted tree stores under
+            // a per-process identity and fails here: commit first.
+            assert_eq!(
+                report.contains(HIT),
+                run == "stored",
+                "{file}, {run}: {report}"
+            );
         }
         let repair = repo.run_printed_repair(&check)?;
         assert!(repair.contains("Repair prepared"), "{file}: {repair}");
+
+        // A second name for the defining file is no caller. The new file
+        // listing is computed once, and that result is then served: a
+        // re-read that took the link for a caller would compute every time.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("lib.rs", repo.0.join("src/alias.rs"))
+                .map_err(|e| e.to_string())?;
+            repo.ripr_traced(&REPORT)?;
+            let report = repo.ripr_traced(&REPORT)?;
+            assert!(report.contains(CLAIM), "{file}, alias: {report}");
+            assert!(report.contains(HIT), "{file}, alias: {report}");
+            std::fs::remove_file(repo.0.join("src/alias.rs")).map_err(|e| e.to_string())?;
+        }
 
         repo.write(&file, CALLS)?;
         repo.git(&["commit", "-q", "--no-gpg-sign", "--amend", "-am", "caller"])?;

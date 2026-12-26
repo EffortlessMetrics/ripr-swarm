@@ -974,7 +974,9 @@ reading, as in the #20755 amendment.
 
 No cache key covers the skipped files, so a stored repo-wide result that calls
 a function uncalled is read against them again before it is served. A skipped
-file that now names the function makes the stored result a miss. The other way
+file that now names the function makes the stored result a miss. The files
+that define those functions stand in for the index in that reading, so a link
+that only renames one of them does not reject the stored result. The other way
 round is a known limit: when the last such file stops naming the function, the
 stored refusal stays until an indexed file or the configuration changes.
 
@@ -985,7 +987,9 @@ fragment, a gitignored file with an ordinary name, an ordinary-named file
 that a `#[path]` mounts from a root-level ignored directory
 (`#[path = "../fixtures/h.rs"]`), a workspace member below
 a root-level ignored directory, a source below a directory that holds a
-`CACHEDIR.TAG`, and a call built by a macro that never spells the name.
+`CACHEDIR.TAG`, a file Git tracks that the working tree does not hold (a
+sparse checkout, or a file deleted on disk while `--committed` reads the
+commit), and a call built by a macro that never spells the name.
 
 ## Amendment (#12867): no start whose handoff card cannot be produced
 

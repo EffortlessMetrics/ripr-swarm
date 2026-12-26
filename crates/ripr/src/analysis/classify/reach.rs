@@ -350,25 +350,45 @@ fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
 }
 
 /// Whether a Rust file that discovery skips below `root` now names one of
-/// `owners`, functions a stored result calls uncalled (#20863). Such files
-/// are in no cache key, so a stored claim is read against the disk again
-/// before it is served. No index is at hand here: a link to an indexed file
-/// is read as well, which can only recompute an answer that still holds.
+/// `owners`, functions a stored result calls uncalled, each given with the
+/// file that defines it (#20863). Such files are in no cache key, so a stored
+/// claim is read against the disk again before it is served.
+///
+/// No index is at hand here. The claim was true when stored, so no indexed
+/// file named an owner outside its own definition; the defining files are
+/// therefore the only indexed files a link could repeat with the name in
+/// them, and they stand in for the index. Without them a link to the
+/// defining file would reject the stored result on every load.
 pub(in crate::analysis) fn skipped_source_names_any(
-    owners: &[&str],
+    owners: &[(&str, &std::path::Path)],
     root: &std::path::Path,
 ) -> bool {
     if owners.is_empty() {
         return false;
     }
-    let index = RustIndex::default();
-    match crate::analysis::facts::skipped_sources::skipped_rust_sources(&index, root) {
-        Some(sources) => owners.iter().any(|owner| {
-            let name = owner.rsplit("::").next().unwrap_or(owner);
-            any_source_names(&sources, name.strip_prefix("r#").unwrap_or(name))
-        }),
-        None => true,
+    let mut index = RustIndex::default();
+    let files: std::collections::BTreeSet<&std::path::Path> = owners
+        .iter()
+        .map(|(_, file)| file.strip_prefix(root).unwrap_or(file))
+        .collect();
+    for file in files {
+        index.insert_file(file.to_path_buf(), Default::default(), false);
     }
+    let Some(sources) = crate::analysis::facts::skipped_sources::skipped_rust_sources(&index, root)
+    else {
+        return true;
+    };
+    // One pass over the text, whatever the number of owners: a whole-word
+    // match is a maximal identifier run equal to the name.
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let words: std::collections::BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|source| source.split(|c: char| !is_ident(c)))
+        .collect();
+    owners.iter().any(|(owner, _)| {
+        let name = owner.rsplit("::").next().unwrap_or(owner);
+        words.contains(name.strip_prefix("r#").unwrap_or(name))
+    })
 }
 
 fn any_source_names(sources: &[String], name: &str) -> bool {

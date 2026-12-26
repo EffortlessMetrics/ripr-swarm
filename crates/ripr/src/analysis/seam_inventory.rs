@@ -381,11 +381,12 @@ fn reject_outdated_uncalled_claim(
 /// discovery skips names that function. The files are read only when a seam
 /// makes the claim.
 fn uncalled_claim_is_outdated(root: &Path, seams: &[ClassifiedSeam]) -> bool {
-    let owners: Vec<&str> = seams
+    let owners: std::collections::BTreeSet<(&str, &Path)> = seams
         .iter()
         .filter(|seam| seam.evidence.owner_is_uncalled_value())
-        .map(|seam| seam.seam.owner())
+        .map(|seam| (seam.seam.owner(), seam.seam.file()))
         .collect();
+    let owners: Vec<(&str, &Path)> = owners.into_iter().collect();
     super::classify::skipped_source_names_any(&owners, root)
 }
 
