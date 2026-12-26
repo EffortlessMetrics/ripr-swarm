@@ -248,7 +248,7 @@ pub(super) fn credit<'a>(
     None
 }
 
-fn plain_method(method: &ast::StmtFunctionDef) -> bool {
+pub(super) fn plain_method(method: &ast::StmtFunctionDef) -> bool {
     method.decorator_list.is_empty()
         && method.type_params.is_empty()
         && method.returns.is_none()
