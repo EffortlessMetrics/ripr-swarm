@@ -13,7 +13,7 @@ use super::collection_config::{COLLECT_IGNORE, UNEVALUATED_CONFTEST};
 use super::effect_alignment::ChangedEffect;
 use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
-use super::input_patch::patches_only_unread_inputs;
+use super::input_patch::substituted_around_test;
 use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
     CallScope, HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
@@ -35,6 +35,9 @@ use super::{
 };
 use crate::domain::{OracleStrength, OwnerKind, PYTHON_PYTEST_COLLECTION_LIMIT, StaticLimitKind};
 use rustpython_parser::ast::{self, Expr};
+
+mod module_import_use;
+pub(super) use module_import_use::{is_module_import_use_limit, module_import_use_limit};
 
 pub(super) const IMPORTED_NAME_LIMIT_EVIDENCE: &str =
     "static_limit missing_import_graph: changed line uses an imported name";
@@ -336,10 +339,29 @@ pub(super) fn static_limit_for_focused_change(
                     "Static limit `test_activation_unresolved`: a `conftest.py` above related test `{}` sets `collect_ignore`, `collect_ignore_glob` or a collection hook in a form the Python preview adapter does not evaluate, so static evidence does not establish that pytest collects the test. Inspect that conftest, or give the ignore list as plain string literals.",
                     test.qualified_name
                 )
+            } else if decorator == super::collection_item_filter::CONTROL {
+                format!(
+                    "Static limit `decorator_indirection`: a discovered `conftest.py` filters session items in `pytest_collection_modifyitems` and may deselect related test `{}`. Check the collected items for the intended pytest invocation.",
+                    test.qualified_name
+                )
             } else if decorator == COLLECT_IGNORE {
                 format!(
                     "Static limit `test_activation_unresolved`: a `conftest.py` `collect_ignore` / `collect_ignore_glob` entry (possibly behind a conditional) may exclude related test `{}`, so static evidence does not establish that pytest collects it. Add an independent collected test or inspect the conftest.",
                     test.qualified_name
+                )
+            } else if let Some(guard) =
+                super::body_guard::body_guard(test).filter(|guard| guard.control == decorator)
+            {
+                format!(
+                    "Static limit `test_activation_unresolved`: every assertion of related test `{}` is behind `if {}:` (line {}), {}. Nothing in the test sets that condition, so static evidence does not establish that an assertion runs. Add an independent test without the guard, or inspect when the condition holds.",
+                    test.qualified_name,
+                    guard.condition,
+                    guard.line,
+                    if guard.control == super::body_guard::GUARDED_EXIT {
+                        "which can leave the test early"
+                    } else {
+                        "which may not hold"
+                    }
                 )
             } else {
                 collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
@@ -354,22 +376,26 @@ pub(super) fn static_limit_for_focused_change(
     // A mocked test keeps the limit unless its substitutions are literal
     // zero-argument stand-ins the edit cannot hide behind (`literal_patch`).
     let mut substituted_calls: Vec<String> = Vec::new();
-    let mut mocked = None;
+    let mut mocked = false;
+    let mut patching_fixture = None;
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .filter(|candidate| {
             test_has_mocked_module(candidate.test)
-                || candidate.test.constant_rebinding.fixture_substitution
+                || substituted_around_test(candidate.test, owner, owner_source)
         })
     {
-        if patches_only_unread_inputs(candidate.test, owner, owner_source) {
-            continue;
-        }
         // The readings below cover the test's own body. A fixture that
         // substitutes is not in it, so the test keeps the limit (#20841).
-        if candidate.test.constant_rebinding.fixture_substitution {
-            mocked = mocked.or(Some(candidate.test));
+        if substituted_around_test(candidate.test, owner, owner_source) {
+            mocked = true;
+            patching_fixture = patching_fixture.or(candidate
+                .test
+                .constant_rebinding
+                .substituting_fixture
+                .as_ref()
+                .map(|(name, file)| (name, file, candidate.test)));
             continue;
         }
         match literal_patch_calls(
@@ -392,24 +418,16 @@ pub(super) fn static_limit_for_focused_change(
             // A patch of a name the owner cannot reach substitutes
             // nothing the test pins for this owner (#9098).
             None if unrelated_literal_patch(candidate.test, owner, owner_source) => {}
-            None => mocked = mocked.or(Some(candidate.test)),
+            None => mocked = true,
         }
     }
-    if let Some(test) = mocked {
-        // A fixture that replaces code is the reason whatever the body
-        // patches; one that only replaces inputs is not when the body also
-        // patches.
-        let rebinding = &test.constant_rebinding;
-        let fixture = rebinding
-            .substituting_fixture
-            .as_ref()
-            .filter(|_| rebinding.patched_inputs.is_empty() || !test_has_mocked_module(test));
+    if mocked {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::MockedModule,
             evidence: "static_limit mocked_module: related test uses patch/mock/monkeypatch module syntax"
                 .to_string(),
-            missing: match fixture {
-                Some((name, file)) => format!(
+            missing: match patching_fixture {
+                Some((name, file, test)) => format!(
                     "Static limit `mocked_module`: fixture `{name}` in `{}`, which related test `{}` runs under, uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.",
                     file.display().to_string().replace('\\', "/"),
                     test.qualified_name
@@ -1808,13 +1826,14 @@ pub(super) fn approx_call_has_band(assertion: &str) -> bool {
                     if argument.starts_with('*') {
                         return true;
                     }
-                    if index == 0 {
-                        return false;
-                    }
+                    // Only a positional first argument must be the expected
+                    // value. A tolerance keyword can precede `expected=`.
                     if let Some((name, value)) = argument.split_once('=') {
-                        matches!(name.trim(), "rel" | "abs") && value.trim() != "None"
+                        matches!(name.trim(), "rel" | "abs")
+                            && !value.starts_with('=')
+                            && value.trim() != "None"
                     } else {
-                        argument != "None"
+                        index > 0 && argument != "None"
                     }
                 })
         })

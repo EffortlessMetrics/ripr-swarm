@@ -46,7 +46,7 @@ Evidence
   - related test tests/test_calc.py:6 test_price uses strong exact value oracle: assert calc.price(3) == 6
 
 Weakness
-  - Analysis limit (a test mocks or replaces the module): fixture `stand_in` in `tests/conftest.py`, which related test `test_price` runs under, uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics
+  - Analysis limit (a test mocks or replaces the module): a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

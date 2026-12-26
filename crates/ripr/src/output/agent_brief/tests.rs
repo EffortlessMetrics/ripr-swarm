@@ -381,6 +381,7 @@ fn agent_brief_json_renders_loaded_config_and_empty_file_scope() -> Result<(), S
         omitted_by_cap: 0,
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
     };
@@ -465,8 +466,8 @@ fn empty_brief_discloses_scoped_selection_omissions() -> Result<(), String> {
 
 #[test]
 fn agent_brief_config_fingerprint_changes_with_source_text() {
-    let left = config_fingerprint("[analysis]\nmode = \"fast\"\n");
-    let right = config_fingerprint("[analysis]\nmode = \"deep\"\n");
+    let left = config_text_identity("[analysis]\nmode = \"fast\"\n");
+    let right = config_text_identity("[analysis]\nmode = \"deep\"\n");
 
     assert!(left.starts_with("fnv1a64:"));
     assert_eq!(left.len(), "fnv1a64:0000000000000000".len());
@@ -584,7 +585,12 @@ fn agent_brief_names_seam_values_as_changed_behavior_to_pin() -> Result<(), Stri
         "{named}"
     );
     assert_eq!(named["value_basis"], VALUE_BASIS_NOTE, "{named}");
-    assert!(VALUE_BASIS_NOTE.contains("assert what it does now"));
+    // #20247: the note asks for the value the change is meant to produce,
+    // and for a report when the code does otherwise, so a wrong change is
+    // not pinned by the test written for it.
+    assert!(VALUE_BASIS_NOTE.contains("assert what the change is meant to do"));
+    assert!(VALUE_BASIS_NOTE.contains("if the code does otherwise, report it"));
+    assert!(!VALUE_BASIS_NOTE.contains("does now"));
     // A change from `>` to `>=` leaves an input below the boundary with
     // the value it had before, and a test must assert that value.
     assert!(VALUE_BASIS_NOTE.contains("an input the change left alone keeps its value"));
@@ -616,10 +622,15 @@ fn agent_brief_names_seam_values_as_changed_behavior_to_pin() -> Result<(), Stri
     );
     // The fallback's value is the source's existing one: the note may not
     // call it changed code, and says where the changed-code reading lives.
-    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("changed code, so assert"));
+    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("changed code: assert"));
     assert!(VALUE_BASIS_SOURCE_NOTE.contains("current source behavior"));
     assert!(VALUE_BASIS_SOURCE_NOTE.contains("`why_now.reason` is `changed_line_intersects_seam`"));
-    assert!(VALUE_BASIS_SOURCE_NOTE.contains("assert what it does now"));
+    // #20247 review: a brief that mixes a changed-line seam with others, or
+    // names a changed seam by its ID, prints this note, so it asks for the
+    // intended value too.
+    assert!(VALUE_BASIS_SOURCE_NOTE.contains("assert what it is meant to do"));
+    assert!(VALUE_BASIS_SOURCE_NOTE.contains("if it does otherwise, report it"));
+    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("does now"));
     assert!(
         VALUE_BASIS_SOURCE_NOTE.contains("`candidate_values`: inputs or values to assert"),
         "{VALUE_BASIS_SOURCE_NOTE}"

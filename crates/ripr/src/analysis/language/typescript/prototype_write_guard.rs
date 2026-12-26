@@ -19,6 +19,9 @@
 //! The word `prototype` alone, `Array.prototype.slice.call(..)`,
 //! `Object.assign({}, o)`, `const [a, b] = x` and `arr[i] = v` are not writes.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use super::related_tests::is_javascript_identifier_char;
 
 const MAX_ARGUMENT_BYTES: usize = 8192;
@@ -58,6 +61,50 @@ pub(crate) fn prototype_written_dynamically(source: &str) -> bool {
     prototype_writes(source).dynamic
 }
 
+/// One whole-`source` question about a name ([`receiver_rebound`],
+/// [`declared_constructor_or_import`]), answered once per name for one scan
+/// ([`prototype_writes`] or [`source_prototype_member_writes`]).
+///
+/// A scan asks the question at every call or member write it visits, and
+/// each answer may read the whole source, so a bundled file with thousands of
+/// `Object.create(` calls read its megabytes once per call. The answer
+/// depends on `source` and the name alone, so the first one stands for the
+/// scan.
+struct NameAnswers<'s> {
+    source: &'s str,
+    ask: fn(&str, &str) -> bool,
+    seen: RefCell<BTreeMap<String, bool>>,
+}
+
+impl<'s> NameAnswers<'s> {
+    fn new(source: &'s str, ask: fn(&str, &str) -> bool) -> Self {
+        Self {
+            source,
+            ask,
+            seen: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn answer(&self, name: &str) -> bool {
+        if let Some(known) = self.seen.borrow().get(name) {
+            return *known;
+        }
+        #[cfg(test)]
+        WHOLE_SOURCE_NAME_READS.with(|reads| reads.set(reads.get() + 1));
+        let answer = (self.ask)(self.source, name);
+        self.seen.borrow_mut().insert(name.to_string(), answer);
+        answer
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whole-source name questions this thread has computed (not served from
+    /// a scan's [`NameAnswers`]).
+    pub(crate) static WHOLE_SOURCE_NAME_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Members written through a prototype-shaped target in `source`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct PrototypeWrites {
@@ -84,8 +131,9 @@ pub(crate) fn prototype_writes(source: &str) -> PrototypeWrites {
         return writes;
     }
     let aliases = prototype_aliases(source);
+    let rebound = NameAnswers::new(source, receiver_rebound);
     // Both scans run so every named member is collected.
-    let called = prototype_passed_to_call(source, &aliases, &mut writes.named);
+    let called = prototype_passed_to_call(source, &rebound, &aliases, &mut writes.named);
     let indexed = prototype_index_written(source, &aliases, &mut writes.named);
     writes.dynamic = called
         || indexed
@@ -121,11 +169,14 @@ pub(crate) fn source_prototype_member_writes(source: &str) -> PrototypeWrites {
         return writes;
     }
     let aliases = prototype_aliases(source);
-    let called = prototype_passed_to_call(source, &aliases, &mut writes.named);
+    let rebound = NameAnswers::new(source, receiver_rebound);
+    let called = prototype_passed_to_call(source, &rebound, &aliases, &mut writes.named);
     let indexed = prototype_index_written(source, &aliases, &mut writes.named);
     prototype_members_written(source, &aliases, &mut writes.named);
-    writes.dynamic =
-        called || indexed || prototype_destructured(source) || prototype_escapes(source, &aliases);
+    writes.dynamic = called
+        || indexed
+        || prototype_destructured(source)
+        || prototype_escapes(source, &rebound, &aliases);
     writes
 }
 
@@ -136,6 +187,7 @@ pub(crate) fn source_prototype_member_writes(source: &str) -> PrototypeWrites {
 /// `Object.getPrototypeOf(x).NAME` (#19486). The base may sit in any scope,
 /// so a write inside a function body counts.
 fn prototype_members_written(source: &str, aliases: &[String], named: &mut Vec<String>) {
+    let declared = NameAnswers::new(source, declared_constructor_or_import);
     for (idx, _) in source.match_indices('.') {
         let rest = &source[idx + 1..];
         let name_len: usize = rest
@@ -147,7 +199,7 @@ fn prototype_members_written(source: &str, aliases: &[String], named: &mut Vec<S
             continue;
         }
         let base = base_expression(&source[..idx]);
-        if prototype_shaped(base, aliases) && !declared_name_prototype(source, base) {
+        if prototype_shaped(base, aliases) && !declared_name_prototype(&declared, base) {
             named.push(rest[..name_len].to_string());
         }
     }
@@ -161,14 +213,12 @@ fn prototype_members_written(source: &str, aliases: &[String], named: &mut Vec<S
 /// `prototype_methods` owns it for a constructor function, so this scan
 /// leaves it to them. A `var`/`let`/`const` name may alias the class
 /// (`var C = Negotiator; C.prototype.first = ...`), so it is not exempt.
-fn declared_name_prototype(source: &str, base: &str) -> bool {
+fn declared_name_prototype(declared: &NameAnswers<'_>, base: &str) -> bool {
     let base = base.trim_start_matches('(');
     let base = base.split(" as ").next().unwrap_or(base);
     let base = base.trim_end_matches(')').trim();
     base.strip_suffix(".prototype").is_some_and(|name| {
-        !name.is_empty()
-            && name.chars().all(is_javascript_identifier_char)
-            && declared_constructor_or_import(source, name)
+        !name.is_empty() && name.chars().all(is_javascript_identifier_char) && declared.answer(name)
     })
 }
 
@@ -253,7 +303,7 @@ const NON_CALL_KEYWORDS: [&str; 19] = [
 /// element (`[X.prototype].forEach(...)`). The receiving code may write any
 /// member through its own parameter name. Calls of [`READ_ONLY_CALLEES`],
 /// [`NON_WRITING_CALLEES`] and borrowed read-only methods are exempt.
-fn prototype_escapes(source: &str, aliases: &[String]) -> bool {
+fn prototype_escapes(source: &str, rebound: &NameAnswers<'_>, aliases: &[String]) -> bool {
     for (idx, open) in source.match_indices(['(', '[']) {
         let before = source[..idx].trim_end();
         let path_len: usize = before
@@ -278,9 +328,9 @@ fn prototype_escapes(source: &str, aliases: &[String]) -> bool {
             if !after_value
                 || NON_CALL_KEYWORDS.contains(&path)
                 || declares_function(&before[..before.len() - path_len])
-                || (NON_WRITING_CALLEES.contains(&path) && !path_receiver_rebound(source, path))
-                || read_only_intrinsic_call(source, before)
-                || intrinsic_method_borrowed(source, before)
+                || (NON_WRITING_CALLEES.contains(&path) && !path_receiver_rebound(rebound, path))
+                || read_only_intrinsic_call(rebound, before)
+                || intrinsic_method_borrowed(rebound, before)
             {
                 continue;
             }
@@ -353,9 +403,9 @@ fn declares_function(before: &str) -> bool {
 }
 
 /// `true` when the receiver of the dotted `path` is bound locally.
-fn path_receiver_rebound(source: &str, path: &str) -> bool {
+fn path_receiver_rebound(rebound: &NameAnswers<'_>, path: &str) -> bool {
     path.split_once('.')
-        .is_none_or(|(receiver, _)| receiver_rebound(source, receiver))
+        .is_none_or(|(receiver, _)| rebound.answer(receiver))
 }
 
 /// The top-level comma-separated items of `text` (call arguments or array
@@ -578,7 +628,12 @@ fn prototype_assigned(source: &str, aliases: &[String]) -> bool {
 /// (`const spy = vi.spyOn; spy(P, 'm')`). A string-literal second argument
 /// names the member, which is pushed to `named`; any other second argument
 /// makes the call a dynamic write (the return value).
-fn prototype_passed_to_call(source: &str, aliases: &[String], named: &mut Vec<String>) -> bool {
+fn prototype_passed_to_call(
+    source: &str,
+    rebound: &NameAnswers<'_>,
+    aliases: &[String],
+    named: &mut Vec<String>,
+) -> bool {
     let mut dynamic = false;
     for (idx, _) in source.match_indices('(') {
         let callee = source[..idx].trim_end();
@@ -588,7 +643,7 @@ fn prototype_passed_to_call(source: &str, aliases: &[String], named: &mut Vec<St
         if !(is_javascript_identifier_char(last) || last == '>') {
             continue;
         }
-        if read_only_intrinsic_call(source, callee) || intrinsic_method_borrowed(source, callee) {
+        if read_only_intrinsic_call(rebound, callee) || intrinsic_method_borrowed(rebound, callee) {
             continue;
         }
         let args = &source[idx + 1..];
@@ -629,7 +684,7 @@ const BORROWED_READ_ONLY_METHODS: [&str; 6] = [
 /// `true` when `callee` is `<Object|Function|Array>.prototype.<read-only
 /// method>.call` (or `.apply`) with an unrebound receiver: it reads its first
 /// argument (#18840 review).
-fn intrinsic_method_borrowed(source: &str, callee: &str) -> bool {
+fn intrinsic_method_borrowed(rebound: &NameAnswers<'_>, callee: &str) -> bool {
     let path_len: usize = callee
         .chars()
         .rev()
@@ -643,7 +698,7 @@ fn intrinsic_method_borrowed(source: &str, callee: &str) -> bool {
     };
     matches!(*receiver, "Object" | "Function" | "Array")
         && BORROWED_READ_ONLY_METHODS.contains(method)
-        && !receiver_rebound(source, receiver)
+        && !rebound.answer(receiver)
 }
 
 /// The contents of `text` when it is one plain string literal (`'m'`, `"m"`
@@ -667,7 +722,7 @@ fn next_argument(args: &str) -> &str {
 /// `true` when `callee` (the text before a call's `(`) is a qualified
 /// [`READ_ONLY_CALLEES`] path whose receiver still names the intrinsic: not
 /// reached through a member access, and not rebound in `source` (#18322).
-fn read_only_intrinsic_call(source: &str, callee: &str) -> bool {
+fn read_only_intrinsic_call(rebound: &NameAnswers<'_>, callee: &str) -> bool {
     let path_len: usize = callee
         .chars()
         .rev()
@@ -681,7 +736,7 @@ fn read_only_intrinsic_call(source: &str, callee: &str) -> bool {
     let Some((receiver, _)) = path.split_once('.') else {
         return false;
     };
-    !receiver_rebound(source, receiver)
+    !rebound.answer(receiver)
 }
 
 /// `true` when `source` binds `name` locally, other than `assert` bound to

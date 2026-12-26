@@ -3,10 +3,14 @@
 //! `mock.patch("sys.argv", new=argv)` substitutes no code: it sets a data
 //! attribute of the standard library, and the code under test runs as
 //! written. `mocked_module` exists because a substituted callable may stand
-//! in for the behavior the test pins, so a test whose every substitution is
-//! such an input keeps its own reading, unless the owner itself reads the
-//! input. A value the owner reads through the patch is not one the analyzer
-//! follows, so that owner keeps the limit.
+//! in for the behavior the test pins, so a fixture that only replaces such an
+//! input does not raise it, unless the owner itself reads the input. A value
+//! the owner reads through the patch is not one the analyzer follows, so that
+//! owner keeps the limit.
+//!
+//! Lifting the limit credits nothing. Such a fixture does not set
+//! `fixture_substitution`, so every rule reads the test as it would without
+//! the fixture, and the finding reads what it would read then.
 //!
 //! The read is a closed list of targets ([`INPUTS`]) and shapes. Every
 //! accepted call is blanked from the text and the caller's own substitution
@@ -14,15 +18,10 @@
 //! `sys` and `os` are loaded before any workspace file can be imported, so a
 //! workspace module of that name cannot be what the target names.
 
-use super::fixture_substitution::text_substitutes;
-use super::module_constants::visit_exprs_in_statements;
 use super::range_activation::owner_source_slice;
 use super::related_tests::is_python_identifier_char;
-use super::source_facts::parse_module_result;
-use super::static_limits::test_has_mocked_module;
 use super::{PythonImport, PythonOwner, PythonTest, expr_full_name};
-use rustpython_parser::ast::{Constant, Expr, ExprCall, Mod, Ranged};
-use std::path::Path;
+use rustpython_parser::ast::{Constant, Expr, ExprCall, Ranged};
 
 /// A patched input and the other names that read it.
 struct Input {
@@ -176,44 +175,31 @@ fn plain_value(value: &Expr) -> bool {
     }
 }
 
-/// Whether everything the test, its fixtures and its setup substitute is an
-/// input that `owner` does not read.
-pub(super) fn patches_only_unread_inputs(
+/// Whether a fixture, hook or setup the test runs under replaces code, or an
+/// input that `owner` may read. The test's own body is not read here: a `with`
+/// around its assertion hides the call from the rules that compare both
+/// versions, so a patch in the body keeps the readings it had.
+pub(super) fn substituted_around_test(
     test: &PythonTest,
     owner: &PythonOwner,
     owner_source: &str,
 ) -> bool {
     let rebinding = &test.constant_rebinding;
-    if rebinding.fixture_substitution && rebinding.patched_inputs.is_empty() {
-        return false;
-    }
-    let mut inputs = rebinding.patched_inputs.clone();
-    if test_has_mocked_module(test) {
-        let Some(patched) = body_inputs(test) else {
-            return false;
-        };
-        inputs.extend(patched);
+    if rebinding.fixture_substitution || rebinding.patched_inputs.is_empty() {
+        return rebinding.fixture_substitution;
     }
     let text = if owner.is_module_owner() {
         Some(owner_source.to_string())
     } else {
         owner_source_slice(owner, owner_source)
     };
-    let Some(text) = text else {
-        return false;
-    };
-    !inputs.is_empty() && inputs.iter().all(|input| !reads_input(owner, &text, input))
-}
-
-/// The inputs the test's own body patches, when it substitutes nothing else.
-fn body_inputs(test: &PythonTest) -> Option<Vec<String>> {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("t.py"), &test.body_text) else {
-        return None;
-    };
-    let (inputs, rest) = without_input_patches(&test.body_text, 0, &test.imports, |visit| {
-        visit_exprs_in_statements(&module.body, &mut |expr| visit(expr));
-    });
-    (!text_substitutes(&test.decorators, &rest, &test.imports)).then_some(inputs)
+    text.is_none_or(|text| {
+        text.is_empty()
+            || rebinding
+                .patched_inputs
+                .iter()
+                .any(|input| reads_input(owner, &text, input))
+    })
 }
 
 /// Whether `text`, the owner's source, may read `input`. A comment or string

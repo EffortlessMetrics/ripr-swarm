@@ -538,30 +538,41 @@ fn binding_names_skip_defaults_and_keys() {
     assert_eq!(binding_names(" { a = fn, b: c, d } = o"), ["a", "c", "d"]);
     assert_eq!(binding_names(" [a = fn, b] = o"), ["a", "b"]);
     assert_eq!(binding_names(" r: ReturnType<typeof fn> = x"), ["r"]);
-    // Compare depth N against 2N on the same machine instead of a
-    // wall-clock bound: a linear reduction roughly doubles, a quadratic
-    // one quadruples (#10483). Best-of-three samples reduce sensitivity to
-    // isolated stalls; this timing comparison does not guarantee immunity
-    // to scheduling differences or prove asymptotic complexity.
-    let best_of_three = |unit: &str, closer: &str, depth: usize| {
-        let nested = format!("{}svc as any{}", unit.repeat(depth), closer.repeat(depth));
-        (0..3)
-            .map(|_| {
-                let started = std::time::Instant::now();
-                let _ = without_receiver_casts(&nested);
-                started.elapsed()
-            })
-            .min()
-            .unwrap_or_default()
-    };
-    for unit in ["(", "(a, (", "(<T>", "!)(", "(x, "] {
-        let closer = if unit == "!)(" { "!)" } else { "))" };
-        let half = best_of_three(unit, closer, 10_000);
-        let full = best_of_three(unit, closer, 20_000);
-        assert!(
-            full < half * 3 + std::time::Duration::from_millis(50),
-            "{unit:?} reduction is not bounded: {half:?} at 10k, {full:?} at 20k"
-        );
+    // Bound the work, not the time (#10483, #20279): the reduction counts the
+    // bytes each pass rescans. The budget caps the passes, so on a fixed shape
+    // the work grows with the length of the input; a budget that grew with the
+    // input would make it quadratic.
+    for (unit, closer) in [
+        ("(", ")"),
+        ("(a, (", "))"),
+        ("(<T>", ")"),
+        ("(", "!)"),
+        ("(x, ", ")"),
+        // Unbalanced: the reduction stops at the first unmatched `)`.
+        ("(", "))"),
+        ("!)(", "!)"),
+    ] {
+        let mut shallower = None;
+        for depth in [500, 1_000, 2_000] {
+            let nested = format!("{}svc as any{}", unit.repeat(depth), closer.repeat(depth));
+            take_reduction_work();
+            let _ = without_receiver_casts(&nested);
+            let work = take_reduction_work();
+            // Each of the `REDUCTION_BUDGET` calls loops at most 8 times, and
+            // one loop counts at most the input twice.
+            assert!(
+                work > 0 && work <= 2 * 8 * REDUCTION_BUDGET * nested.len(),
+                "{unit:?} at {depth}: {work} bytes rescanned for {} input bytes",
+                nested.len()
+            );
+            if let Some(shallower) = shallower {
+                assert!(
+                    work < 3 * shallower,
+                    "{unit:?} at {depth}: work grew from {shallower} to {work} on doubling"
+                );
+            }
+            shallower = Some(work);
+        }
     }
     let deep = format!("{}new Svc(){}", "(".repeat(5000), ")".repeat(5000));
     assert_eq!(inline_constructed_class(&deep), None);

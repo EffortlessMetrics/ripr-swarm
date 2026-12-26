@@ -24,7 +24,19 @@
 //! set environment variables or the like use none of these forms and keep
 //! their credit. A helper a fixture calls that itself substitutes is not
 //! followed (a limit of this read, not a claim of absence).
+//!
+//! The same reach answers a second question (#17964): a fixture, a class or
+//! module setup hook or `pytest_runtest_setup` whose body skips
+//! unconditionally before it yields or returns keeps the test body from
+//! running, so the test carries an activation control like a skip mark. Only
+//! a skip that is a direct statement of the hook's body counts; a skip under
+//! an `if`, in a helper the hook calls, or in a setup hook inherited from a
+//! base class is not read. For this question a fixture name means the
+//! definition pytest runs, the nearest one (`nearest_fixture`).
 
+mod nearest_fixture;
+
+use self::nearest_fixture::{ClassRead, ClassReads};
 use super::fixtures::conftest_chain;
 use super::input_patch::without_input_patches;
 use super::module_constants::{mentions_identifier, visit_exprs_in_statements};
@@ -78,6 +90,22 @@ pub(super) struct SubstitutionFixture {
     inputs: Vec<String>,
     /// Fixtures it requests, by parameter or `usefixtures`.
     requests: Vec<String>,
+    /// Its body skips unconditionally before it yields or returns (#17964).
+    #[serde(default)]
+    skips: bool,
+    /// pytest collects this definition and the read has all it requests
+    /// (#17964): no later statement of its scope rebinds its name, no second
+    /// decorator wraps it and it asks for no fixture through `request`.
+    #[serde(default)]
+    stands: bool,
+}
+
+impl SubstitutionFixture {
+    /// The name a test requests it by, which `name=` changes; [`ANY_FIXTURE`]
+    /// when that value is not a literal.
+    fn public_name(&self) -> &str {
+        self.names.last().map_or(ANY_FIXTURE, String::as_str)
+    }
 }
 
 /// A `usefixtures` mark and where it applies.
@@ -105,6 +133,20 @@ pub(super) struct SubstitutionScope {
     /// Classes whose decorators or setup hooks substitute.
     patching_classes: Vec<String>,
     marks: Vec<UseFixturesMark>,
+    /// A module setup hook or `pytest_runtest_setup` skips unconditionally:
+    /// no test of this file, or below this conftest, runs its body (#17964).
+    #[serde(default)]
+    ambient_skip: bool,
+    /// Classes whose own setup hook skips unconditionally (#17964).
+    #[serde(default)]
+    skipping_classes: Vec<String>,
+    /// Names the module may bind to a fixture the read does not collect
+    /// (#17964).
+    #[serde(default)]
+    unread: BTreeSet<String>,
+    /// How much of each class the read has (#17964).
+    #[serde(default)]
+    classes: ClassReads,
 }
 
 /// Read one file's fixtures, hooks and marks.
@@ -119,8 +161,19 @@ pub(super) fn collect_substitution_scope(
         source,
         imports: module_imports,
         aliases: &aliases,
+        is_conftest,
     };
-    let mut scope = SubstitutionScope::default();
+    let is_fixture = |decorators: &[Expr]| fixture_decorator(decorators, &aliases).is_some();
+    let stands = nearest_fixture::definitions_that_stand(
+        source,
+        statements,
+        nearest_fixture::global_names(statements),
+    );
+    let mut scope = SubstitutionScope {
+        unread: nearest_fixture::unread_names(source, statements, is_fixture),
+        ..SubstitutionScope::default()
+    };
+    let mut classes_seen = BTreeSet::new();
     let defs: Vec<&str> = statements
         .iter()
         .filter_map(|stmt| match stmt {
@@ -128,7 +181,8 @@ pub(super) fn collect_substitution_scope(
             _ => None,
         })
         .collect();
-    for stmt in statements {
+    for (index, (stmt, stands)) in statements.iter().zip(stands).enumerate() {
+        let redefined = nearest_fixture::redefined_later(statements, index);
         match stmt {
             Stmt::FunctionDef(function) => read_function(
                 &ctx,
@@ -136,8 +190,10 @@ pub(super) fn collect_substitution_scope(
                     range: stmt.range(),
                     name: function.name.as_str(),
                     decorators: &function.decorator_list,
-                    body: &function.body,
                     args: &function.args,
+                    body: &function.body,
+                    stands,
+                    redefined,
                 },
                 None,
                 &mut scope,
@@ -148,8 +204,10 @@ pub(super) fn collect_substitution_scope(
                     range: stmt.range(),
                     name: function.name.as_str(),
                     decorators: &function.decorator_list,
-                    body: &function.body,
                     args: &function.args,
+                    body: &function.body,
+                    stands,
+                    redefined,
                 },
                 None,
                 &mut scope,
@@ -171,7 +229,25 @@ pub(super) fn collect_substitution_scope(
                         names: mark_names,
                     });
                 }
-                for member in &class.body {
+                if classes_seen.insert(name.clone()) && stands {
+                    let read =
+                        if nearest_fixture::class_has_only_its_own_members(class, module_imports) {
+                            ClassRead::Whole(nearest_fixture::unread_names(
+                                source,
+                                &class.body,
+                                is_fixture,
+                            ))
+                        } else {
+                            ClassRead::Extended
+                        };
+                    scope.classes.insert(name.clone(), read);
+                } else {
+                    scope.classes.remove(&name);
+                }
+                let members_stand =
+                    nearest_fixture::definitions_that_stand(source, &class.body, BTreeSet::new());
+                for (index, (member, stands)) in class.body.iter().zip(members_stand).enumerate() {
+                    let redefined = nearest_fixture::redefined_later(&class.body, index);
                     match member {
                         Stmt::FunctionDef(function) => read_function(
                             &ctx,
@@ -179,8 +255,10 @@ pub(super) fn collect_substitution_scope(
                                 range: member.range(),
                                 name: function.name.as_str(),
                                 decorators: &function.decorator_list,
-                                body: &function.body,
                                 args: &function.args,
+                                body: &function.body,
+                                stands,
+                                redefined,
                             },
                             Some(&name),
                             &mut scope,
@@ -191,8 +269,10 @@ pub(super) fn collect_substitution_scope(
                                 range: member.range(),
                                 name: function.name.as_str(),
                                 decorators: &function.decorator_list,
-                                body: &function.body,
                                 args: &function.args,
+                                body: &function.body,
+                                stands,
+                                redefined,
                             },
                             Some(&name),
                             &mut scope,
@@ -231,6 +311,8 @@ pub(super) fn collect_substitution_scope(
     // `read_function` records those on `patching_classes` and `fixtures`.
     scope.patching_classes.sort();
     scope.patching_classes.dedup();
+    scope.skipping_classes.sort();
+    scope.skipping_classes.dedup();
     scope
 }
 
@@ -247,14 +329,20 @@ struct ReadContext<'a> {
     source: &'a str,
     imports: &'a [PythonImport],
     aliases: &'a [String],
+    is_conftest: bool,
 }
 
 struct FunctionShape<'a> {
     range: TextRange,
     name: &'a str,
     decorators: &'a [Expr],
-    body: &'a [Stmt],
     args: &'a rustpython_parser::ast::Arguments,
+    body: &'a [Stmt],
+    /// Nothing later in its suite rebinds its name.
+    stands: bool,
+    /// A later `def` of its suite takes its name, so the runner never calls
+    /// this one as a hook.
+    redefined: bool,
 }
 
 fn read_function(
@@ -267,14 +355,22 @@ fn read_function(
         source,
         imports: module_imports,
         aliases,
+        is_conftest,
     } = *ctx;
     let FunctionShape {
         range,
         name,
         decorators,
-        body,
         args,
+        body,
+        stands,
+        redefined,
     } = function;
+    let skips = super::test_activation::body_skips_unconditionally(
+        body,
+        &parameter_names(args),
+        module_imports,
+    );
     // A def's range starts at `def`; its decorators come first.
     let start = decorators
         .iter()
@@ -286,12 +382,7 @@ fn read_function(
     let names = decorator_names(decorators);
     let patches = text_substitutes(&names, &text, module_imports);
     let mark_names = usefixtures_names(decorators, source);
-    let fixture_decorator = decorators.iter().find(|decorator| {
-        decorator_names(std::slice::from_ref(*decorator))
-            .iter()
-            .any(|decorator_name| is_fixture_decorator_name(decorator_name, aliases))
-    });
-    if let Some(decorator) = fixture_decorator {
+    if let Some(decorator) = fixture_decorator(decorators, aliases) {
         let decorator_text = text_for_range(source, decorator.range()).replace(' ', "");
         let mut public = vec![name.to_string()];
         if let Some(renamed) = renamed_to(decorator) {
@@ -324,6 +415,8 @@ fn read_function(
             patches,
             inputs,
             requests,
+            skips,
+            stands: stands && decorators.len() == 1 && !text.contains("getfixturevalue"),
         });
         return;
     }
@@ -341,12 +434,27 @@ fn read_function(
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
+            if skips && !redefined && CLASS_SETUP_HOOKS.contains(&name) {
+                scope.skipping_classes.push(class.to_string());
+            }
         }
         None => {
             // A `pytest_*` hook can run around every test below a conftest;
             // a module setup hook around every test of the file.
             if patches && (name.starts_with("pytest_") || MODULE_SETUP_HOOKS.contains(&name)) {
                 scope.ambient = true;
+            }
+            // pytest reads `pytest_*` hooks in a conftest and module setup
+            // hooks in the module they set up, never the other way round.
+            if skips
+                && !redefined
+                && if is_conftest {
+                    name == "pytest_runtest_setup"
+                } else {
+                    MODULE_SETUP_HOOKS.contains(&name)
+                }
+            {
+                scope.ambient_skip = true;
             }
         }
     }
@@ -368,6 +476,14 @@ fn decorators_text(source: &str, decorators: &[Expr]) -> String {
         .map(|decorator| text_for_range(source, decorator.range()))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn fixture_decorator<'a>(decorators: &'a [Expr], aliases: &[String]) -> Option<&'a Expr> {
+    decorators.iter().find(|decorator| {
+        decorator_names(std::slice::from_ref(*decorator))
+            .iter()
+            .any(|decorator_name| is_fixture_decorator_name(decorator_name, aliases))
+    })
 }
 
 fn is_fixture_decorator_name(name: &str, aliases: &[String]) -> bool {
@@ -456,11 +572,7 @@ fn usefixtures_names_in_text(text: &str) -> Vec<String> {
 /// Whether `text` uses a substitution form: the test-body forms the
 /// `mocked_module` limit reads, plus the forms a fixture or hook uses to
 /// replace a module attribute without a mock library.
-pub(super) fn text_substitutes(
-    decorators: &[String],
-    text: &str,
-    imports: &[PythonImport],
-) -> bool {
+fn text_substitutes(decorators: &[String], text: &str, imports: &[PythonImport]) -> bool {
     text_has_mocked_module(decorators, text, imports)
         || ["setattr", "reload"]
             .iter()
@@ -563,14 +675,53 @@ pub(super) fn apply_fixture_substitution(
             }
         }
         let rebinding = &mut test.constant_rebinding;
-        rebinding.fixture_substitution = reach.code || !reach.inputs.is_empty();
+        rebinding.fixture_substitution = reach.code;
         rebinding.patched_inputs = if reach.code {
             Vec::new()
         } else {
             reach.inputs.into_iter().collect()
         };
         rebinding.substituting_fixture = reach.fixture;
+        // #17964: a fixture or setup hook the test runs under that skips
+        // before the body runs controls the test like a skip mark does. The
+        // runner applies those of the module that collects an inherited test,
+        // not those of the module that writes it.
+        if !scopes.is_empty() && runs_under_a_skip(test, test.collected_file(), scopes) {
+            test.activation_controls
+                .push(super::test_activation::collection_control(
+                    SETUP_SKIP,
+                    super::test_activation::DeclarationSite::Function,
+                ));
+        }
     }
+}
+
+/// The activation control a skipping fixture or setup hook applies.
+const SETUP_SKIP: &str = "skip raised in a fixture or setup hook";
+
+/// Whether a fixture, hook or setup the test runs under skips it (#17964).
+fn runs_under_a_skip(
+    test: &PythonTest,
+    file: &Path,
+    scopes: &BTreeMap<PathBuf, SubstitutionScope>,
+) -> bool {
+    let chain: Vec<&SubstitutionScope> = std::iter::once(file.to_path_buf())
+        .chain(conftest_chain(file))
+        .filter_map(|file| scopes.get(&file))
+        .collect();
+    if chain.is_empty() {
+        return false;
+    }
+    if chain.iter().any(|scope| scope.ambient_skip) {
+        return true;
+    }
+    let own = scopes.get(file);
+    if let (Some((class, _)), Some(own)) = (test.qualified_name.rsplit_once('.'), own)
+        && own.skipping_classes.iter().any(|listed| listed == class)
+    {
+        return true;
+    }
+    nearest_fixture::runs_a_skipping_fixture(test, &chain, own.is_some())
 }
 
 /// What the fixtures, hooks and setup a test runs under substitute.

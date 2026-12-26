@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: price", "owner_kind: function", "static_limit mocked_module: related test uses patch/mock/monkeypatch module syntax", "test_framework: pytest (test_price)", "test_verify_command: python -m pytest tests/test_calc.py::test_price (test_price)", "related_test_relation: import_alias_call (test_price)", "test_oracle: exact_value strong (test_price)"],
-      "missing": ["Static limit `mocked_module`: fixture `stand_in` in `tests/conftest.py`, which related test `test_price` runs under, uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics."],
+      "missing": ["Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics."],
       "assertion_texts": {
       },
       "activation": {

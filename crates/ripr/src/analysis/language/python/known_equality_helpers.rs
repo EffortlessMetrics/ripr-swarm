@@ -45,11 +45,49 @@ use rustpython_parser::ast::{Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// Recheck the workspace at projection time. The cached per-file answer only
+/// establishes the spelling in the test, which stays the same if a sibling
+/// module or a configured package appears later.
+pub(super) fn workspace_libraries(
+    root: &Path,
+) -> impl FnMut(&Path, KnownEqualityLibrary) -> bool + '_ {
+    let mut directories = BTreeMap::new();
+    move |file, library| {
+        let dir = file.parent().unwrap_or(Path::new(""));
+        let (numpy, assertpy) = *directories.entry(dir.to_owned()).or_insert_with(|| {
+            let Some(roots) = super::collection_config::library_import_roots(root, dir) else {
+                return (false, false);
+            };
+            let external = |name: &str| {
+                roots.iter().all(|base| match std::fs::metadata(base) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                    Ok(metadata) if metadata.is_dir() => {
+                        let module = PathBuf::from(format!("{name}.py"));
+                        !crate::analysis::disk_spelling::is_file_exactly(&base.join(&module))
+                            && !crate::analysis::disk_spelling::is_file_exactly(
+                                &base.join(module.with_extension("pyc")),
+                            )
+                            && !super::module_value::initializer_in_package(&base.join(name))
+                            && !super::module_value::extension_beside(base, &module)
+                    }
+                    _ => false,
+                })
+            };
+            (external("numpy"), external("assertpy"))
+        });
+        match library {
+            KnownEqualityLibrary::NumpyTesting => numpy,
+            KnownEqualityLibrary::Assertpy => assertpy,
+        }
+    }
+}
+
 /// Re-read every provable numpy.testing / assertpy equality candidate as the
 /// comparison it runs.
 pub(super) fn credit_known_equality_helpers<'a>(
     tests: &mut [PythonTest],
     read_source: impl Fn(&Path) -> Option<&'a str> + Sync,
+    mut external_library: impl FnMut(&Path, KnownEqualityLibrary) -> bool,
 ) {
     let uses_helper = |test: &PythonTest| {
         test.assertions
@@ -98,7 +136,10 @@ pub(super) fn credit_known_equality_helpers<'a>(
             let Some(helper) = &assertion.known_equality_helper else {
                 continue;
             };
-            if helper.established == Some(true) && !broadcasts_a_scalar(helper) {
+            if helper.established == Some(true)
+                && !broadcasts_a_scalar(helper)
+                && external_library(&test.file, helper.library)
+            {
                 assertion.gate_text = format!("assert {} == {}", helper.left, helper.right);
                 assertion.oracle_kind = OracleKind::ExactValue;
                 assertion.oracle_strength = OracleStrength::Strong;

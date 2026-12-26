@@ -1,0 +1,2 @@
+crates/ripr/tests/config_validate_workspace_root.rs|Command::new|1|cli-tests|Runs the built ripr binary (CARGO_BIN_EXE_ripr) as `config validate` and `config show` in a scratch Cargo workspace under the temp dir to pin which ripr.toml validate reads from a subdirectory. No shell, network, or repository mutation; bounded by `.output()`.
+crates/ripr/tests/config_validate_workspace_root.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
