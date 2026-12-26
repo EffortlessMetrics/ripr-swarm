@@ -119,7 +119,7 @@ fn shrink(baseline: &str, current: &str) -> Result<Shrunk, String> {
     );
     Ok(Shrunk {
         kept,
-        warnings: baseline_update_warnings(&report).to_vec(),
+        warnings: baseline_update_warnings(&report),
         build: updated["subject"]["analyzer_version"].clone(),
     })
 }

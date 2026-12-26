@@ -339,18 +339,11 @@ fn baseline_update(args: &[String]) -> Result<(), String> {
             output::baseline_update::baseline_update_migrated_count(&report)
         );
     }
-    // One reason on screen, so a run that removed nothing says why (#21852);
-    // the ledger just written holds the rest.
     let warnings = output::baseline_update::baseline_update_warnings(&report);
-    if let Some((first, rest)) = warnings.split_first() {
+    if !warnings.is_empty() {
         eprintln!("Warnings: {}", warnings.len());
-        eprintln!("Warning: {first}");
-        if !rest.is_empty() {
-            eprintln!(
-                "{} more under `warnings` in {}",
-                rest.len(),
-                output::path::human_path(&out)
-            );
+        for warning in warnings {
+            eprintln!("Warning: {warning}");
         }
     }
     Ok(())

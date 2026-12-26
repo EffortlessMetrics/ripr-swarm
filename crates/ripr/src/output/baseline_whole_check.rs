@@ -38,8 +38,7 @@ pub(super) struct WholeCheckFacts {
     /// move or a reformat changes a gap's id, so it may be a missing one.
     unrecorded_gap: Option<String>,
     /// The same per file for findings ripr could not classify or give an id.
-    /// The baseline
-    /// never records those, so only the entry's own file is suspect.
+    /// The baseline never records those, so only the entry's own file is suspect.
     unclassified_in_file: BTreeMap<String, String>,
 }
 

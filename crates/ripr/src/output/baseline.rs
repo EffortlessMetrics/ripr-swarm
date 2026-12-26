@@ -187,7 +187,7 @@ pub(super) fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, S
         return Err(format!(
             "check analysis outcome is `{}` (analysis_complete = {complete}), not a complete whole-repository run; a partial run would baseline only part of the repository; run `ripr check --candidate-tree HEAD --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
             kind.unwrap_or("unknown")
-        ));
+        ) + &limitation_recoveries(outcome));
     }
     // A findings-budget-bounded document is a prefix, not the whole set (#5203,
     // #9010): the omitted lowest-priority gaps would later read as new debt.
@@ -234,6 +234,46 @@ pub(super) fn check_finding_identity(finding: &Value) -> (Option<String>, Option
         string_field(finding.get("canonical_gap_id"))
             .or_else(|| string_field(finding.pointer("/canonical_gap/id"))),
         string_field(finding.pointer("/probe/file")).map(|path| normalize_fallback_path(&path)),
+    )
+}
+
+/// Limitations the partial-run refusal spells out before it counts the rest.
+const MAX_NAMED_LIMITATIONS: usize = 5;
+
+/// What made the run partial, from the artifact's own limitations (#20368).
+/// Each entry quotes the producer's recovery, because the producer command
+/// alone repeats the same partial run. Empty when the artifact names none.
+fn limitation_recoveries(outcome: &Value) -> String {
+    let limitations = outcome
+        .pointer("/outcome/limitations")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if limitations.is_empty() {
+        return String::new();
+    }
+    let mut named = limitations
+        .iter()
+        .take(MAX_NAMED_LIMITATIONS)
+        .map(|limitation| {
+            let text = |pointer: &str| limitation.pointer(pointer).and_then(Value::as_str);
+            let place = text("/path").map_or_else(String::new, |path| format!(" in {path}"));
+            format!(
+                "`{}`{place}: {}",
+                text("/kind").unwrap_or("unknown"),
+                text("/recovery/detail").unwrap_or("the artifact records no recovery")
+            )
+        })
+        .collect::<Vec<_>>();
+    let rest = limitations.len().saturating_sub(MAX_NAMED_LIMITATIONS);
+    if rest > 0 {
+        named.push(format!(
+            "{rest} more in analysis_outcome.outcome.limitations"
+        ));
+    }
+    format!(
+        "; before that rerun, fix what limited this one: {}",
+        named.join("; ")
     )
 }
 

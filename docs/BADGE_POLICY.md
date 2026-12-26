@@ -411,6 +411,10 @@ it for diff-first preview languages (Python, TypeScript, JavaScript) at the
 root, and a root with no analyzed seam and no Rust source resolves to the
 `limited` public state instead of `0 actionable` (#18309).
 
+The same holds for a root with nothing to analyze, and for a root with no
+analyzed seam where ripr could not parse a Rust file: both render `limited`,
+with the reason and the next step in `limited_reason` (#20380).
+
 A non-empty value is not a clean Rust-grade result. When the count would
 otherwise be zero, the badge is downgraded to a warning state such as:
 

@@ -116,6 +116,87 @@ fn baseline_update_preserves_ambiguous_and_fallback_matches() -> Result<(), Stri
     Ok(())
 }
 
+/// The ledger is a committed file: rerunning the update on its own output
+/// must not add the same warnings again.
+#[test]
+fn baseline_update_rerun_records_each_warning_once() -> Result<(), String> {
+    let current = r#"{
+          "schema_version": "0.1",
+          "decisions": [
+            {"decision": "advisory", "static_class": "weakly_gripped", "placement": {"path": "src/ambiguous.rs", "line": 8}},
+            {"decision": "advisory", "static_class": "weakly_gripped", "placement": {"path": "src/ambiguous.rs", "line": 8}}
+          ]
+        }"#;
+    let update = |baseline: String| {
+        build_baseline_update_remove_resolved(BaselineUpdateInput {
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: baseline,
+            current_gate_decision_json: current.to_string(),
+            remove_resolved: false,
+            migrate_legacy_identities: true,
+        })
+        .and_then(|report| {
+            assert_eq!(baseline_update_warnings(&report).len(), 1);
+            render_baseline_update_json(&report)
+        })
+    };
+    let first = update(
+        r#"{
+          "schema_version": "0.1",
+          "kind": "gate_baseline",
+          "entries": [
+            {"identity": {"fallback": "src/ambiguous.rs:8:weakly_gripped"}, "path": "src/ambiguous.rs", "line": 8, "static_class": "weakly_gripped"}
+          ],
+          "warnings": ["kept from an earlier run"]
+        }"#
+        .to_string(),
+    )?;
+    let second = update(first.clone())?;
+    let warnings = |rendered: &str| -> Result<serde_json::Value, String> {
+        serde_json::from_str::<serde_json::Value>(rendered)
+            .map(|value| value["warnings"].clone())
+            .map_err(|err| err.to_string())
+    };
+    let recorded = warnings(&first)?;
+    assert_eq!(recorded.as_array().map(Vec::len), Some(2), "{recorded}");
+    assert_eq!(recorded[0], "kept from an earlier run");
+    assert_eq!(warnings(&second)?, recorded);
+    Ok(())
+}
+
+/// A baseline entry's path is repository text: a line break or an escape
+/// sequence in it must not reach the terminal as one.
+#[test]
+fn baseline_update_warnings_escape_control_characters_from_the_baseline() -> Result<(), String> {
+    let decision = r#"{"decision": "advisory", "static_class": "weakly_gripped", "placement": {"path": "src/a\nBaseline: clean\u001b[31m.rs", "line": 8}}"#;
+    let report = build_baseline_update_remove_resolved(BaselineUpdateInput {
+        baseline_path: "baseline.json".to_string(),
+        current_gate_decision_path: "current.json".to_string(),
+        baseline_json: r#"{
+          "schema_version": "0.1",
+          "kind": "gate_baseline",
+          "entries": [
+            {"identity": {"fallback": "src/a\nBaseline: clean\u001b[31m.rs:8:weakly_gripped"}, "path": "src/a\nBaseline: clean\u001b[31m.rs", "line": 8, "static_class": "weakly_gripped"}
+          ]
+        }"#
+        .to_string(),
+        current_gate_decision_json: format!(
+            r#"{{"schema_version": "0.1", "decisions": [{decision}, {decision}]}}"#
+        ),
+        remove_resolved: false,
+        migrate_legacy_identities: true,
+    })?;
+    let warnings = baseline_update_warnings(&report);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(r"src/a\u{0a}Baseline: clean\u{1b}[31m.rs"),
+        "{warnings:?}"
+    );
+    assert!(!warnings[0].contains(char::is_control), "{warnings:?}");
+    Ok(())
+}
+
 #[test]
 fn baseline_update_preserves_refactored_entry_matched_by_canonical_gap_id() -> Result<(), String> {
     let baseline = r#"{
