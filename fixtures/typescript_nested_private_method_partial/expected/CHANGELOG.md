@@ -62,3 +62,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_nested_private_method_partial (6)
+
+Reason:
+RIPR-SPEC-0243: an owner shape ripr does not read is checked separately, not retried (#20705)
+
+Command:
+`cargo xtask goldens bless typescript_nested_private_method_partial --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

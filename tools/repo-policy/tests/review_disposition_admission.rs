@@ -497,7 +497,7 @@ fn issue_8157_narrative_false_positive_controls() -> Result<(), String> {
 fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
     let head = "a".repeat(40);
     let at = "2026-11-11T11:00:28Z";
-    let cases: [(&str, bool); 67] = [
+    let cases: [(&str, bool); 74] = [
         // The strip-exercising control: this admits only because the strip ran.
         ("REVIEW_READY\nResolved with no code change needed.", true),
         (
@@ -533,6 +533,23 @@ fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
         ("REVIEW_READY\nA change is needed.", false),
         ("REVIEW_READY\nChanges required.", false),
         ("REVIEW_READY\nRepairs required.", false),
+        // #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            true,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", true),
+        ("REVIEW_READY\nNo schema change is required.", true),
+        ("REVIEW_READY\nCache version change is needed.", false),
+        (
+            "REVIEW_READY\nNo cache version change needed. The build is red.",
+            false,
+        ),
+        ("REVIEW_READY\nNo findings and schema change needed.", false),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            false,
+        ),
         (
             "REVIEW_READY\nNo code change needed, but repairs required.",
             false,

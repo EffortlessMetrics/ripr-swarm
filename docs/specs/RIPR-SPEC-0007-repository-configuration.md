@@ -744,9 +744,15 @@ candidate (a depth-1 CI checkout that fetched only its own commit, a
 repository whose branch is neither `main` nor `master` with no `origin/HEAD`),
 a bare `ripr check` stops with that search's message. Doctor records an
 advisory `git_default_base` check whose evidence ends with that same message,
-keeps exit 0 when the other checks pass, and recommends
-`ripr check --base REF` bound to the diagnosed root instead of a bare
-`ripr check`. The probe runs only after `HEAD` resolved, so an unanswered Git
+keeps exit 0 when the other checks pass, and recommends a check with an
+explicit base, bound to the diagnosed root, instead of a bare `ripr check`.
+The command never carries a placeholder (#17363): it names a branch that shares
+history with `HEAD` and lacks commits on it, from the same branch search as the
+message above; else `--base HEAD~1` when `HEAD` has a parent; else, on the
+first commit, `--base HEAD --worktree`, with a note that only uncommitted
+tracked edits can be compared. A shallow clone, a set `analysis.base_ref`, or
+an unanswered Git probe names no command and points to the repair in the check
+above. The probe runs only after `HEAD` resolved, so an unanswered Git
 never produces the advisory, and a failed prerequisite still outranks it.
 
 When the repository is mid-merge, mid-rebase, mid-am, mid-cherry-pick or
@@ -859,9 +865,11 @@ languages,
 when ripr doctor runs with the human screen,
 then the detected-languages line says where the scan looked and names the
 languages the loaded ripr.toml enables, instead of "none detected" (#15195);
-and with no loaded ripr.toml the line still says "none detected";
+and with no ripr.toml the line and the JSON list rust when the cargo_toml
+check credits a crate below the root, and the line says "none detected" when
+nothing is credited (#21034);
 and any detected language keeps the ordinary detected-languages line;
-and the marker scan and doctor JSON output are unchanged.
+and the marker scan is unchanged.
 ```
 
 ### Literal artifact-root rule excludes no source sibling

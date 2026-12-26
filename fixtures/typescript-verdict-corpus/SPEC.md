@@ -40,7 +40,7 @@ license. They are grouped by test runner below.
   `toMatchObject` (RIPR-SPEC-0250 example 8). Removing lowercase
   normalization preserves the tested hostname. Replacing the input with
   uppercase text makes the same test detect the edit. Both versions ran
-  with Node 24.22.1 and Vitest 4.0.8.
+  with Node 22.24.0 and Vitest 4.1.11.
 - vitest hostile inputs: `authored-ts-vitest-hostile` (a CRLF source, a
   tab-indented source with no final newline, non-ASCII identifiers and
   literals, a single minified line, `it.skip` and `describe.skip` pins,

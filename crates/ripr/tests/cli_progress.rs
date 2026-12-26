@@ -834,6 +834,61 @@ fn check_unwritable_artifact_projects_failed_not_completed() -> Result<(), Strin
     Ok(())
 }
 
+/// #17342: a `--diff` file that is not a usable unified diff is input the
+/// user can fix. The report, error and exit 2 stay; no `failed` progress line
+/// accompanies them. The artifact-write control above still projects `failed`.
+#[test]
+fn check_unusable_diff_prints_error_without_a_failed_progress_line() -> Result<(), String> {
+    let fixture = DiffFixture::new()?;
+    let root = fixture.0.display().to_string();
+    let cases = [
+        ("prose.diff", "this is prose, not a unified diff\n"),
+        (
+            "truncated.diff",
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n+pub fn extra() {}\n",
+        ),
+    ];
+    for (name, text) in cases {
+        let path = fixture.0.join(name);
+        std::fs::write(&path, text).map_err(|error| format!("write {name}: {error}"))?;
+        let diff = path.display().to_string();
+        let fanout = fixture.0.join(format!("{name}.out")).display().to_string();
+        // The `--output-dir` set returns the same refusal from its own path.
+        for extra in [vec![], vec!["--output-dir", fanout.as_str()]] {
+            let output = ripr()
+                .args(["check", "--root", root.as_str(), "--diff", diff.as_str()])
+                .args(&extra)
+                .output()
+                .map_err(|error| format!("run ripr check on {name}: {error}"))?;
+            let stderr = stderr_text(&output);
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{name} {extra:?} keeps exit 2: {stderr}"
+            );
+            assert!(
+                stderr.contains(
+                    "ripr: check: analysis could not complete (unsupported_input); see the emitted report's limitations and recovery routes"
+                ),
+                "{name} {extra:?} must still print the real error: {stderr}"
+            );
+            assert!(
+                stderr.contains("ripr progress: building_output [diff]"),
+                "{name} {extra:?} still discloses the real work: {stderr}"
+            );
+            assert!(
+                !stderr.contains("ripr progress: failed"),
+                "{name} {extra:?} must not project failed: {stderr}"
+            );
+            assert!(
+                !stderr.contains("ripr progress: completed"),
+                "{name} {extra:?} must not project completed: {stderr}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// #9244 item 9: a `context --at` selector miss is a user-fixable refusal. The
 /// real error and exit code stay, but no `ripr progress: failed` line precedes
 /// it; the artifact-write control above still projects `failed`.

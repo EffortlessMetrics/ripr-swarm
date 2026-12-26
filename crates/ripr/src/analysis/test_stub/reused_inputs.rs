@@ -80,7 +80,7 @@ const STANDARD_DERIVES: [&str; 9] = [
 
 /// Standard macros a test module may call without blocking the copy; none
 /// can emit an item.
-const STANDARD_MACROS: [&str; 20] = [
+pub(super) const STANDARD_MACROS: [&str; 20] = [
     "assert",
     "assert_eq",
     "assert_ne",
