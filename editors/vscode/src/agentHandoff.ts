@@ -33,7 +33,13 @@ import type {
   RiprReceiptArtifactStatus
 } from './client';
 import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
-import { blockedRepairStart, REPAIR_START_ACTION_NAME, type BlockedRepairStart } from './repairStart';
+import {
+  blockedRepairStart,
+  REPAIR_START_ACTION_NAME,
+  REPAIR_START_NEEDS_SETTINGS_REASON,
+  settingsFallbackStartMessage,
+  type BlockedRepairStart
+} from './repairStart';
 import { repairUnavailableMessage } from './repairUnavailableMessage';
 import { contextMissMessage, nearestFindingLine, parseContextMiss, type ContextMiss } from './contextMiss';
 import { commandAtCursor, isRiprFinding, riprDiagnosticsAtCursor, type CursorActionRequest } from './cursorActions';
@@ -1230,6 +1236,15 @@ export class AgentHandoffController {
           return;
         }
         if (blocked?.actionName === REPAIR_START_ACTION_NAME) {
+          // #21633: under settings that never offer a guided start, the
+          // shown finding still has a related test and a context packet.
+          // Use those instead of only asking for two setting changes.
+          if (
+            blocked.reasonCode === REPAIR_START_NEEDS_SETTINGS_REASON
+            && await this.tryOpenFindingRelatedTest(editor.document.uri, finding)
+          ) {
+            return;
+          }
           this.host.runtime.showInformationMessage(`ripr cannot start this repair yet. ${blocked.reason}`);
           return;
         }
@@ -1313,6 +1328,66 @@ export class AgentHandoffController {
       // refused open has already said why, so it gets no note.
       this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
     }
+  }
+
+  /**
+   * The settings fallback of Start Current Repair (#21633): run the
+   * finding's own copy-context action, then open the related test its code
+   * lens names. `false` when the line has no related-test lens or the open is
+   * refused, so the caller says why there is no start. Runs no ripr command
+   * and edits nothing.
+   */
+  private async tryOpenFindingRelatedTest(uri: vscode.Uri, finding: vscode.Diagnostic): Promise<boolean> {
+    let open: vscode.Command | undefined;
+    let copy: vscode.Command | undefined;
+    try {
+      const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>(
+        'vscode.executeCodeLensProvider',
+        uri,
+        100
+      );
+      open = (lenses ?? [])
+        .filter((lens) => lens.range.start.line === finding.range.start.line)
+        .map((lens) => lens.command)
+        .find((command) => command?.command === 'ripr.openRelatedTest');
+      if (!open) {
+        return false;
+      }
+      const actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+        'vscode.executeCodeActionProvider',
+        uri,
+        finding.range
+      );
+      copy = (actions ?? [])
+        .map(commandForAction)
+        .find((command) => command?.command === 'ripr.copyContext');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.host.output.appendLine(`ripr start current repair could not read the related test: ${message}`);
+      if (!open) {
+        return false;
+      }
+    }
+    // Copy first: the copy reads the finding in the active editor. It
+    // reports its own success or failure.
+    if (copy) {
+      try {
+        await vscode.commands.executeCommand(copy.command, ...(copy.arguments ?? []));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.host.output.appendLine(`ripr start current repair could not copy the finding context: ${message}`);
+      }
+    }
+    const opened = await vscode.commands.executeCommand<unknown>(open.command, ...(open.arguments ?? []));
+    if (opened !== true) {
+      return false;
+    }
+    const first = open.arguments?.[0] as { test_name?: unknown } | undefined;
+    const testName = typeof first?.test_name === 'string' && first.test_name.trim() !== ''
+      ? first.test_name.trim()
+      : undefined;
+    this.host.runtime.showInformationMessage(settingsFallbackStartMessage(testName));
+    return true;
   }
 
   /**

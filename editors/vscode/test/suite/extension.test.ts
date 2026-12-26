@@ -1942,6 +1942,117 @@ suite('Extension Smoke', () => {
   }
 
   for (const { mode, title } of [
+    { mode: 'opens', title: 'opens the related test and runs the copy action when the settings offer no guided start (#21633)' },
+    { mode: 'refused', title: 'keeps the settings reason when the related test cannot be opened (#21633)' },
+    { mode: 'deferred', title: 'does not use the settings fallback for a deferred start (#21633)' },
+  ]) {
+    test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const reason = 'Your ripr settings skip repair spots, so there is no repair start here.';
+      const context = createControllerTestContext({
+        lspResult: [{
+          title: 'Start repair: copy repair command',
+          kind: 'quickfix.ripr.inspect',
+          disabled: { reason },
+          data: {
+            action_name: 'copy_agent_repair_command',
+            disabled_reason: mode === 'deferred' ? 'seam_evidence_deferred' : 'seam_inventory_not_enabled',
+          },
+        }],
+      });
+      const relativePath = `src/start-settings-fallback-${mode}.rs`;
+      const testPath = `tests/start-settings-fallback-${mode}.rs`;
+      const uri = workspaceFileUri(relativePath);
+      const testUri = mode === 'refused'
+        ? vscode.Uri.file(path.join(os.tmpdir(), 'ripr-outside-workspace', 'settings-fallback.rs'))
+        : workspaceFileUri(testPath);
+      const collection = vscode.languages.createDiagnosticCollection('ripr-start-settings-fallback');
+      const disposables: vscode.Disposable[] = [];
+      try {
+        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
+        await writeWorkspaceFile(testPath, '#[test]\nfn big_order() {}\n');
+        const document = await vscode.workspace.openTextDocument(uri);
+        const editor = await vscode.window.showTextDocument(document);
+        editor.selection = new vscode.Selection(new vscode.Position(0, 2), new vscode.Position(0, 2));
+        const diagnostic = new vscode.Diagnostic(
+          new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
+          'weakly exposed',
+          vscode.DiagnosticSeverity.Warning
+        );
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'weakly_exposed';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = { finding_id: 'probe:near:1:predicate' };
+        collection.set(uri, [diagnostic]);
+        const selector = { language: 'rust', scheme: 'file' };
+        disposables.push(vscode.languages.registerCodeLensProvider(selector, {
+          provideCodeLenses: () => [new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
+            title: 'ripr: 2 related tests',
+            command: 'ripr.openRelatedTest',
+            arguments: [{ uri: testUri.toString(), line: 2, test_name: 'big_order' }],
+          })],
+        }));
+        disposables.push(vscode.languages.registerCodeActionsProvider(selector, {
+          provideCodeActions() {
+            const inspect = new vscode.CodeAction('Inspect finding: copy context packet', vscode.CodeActionKind.QuickFix);
+            inspect.command = {
+              title: 'Inspect finding: copy context packet',
+              command: 'ripr.copyContext',
+              arguments: [{ label: 'repair_card', packet: 'settings fallback context' }],
+            };
+            return [inspect];
+          },
+        }));
+
+        await context.controller.start();
+        await writeClipboardText('settings-fallback-sentinel');
+        await waitForCodeAction(uri, diagnostic.range, (action) => action.title === 'Inspect finding: copy context packet');
+        await context.controller.startCurrentRepair();
+
+        const active = vscode.window.activeTextEditor?.document.uri.toString();
+        const refusal = `ripr cannot start this repair yet. ${reason}`;
+        assert.ok(!context.runRiprCalls.some((call) => call.args[0] === 'agent' && call.args[1] === 'repair'));
+        if (mode === 'opens') {
+          assert.strictEqual(active, testUri.toString(), 'the related test opens');
+          // The finding's own copy action ran before the test opened: the
+          // direct packet it carries is on the clipboard.
+          assert.strictEqual(
+            await waitForClipboardText((text) => text === 'settings fallback context'),
+            'settings fallback context'
+          );
+          assert.ok(
+            context.infoMessages.includes(
+              'ripr opened the related test, big_order, for this finding. '
+                + 'Check what the test asserts, then add the missing check the finding names. '
+                + 'A guided repair start needs ripr.diagnosticProfile "full" and ripr.seamDiagnostics on.'
+            ),
+            context.infoMessages.join(' | ')
+          );
+          assert.ok(!context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
+        } else {
+          assert.strictEqual(active, uri.toString(), 'the source editor stays active');
+          assert.ok(context.infoMessages.includes(refusal), context.infoMessages.join(' | '));
+          assert.ok(
+            !context.infoMessages.some((message) => message.startsWith('ripr opened the related test')),
+            context.infoMessages.join(' | ')
+          );
+          if (mode === 'deferred') {
+            assert.strictEqual(await vscode.env.clipboard.readText(), 'settings-fallback-sentinel');
+          }
+        }
+      } finally {
+        for (const disposable of disposables) {
+          disposable.dispose();
+        }
+        collection.dispose();
+        await context.dispose();
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await removeWorkspacePath(relativePath);
+        await removeWorkspacePath(testPath);
+      }
+    });
+  }
+
+  for (const { mode, title } of [
     { mode: 'auto', title: 'says why it opened the related test when nothing can be started (#18817)' },
     { mode: 'packet', title: 'adds no related-test note when it runs a repair packet' },
     { mode: 'refused', title: 'adds no related-test note when the open is refused (#18817)' },
