@@ -227,6 +227,19 @@ pub(crate) const PROXIMITY_ONLY_REACH_MARKER: &str = "; tests share only ";
 
 /// The Python producer's `python -m unittest` verify prefix.
 pub(crate) const PYTHON_UNITTEST_VERIFY_PREFIX: &str = "python -m unittest ";
+
+/// The shell-quoted label of a `<interpreter> -m unittest <label>` command
+/// whose interpreter is PATH `python` or the project venv's, the same set a
+/// pytest route may name (#20823).
+pub(crate) fn python_unittest_verify_label(command: &str) -> Option<&str> {
+    ripr_contract::domain::PYTEST_VERIFY_INTERPRETERS
+        .into_iter()
+        .find_map(|interpreter| {
+            command
+                .strip_prefix(interpreter)?
+                .strip_prefix(" -m unittest ")
+        })
+}
 /// Django's own runner (#18098): `manage.py test` takes the same dotted
 /// unittest label, so the producer swaps only this prefix for a Django test
 /// module whose project `manage.py` names the settings module.
@@ -242,7 +255,7 @@ pub(crate) fn python_django_manage_test_display(unittest_display: &str) -> Optio
 /// A Python verify command run by a unittest-style runner: `python -m
 /// unittest` or Django's `python manage.py test` (#18098).
 pub(crate) fn is_python_unittest_style_verify_command(command: &str) -> bool {
-    command.starts_with(PYTHON_UNITTEST_VERIFY_PREFIX)
+    python_unittest_verify_label(command).is_some()
         || command.starts_with(PYTHON_DJANGO_MANAGE_TEST_PREFIX)
 }
 
@@ -377,6 +390,11 @@ pub(crate) fn python_static_limit_guidance(
 
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
+/// The same, for a withheld collapsed conditional (#20257).
+pub(crate) const COLLAPSED_CONDITIONAL_NEXT_STEP: &str = "Look for an input on which the old and the new code return different results. If there is one, make sure a test passes it and asserts the exact result. If there is none, the edit may be behavior-preserving. No repair packet is emitted, because the related test's own call is not shown to be such an input.";
+/// The same sharing for a return replaced by a literal every related exact
+/// assertion already expects (#18936).
+pub(crate) const RETURNED_LITERAL_NEXT_STEP: &str = "Add a case where the replaced expression gives a result other than the new literal, and expect that result; every related exact assertion already expects the literal.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
 
 /// Evidence-line prefix the TypeScript preview classifier writes on a

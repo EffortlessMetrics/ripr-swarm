@@ -1936,7 +1936,14 @@ pub(super) fn command_payload_is_safe(root: &Path, command: &str) -> bool {
 /// (#8153).
 fn command_payload_is_safe_for(root: &Path, command: &str, windows: bool) -> bool {
     let trimmed = command.trim();
-    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+    // Control and invisible formatting characters act on the terminal the
+    // command is pasted into, or hide part of it from the reader; no producer
+    // writes one.
+    if trimmed.is_empty()
+        || trimmed.chars().any(|character| {
+            character == '\n' || crate::agent::loop_commands::needs_terminal_escape(character)
+        })
+    {
         return false;
     }
     let Some(trimmed) = strip_workspace_redirect_for(root, trimmed, windows) else {
@@ -2594,7 +2601,7 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         [
             ".venv/bin/python" | "venv/bin/python",
             "-m",
-            "pytest",
+            "pytest" | "unittest",
             arguments @ ..,
         ] => Some(arguments),
         // TypeScript verify commands (RIPR-SPEC-0085). Package scripts first,

@@ -1653,3 +1653,48 @@ fn omitted_files_past_the_budget_refuse_every_owner() -> Result<(), String> {
     assert_eq!(refused(&["other/src/missing.rs".into()])?, [false, false]);
     Ok(())
 }
+
+/// A changed function is found among its siblings by offset. Numbering the
+/// lines of every sibling read the file from its start for each of them, for
+/// every changed function (#17226).
+#[test]
+fn checking_one_function_does_not_number_its_siblings() -> Result<(), String> {
+    let numberings = |siblings: usize| -> Result<usize, String> {
+        let source = |value: u8| {
+            let mut text = String::new();
+            for n in 0..siblings {
+                text.push_str(&format!("pub fn other_{n}() -> u8 {{\n    0\n}}\n"));
+            }
+            text.push_str(&format!("pub fn subject() -> u8 {{\n    {value}\n}}\n"));
+            text
+        };
+        let before = LINE_NUMBERINGS.with(std::cell::Cell::get);
+        let base =
+            verify(&source(7), &source(9), "subject", "9")?.ok_or("in-place change refused")?;
+        assert_eq!(base.old_text, "pub fn subject() -> u8 {\n    7\n}");
+        Ok(LINE_NUMBERINGS.with(std::cell::Cell::get) - before)
+    };
+    let few = numberings(2)?;
+    assert!(few > 0, "the counter must see the subject's own lines");
+    assert_eq!(few, numberings(60)?);
+    Ok(())
+}
+
+#[test]
+fn a_line_extent_holds_exactly_the_offsets_numbered_as_that_line() {
+    for source in ["", "\n", "a", "a\n", "a\nbc\n\nd", "\u{e9}\r\nb\r\n"] {
+        let offsets = || (0..=source.len()).filter(|at| source.is_char_boundary(*at));
+        let last = source.matches('\n').count() + 1;
+        for line in 1..=last {
+            let extent = line_extent(source, line);
+            for at in offsets() {
+                assert_eq!(
+                    extent.as_ref().is_some_and(|extent| extent.contains(&at)),
+                    line_of(source, at) == Some(line),
+                    "{source:?} line {line} offset {at}"
+                );
+            }
+        }
+        assert_eq!(line_extent(source, last + 1), None, "{source:?}");
+    }
+}

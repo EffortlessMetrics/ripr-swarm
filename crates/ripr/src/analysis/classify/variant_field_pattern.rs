@@ -272,8 +272,36 @@ fn literal_head_offsets<'m>(masked: &'m str, last: &'m str) -> impl Iterator<Ite
                 .next_back()
                 .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
             let after = masked[at + last.len()..].trim_start();
-            before_ok && (after.starts_with('{') || after.starts_with("::<"))
+            before_ok
+                && (after.starts_with('{') || after.starts_with("::<"))
+                && !opens_match_arm(&masked[at + last.len()..])
         })
+}
+
+/// #20616: whether a `Last {..}` head whose text goes on with `after` is a
+/// whole match-arm pattern (`Last { c, index } =>` in a `Display` impl, or
+/// `Err(Last { .. }) =>`): it reads a value and builds none.
+fn opens_match_arm(after: &str) -> bool {
+    let after = after.trim_start();
+    if !after.starts_with('{') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (at, byte) in after.bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return after[at + 1..]
+                        .trim_start_matches(|ch: char| ch == ')' || ch.is_whitespace())
+                        .starts_with("=>");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The scrutinee and pattern operands of a pattern assertion, with the

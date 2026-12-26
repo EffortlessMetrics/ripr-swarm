@@ -28,7 +28,10 @@ pub(crate) struct CollapsedTernary {
 }
 
 impl CollapsedTernary {
-    /// The missing-evidence line for the owner.
+    /// The missing-evidence line for the owner. It speaks only about the
+    /// changed line: the dropped arm may live on in a callee, a sibling method
+    /// or another file, and an unchanged guard or default may already handle
+    /// the input that selected it (#20257).
     pub(crate) fn limitation(&self, owner: &str) -> String {
         let (when, kept) = if self.kept_consequent {
             ("falsy", "true")
@@ -36,8 +39,22 @@ impl CollapsedTernary {
             ("truthy", "false")
         };
         format!(
-            "The change to `{owner}` collapses the conditional `{} ? .. : ..` to its {kept}-branch arm, and no related test is shown to pass an input on which `{}` is {when}; an exact assertion on any other input never enters the removed arm `{}` and passes on both versions. Add a case whose input makes `{}` {when}. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases are not credited.",
-            self.condition, self.condition, self.removed_arm, self.condition
+            "On its changed line, `{owner}` collapses the conditional `{} ? .. : ..` to its {kept}-branch arm and drops `{}`. No related test is shown to pass an input on which `{}` is {when} and the two arms give different results. If such an input exists and no test passes it, add that case and assert its exact result, unless something else (an earlier guard, a default, the surrounding expression, or another change in this diff) makes the old and the new code return the same value for it. ripr credits such a case only when the conditional was the whole returned expression, it reads the return as running on every call, and it can evaluate the condition and both arms on literal arguments, so this line can stay listed after the case is there.",
+            self.condition, self.removed_arm, self.condition
+        )
+    }
+
+    /// #20257: the missing-evidence line when the diff changes other lines of
+    /// the owner's file and the owner's own change is not shown to be this
+    /// one line. A line pair alone cannot show that the arm is gone:
+    /// `return m ? m[1] : undefined;` becoming `if (!m || ..) { return
+    /// undefined; } return m[1];` keeps both arms. The credit stays withheld,
+    /// because no tested call is shown to tell the versions apart, but the
+    /// line does not claim an arm was removed or name an input.
+    pub(crate) fn limitation_among_other_changes(&self, owner: &str) -> String {
+        format!(
+            "This line of `{owner}` used to hold the conditional `{} ? .. : ..` and now holds one of its arms. The diff also changes other lines in this file, so ripr cannot tell whether an arm was removed or moved. No related test is shown to pass an input on which the old and the new code return different values. If no test yet asserts the exact result for an input the change affects, add one. ripr credits such a case only on a returned expression that it reads as running on every call and that it can evaluate, old and new, on literal arguments, so this line can stay listed after the case is there.",
+            self.condition
         )
     }
 }
@@ -135,21 +152,7 @@ pub(crate) fn ts_collapsed_ternary(old_line: &str, new_line: &str) -> Option<Col
     let text = |from: usize, to: usize| -> String { old[from..to].iter().collect() };
     // The first `?` of a conditional, at any bracket depth: the conditional
     // may be an argument (`f(a ? b : c, d)`), which the arm scan below bounds.
-    let mut question = None;
-    for (index, &c) in masked.iter().enumerate() {
-        if c == '?' {
-            let next = masked.get(index + 1).copied();
-            let optional_chain = next == Some('.')
-                && !masked
-                    .get(index + 2)
-                    .is_some_and(|after| after.is_ascii_digit());
-            if !optional_chain && next != Some('?') && index > 0 && masked[index - 1] != '?' {
-                question = Some(index);
-                break;
-            }
-        }
-    }
-    let question = question?;
+    let question = (1..masked.len()).find(|&index| opens_ternary(&masked, index))?;
     // The matching `:` (nested conditionals in the consequent open more `?`)
     // and the end of the alternate: a delimiter that closes the expression.
     let (mut colon, mut end, mut open, mut depth) = (None, masked.len(), 0usize, 0usize);
@@ -163,16 +166,7 @@ pub(crate) fn ts_collapsed_ternary(old_line: &str, new_line: &str) -> Option<Col
                 }
                 depth -= 1;
             }
-            '?' if depth == 0 => {
-                let next = masked.get(index + 1).copied();
-                let optional_chain = next == Some('.')
-                    && !masked
-                        .get(index + 2)
-                        .is_some_and(|after| after.is_ascii_digit());
-                if !optional_chain && next != Some('?') && masked[index - 1] != '?' {
-                    open += 1;
-                }
-            }
+            '?' if depth == 0 && opens_ternary(&masked, index) => open += 1,
             ':' if depth == 0 && colon.is_none() => {
                 if open == 0 {
                     colon = Some(index);
@@ -226,6 +220,29 @@ pub(crate) fn ts_collapsed_ternary(old_line: &str, new_line: &str) -> Option<Col
             },
         })
     })
+}
+
+/// Whether the `?` at `index` of the masked line is a conditional's `?`: not
+/// `?.` (an optional chain, unless a digit follows, as in `a?.5:b`), not one
+/// of `??` and not an optional marker. #20260: a marker (`proto?: string`,
+/// `(proto?)`, `proto?,`, `proto? = x`, `[string?, number?]`, `{ a?; b? }`)
+/// is followed by `:`, `)`, `,`, `=`, `]`, `;` or `}`, none of which can start
+/// a conditional's consequent.
+fn opens_ternary(masked: &[char], index: usize) -> bool {
+    if masked.get(index) != Some(&'?') {
+        return false;
+    }
+    let next = masked.get(index + 1).copied();
+    let optional_chain = next == Some('.')
+        && !masked
+            .get(index + 2)
+            .is_some_and(|after| after.is_ascii_digit());
+    let previous = index.checked_sub(1).and_then(|at| masked.get(at)).copied();
+    let marker = masked
+        .get(index + 1..)
+        .and_then(|rest| rest.iter().find(|c| !c.is_whitespace()))
+        .is_some_and(|c| matches!(c, ':' | ')' | ',' | '=' | ']' | ';' | '}'));
+    !optional_chain && next != Some('?') && previous != Some('?') && !marker
 }
 
 /// The text before a conditional opens an operand position that takes a whole

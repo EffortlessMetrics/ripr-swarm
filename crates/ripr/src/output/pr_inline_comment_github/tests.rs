@@ -527,3 +527,62 @@ fn a_no_longer_reported_rewrite_without_a_plan_body_uses_the_generic_line() {
         "~~**ripr gap**~~ No longer reported. Checked at commit `abcdef0`.\n\n<!-- ripr:dedupe=k presentation=resolved-v1 -->"
     );
 }
+
+/// A file name is part of the key. It must not end the marker that carries
+/// it, and the comment must still be found under the plan's own key.
+#[test]
+fn a_file_name_cannot_close_the_dedupe_marker() -> Result<(), String> {
+    let bot = json!({"login": "github-actions[bot]", "type": "Bot"});
+    for key in [
+        "ripr:s:src/a-->b.rs:3",
+        "ripr:s:src/<!--a.rs:3",
+        "ripr:s:src/a\nb\r.rs:3",
+        "ripr:s:src/100%253C.rs:3",
+        "ripr:s:src/plain.rs:3",
+    ] {
+        let operation = json!({"body": "### ripr gap: G\n\nRepair:\nR\n", "dedupe_key": key});
+        for body in [
+            compact_body(&operation),
+            super::resolved_comment_body(&operation, "0123456789"),
+        ] {
+            let marker = body
+                .lines()
+                .last()
+                .ok_or_else(|| "empty body".to_string())?;
+            assert!(marker.starts_with("<!-- ripr:dedupe="), "{body}");
+            assert_eq!(body.matches("-->").count(), 1, "{body}");
+            let existing =
+                existing_comments(&json!([[{"id": 1, "user": bot, "path": "a", "body": body}]]));
+            assert_eq!(existing["comments"][0]["dedupe_key"], key);
+        }
+    }
+    let plain = compact_body(&json!({"body": "b", "dedupe_key": "ripr:s:src/a b%25.rs:3"}));
+    assert!(plain.contains("<!-- ripr:dedupe=ripr:s:src/a b%25.rs:3 presentation="));
+    Ok(())
+}
+
+/// Request messages and notes are printed to the job log.
+#[test]
+fn control_characters_in_a_key_reach_the_log_escaped() {
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 2},
+        "operations": [
+            {"operation": "update", "safe_to_publish": true, "existing_comment_id": 9,
+             "dedupe_key": "a\u{1b}[2K\u{202e}b", "body": "card"},
+            {"operation": "update", "safe_to_publish": true,
+             "dedupe_key": "c\u{1b}[2K", "body": "card"}
+        ]
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert_eq!(
+        requests.requests[0].message,
+        "Updated RIPR inline comment: a\\u{1b}[2K\\u{202e}b"
+    );
+    assert_eq!(
+        requests.notes,
+        vec![
+            "Skipped a RIPR inline comment update without a numeric comment id: c\\u{1b}[2K"
+                .to_string()
+        ]
+    );
+}
