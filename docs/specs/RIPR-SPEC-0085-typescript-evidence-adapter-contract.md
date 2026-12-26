@@ -190,6 +190,37 @@ a registered test with the same runner evidence. A quoted pattern such as
 `'a|b'` remains an argument to a single runner; an unquoted pipeline or
 command separator prevents the package-script file fallback (#17146).
 
+For a private npm workspace with a package lock, an explicit member can use
+the root Vitest runner for its own changes (#17529). The root must declare
+Vitest and run `vitest` or `vitest run` directly, with no `pretest`, `posttest`
+or `jest` entry. The command is withheld in each of these cases:
+
+- The member depends on `jest`, `@types/jest`, `ts-jest`, `babel-jest`,
+  `vitest`, `mocha`, `@types/mocha` or `ava`, has a lockfile, `packageManager`
+  or `jest` entry, a `test` or `test:*` script, or any script that names a test
+  runner or `--test`. Typings such as `@types/node` are not a runner.
+- Another root script runs tests in a custom way: it names a runner other than
+  plain Vitest, or runs Vitest with anything besides `run`, `watch`, `--run`,
+  `--watch`, `--coverage`, `--ui` or `--reporter <name>`.
+- Another root script re-invokes a `test` or `test:*` script through `npm`,
+  `pnpm` or `yarn` with anything after the script name. Without arguments, the
+  target script is judged on its own.
+- A Vitest, Vite or Jest config file sits at the root, in the member, or in a
+  directory above the root up to the repository top.
+
+A runner is a whole script word, such as `jest` or `node_modules/.bin/jest`,
+or a word ending in `-runner`; a file name such as `tsconfig.vitest.json` is
+not one. A `-c` or `--config` flag on another tool does not count.
+The rule accepts literal members and single-level trailing `/*` patterns.
+The related test must be a call to an imported Vitest `it` or `test` at top
+level, outside `describe`, in a `.test` or `.spec` JavaScript or TypeScript
+file that is not under a `cypress` or `dist` directory. The command uses the
+root as its working directory. A test in a sibling package keeps its existing
+route. Known limit: a script that runs tests through a wrapper file
+(`node scripts/unit.js`) is not recognized as a test run. Nor are other wrapper
+CLIs, such as `nx test` or `turbo test`, or runner packages outside the lists
+above.
+
 Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
 global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
 every test passes. That is the one runner option a producer emits, and the
