@@ -5572,7 +5572,10 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
             None => stub.text.contains("ripr: choose `amount`"),
         };
         if !holds {
-            wrong.push(format!("want {copied:?} for:\n{source}\ngot:\n{}", stub.text));
+            wrong.push(format!(
+                "want {copied:?} for:\n{source}\ngot:\n{}",
+                stub.text
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n----\n"));
