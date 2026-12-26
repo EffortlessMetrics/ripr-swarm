@@ -1,9 +1,7 @@
 //! The documented whole-repository baseline route, end to end: create it from
 //! a check, fix a gap, shrink it with the same check (#21852).
 
-#[path = "../common/published_schema.rs"]
-mod published_schema;
-
+use super::artifact_mode_precedence::published_schema;
 use super::{
     assert_success, ignore_remove_dir_all, init_producer_fixture_repo, probe_command, run_git,
     unique_temp_workspace,

@@ -377,7 +377,7 @@ fn a_scoped_incomplete_or_shortened_check_is_refused() -> Result<(), String> {
     let mut shortened = whole.clone();
     shortened["analysis_outcome"]["document_complete"] = json!(false);
     let refuse = |document: &Value| prepare_current(document.to_string(), "{}", root());
-    assert!(refuse(&whole).is_ok());
+    refuse(&whole)?;
     for document in [scoped, partial, shortened] {
         assert!(refuse(&document).is_err(), "{document}");
     }
