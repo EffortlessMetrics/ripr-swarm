@@ -127,15 +127,18 @@ account may create content. Each lane therefore keeps its posts few:
 
 - Create the PR once and correct it by editing its body.
 - Post one marker review for each conclusion on a head. Do not repeat a marker
-  that already admits that head.
+  that already admits that head. If a later review superseded it and the
+  conclusion still holds, post one fresh plain marker.
 - Keep one record comment per PR and edit it in place. It holds the inspection
   record and the
   [continuation block](../PR_AUTOMATION.md#pr-native-continuation-record). Name
   the exact head each section covers, keep open findings, and leave one line for
   the outcome on each earlier head. Every session has the same login, so confirm
   that a comment is this lane's record before editing it.
-- Reply on review threads as `finish-pr` requires. A handback to another actor
-  or a question for the owner can also need its own comment. A later review
+- Reply on review threads as `finish-pr` requires. A
+  [convergence claim](../PR_AUTOMATION.md#claim-before-substantive-work), a
+  handback to another actor or a question for the owner can also need its own
+  comment. A later review
   pass, a progress note or a repeated status does not.
 
 When GitHub refuses a create with a secondary-limit `403`, a `429` or "was

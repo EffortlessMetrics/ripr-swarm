@@ -211,9 +211,12 @@ actor records its claim:
 - Add a single PR comment `Converging this PR: <actor id>, started <UTC
   timestamp>`, or reuse an existing owned-convergence comment by editing it.
   Keep one current claim comment per actor, edited at transitions — the same
-  discipline as the PR-native continuation record above. The claim line can open
-  the record comment. Every edit renews that comment's update time, which
-  admission reads as claim age, so remove the line when ownership ends.
+  discipline as the PR-native continuation record above. Keep the claim in its
+  own short comment, not in the record comment. Admission reads a claim's age
+  from the comment's update time, so every record edit would renew a claim that
+  has ended. The hosted `goldens-rebless` workflow reads the creation time, so a
+  claim more than four hours after its comment was created does not hold off a
+  dispatched re-bless, whatever edits it has had.
 - Respect an existing actor's claim and any active work. While ownership is
   held, do not push to the branch, re-bless, or change labels without an
   accepted handoff. This coordinates writers; it does not replace

@@ -532,7 +532,9 @@ and it parses review bodies
   non-`APPROVE` value is a negative statement rather than neutral prose. Empty or
   recognized chatter and a malformed-marker body scored neutral add no
   statement; any other substantive body does, fail-closed. Add follow-up
-  evidence by editing the record comment, not by posting another review.
+  evidence by editing the record comment, not by posting another review. If a
+  later review has already superseded the marker and the conclusion still holds,
+  post one fresh plain marker review.
   When readiness is withdrawn, use the machine-read negative `review-pr` exit
   truthful to the result: `REPAIR_REQUIRED` for a defect or
   `REVIEW_INCOMPLETE` for missing evidence. Do not invent markers such as

@@ -87,7 +87,9 @@ marked `REVIEW_INCOMPLETE` and positive-intent narrative such as
 is an accepted first-line carrier, and the verdict's non-`APPROVE` value is a
 negative statement rather than neutral prose. Empty or recognized chatter and a
 malformed-marker body scored neutral add no statement. Add follow-up evidence
-to the record comment, not in another review. When
+to the record comment, not in another review. If a later review
+has already superseded the marker and the conclusion still holds, post one fresh
+plain marker. When
 readiness is withdrawn, use the machine-read negative exit truthful to the
 result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE` for missing
 evidence. Do not invent a state such as `REVIEW_HELD`; other valid exits,

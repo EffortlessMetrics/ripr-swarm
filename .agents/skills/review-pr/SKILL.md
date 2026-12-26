@@ -88,7 +88,9 @@ negative non-`APPROVE` verdict rather than neutral prose. Empty
 or recognized chatter and a malformed-marker body scored neutral add no
 statement; other substantive bodies supersede fail-closed. Add evidence that
 does not change the source judgment to the record comment, not in another
-review. If source readiness actually
+review. If a later review
+has already superseded the marker and the conclusion still holds, post one fresh
+plain marker. If source readiness actually
 changes, publish that negative judgment promptly with the machine-read exit
 truthful to the result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE`
 for missing evidence. Do not invent a state such as `REVIEW_HELD`. Other valid

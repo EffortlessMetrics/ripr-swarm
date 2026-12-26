@@ -46,6 +46,9 @@ when final review awaits hosted or integration evidence. A later substantive
 same-account native review replaces the earlier attestation in the installed
 consumer, including positive-intent narrative that is not the bare marker;
 add evidence-only follow-ups to the PR's one record comment, edited in place.
+If a later review
+has already superseded the marker and the conclusion still holds, post one fresh
+plain marker.
 While review creation is throttled, use the
 [description route](../../../docs/MERGE_FLOW.md#review-marker-while-review-creation-is-throttled).
 Material findings still withdraw readiness and require

@@ -47,7 +47,9 @@ when final review awaits hosted or integration evidence, before labelling or
 enqueueing. A later substantive same-account native review supersedes an earlier
 positive marker in the installed admission consumer, including positive-intent
 narrative that is not the bare marker. Add evidence-only follow-ups to the PR's
-one record comment, edited in place. While review creation is throttled, use the
+one record comment, edited in place. If a later review
+has already superseded the marker and the conclusion still holds, post one fresh
+plain marker. While review creation is throttled, use the
 [description route](../../../docs/MERGE_FLOW.md#review-marker-while-review-creation-is-throttled).
 Material findings
 still withdraw readiness and require affected proof and review, recorded with
