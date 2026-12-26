@@ -19,7 +19,8 @@
 //! that reach it, and a test that reached it would see its message and fail.
 //! So when no `match=` pattern of the related tests can match that message,
 //! and each can match another `raise` of the function, or neither the old nor
-//! the new message, the edit earns no credit.
+//! the new message, the edit earns no credit. A test whose every call is proven
+//! to reach the changed `raise` keeps its credit: the new message fails it.
 //!
 //! The whole statement is read from the owner's source. Its class has to keep
 //! its message, no `try` or `with` of the owner may enclose it, and the tests
@@ -60,6 +61,7 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle());
     for candidate in candidates {
+        let mut reaches: Option<bool> = None;
         for assertion in &candidate.test.assertions {
             if !focus.admits(assertion) {
                 continue;
@@ -81,6 +83,15 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
             let elsewhere = pattern_is_literal(&pattern) && others.iter().any(|text| !misses(text));
             let never = before.as_ref().is_some_and(|before| misses(&before.text));
             if !misses(&message.text) || !(elsewhere || never) {
+                return None;
+            }
+            // A test proven to reach the changed `raise` reads its message, so
+            // the new one fails it, whatever another raise says (#17016).
+            if !never
+                && *reaches.get_or_insert_with(|| {
+                    every_call_reaches(owner, source, changed.first, candidate, focus)
+                })
+            {
                 return None;
             }
             if !patterns.contains(&pattern) {

@@ -434,6 +434,8 @@ one changed raise only (#12952); the general class-only table row stays weak.
    and each can match another `raise` of the owner's own body, or misses the
    old message as well, the edit is `weakly_exposed`. A test that reached the
    statement would see its message, so each assertion observes another raise.
+   A test whose every owner call is proven to reach the statement (the proof of
+   #17016 below) keeps the existing verdict: the new message fails it.
    The conditions on the class, the enclosing blocks and the test's own code
    are those above. A pattern that may match across an interpolated value, a
    pattern no readable raise of the owner answers, an assertion without
