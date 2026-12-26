@@ -40,6 +40,7 @@ mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
 mod teardown;
 mod workspace_reach;
+mod wrapped_statement;
 use crate::analysis::workspace::{
     changed_source_files_absent_from_worktree, limitations_for_absent_changed_files,
 };
@@ -563,6 +564,7 @@ pub(crate) struct PythonAdapter;
 /// What classifying one changed production file adds to the run.
 #[derive(Default)]
 struct ChangedFileOutcome {
+    candidate_line_count: usize,
     findings: Vec<Finding>,
     value_origins: crate::value_origins::ValueOrigins,
     limitation: Option<AnalysisLimitation>,
@@ -2637,6 +2639,7 @@ impl PythonAdapter {
             .map(|test| (test.file.clone(), test.line))
             .collect();
         let mut findings: Vec<Finding> = Vec::new();
+        let mut candidate_line_count = 0;
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut changed_count: usize = 0;
         // #18053: changed test files, and whether any other routed Python
@@ -2920,6 +2923,7 @@ impl PythonAdapter {
                     || (!counterparts.contains_key(&added.line)
                         && opens_added_definition(&changed.added_lines, added))
             });
+            let mut additions = Vec::new();
             // Header span per owner, computed once per changed file.
             let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
             for (added_index, added) in changed.added_lines.iter().enumerate() {
@@ -3082,7 +3086,7 @@ impl PythonAdapter {
                     .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
                     removed_decorator: false,
                 };
-                if let Some(mut finding) = classify_change_with_value_origins(
+                if let Some(finding) = classify_change_with_value_origins(
                     &changed.path,
                     added.line,
                     &added.text,
@@ -3097,21 +3101,65 @@ impl PythonAdapter {
                     &mut value_origins,
                     Some(&mut *related_memo),
                 ) {
-                    let original = finding.probe.clone();
-                    if let Some(normalized) = identity_context
-                        .as_ref()
-                        .and_then(|context| context.normalize_line(added.line, &added.text))
-                    {
-                        reidentify_python_finding(&mut finding, &normalized);
-                        value_origins.rebind_probe(&original, &finding.probe);
-                    }
-                    stamp_related_tests_changed_in_diff(
-                        &mut finding,
-                        &changed_test_files,
-                        &doctest_prompts,
-                    );
-                    publish_production_finding(&mut findings, finding);
+                    additions.push((finding, no_behavior));
                 }
+            }
+            // Physical candidate lines remain counted even when several of
+            // them describe one probe. Base deletions don't enter this count.
+            let candidate_line_count = additions.len();
+            let Some(context) = identity_context.as_ref() else {
+                return Ok(ChangedFileOutcome {
+                    candidate_line_count,
+                    value_origins,
+                    ..ChangedFileOutcome::default()
+                });
+            };
+            let statements = wrapped_statement::additions(
+                context,
+                &brackets,
+                &changed.added_lines,
+                &counterparts,
+            );
+            let mut rows = additions.into_iter();
+            while let Some((mut finding, no_behavior)) = rows.next() {
+                let line = finding.probe.location.line;
+                let original = finding.probe.clone();
+                if let Some(statement) = statements.get(&line)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
+                    && let Some(joined) = wrapped_statement::group(
+                        statement,
+                        owner,
+                        &finding,
+                        &mut rows,
+                        &value_origins,
+                        |text, origins| {
+                            classify_change_with_value_origins(
+                                &changed.path,
+                                line,
+                                text,
+                                None,
+                                &all_owners,
+                                &all_tests,
+                                no_behavior,
+                                Some(context.source),
+                                origins,
+                                Some(&mut *related_memo),
+                            )
+                        },
+                    )
+                {
+                    finding = joined;
+                }
+                if let Some(normalized) = context.normalize(line, &finding.probe.expression) {
+                    reidentify_python_finding(&mut finding, &normalized);
+                    value_origins.rebind_probe(&original, &finding.probe);
+                }
+                stamp_related_tests_changed_in_diff(
+                    &mut finding,
+                    &changed_test_files,
+                    &doctest_prompts,
+                );
+                publish_production_finding(&mut findings, finding);
             }
             classify::number_colliding_candidates(
                 &mut findings,
@@ -3151,6 +3199,7 @@ impl PythonAdapter {
                 publish_production_finding(&mut findings, finding);
             }
             Ok(ChangedFileOutcome {
+                candidate_line_count,
                 findings,
                 value_origins,
                 limitation: None,
@@ -3159,6 +3208,7 @@ impl PythonAdapter {
         let outcomes = per_file_pool::classify_each(&production_changes, &all_tests, classify_file);
         for outcome in outcomes {
             let outcome = outcome?;
+            candidate_line_count += outcome.candidate_line_count;
             findings.extend(outcome.findings);
             value_origins.extend(outcome.value_origins);
             limitations.extend(outcome.limitation);
@@ -3212,7 +3262,7 @@ impl PythonAdapter {
             findings,
             harness_projections: Vec::new(),
             changed_files: changed_count,
-            candidate_line_count: 0,
+            candidate_line_count,
             changed_files_by_language: Vec::new(),
             partial_scope: None,
             skipped_files,

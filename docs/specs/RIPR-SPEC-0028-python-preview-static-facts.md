@@ -1783,6 +1783,22 @@ line: the body lines carry its behavior. A header with a default value, a
 changed header, a one-line `def f(x): return x`, and a multi-line header keep
 their probe.
 
+In a diff, a fully added wrapped statement or compound header can produce
+one finding (#21522). Its lexical boundary includes nested brackets and
+explicit joins and stops before the suite. All physical lines must be new.
+A partial edit, a line shared by statements, or disagreement between any
+fragment and the whole statement on owner, verdict, RIPR stage states,
+related tests, limits, oracle evidence or repair target keeps the individual
+findings. A shape
+inferred only from an unlinked fragment (such as a call inside a condition)
+can take the full statement's shape. A change to the evidence cannot.
+
+The grouped probe starts on the opening line. Its expression preserves the
+exact multi-line source for identity and navigation. The digest shows the
+joined code and names the full line range, including when hidden. Changed
+and candidate line counts keep their physical meaning. Probe and finding
+counts count the statement once. Deleted lines keep the base-side rules.
+
 In diff mode the adapter must not emit a probe for a line of a multi-line
 `def` header that only names parameters or opens or closes the header
 (`self,`, `key: int,`, `*args,`, `*,`, `def name(`, `):`, `) -> bool:`),
@@ -2709,6 +2725,11 @@ can show:
      registration.
 
 ## Test Mapping
+
+Wrapped statement checks in `crates/ripr/tests/python_wrapped_statement.rs`
+cover whole and partial changes, adjacent statements, mixed readings and
+the rendered range. `wrapped_statement::tests::different_evidence_blocks_an_equal_verdict`
+checks equal-class evidence and scope changes.
 
 Finding-specific exception-variant credit (#12952) is covered by the eight
 `specific_exception_variant_*` tests in

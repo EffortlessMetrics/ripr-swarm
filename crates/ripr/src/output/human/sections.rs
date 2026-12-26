@@ -394,7 +394,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     out.push_str(&format!(
         "  File: {}:{}\n",
         crate::output::path::human_location_text(root, &finding.probe.location.file),
-        finding.probe.location.line
+        super::triage::finding_line_text(finding)
     ));
     if should_render_language_metadata(finding) {
         if let Some(language) = finding.language {

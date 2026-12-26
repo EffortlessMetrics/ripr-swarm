@@ -1,8 +1,22 @@
-//! Shared flow-sink evidence row used by the human explain surface and the
-//! machine JSON evidence path.
+//! Shared expression previews and flow-sink evidence for report renderers.
 
 use crate::domain::{Finding, FlowSinkFact, FlowSinkKind, ProbeFamily};
 use std::borrow::Cow;
+
+/// #21522: the original expression includes Python comments. Flattening
+/// its line breaks would make later code look commented out. Only a grouped
+/// candidate has a multi-line expression and a separate, joined preview.
+pub(super) fn wrapped_python_preview(finding: &Finding) -> Option<&str> {
+    if finding.language == Some(crate::domain::LanguageId::Python)
+        && finding.source_currentness.permits_candidate_action()
+        && finding.analysis_scope == crate::domain::AnalysisScope::Diff
+        && finding.probe.expression.contains('\n')
+    {
+        finding.probe.after.as_deref()
+    } else {
+        None
+    }
+}
 
 /// Evidence-row line for one flow sink, e.g. `local flow reaches returned
 /// value: amount - 10 (line 3)`.
