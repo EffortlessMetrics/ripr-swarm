@@ -19,8 +19,7 @@ use std::rc::Rc;
 
 /// The owner's branch structure, or `None` when the owner cannot be read
 /// (no clean parse, no function or body, a parameter that is not a plain
-/// name, an `if` without a then block, a body that calls the owner again).
-/// Each of those made the per-pair
+/// name, an `if` without a then block). Each of those made the per-pair
 /// answer `None` whatever the call. A rebound or mutated parameter is
 /// recorded per `if` instead, because a `let` in a block that closes before
 /// that `if`'s path shadows nothing its fold reads (#14569).
@@ -32,6 +31,11 @@ pub(super) fn owner_branch_index(body: &str) -> Rc<Option<BranchIndex>> {
 
 pub(super) struct BranchIndex {
     names: Vec<String>,
+    /// Whether the body may run a branch with another value than the test
+    /// passed: it calls the owner again, or a method on a `mut` parameter.
+    /// Only the readings #20682 added ask this. A bare call with integer
+    /// arguments, and the changed-line reading, withhold credit without it.
+    argument_may_change: bool,
     /// Texts some `if` holds in both its then block and its `else` block.
     both_arms: HashSet<String>,
     /// For a (text, body line), each `if` whose then or `else` block holds
@@ -73,11 +77,13 @@ fn calls_a_method_on(block: &ast::BlockExpr, name: &str) -> bool {
         })
 }
 
-/// Whether `block`, the body of the function `name`, runs that function again
-/// (`cut(p + 100)`, `Self::cut(..)`, `self.cut(..)`, `.map(cut)`), also inside
-/// a macro. A local that shares the name is told apart by the call.
-fn calls_itself(block: &ast::BlockExpr, name: &str) -> bool {
-    let names_a_local = block
+/// Whether the body of `function` runs `function` again (`cut(p + 100)`,
+/// `self::cut(..)`, `self.cut(..)`, `.map(cut)`), also inside a macro. Only a
+/// call or path use of the name counts: a record field, a field access or a
+/// method on another receiver names something else. A local or parameter that
+/// shares the name is told apart by the call.
+fn calls_itself(function: &ast::Fn, block: &ast::BlockExpr, name: &str) -> bool {
+    let names_a_local = function
         .syntax()
         .descendants()
         .filter_map(ast::IdentPat::cast)
@@ -88,13 +94,41 @@ fn calls_itself(block: &ast::BlockExpr, name: &str) -> bool {
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
         .collect();
+    let text = |at: Option<usize>| at.and_then(|at| tokens.get(at)).map(|token| token.text());
     tokens.iter().enumerate().any(|(at, token)| {
-        token.kind() == SyntaxKind::IDENT
-            && token.text() == name
-            && (!names_a_local
-                || tokens
-                    .get(at + 1)
-                    .is_some_and(|next| matches!(next.text(), "(" | "::" | ":")))
+        if token.kind() != SyntaxKind::IDENT || token.text() != name {
+            return false;
+        }
+        let next = text(at.checked_add(1));
+        // A macro's tokens may hold `::` as two `:`.
+        let turbofish =
+            next == Some("::") || next == Some(":") && text(at.checked_add(2)) == Some(":");
+        let called = next == Some("(") || turbofish;
+        if text(at.checked_sub(1)) == Some(".") && text(at.checked_sub(2)) != Some(".") {
+            return called && text(at.checked_sub(2)) == Some("self");
+        }
+        let in_macro = token
+            .parent()
+            .is_some_and(|parent| parent.kind() == SyntaxKind::TOKEN_TREE);
+        let named = if in_macro {
+            next != Some(":") || turbofish
+        } else {
+            // The last segment of a path expression, not a field label.
+            token
+                .parent_ancestors()
+                .find_map(ast::Path::cast)
+                .is_some_and(|path| {
+                    path.segment()
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|last| last.syntax().text_range() == token.text_range())
+                        && path
+                            .syntax()
+                            .parent()
+                            .is_some_and(|parent| parent.kind() == SyntaxKind::PATH_EXPR)
+                })
+        };
+        let qualified = matches!(text(at.checked_sub(1)), Some("::" | ":"));
+        named && (!names_a_local || called || qualified)
     })
 }
 
@@ -110,9 +144,7 @@ impl BranchIndex {
             .find_map(ast::Fn::cast)?;
         let block = function.body()?;
         // The test's argument is not the one a recursive call folds.
-        if calls_itself(&block, function.name()?.text()) {
-            return None;
-        }
+        let mut argument_may_change = calls_itself(&function, &block, function.name()?.text());
         let mut names = Vec::new();
         for param in function.param_list()?.params() {
             let ast::Pat::IdentPat(ident) = param.pat()? else {
@@ -121,9 +153,7 @@ impl BranchIndex {
             let name = ident.name()?.text().to_string();
             // `flag.flip()` may take a `mut` parameter by `&mut self` and leave
             // it another value than the test passed.
-            if ident.mut_token().is_some() && calls_a_method_on(&block, &name) {
-                return None;
-            }
+            argument_may_change |= ident.mut_token().is_some() && calls_a_method_on(&block, &name);
             names.push(name);
         }
         // The scoped check only relaxes the unscoped one, so an owner that
@@ -198,6 +228,7 @@ impl BranchIndex {
         }
         Some(Self {
             names,
+            argument_may_change,
             both_arms,
             at_line,
             ifs,
@@ -205,9 +236,10 @@ impl BranchIndex {
     }
 
     /// Whether exactly one `if` arm holds the seam's text on its line, so
-    /// [`Self::reached`] can answer for some call.
+    /// [`Self::reached`] can answer for some call, and that call's arguments
+    /// are the ones every branch reads.
     pub(super) fn holds(&self, seam_expression: &str, line: usize) -> bool {
-        self.arm_at(seam_expression, line).is_some()
+        !self.argument_may_change && self.arm_at(seam_expression, line).is_some()
     }
 
     /// The per-call half: `values` bound to the parameters, `target` the
@@ -228,6 +260,7 @@ impl BranchIndex {
                 Value::Int(value) => {
                     ints.insert(name, value);
                 }
+                Value::Bool(_) if self.argument_may_change => return None,
                 Value::Bool(value) => {
                     bools.insert(name, value);
                 }
