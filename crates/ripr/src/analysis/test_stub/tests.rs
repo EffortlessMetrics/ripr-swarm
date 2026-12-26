@@ -6528,10 +6528,11 @@ fn second_owner_call_in_one_assertion_supplies_the_inputs() -> Result<(), String
 }
 ";
     let cases = [
-        ("assert_eq!(tax(-1, 5), tax(77, 5) - 77);", Some("77")),
         ("assert_ne!(tax(-1, 5), tax(77, 5));", Some("77")),
         ("assert_eq!(tax(-1, 5), 0);", None),
-        ("assert_eq!(tax(42, 5), tax(77, 5) - 35);", Some("42")),
+        ("assert_ne!(tax(42, 5), tax(77, 5));", Some("42")),
+        // A call inside a larger operand is not read.
+        ("assert_eq!(tax(-1, 5), tax(77, 5) - 77);", None),
         // Only the asserted operands run on every pass, not the message.
         ("assert!(tax(-1, 5) == 0, \"{}\", tax(77, 5));", None),
     ];
