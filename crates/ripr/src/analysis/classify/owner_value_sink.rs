@@ -1571,14 +1571,14 @@ impl Reader<'_> {
                 {
                     return false;
                 }
-                let receiver = match name.text().as_ref() {
+                let receiver = match name.text() {
                     "is_ok" | "is_err" | "is_some" | "is_none" | "len" | "is_empty" => {
                         read.receiver()
                     }
                     "count" => match read.receiver() {
                         Some(ast::Expr::MethodCallExpr(elements))
                             if elements.name_ref().is_some_and(|name| {
-                                matches!(name.text().as_ref(), "iter" | "into_iter")
+                                matches!(name.text(), "iter" | "into_iter")
                             }) =>
                         {
                             elements.receiver()
