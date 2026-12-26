@@ -239,6 +239,12 @@ not intentional
 eligible for public projection
 ```
 
+"Suppressed" means a live `exposure_gap` entry in `.ripr/suppressions.toml`
+that names the seam by `path`, `path` and `function`, or `finding_id`. An item
+is suppressed only when every actionable seam behind it is. The count moves to
+`suppressed_exposure_gaps`, and an entry that could not be applied is named in
+`warnings` (#20382).
+
 A limited, stale, unknown, missing, malformed, or wrong-subject source must not
 resolve toward the cleaner-looking zero state.
 

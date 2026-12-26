@@ -7,6 +7,8 @@
 //! #20380 adds the other zero-seam roots with no verdict: nothing to analyze,
 //! and Rust source that did not parse. #20511 checks that `repo-sarif` names
 //! the diff-first languages too.
+//!
+//! #20382 checks that both repo badges apply `exposure_gap` suppressions.
 
 use serde_json::Value;
 use std::fs;
@@ -336,5 +338,81 @@ fn repo_sarif_for_a_rust_root_carries_no_language_notification() -> Result<(), S
             "{format}: {run}"
         );
     }
+    Ok(())
+}
+
+/// One weakly tested boundary, so both repo badges count one gap.
+fn one_gap(fx: &Fixture) -> Result<(), String> {
+    fx.write("Cargo.toml", EMPTY_MANIFEST)?;
+    fx.write(
+        "src/lib.rs",
+        "pub fn discount(amount: u32) -> u32 {\n    if amount >= 100 {\n        amount - 10\n    } else {\n        amount\n    }\n}\n",
+    )?;
+    fx.write(
+        "tests/t.rs",
+        "use fx::discount;\n\n#[test]\nfn smoke() {\n    assert!(discount(500) > 0);\n}\n",
+    )
+}
+
+fn suppression(selector: &str) -> String {
+    format!(
+        "schema_version = 1\n\n[[suppressions]]\nkind = \"exposure_gap\"\n{selector}\nreason = \"accepted\"\nowner = \"me\"\n"
+    )
+}
+
+#[test]
+fn repo_badge_applies_exposure_gap_suppressions() -> Result<(), String> {
+    let fx = Fixture::new("suppressed")?;
+    one_gap(&fx)?;
+    let before = fx.badge_json()?;
+    let open = before["counts"]["unsuppressed_exposure_gaps"]
+        .as_u64()
+        .unwrap_or_default();
+    assert!(open > 0, "fixture must hold an actionable gap: {before}");
+    assert_eq!(before["counts"]["suppressed_exposure_gaps"], 0, "{before}");
+
+    let manifest = ".ripr/suppressions.toml";
+    fx.write(
+        manifest,
+        &suppression("path = \"src/lib.rs\"\nfunction = \"discount\""),
+    )?;
+    let after = fx.badge_json()?;
+    assert_eq!(after["counts"]["unsuppressed_exposure_gaps"], 0, "{after}");
+    assert_eq!(after["counts"]["suppressed_exposure_gaps"], open, "{after}");
+    assert_eq!(
+        after["public_projection"]["state"], "zero_actionable",
+        "{after}"
+    );
+
+    // Another function, an expired entry and a narrowed one apply to nothing.
+    for (selector, warning) in [
+        ("path = \"src/lib.rs\"\nfunction = \"other\"", None),
+        (
+            "path = \"src/lib.rs\"\nfunction = \"discount\"\nexpires = \"2020-01-01\"",
+            Some("expired"),
+        ),
+        (
+            "path = \"src/lib.rs\"\nstatic_class = \"weakly_exposed\"",
+            Some("static_class"),
+        ),
+    ] {
+        fx.write(manifest, &suppression(selector))?;
+        let badge = fx.badge_json()?;
+        assert_eq!(
+            badge["counts"]["unsuppressed_exposure_gaps"], open,
+            "{selector}: {badge}"
+        );
+        if let Some(warning) = warning {
+            assert!(
+                badge["warnings"].to_string().contains(warning),
+                "{selector}: {badge}"
+            );
+        }
+    }
+
+    // A malformed manifest is refused, not ignored.
+    fx.write(manifest, "schema_version = \n")?;
+    let refused = fx.badge("repo-badge-json").err().unwrap_or_default();
+    assert!(refused.contains("suppressions"), "{refused}");
     Ok(())
 }

@@ -491,12 +491,30 @@ pub(crate) fn ripr_seam_badge_summary_from_counts(
 /// raw findings, static limitations without actionability, no-action records,
 /// or preview evidence. Seam-native inventory remains available through
 /// `ripr_seam_badge_summary_from_counts` and repo exposure reports.
+#[cfg(test)]
 pub(crate) fn ripr_canonical_actionable_gap_badge_summary(
     classified: &[ClassifiedSeam],
     policy: BadgePolicy,
 ) -> BadgeSummary {
+    ripr_canonical_actionable_gap_badge_summary_with_suppressed(
+        classified,
+        &BTreeSet::new(),
+        policy,
+    )
+}
+
+/// [`ripr_canonical_actionable_gap_badge_summary`] with the seam ids the
+/// suppressions manifest accepts (#20382). A canonical gap counts as
+/// suppressed only when every actionable seam behind it is: one that is not
+/// still needs a test.
+pub(crate) fn ripr_canonical_actionable_gap_badge_summary_with_suppressed(
+    classified: &[ClassifiedSeam],
+    suppressed_seams: &BTreeSet<String>,
+    policy: BadgePolicy,
+) -> BadgeSummary {
     let canonical_gaps = canonical_gap_identities(classified);
     let mut actionable_gap_ids = BTreeSet::new();
+    let mut suppressed_gap_ids = BTreeSet::new();
 
     for entry in classified {
         let Some(canonical_gap) = canonical_gaps.get(entry.seam.id()) else {
@@ -509,7 +527,11 @@ pub(crate) fn ripr_canonical_actionable_gap_badge_summary(
             && item.verify_command.is_some()
             && let Some(id) = item.canonical_gap_id
         {
-            actionable_gap_ids.insert(id);
+            if suppressed_seams.contains(entry.seam.id().as_str()) {
+                suppressed_gap_ids.insert(id);
+            } else {
+                actionable_gap_ids.insert(id);
+            }
         }
     }
 
@@ -517,7 +539,7 @@ pub(crate) fn ripr_canonical_actionable_gap_badge_summary(
         unsuppressed_exposure_gaps: actionable_gap_ids.len(),
         unsuppressed_test_efficiency_findings: 0,
         intentional_test_efficiency_findings: 0,
-        suppressed_exposure_gaps: 0,
+        suppressed_exposure_gaps: suppressed_gap_ids.difference(&actionable_gap_ids).count(),
         suppressed_test_efficiency_findings: 0,
         unknowns: 0,
         unknowns_test_efficiency: 0,

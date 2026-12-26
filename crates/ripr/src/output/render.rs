@@ -12,7 +12,7 @@ use crate::app::{
 use crate::config::RiprConfig;
 use crate::output::path::CheckoutAnchor;
 use crate::output::repo_exposure::TsFullRepoGuidance;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 /// Path (relative to the analyzed workspace root) where the
@@ -779,7 +779,14 @@ fn ripr_repo_canonical_actionable_summary(
         suppressions_path: config.suppressions().display_path(),
         ..badge::BadgePolicy::default()
     };
-    let summary = badge::ripr_canonical_actionable_gap_badge_summary(&report.classified, policy);
+    let (suppressed, suppression_warnings) =
+        repo_badge_suppressed_seams(output, &report.classified, config)?;
+    let mut summary = badge::ripr_canonical_actionable_gap_badge_summary_with_suppressed(
+        &report.classified,
+        &suppressed,
+        policy,
+    );
+    summary.warnings.extend(suppression_warnings);
     // A seam-capped inventory must not project its partial count as a clean
     // full-run badge (review round 1, #5261): the limit travels with the
     // summary so the public projection resolves to the limited state.
@@ -788,6 +795,61 @@ fn ripr_repo_canonical_actionable_summary(
         lexical_fallback_files: report.lexical_fallback_files.len(),
     };
     Ok((summary, scan))
+}
+
+/// Ids of the seams a live `exposure_gap` entry accepts (#20382), with a
+/// warning for each entry that could not be applied. The matcher is the one
+/// `review-comments` uses for seams. It sees the whole inventory at once, so
+/// an id two seams share is never applied. A malformed manifest refuses, as
+/// it does for the diff badge.
+fn repo_badge_suppressed_seams(
+    output: &CheckOutput,
+    classified: &[analysis::ClassifiedSeam],
+    config: &RiprConfig,
+) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let entries =
+        suppressions::exposure_gap_suppression_entries(&load_suppressions(output, config)?);
+    if entries.is_empty() {
+        return Ok(Default::default());
+    }
+    // `static_class` names a finding class. A repo seam has none, so such an
+    // entry cannot be shown to apply.
+    let (narrowed, applicable): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|entry| entry.static_class.is_some());
+    let mut warnings: Vec<String> = narrowed
+        .iter()
+        .map(|entry| {
+            let selector = entry
+                .finding_id
+                .as_deref()
+                .or(entry.path.as_deref())
+                .unwrap_or("unnamed");
+            format!(
+                "exposure_gap suppression `{selector}` uses static_class, which does not apply to repo badge seams; entry not applied"
+            )
+        })
+        .collect();
+    let seams: Vec<&analysis::ClassifiedSeam> = classified.iter().collect();
+    let (candidates, ambiguous) = suppressions::CheckSuppressionCandidate::for_seams(
+        &output.root,
+        &seams,
+        &applicable,
+        Some(&BTreeSet::new()),
+    );
+    warnings.extend(ambiguous);
+    let (matched, unapplied) = suppressions::apply_check_suppressions(
+        &candidates,
+        &applicable,
+        &suppressions::current_iso_date(),
+    );
+    warnings.extend(
+        unapplied
+            .into_iter()
+            .filter(|warning| warning.starts_with("expired ")),
+    );
+    let suppressed = matched.into_keys().collect();
+    Ok((suppressed, warnings))
 }
 
 /// Diff-first preview languages present at the root (#18309), in stable
