@@ -5821,6 +5821,7 @@ tests = [
   "crates/ripr/tests/ripr_check_action.rs::a_shallow_checkout_that_already_has_the_base_is_still_deepened",
   "crates/ripr/tests/ripr_check_action.rs::a_full_checkout_is_not_deepened",
   "crates/ripr/tests/ripr_check_action.rs::a_push_whose_before_commit_is_gone_compares_with_the_default_branch",
+  "crates/ripr/tests/ripr_check_action.rs::a_push_whose_before_commit_cannot_be_reached_keeps_it_as_the_base",
   "crates/ripr/tests/ripr_check_action.rs::fetch_base_meets_the_base_from_a_one_commit_head_checkout",
   "crates/ripr/tests/ripr_check_action.rs::fetch_base_leaves_a_kept_credential_alone",
   "crates/ripr/tests/ripr_check_action.rs::fetch_base_judges_a_kept_header_by_its_server",
