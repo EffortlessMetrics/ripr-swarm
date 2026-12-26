@@ -5793,3 +5793,347 @@ fn free_function_copy_refuses_a_leading_double_colon_call() -> Result<(), String
     }
     Ok(())
 }
+
+/// #17454: a stub appended to an existing `tests/` file copies its other
+/// inputs from a call of the owner in that file, when the file provably
+/// names the crate-root owner: by import or through the crate's name.
+/// Every refusal keeps `amount` a fill-in and never writes `77`.
+#[test]
+fn integration_stub_copies_inputs_from_the_existing_test_file() -> Result<(), String> {
+    let plain_owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    let exporting_owner = format!("{plain_owner}\npub use std::assert_eq;\n");
+    let namesake_owner = format!("{plain_owner}\npub mod shop {{}}\n");
+    let test_fn =
+        |call: &str| format!("#[test]\nfn computes() {{\n    assert_eq!({call}, 77);\n}}\n");
+    let bare = test_fn("tax(77, 5)");
+    let qualified = test_fn("shop::tax(77, 5)");
+    let cases: Vec<(&str, String, bool)> = vec![
+        // Imported by name, by the crate's glob, or called through the crate.
+        (plain_owner, format!("use shop::tax;\n\n{bare}"), true),
+        (plain_owner, format!("use shop::*;\n\n{bare}"), true),
+        (plain_owner, qualified.clone(), true),
+        (
+            plain_owner,
+            format!("use shop::{{fee, tax}};\n\n{bare}"),
+            true,
+        ),
+        (
+            plain_owner,
+            format!("use shop::{{fee, other::tax}};\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("mod common;\nuse shop::tax;\n\n{bare}"),
+            true,
+        ),
+        // No import: the bare name is not the crate's.
+        (plain_owner, bare.clone(), false),
+        // Another crate's function, glob or rename.
+        (plain_owner, format!("use other::tax;\n\n{bare}"), false),
+        (
+            plain_owner,
+            format!("use shop::*;\nuse other::*;\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("use other as shop;\n\n{qualified}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("use shop::fee as tax;\n\n{bare}"),
+            false,
+        ),
+        // A local item or binding of either name.
+        (
+            plain_owner,
+            format!("use shop::*;\nfn tax(a: i64, _r: u32) -> i64 {{ a }}\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("mod shop {{ pub fn tax(a: i64, _r: u32) -> i64 {{ a }} }}\n\n{qualified}"),
+            false,
+        ),
+        // The import does not reach every test, or may not be compiled.
+        (
+            plain_owner,
+            format!("fn helper() {{\n    use shop::tax;\n}}\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("#[cfg(unix)]\nuse shop::tax;\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("#![cfg(feature = \"slow\")]\nuse shop::tax;\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            "mod inner {\n    #[test]\n    fn computes() {\n        assert_eq!(shop::tax(77, 5), 77);\n    }\n}\n"
+                .to_string(),
+            false,
+        ),
+        (
+            exporting_owner.as_str(),
+            format!("use shop::*;\nuse shop::tax;\n\n{bare}"),
+            false,
+        ),
+        (
+            exporting_owner.as_str(),
+            format!("use shop::*;\n\n{qualified}"),
+            false,
+        ),
+        (exporting_owner.as_str(), qualified.clone(), true),
+        // A group import that binds the crate's or the owner's name.
+        (
+            plain_owner,
+            format!("mod common;\nuse common::shop::{{self}};\n\n{qualified}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("use shop::tax;\nuse other::tax::{{self}};\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("use shop::{{self, tax}};\n\n{bare}"),
+            true,
+        ),
+        // `extern crate` may rename the crate; a lint level changes nothing.
+        (
+            plain_owner,
+            format!("extern crate shop;\nuse shop::tax;\n\n{bare}"),
+            false,
+        ),
+        (
+            plain_owner,
+            format!("#![warn(missing_docs)]\nuse shop::tax;\n\n{bare}"),
+            true,
+        ),
+        // A macro the file defines or the crate's glob may import.
+        (
+            plain_owner,
+            format!("use shop::tax;\nmacro_rules! twice {{ () => {{}} }}\n\n{bare}"),
+            false,
+        ),
+        (
+            exporting_owner.as_str(),
+            format!("use shop::*;\n\n{bare}"),
+            false,
+        ),
+        (
+            exporting_owner.as_str(),
+            format!("use shop::tax;\n\n{bare}"),
+            true,
+        ),
+        // The glob may import a crate-root item named like the crate.
+        (
+            namesake_owner.as_str(),
+            format!("use shop::*;\n\n{qualified}"),
+            false,
+        ),
+        (namesake_owner.as_str(), qualified.clone(), true),
+        // A leading `::` on the bare call.
+        (
+            plain_owner,
+            format!("use shop::tax;\n\n{}", test_fn("::tax(77, 5)")),
+            false,
+        ),
+    ];
+    for (owner, test_file, expected) in cases {
+        let seam = seam_at(
+            "src/lib.rs",
+            owner,
+            "rate >= 10_000",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 10_000"),
+        )?;
+        let target = IntegrationTarget::Existing {
+            file: PathBuf::from("tests/tax.rs"),
+            crate_name: "shop".to_string(),
+            source: test_file.clone(),
+        };
+        let stub = rust_test_stub_for_target(&seam, Some(target), owner, None)
+            .map_err(|r| r.reason().to_string())?;
+        assert!(
+            matches!(
+                stub.placement,
+                TestStubPlacement::ExistingIntegrationFile { .. }
+            ),
+            "{test_file}"
+        );
+        assert_eq!(
+            stub.text.contains("let amount: i64 = 77;"),
+            expected,
+            "{test_file}\n{}",
+            stub.text
+        );
+        assert_eq!(
+            stub.input_setup.is_some(),
+            expected,
+            "{test_file}\n{}",
+            stub.text
+        );
+        if !expected {
+            assert!(!stub.text.contains("77"), "{test_file}\n{}", stub.text);
+            assert!(
+                stub.fill_ins
+                    .iter()
+                    .any(|fill| fill.contains("choose `amount`"))
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #17454: writing the stub and running again finds it already present:
+/// the stub's own `use shop::*;` does not change what the file names.
+#[test]
+fn integration_stub_with_copied_inputs_is_stable_on_rerun() -> Result<(), String> {
+    let owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    // A re-exporting owner called through the crate's name, and an owner
+    // whose parameter is named like it: the written stub's own glob and
+    // locals must not change the second run.
+    let exporting = format!("{owner}\npub use std::assert_eq;\n");
+    let self_named = owner.replace("amount", "tax");
+    let named_file =
+        "use shop::tax;\n\n#[test]\nfn computes() {\n    assert_eq!(tax(77, 5), 77);\n}\n";
+    let qualified_file = "#[test]\nfn computes() {\n    assert_eq!(shop::tax(77, 5), 77);\n}\n";
+    for (owner, test_file, copied) in [
+        (owner, named_file, "let amount: i64 = 77;"),
+        (exporting.as_str(), qualified_file, "let amount: i64 = 77;"),
+        (self_named.as_str(), qualified_file, "let tax: i64 = 77;"),
+    ] {
+        integration_rerun_is_already_present(owner, test_file, copied)?;
+    }
+    Ok(())
+}
+
+fn integration_rerun_is_already_present(
+    owner: &str,
+    test_file: &str,
+    copied: &str,
+) -> Result<(), String> {
+    let seam = seam_at(
+        "src/lib.rs",
+        owner,
+        "rate >= 10_000",
+        SeamKind::PredicateBoundary,
+        boundary("rate >= 10_000"),
+    )?;
+    let stub_for = |source: &str| {
+        rust_test_stub_for_target(
+            &seam,
+            Some(IntegrationTarget::Existing {
+                file: PathBuf::from("tests/tax.rs"),
+                crate_name: "shop".to_string(),
+                source: source.to_string(),
+            }),
+            owner,
+            None,
+        )
+        .map_err(|r| r.reason().to_string())
+    };
+    let first = stub_for(test_file)?;
+    assert!(first.text.contains(copied), "{}", first.text);
+    assert!(!first.already_present);
+    let written = format!("{test_file}{}", first.text);
+    let second = stub_for(&written)?;
+    assert!(second.already_present, "{}", second.text);
+    assert_eq!(second.text, first.text);
+    Ok(())
+}
+
+/// #17454: when the copied inputs are what makes both operators return the
+/// same value, the stub is still written, without the copy: the parameter
+/// stays a fill-in. A copied value that tells the operators apart is kept.
+/// The same holds in an inline module and in a `tests/` file.
+#[test]
+fn copied_inputs_that_hide_the_boundary_are_dropped_not_refused() -> Result<(), String> {
+    let owner = "pub fn discounted_total(amount: i32, discount_threshold: i32) -> i32 {
+    if amount < 0 {
+        return 0;
+    }
+    if amount >= discount_threshold {
+        amount - 10
+    } else {
+        amount
+    }
+}
+";
+    for (threshold, copied) in [("100", false), ("-5", true)] {
+        let call = format!("assert_eq!(discounted_total(50, {threshold}), 50);");
+        let inline = format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn existing() {{\n        {call}\n    }}\n}}\n"
+        );
+        let test_file =
+            format!("use shop::discounted_total;\n\n#[test]\nfn existing() {{\n    {call}\n}}\n");
+        let inline_seam = seam_at(
+            "src/lib.rs",
+            &inline,
+            "amount < 0",
+            SeamKind::PredicateBoundary,
+            boundary("amount == 0"),
+        )?;
+        let file_seam = seam_at(
+            "src/lib.rs",
+            owner,
+            "amount < 0",
+            SeamKind::PredicateBoundary,
+            boundary("amount == 0"),
+        )?;
+        let stubs = [
+            rust_test_stub(&inline_seam, None, &inline, None),
+            rust_test_stub_for_target(
+                &file_seam,
+                Some(IntegrationTarget::Existing {
+                    file: PathBuf::from("tests/pricing.rs"),
+                    crate_name: "shop".to_string(),
+                    source: test_file,
+                }),
+                owner,
+                None,
+            ),
+        ];
+        for stub in stubs {
+            let stub = stub.map_err(|r| r.reason().to_string())?;
+            assert!(stub.text.contains("let amount: i32 = 0;"), "{}", stub.text);
+            assert_eq!(
+                stub.text
+                    .contains(&format!("let discount_threshold: i32 = {threshold};")),
+                copied,
+                "{}",
+                stub.text
+            );
+            assert_eq!(stub.input_setup.is_some(), copied, "{}", stub.text);
+            assert_eq!(
+                stub.fill_ins
+                    .iter()
+                    .any(|fill| fill.contains("choose `discount_threshold`")),
+                !copied,
+                "{}",
+                stub.text
+            );
+        }
+    }
+    Ok(())
+}

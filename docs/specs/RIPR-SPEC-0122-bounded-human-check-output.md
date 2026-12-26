@@ -793,7 +793,9 @@ the expected value stays a `todo!()`. The values are copied only when:
 
 - the owner is a free function, or a method or associated function of an
   inherent impl (#17454; a trait impl method takes no copy), and the stub goes
-  into an existing inline test module;
+  into an existing inline test module, or, for a crate-root free function,
+  is appended to an existing `tests/` file (see the last paragraph of this
+  list's rules below);
 - the call is the first one in that module, in source order, that meets
   every condition here: it targets the owner (see below) with one
   literal argument per parameter, and it is authored at the top level of the
@@ -890,6 +892,40 @@ the expected value stays a `todo!()`. The values are copied only when:
   derive macro may emit a function of the owner's name; macros defined in
   another file (a crate-root `#[macro_use]` or `macro_rules!`) are not seen,
   and the type check above still keeps the stub compiling.
+
+A stub appended to an existing `tests/` file (#17454) copies under the same
+rules, read against that file as a whole, with the owner's own conditions
+(its attributes, `mut` parameters, guards before the comparison) read from
+the owner's file, and with these in place of the inline module's `super`
+import rule:
+
+- the call is the bare `name(..)` when the file imports the owner as a plain
+  unattributed top-level item, `use krate::name;` (also as a leaf of a
+  `use krate::{..}` list) or `use krate::*;`, where `krate` is the name the
+  stub's own import uses; or it is `krate::name(..)`;
+- when the file holds a glob import of the crate anywhere outside a written
+  stub (a test ripr wrote that still holds one of its `todo!("ripr: ..")`
+  fill-ins; once they are all filled it reads as any other test) and the owner's file holds a macro or a re-export (a `use` with any
+  visibility), no copy is taken in either form, since the glob would also
+  import an exported macro named like a standard one; with the glob present,
+  `krate::name(..)` takes no copy when the owner's file declares anything
+  named `krate`;
+- nothing in the file declares, binds or renames the owner's or the crate's
+  name (a local inside a written stub does not count), imports either from
+  another path (including as `other::name::{self}`), or holds a glob import
+  of anything but the crate;
+- the file has no `extern crate`, no macro definition, no inner attribute
+  other than a lint level or `doc` (`#![cfg(..)]` may leave it uncompiled),
+  and the call is not inside a nested module.
+
+In either placement, when the stub with the copied values would be refused
+because both comparison operators return the same value for them, the stub is
+written without the copy and those parameters stay fill-ins (#17454): the
+existing test's values say nothing about other inputs. Only a same-value
+result that holds without copied values refuses the stub.
+
+Not read: a `[[test]]` target with `harness = false`, where `#[test]`
+functions never run, and macros or re-exports in other files of the crate.
 
 The JSON document changes only in the stub `text` and `fill_ins`; the copied
 values appear on the human `Other inputs:` line.

@@ -1,0 +1,13 @@
+# Registers the input copy for stubs appended to an existing `tests/` file
+# (#17454) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/analysis/test_stub/tests.rs::integration_stub_copies_inputs_from_the_existing_test_file",
+  "crates/ripr/src/analysis/test_stub/tests.rs::integration_stub_with_copied_inputs_is_stable_on_rerun",
+  "crates/ripr/src/analysis/test_stub/tests.rs::copied_inputs_that_hide_the_boundary_are_dropped_not_refused",
+]
+code = [
+  "crates/ripr/src/analysis/test_stub/reused_inputs.rs",
+  "crates/ripr/src/analysis/test_stub.rs",
+]
