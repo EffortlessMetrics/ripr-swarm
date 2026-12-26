@@ -1,35 +1,33 @@
-name: ripr
+name: ripr badge refresh (sandbox)
 on: pull_request
 permissions:
   contents: read
 jobs:
-  quickstart:
+  refresh:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@9b2b1badc752fc088a6bfddd976ca1620e8f0696
-  formats:
-    strategy:
-      fail-fast: false
-      matrix:
-        format: [github, sarif, json]
+        fetch-depth: [1, 0]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - id: ripr
-        uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@9b2b1badc752fc088a6bfddd976ca1620e8f0696
         with:
-          format: ${{ matrix.format }}
-      - name: Show outputs
+          fetch-depth: ${{ matrix.fetch-depth }}
+      - uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@9b2b1badc752fc088a6bfddd976ca1620e8f0696
+        with:
+          install-only: true
+      - name: Generate and validate the badge files
         shell: bash
-        env:
-          REPORT: ${{ steps.ripr.outputs.report }}
-          CODE: ${{ steps.ripr.outputs.exit-code }}
         run: |
-          echo "exit-code=$CODE report=$REPORT"
-          wc -c "$REPORT"
-          head -c 3000 "$REPORT"
+          mkdir -p target/ripr/reports badges
+          ripr check --root . --mode ready --format repo-badge-json > target/ripr/reports/repo-ripr-badge.json
+          ripr check --root . --mode ready --format repo-badge-shields > badges/ripr.json
+          jq -e '.kind == "ripr" and .scope == "repo" and .basis == "canonical_actionable_gap"' target/ripr/reports/repo-ripr-badge.json
+          jq -e '.schemaVersion == 1 and .label == "ripr" and ((keys | sort) == ["color", "label", "message", "schemaVersion"])' badges/ripr.json
+          cat target/ripr/reports/repo-ripr-badge.json badges/ripr.json
+      - name: Show what the pull request step would commit
+        shell: bash
+        run: |
+          git status --porcelain -- badges/ripr.json
+          if [ -z "$(git status --porcelain -- badges/ripr.json)" ]; then echo "badge unchanged"; else echo "badge changed"; fi
+          ripr --version
