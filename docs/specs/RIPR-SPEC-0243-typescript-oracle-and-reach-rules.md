@@ -2837,6 +2837,43 @@ from owner credit when a body-local destructuring names it
 `ImportAliasOwnerCall` relation; a default import keeps its
 `ImportedOwnerCall` relation, which the import record proves.
 
+**Rule 30. `result.current` of a rendered hook reads the hook call
+(#21694).** A Testing Library hook test reads the hook's return value as
+`result.current`: `renderHook(() => useThing(1))` renders a component whose
+body is the callback and stores what it last returned. In the value branch,
+an observed expression that starts with that read is taken as the callback's
+call with the rest appended (`result.current.label` reads as
+`useThing(1).label`), so every value rule above and below applies to it as it
+does to the direct call: an exact assertion on the changed field or value is
+credited, and a sibling field, a collapsed comparison or a truthiness check
+is not. The test must prove the reading:
+
+- `renderHook` is imported under its own name from `@testing-library/react`,
+  `@testing-library/react-hooks`, `@testing-library/react-native`,
+  `@testing-library/preact` or `@testing-library/preact-hooks`. A project
+  module that exports a `renderHook`, a renamed or namespace import, and a
+  declaration in the test file promise no such contract and keep the
+  assertion's own spelling.
+- The test body calls `renderHook` once, in a `const` declaration that binds
+  either the `result` property (`const { result } = ...`,
+  `const { result: hook, rerender } = ...`) or the whole return value
+  (`const view = ...`, read as `view.result.current`).
+- The first argument is a parameterless concise arrow whose whole body is one
+  call through a name or a member path (`() => useThing(1)`). A block body, a
+  callback with parameters (its inputs come from `initialProps`), and a body
+  that wraps, negates, indexes or combines the call are not read.
+- Outside its declaration, every use of the bound name is a read of
+  `.current` (for a bound view also `.rerender` or `.unmount`) that no
+  assignment or update operator follows. A rebinding, a shadowing
+  declaration, a write to `current` and a result object handed to a call all
+  keep the assertion's own spelling. Another object's `result` member is not
+  the bound name.
+
+The rule only rewrites what the value guard reads; the relation, the oracle
+kind and the rendered evidence keep the test's own text. It does not apply
+to effect edits (#20694), to a helper that wraps `renderHook` (#18016) or to
+a `renderHook` a project module re-exports.
+
 In JSX and TSX tests, bare calls must occur in code. Text such as
 `<b>price(1)</b>` and quoted attribute values do not supply that evidence
 (#7365). A quote or apostrophe in JSX text can hide a real call from the

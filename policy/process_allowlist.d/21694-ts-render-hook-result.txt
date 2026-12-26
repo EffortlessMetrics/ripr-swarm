@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_render_hook_result.rs|Command::new|1|typescript-preview|#21694: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures to compare a hook return value read through a Testing Library renderHook result with the direct call and with unproven result shapes; no shell, network, or user-repository mutation.

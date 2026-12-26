@@ -1,0 +1,312 @@
+//! RIPR-SPEC-0243 rule 30 / #21694: `result.current` of a Testing Library
+//! `renderHook` whose callback is one hook call reads that call's value, so
+//! an exact assertion on it observes a changed return value as the direct
+//! call does. Every shape the test does not prove keeps its own reading.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A hook whose one-line return changes from `old` to `new`.
+#[derive(Clone, Copy)]
+struct Hook {
+    parameters: &'static str,
+    old: &'static str,
+    new: &'static str,
+    /// The call a test makes, and what an exact assertion expects of it.
+    call: &'static str,
+    access: &'static str,
+    expected: &'static str,
+    family: &'static str,
+}
+
+const MEMBER: Hook = Hook {
+    parameters: "",
+    old: "return { label: 'yes', count: 1 };",
+    new: "return { label: 'yep', count: 1 };",
+    call: "useLabel()",
+    access: ".label",
+    expected: "'yes'",
+    family: "field_construction",
+};
+
+const PRIMITIVE: Hook = Hook {
+    parameters: "",
+    old: "return 'yes';",
+    new: "return 'yep';",
+    call: "useLabel()",
+    access: "",
+    expected: "'yes'",
+    family: "return_value",
+};
+
+const COMPUTED: Hook = Hook {
+    parameters: "text: string",
+    old: "return text.toUpperCase();",
+    new: "return text.toLowerCase();",
+    call: "useLabel('a')",
+    access: "",
+    expected: "'A'",
+    family: "return_value",
+};
+
+const HOOKS: [Hook; 3] = [MEMBER, PRIMITIVE, COMPUTED];
+
+const TESTING_LIBRARY: &str = "import { renderHook } from '@testing-library/react';";
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+impl Workspace {
+    /// `hook` after its edit, one test file (`header` then one test holding
+    /// `body`) and the diff of the edit.
+    fn new(hook: Hook, header: &str, body: &str) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = std::env::temp_dir();
+        fs::create_dir_all(&parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+        let root = parent.join(format!(
+            "ripr-ts-render-hook-result-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+        let workspace = Self(root);
+        let root = &workspace.0;
+        let Hook {
+            parameters,
+            old,
+            new,
+            ..
+        } = hook;
+        write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+        write_file(
+            root,
+            "package.json",
+            r#"{"devDependencies":{"jest":"*","@testing-library/react":"*"}}"#,
+        )?;
+        write_file(
+            root,
+            "src/label.ts",
+            &format!("export function useLabel({parameters}) {{\n  {new}\n}}\n"),
+        )?;
+        write_file(
+            root,
+            "src/other.ts",
+            "export function useOther(): any {\n  return { label: 'yes', count: 1 };\n}\n",
+        )?;
+        write_file(
+            root,
+            "src/test-utils.ts",
+            "export function renderHook(callback: () => any): any {\n  return { result: { current: { label: 'yes' } } };\n}\n",
+        )?;
+        write_file(
+            root,
+            "test/label.test.ts",
+            &format!(
+                "{header}\nimport {{ useLabel }} from '../src/label';\nimport {{ useOther }} from '../src/other';\n\ntest('label', () => {{\n{body}\n}});\n"
+            ),
+        )?;
+        write_file(
+            root,
+            "change.diff",
+            &format!(
+                "diff --git a/src/label.ts b/src/label.ts\n--- a/src/label.ts\n+++ b/src/label.ts\n@@ -1,3 +1,3 @@\n export function useLabel({parameters}) {{\n-  {old}\n+  {new}\n }}\n"
+            ),
+        )?;
+        Ok(workspace)
+    }
+
+    fn class(&self, hook: Hook) -> Result<String, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .args(["check", "--quiet", "--format", "json", "--root"])
+            .arg(&self.0)
+            .arg("--diff")
+            .arg(self.0.join("change.diff"))
+            .output()
+            .map_err(|error| format!("spawn ripr check: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let report: Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        let findings = report["findings"]
+            .as_array()
+            .ok_or_else(|| format!("missing findings: {report}"))?;
+        assert_eq!(findings.len(), 1, "one changed owner: {report}");
+        let finding = findings.first().ok_or("missing finding")?;
+        // Fixture construction: the changed line is the hook's return on
+        // line 2, and the one test is related to the hook.
+        assert_eq!(finding["probe"]["family"], hook.family, "{finding}");
+        assert_eq!(finding["probe"]["file"], "src/label.ts", "{finding}");
+        assert_eq!(finding["probe"]["line"], 2, "{finding}");
+        assert_eq!(
+            finding["related_tests"][0]["name"], "label",
+            "the test relates to the hook: {finding}"
+        );
+        finding["classification"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing class: {finding}"))
+    }
+}
+
+/// The class of `hook`'s edit under a Testing Library test holding `body`.
+fn class_for(hook: Hook, body: &str) -> Result<String, String> {
+    Workspace::new(hook, TESTING_LIBRARY, body)?.class(hook)
+}
+
+/// `template` with `CALL`, `ACCESS` and `EXPECTED` filled in for `hook`.
+fn fill(hook: Hook, template: &str) -> String {
+    template
+        .replace("CALL", hook.call)
+        .replace("ACCESS", hook.access)
+        .replace("EXPECTED", hook.expected)
+}
+
+#[test]
+fn an_exact_assertion_on_result_current_observes_the_changed_return() -> Result<(), String> {
+    for hook in HOOKS {
+        for template in [
+            "  const { result } = renderHook(() => CALL);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result: hook } = renderHook(() => CALL);\n  expect(hook.currentACCESS).toBe(EXPECTED);",
+            "  const { result, rerender } = renderHook(() => CALL);\n  rerender();\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL, { wrapper: undefined });\n  expect(result.currentACCESS).toEqual(EXPECTED);",
+            "  const view = renderHook(() => CALL);\n  view.rerender();\n  expect(view.result.currentACCESS).toBe(EXPECTED);\n  view.unmount();",
+            "  const { result } = renderHook(() => CALL);\n  const first = result.current;\n  expect(result.currentACCESS).toBe(EXPECTED);\n  expect(first).toBeDefined();",
+        ] {
+            let body = fill(hook, template);
+            assert_eq!(class_for(hook, &body)?, "exposed", "{body}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_hooks_package_spelling_reads_the_same() -> Result<(), String> {
+    let body = fill(
+        MEMBER,
+        "  const { result } = renderHook(() => CALL);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+    );
+    for header in [
+        "import { act, renderHook } from '@testing-library/react-hooks';",
+        "import { renderHook } from '@testing-library/react-native';",
+    ] {
+        let class = Workspace::new(MEMBER, header, &body)?.class(MEMBER)?;
+        assert_eq!(class, "exposed", "{header}");
+    }
+    Ok(())
+}
+
+/// The rewrite hands the value guards the direct call, so a read the direct
+/// spelling does not credit is not credited through `result.current` either.
+#[test]
+fn result_current_reads_exactly_as_the_direct_call_does() -> Result<(), String> {
+    for (direct, rendered) in [
+        // A sibling field of the returned literal.
+        (
+            "  expect(useLabel().count).toBe(1);",
+            "  const { result } = renderHook(() => useLabel());\n  expect(result.current.count).toBe(1);",
+        ),
+        // A truthiness check.
+        (
+            "  expect(useLabel().label).toBeTruthy();",
+            "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBeTruthy();",
+        ),
+        // A comparison that collapses the value.
+        (
+            "  expect(useLabel().label === 'yes').toBe(true);",
+            "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label === 'yes').toBe(true);",
+        ),
+    ] {
+        let direct_class = class_for(MEMBER, direct)?;
+        let rendered_class = class_for(MEMBER, rendered)?;
+        assert_eq!(rendered_class, direct_class, "{rendered}");
+    }
+    // The first two are reads no rule credits in either spelling.
+    for body in [
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.count).toBe(1);",
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBeTruthy();",
+    ] {
+        assert_ne!(class_for(MEMBER, body)?, "exposed", "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_result_the_test_does_not_prove_keeps_its_reading() -> Result<(), String> {
+    for hook in HOOKS {
+        for template in [
+            // The callback renders another hook; the owner call is elsewhere.
+            "  const { result } = renderHook(() => useOther());\n  CALL;\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            // The callback collapses, wraps or post-processes the hook value.
+            "  const { result } = renderHook(() => !!CALL);\n  expect(result.current).toBe(true);",
+            "  const { result } = renderHook(() => [CALL, useOther()][1]);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL || useOther());\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            // A block body can return anything.
+            "  const { result } = renderHook(() => { CALL; return useOther(); });\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            // A callback with parameters takes its inputs from elsewhere.
+            "  const { result } = renderHook((props: any) => CALL, { initialProps: {} });\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            // The bound name is rebound, shadowed, written or handed off.
+            "  let { result } = renderHook(() => CALL);\n  result = { current: useOther() } as any;\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  {\n    const result = { current: useOther() };\n    expect(result.currentACCESS).toBe(EXPECTED);\n  }",
+            "  const { result } = renderHook(() => CALL);\n  (result as any).current = useOther();\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            "  const { result } = renderHook(() => CALL);\n  Object.assign(result, { current: useOther() });\n  expect(result.currentACCESS).toBe(EXPECTED);",
+            // Two renders: which one a name reads is not proven.
+            "  const { result } = renderHook(() => CALL);\n  const other = renderHook(() => useOther());\n  expect(other.result.currentACCESS).toBe(EXPECTED);\n  expect(result.current).toBeDefined();",
+            // Another object's `result` member, and a member other than `current`.
+            "  const { result } = renderHook(() => CALL);\n  const box = { result: { current: useOther() } };\n  expect(box.result.currentACCESS).toBe(EXPECTED);\n  expect(result.current).toBeDefined();",
+            "  const { result } = renderHook(() => CALL);\n  expect((result as any).all).toBe(EXPECTED);",
+            // Not bound by a declaration of the test body.
+            "  const holder: any = {};\n  holder.result = renderHook(() => CALL).result;\n  expect(holder.result.currentACCESS).toBe(EXPECTED);",
+        ] {
+            let body = fill(hook, template);
+            assert_ne!(class_for(hook, &body)?, "exposed", "{body}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), String> {
+    let body = fill(
+        MEMBER,
+        "  const { result } = renderHook(() => CALL);\n  expect(result.currentACCESS).toBe(EXPECTED);",
+    );
+    for header in [
+        // A project wrapper of the same name promises nothing.
+        "import { renderHook } from '../src/test-utils';",
+        // A renamed import, a namespace import and a local declaration.
+        "import { render as renderHook } from '@testing-library/react';",
+        "import * as renderHook from '@testing-library/react';",
+        "const renderHook = (callback: () => any): any => ({ result: { current: { label: 'yes' } } });",
+        "import { renderHook as realRenderHook } from '@testing-library/react';\nconst renderHook = (callback: () => any): any => ({ result: { current: { label: 'yes' } } });",
+    ] {
+        let class = Workspace::new(MEMBER, header, &body)?.class(MEMBER)?;
+        assert_ne!(class, "exposed", "{header}");
+    }
+    Ok(())
+}

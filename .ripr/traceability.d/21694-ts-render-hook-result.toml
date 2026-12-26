@@ -1,0 +1,21 @@
+# Registers the renderHook `result.current` tests and fixtures (#21694) under RIPR-SPEC-0243 rule 30 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_render_hook_result.rs::an_exact_assertion_on_result_current_observes_the_changed_return",
+  "crates/ripr/tests/typescript_render_hook_result.rs::the_hooks_package_spelling_reads_the_same",
+  "crates/ripr/tests/typescript_render_hook_result.rs::result_current_reads_exactly_as_the_direct_call_does",
+  "crates/ripr/tests/typescript_render_hook_result.rs::a_result_the_test_does_not_prove_keeps_its_reading",
+  "crates/ripr/tests/typescript_render_hook_result.rs::a_render_hook_that_is_not_testing_librarys_keeps_its_reading",
+]
+fixtures = [
+  "fixtures/typescript_render_hook_result_read",
+  "fixtures/typescript_render_hook_project_wrapper",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_render_hook_result_read",
+  "fixtures/typescript_render_hook_project_wrapper",
+]
