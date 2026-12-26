@@ -29,9 +29,7 @@ use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
 #[cfg(test)]
 use crate::domain::RelatedTest;
-use crate::domain::{
-    CommandSpec, DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus,
-};
+use crate::domain::{DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus};
 use crate::output::gap_decision_ledger::{
     DEFAULT_GAP_DECISION_LEDGER_OUT, GapRecord, projection_eligible,
 };
