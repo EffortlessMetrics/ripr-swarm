@@ -355,7 +355,7 @@ fn cfg_attr_path_targets(module: &ast::Module) -> Vec<String> {
     targets
 }
 
-fn module_path_attribute(module: &ast::Module) -> Option<String> {
+pub(crate) fn module_path_attribute(module: &ast::Module) -> Option<String> {
     module.attrs().find_map(|attr| {
         let ast::Meta::KeyValueMeta(meta) = attr.meta()? else {
             return None;
