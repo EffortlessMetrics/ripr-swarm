@@ -3812,6 +3812,7 @@ fn comment_push(
 /// real run writes once the test is added lets the comment be rewritten. It
 /// does not carry zero policy omissions: the fixed seam is itself counted
 /// there.
+#[cfg(unix)]
 #[test]
 fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
 -> Result<(), Box<dyn Error>> {
@@ -3828,6 +3829,7 @@ fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
     ran
 }
 
+#[cfg(unix)]
 fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
     replay::write_pr_fixture(root)?;
     let review = |root: &std::path::Path| -> Result<serde_json::Value, Box<dyn Error>> {
