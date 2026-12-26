@@ -4,7 +4,7 @@ use crate::app::Mode;
 use crate::app::agent_brief::{
     AgentBriefResolvedWorkingSet, AgentBriefSelection, AgentBriefWhyNowReason,
 };
-use crate::app::causal_projection::CausalDeltaArtifact;
+use crate::app::causal_projection::{CausalDeltaArtifact, CausalDeltaSubject};
 use crate::config::RiprConfig;
 use crate::output::agent_seam_packets;
 use crate::output::evidence_record::cross_language_test_target_unresolved;
@@ -98,6 +98,9 @@ pub(crate) fn render_review_comments_json(
     render_review_comments_json_with_scope(&context, working_set, selection, &analysis_scope, None)
 }
 
+/// [`render_review_comments_json_for_subject`] for a caller that has only
+/// revision names: they are resolved here, at render time.
+#[cfg(test)]
 pub(crate) fn render_review_comments_json_with_scope(
     context: &ReviewCommentsRenderContext<'_>,
     working_set: &AgentBriefResolvedWorkingSet,
@@ -105,8 +108,30 @@ pub(crate) fn render_review_comments_json_with_scope(
     analysis_scope: &ReviewCommentsAnalysisScope,
     analysis_outcome: Option<&AnalysisOutcome>,
 ) -> Result<String, String> {
+    let subject = CausalDeltaSubject::resolve(context.root, context.base, context.head);
+    render_review_comments_json_for_subject(
+        context,
+        working_set,
+        selection,
+        analysis_scope,
+        analysis_outcome,
+        subject.as_ref(),
+    )
+}
+
+/// Render the guidance document. `causal_subject` names the commits the run
+/// analyzed, resolved once when the run started (#18667): the workspace
+/// canonical delta is applied only when it records those commits.
+pub(crate) fn render_review_comments_json_for_subject(
+    context: &ReviewCommentsRenderContext<'_>,
+    working_set: &AgentBriefResolvedWorkingSet,
+    selection: &AgentBriefSelection<'_>,
+    analysis_scope: &ReviewCommentsAnalysisScope,
+    analysis_outcome: Option<&AnalysisOutcome>,
+    causal_subject: Option<&CausalDeltaSubject>,
+) -> Result<String, String> {
     let (causal_projection, causal_projection_warning) =
-        load_causal_projection_for_review(context.root, context.base, context.head);
+        load_causal_projection_for_review(context.root, causal_subject);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -379,6 +404,10 @@ pub(crate) fn gap_ledger_analysis_outcome(ledger: &Value) -> Option<Value> {
 /// `analysis_outcome` projection (#17926). The ledger records are the whole
 /// result of the analysis that wrote them, so a summary reader can tell a
 /// finished PR ledger with no records from an analysis that did not finish.
+///
+/// The revisions are resolved here, at render time. A `review-comments` run
+/// uses [`render_gap_record_review_comments_json_for_subject`] with the
+/// commits it resolved when it started.
 pub(crate) fn render_gap_record_review_comments_json_with_outcome(
     root: &Path,
     base: &str,
@@ -388,8 +417,73 @@ pub(crate) fn render_gap_record_review_comments_json_with_outcome(
     records: &[GapRecord],
     analysis_outcome: Option<&Value>,
 ) -> Result<String, String> {
+    let subject = CausalDeltaSubject::resolve(root, base, head);
+    render_gap_record_review_comments_json_bound(
+        &GapRecordReviewInput {
+            root,
+            base,
+            head,
+            mode,
+            gap_ledger_path,
+            records,
+            analysis_outcome,
+        },
+        subject.as_ref(),
+    )
+}
+
+/// The gap-ledger guidance document for a `review-comments` run.
+/// `causal_subject` names the commits the run resolved once when it started
+/// (#18667): the workspace canonical delta is applied only when it records
+/// those commits. `context` supplies the root, revision names and mode.
+pub(crate) fn render_gap_record_review_comments_json_for_subject(
+    context: &ReviewCommentsRenderContext<'_>,
+    gap_ledger_path: &str,
+    records: &[GapRecord],
+    analysis_outcome: Option<&Value>,
+    causal_subject: Option<&CausalDeltaSubject>,
+) -> Result<String, String> {
+    render_gap_record_review_comments_json_bound(
+        &GapRecordReviewInput {
+            root: context.root,
+            base: context.base,
+            head: context.head,
+            mode: context.mode,
+            gap_ledger_path,
+            records,
+            analysis_outcome,
+        },
+        causal_subject,
+    )
+}
+
+/// What one gap-ledger guidance render reads, apart from the commits its
+/// canonical delta must record.
+struct GapRecordReviewInput<'a> {
+    root: &'a Path,
+    base: &'a str,
+    head: &'a str,
+    mode: &'a Mode,
+    gap_ledger_path: &'a str,
+    records: &'a [GapRecord],
+    analysis_outcome: Option<&'a Value>,
+}
+
+fn render_gap_record_review_comments_json_bound(
+    input: &GapRecordReviewInput<'_>,
+    causal_subject: Option<&CausalDeltaSubject>,
+) -> Result<String, String> {
+    let GapRecordReviewInput {
+        root,
+        base,
+        head,
+        mode,
+        gap_ledger_path,
+        records,
+        analysis_outcome,
+    } = *input;
     let (causal_projection, causal_projection_warning) =
-        load_causal_projection_for_review(root, base, head);
+        load_causal_projection_for_review(root, causal_subject);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -496,15 +590,15 @@ pub(crate) fn render_gap_record_review_comments_json_with_outcome(
     super::json::render_pretty(&value, "gap-ledger review comments")
 }
 
-/// Bind the workspace canonical delta to this run's base and head, resolved
-/// the way the run receipt resolves them (#18061).
+/// Bind the workspace canonical delta to the commits this run analyzes
+/// (#18061). The caller resolves them once and passes them in; resolving the
+/// revision names again here could name a later commit than the one the
+/// guidance was built from (#18667).
 fn load_causal_projection_for_review(
     root: &Path,
-    base: &str,
-    head: &str,
+    subject: Option<&CausalDeltaSubject>,
 ) -> (Option<CausalDeltaArtifact>, Option<String>) {
-    let subject = crate::app::causal_projection::CausalDeltaSubject::resolve(root, base, head);
-    CausalDeltaArtifact::load_optional(root, subject.as_ref())
+    CausalDeltaArtifact::load_optional(root, subject)
 }
 
 #[cfg(test)]
@@ -575,6 +669,7 @@ pub(crate) fn render_review_comments_markdown_from_json(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn render_gap_record_review_comments_markdown(
     root: &Path,
     base: &str,
