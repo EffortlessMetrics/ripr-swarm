@@ -533,3 +533,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_domock_relation_gate (44)
+
+Reason:
+RIPR-SPEC-0319: the mocked_module text no longer claims the changed code is mocked (#21410)
+
+Command:
+`cargo xtask goldens bless ts_domock_relation_gate --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
