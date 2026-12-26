@@ -200,7 +200,7 @@ impl<'a> Callbacks<'a> {
             || callee.item.has_self_param
             || !callee.item.has_body
             || invoked_closure::bindings_of(scope.syntax(), &name) != 0
-            || enclosing_fn_binds(call.syntax(), &name)
+            || enclosing_fn_binds(call.syntax(), &name, &|_, _| false)
         {
             return None;
         }

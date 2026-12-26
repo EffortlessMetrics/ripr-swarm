@@ -6767,6 +6767,39 @@ apart.
 The rule only withholds the exact reading. The tests are
 `crates/ripr/tests/collapsed_owner_operand.rs`.
 
+### A `use super::*;` inside the test body (#20503)
+
+`ripr agent stub` writes `use super::*;` inside the `#[test]` function. A
+`use` in a block may bind any name, so the receiver walk used to stop there
+and the finding said no test was seen calling the method. The body import is
+now passed over, and the call is read as it is with the import at the top of
+the test module, only when all of these hold:
+
+- The import is exactly `use super::*;` with no attribute and no visibility,
+  and a `let` in the same block binds the receiver. A `let` of that name
+  under an attribute (`#[cfg(windows)]`) leaves the import unread.
+- The test sits in an inline module, and the module's parent, in the same
+  file, declares the owner type as a struct, enum or union under no `cfg`
+  and holds the inherent `impl` of that bare type name that the changed
+  method is in. A name the test calls (`make()`, `Set(0)`) is read in the
+  value namespace: the parent must declare it as a function or a tuple
+  struct, since a record struct leaves the call to a same-named constant.
+- The test module has no other import or item that may bind the name, no
+  macro call in item position and no `extern crate`.
+- The body has no other import that may bind the name (an import the reader
+  cannot split counts as one), no item of the name, and no macro call other
+  than a std assertion, printing or formatting macro. A bare std macro name
+  counts only when the file has no `macro_rules!` or rename of that name and
+  no import of it other than an unaliased import of the same name from
+  another crate; `std::` and `core::` paths count only when the file gives
+  those names no other meaning.
+
+Every other shape keeps the earlier reading. Known limits: a std macro name
+that another file rebinds through `#[macro_use]` or through a module import
+is not seen, and two `impl` blocks that share a source line are not told
+apart. The receiver through a `Deref` wrapper does not read the body import.
+The tests are `crates/ripr/tests/test_body_parent_glob_receiver.rs`.
+
 ### A bare `assert!` on a changed condition takes the context gate (#19988)
 
 For a changed condition (a `predicate` probe), a bare `assert!` now takes
