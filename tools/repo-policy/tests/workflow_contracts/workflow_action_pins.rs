@@ -9,7 +9,7 @@
 //! intentionally retain a floating stable compiler setup.
 //!
 //! #18470: repo-wide registration point. `compiler_setups_use_the_build_pin_or_a_named_exception`
-//! also asserts one literal totals triple `[69, 1, 2]`: 69 owned-build setups
+//! also asserts one literal totals triple `[70, 1, 2]`: 70 owned-build setups
 //! (the reviewed build pin above), one source MSRV setup, and two intentional
 //! stable controls. That literal is the only place a new workflow's setup is
 //! registered repo-wide. Adding a correctly pinned owned-build setup to any
@@ -290,7 +290,7 @@ const PINS: &[Pin] = &[
         "v2",
         "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
         None,
-        1,
+        2,
     ),
     (
         "rust-gates.yml",
@@ -298,7 +298,7 @@ const PINS: &[Pin] = &[
         "v1",
         "683b588c487a69d01f6c6ddf40f036ff682cc2c8",
         Some("toolchain: 1.100.0"),
-        1,
+        2,
     ),
     (
         "rust-gates.yml",
@@ -456,8 +456,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 56,
-        "56 reviewed action steps retain their explicit selections"
+        total, 58,
+        "58 reviewed action steps retain their explicit selections"
     );
     Ok(())
 }
@@ -495,7 +495,7 @@ const REGISTERED_PER_FILE_COUNTS: &[(&str, [usize; 3])] = &[
     ("release-publication.yml", [4, 0, 0]),
     ("routed-rust.yml", [3, 0, 0]),
     ("rust-corpus.yml", [1, 0, 0]),
-    ("rust-gates.yml", [1, 0, 0]),
+    ("rust-gates.yml", [2, 0, 0]),
     ("rust-test-shards.yml", [1, 0, 0]),
     ("security.yml", [0, 0, 1]),
     ("server-archive-qualification.yml", [3, 0, 0]),
@@ -659,8 +659,8 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
         )
         .collect();
     assert!(
-        totals == [69, 1, 2] && changed.is_empty(),
-        "owned-build setup totals changed: expected [69, 1, 2] (69 owned-build setups, one source MSRV, two intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
+        totals == [70, 1, 2] && changed.is_empty(),
+        "owned-build setup totals changed: expected [70, 1, 2] (70 owned-build setups, one source MSRV, two intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
     );
     Ok(())
 }
@@ -690,7 +690,7 @@ fn pin_contract_rejects_missing_wrong_or_neighboring_inputs() -> Result<(), Stri
         .find(|pin| pin.0 == "rust-gates.yml" && pin.1 == "dtolnay/rust-toolchain")
         .ok_or("missing toolchain control")?;
     let text = source(pin.0)?;
-    assert_eq!(verify(&text, pin)?, 1);
+    assert_eq!(verify(&text, pin)?, 2);
     for wrong in [
         text.replace("          toolchain: 1.100.0\n", ""),
         text.replace("toolchain: 1.100.0", "toolchain: stable"),
