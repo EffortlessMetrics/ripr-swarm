@@ -9,12 +9,12 @@ vocabulary; the next section separates current wiring from target behavior.
 
 | Label | Effect |
 | --- | --- |
-| `full-ci` | Runs the currently wired broad advisory, editor, MSRV, and release-surface proof. Maps forecast to release band; suppresses budget warnings. |
-| `release-check` | Runs the release-surface proof without opting into every `full-ci` lane: package list, publish dry-run, and release-readiness. |
+| `full-ci` | Read at the `merge-ready` request: selects the VS Code extension e2e, runs the advisory reports and uploads success artifacts. It does not start the coverage, Test Analytics, future-Clippy or release-proof workflows. |
+| `release-check` | Target vocabulary; the label starts nothing, and a plain manual dispatch of `ci.yml` skips its release-surface steps. Run `cargo package -p ripr --list`, `cargo xtask publish-dry-run` and `cargo xtask release-readiness --version <version>` locally. |
 | `ci-budget-ack` | Acknowledges an over-budget forecast at the `large` band. Budget-neutral; does not run additional lanes. |
 | `vscode` | Runs the VS Code extension e2e lane under `merge-ready` on PRs that do not touch `editors/vscode/` but need it. Editor path changes select the lane without the label (#12122). |
-| `coverage` | Runs the advisory coverage lane for the labeled pull request. `full-ci` also selects `coverage`. |
-| `clippy-future` | Runs future or candidate Clippy lint lanes in advisory mode. |
+| `coverage` | Target vocabulary; coverage runs by manual dispatch. |
+| `clippy-future` | Target vocabulary; future-Clippy runs by manual dispatch. |
 | `ripr-waive` | Target label for acknowledging a `ripr` soft-gate finding for this PR. Requires a written reason in the PR body. |
 
 ### Status labels (`status/*`)
@@ -41,24 +41,26 @@ campaign record and a low-truth status comment buries substantive signal.
 
 ## When labels take effect
 
-Current behavior:
+Current behavior: a label event runs only `routed-rust.yml`, and only the
+`merge-ready` label requests work (see [merge flow](../MERGE_FLOW.md)).
 
-- `release-check` activates Perl and release-surface proof.
-- `full-ci` activates Perl/release proof, the named MSRV proof, VS Code
-  integration, `coverage`, Test Analytics, and future-Clippy advisory proof.
-- `coverage` activates the advisory coverage workflow.
-- `clippy-future` activates the future-Clippy advisory workflow.
-- `vscode` activates the VS Code extension e2e; a PR that changes
-  `editors/vscode/**`, `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml` runs it
-  without the label (#12122, #12252).
-- `ci-budget-ack` and `ripr-waive` remain documented policy
-  vocabulary that is not yet wired to every target planner behavior; see
+- `full-ci` and `vscode` are read at that request, so apply them before
+  `merge-ready`. Both select the VS Code extension e2e; `full-ci` also runs the
+  advisory reports and uploads success artifacts. For an ordinary PR these jobs
+  run in the merge queue, not on the `merge-ready` request. A PR that changes
+  `editors/vscode/**`, `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml` runs the
+  e2e without a label (#12122, #12252).
+- `coverage`, `clippy-future`, `windows-ci` and `macos-ci` start nothing. Run
+  the matching workflow by manual dispatch (`coverage.yml`,
+  `future-clippy.yml`, `windows-advisory.yml`, `macos-advisory.yml`). The
+  Windows and macOS lanes also run on a schedule.
+- `release-check` starts nothing, and a plain manual dispatch of `ci.yml` skips
+  the package list, publish dry-run and release-readiness steps. Those run only
+  from a callable selection that passes `subject_sha` with `run_release_proof`
+  true; no workflow calls `ci.yml` today. See [CI](../CI.md).
+- `ci-budget-ack` and `ripr-waive` remain documented policy vocabulary that is
+  not yet wired to every target planner behavior; see
   [`current-state.md`](current-state.md).
-
-The workflows that consume these labels subscribe to pull-request label events,
-so applying or removing a wired label starts a new selection run. A new commit
-is not required merely to make `coverage`, `full-ci`, `release-check`, or
-`clippy-future` take effect.
 
 Target behavior: the PR Plan step runs first and emits a `ci-plan.json` that
 includes the resolved label set. Subsequent lane jobs read the plan to decide

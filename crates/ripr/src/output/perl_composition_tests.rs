@@ -1,3 +1,5 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
+#![cfg(feature = "lang-perl")]
 //! Declared Perl tuple composition, not producer extraction or packet readiness.
 
 use crate::domain::{DiagnosticWitness, ExposureClass, Finding, OracleKind, OracleStrength};

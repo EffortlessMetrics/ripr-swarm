@@ -37,7 +37,7 @@ enabled = ["rust", "typescript"]
 
 After changing `enabled`, run **ripr: Restart Server** (or reload the window).
 With no `ripr.toml`, Python auto-enables on Python project markers or
-detectable `.py` files under root `src/` or `tests/`, and TypeScript
+detectable `.py` files under root `src/`, `tests/` or `test/`, and TypeScript
 auto-enables on a `tsconfig.json`, `jsconfig.json`, `deno.json` or
 `deno.jsonc`, or detectable `.ts`, `.tsx`, `.mts` or `.cts` files under
 `src/` or `tests/`; a `package.json` or JavaScript files alone do not enable it.
@@ -48,6 +48,10 @@ Open Problems and hover a diagnostic labeled `ripr`. Inspect the changed
 behavior, the missing case or assertion, and the related test. Use the available
 code actions to open that test or copy a brief, then make the test edit in your
 editor.
+
+If the status bar reads `ripr: no project found`, the open folder has no project
+file ripr recognizes. Open the project root, or click that item to start anyway
+(a JavaScript project with only `package.json` needs this).
 
 If no diagnostics appear, run `ripr: Show Status`. It shows the selected workspace,
 server, analysis state, and next action. `ripr: Show Output` provides the logs.

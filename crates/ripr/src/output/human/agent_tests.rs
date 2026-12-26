@@ -3491,6 +3491,25 @@ fn unreached_no_path_agent_and_human_surfaces_keep_the_co_located_test_route() {
     assert!(!note.contains("tracing limitation"), "{note}");
 }
 
+/// #21046: an owner tested from another language keeps its producer's step on
+/// both agent surfaces, not the generic same-language test route.
+#[test]
+fn cross_language_owner_agent_surfaces_keep_the_producer_step() {
+    let mut exposed_owner = unreached_no_path("probe:ffi", 7);
+    exposed_owner.static_limit_kind =
+        Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved);
+    exposed_owner.recommended_next_step =
+        Some("Verify the external oracle rather than adding a same-language test.".to_string());
+    let expected = "stop=Verify the external oracle rather than adding a same-language test; static advisory, not runtime proof";
+    for text in [
+        rendered(&output(vec![exposed_owner.clone()])),
+        explained(&exposed_owner),
+    ] {
+        assert!(text.lines().any(|line| line == expected), "{text}");
+        assert!(!text.contains("co-located test"), "{text}");
+    }
+}
+
 /// #18998: when the producer names a direct test that ripr can read, the Note
 /// keeps the test route. Saying tests cannot close the limit would contradict
 /// the finding's own next step.

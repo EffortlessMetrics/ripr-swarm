@@ -1,0 +1,6 @@
+# Registers the literal-include field-pin test (#20194) under RIPR-SPEC-0225.
+[[extend]]
+id = "RIPR-SPEC-0225"
+tests = [
+  "crates/ripr/tests/returned_element_field_pin.rs::an_embedded_text_file_keeps_the_pin_and_an_include_keeps_the_gap",
+]

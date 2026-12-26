@@ -54,6 +54,10 @@ struct Workspace(PathBuf);
 
 impl Workspace {
     fn new() -> Result<Self, String> {
+        Self::with_source(SOURCE)
+    }
+
+    fn with_source(source: &str) -> Result<Self, String> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-agent-static-trace-{}-{}",
@@ -63,7 +67,7 @@ impl Workspace {
         std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
         let workspace = Self(root);
         workspace.write("Cargo.toml", MANIFEST)?;
-        workspace.write("src/lib.rs", SOURCE)?;
+        workspace.write("src/lib.rs", source)?;
         workspace.write("diff.patch", DIFF)?;
         Ok(workspace)
     }
@@ -174,6 +178,86 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
     assert!(
         !agent_explain.contains("the documented route is a co-located test"),
         "{agent_explain}"
+    );
+    Ok(())
+}
+
+/// The owner is reached only from the doc example of its public caller.
+const DOC_EXAMPLE_SOURCE: &str = r#"fn is_bulk(qty: u32) -> bool {
+    qty > 10
+}
+
+/// ```
+/// assert_eq!(tracefixture::order_discount(10), 0);
+/// ```
+pub fn order_discount(qty: u32) -> u32 {
+    if is_bulk(qty) { 5 } else { 0 }
+}
+"#;
+
+const DOC_EXAMPLE_DIFF: &str = r#"--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ fn is_bulk(qty: u32) -> bool {
+-    qty >= 10
++    qty > 10
+ }
+"#;
+
+/// Every finding's evidence lines, and the human report.
+fn doc_example_evidence(source: &str) -> Result<(Vec<String>, String), String> {
+    let workspace = Workspace::with_source(source)?;
+    workspace.write("diff.patch", DOC_EXAMPLE_DIFF)?;
+    let output = check_workspace(workspace.input())?;
+    Ok((
+        output
+            .findings
+            .iter()
+            .flat_map(|finding| finding.evidence.clone())
+            .collect(),
+        flowed(&render_check(&output, &OutputFormat::Human)?),
+    ))
+}
+
+/// #20671: a doc example is compiled as its own crate, so it cannot call a
+/// private owner and is not a place where a direct test can go.
+#[test]
+fn a_doc_example_is_not_offered_as_the_place_for_a_direct_test() -> Result<(), String> {
+    let (evidence, human) = doc_example_evidence(DOC_EXAMPLE_SOURCE)?;
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line.starts_with("limitation_first_unresolved_edge: ")),
+        "the doc example still names the untraced edge: {evidence:#?}"
+    );
+    assert!(
+        !evidence
+            .iter()
+            .any(|line| line.starts_with("limitation_direct_test_route: ")),
+        "{evidence:#?}"
+    );
+    assert!(!human.contains("already lives"), "{human}");
+    Ok(())
+}
+
+#[test]
+fn an_ordinary_test_beside_the_doc_example_is_the_one_named() -> Result<(), String> {
+    let source = format!(
+        "{DOC_EXAMPLE_SOURCE}
+#[cfg(test)]
+mod tests {{
+    #[test]
+    fn unrelated_sum() {{
+        assert_eq!(1 + 1, 2);
+    }}
+}}
+"
+    );
+    let (evidence, _) = doc_example_evidence(&source)?;
+    assert!(
+        evidence.iter().any(|line| line
+            == "limitation_direct_test_route: `is_bulk` is declared in src/lib.rs, where the test `unrelated_sum` already lives"),
+        "{evidence:#?}"
     );
     Ok(())
 }

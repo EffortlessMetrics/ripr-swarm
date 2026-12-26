@@ -1,0 +1,16 @@
+# A changed store the owner's result cannot carry earns no result credit (#17962), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/result_unread_store/tests.rs::a_store_no_result_carries_is_read_with_its_slot",
+  "crates/ripr/src/analysis/language/python/result_unread_store/tests.rs::a_store_that_may_reach_a_result_is_not_read",
+  "crates/ripr/src/analysis/language/python/result_unread_store/tests.rs::callers_are_followed_through_one_another",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/result_unread_store.rs",
+  "crates/ripr/src/analysis/language/python/sink_alignment.rs",
+]
+fixtures = [
+  "fixtures/python_stored_item_not_in_result",
+  "fixtures/python_stored_item_read_after_call",
+]
