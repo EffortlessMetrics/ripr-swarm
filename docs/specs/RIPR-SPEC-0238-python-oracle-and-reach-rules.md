@@ -316,9 +316,18 @@ one changed raise only (#12952); the general class-only table row stays weak.
    name whose every binding is one whole construction of it (`k = K()` then
    `k.size()`), and that class is the only workspace definition of a
    callable of that name: `expected = k.size()` then
-   `assert k.size() == expected` is weak, while a method of another class
-   or a receiver the test did not build from the class keeps its credit
-   (#21738). Known limits, all keeping credit rather
+   `assert k.size() == expected` is weak. The class name must reach the
+   test through one import of the owner's own module (`from ver import K`,
+   `import ver` then `ver.K()`) and be bound by nothing else in the test
+   file, and the receiver name must be no test parameter and have no walrus,
+   `global`, `match`, `as`, `for` or import binding in the file. So a
+   reference model (a same-named class of another module, a class the test
+   file defines), a method of an attribute (`K().log.count(1)`), a method
+   of another class, and a receiver the test did not build from the class
+   keep their credit (#21738). Like the same comparison of a function with
+   module state, a before-and-after comparison of one method around a
+   mutation (`before = s.count(); s.push(1); assert s.count() == before +
+   1`) is read as relational and weak. Known limits, all keeping credit rather
    than demoting: bindings and forwarder bodies are followed to a fixed depth
    of four; a test file that does not parse contributes no bindings; owner
    matching is by name, so same-named methods of different classes reached

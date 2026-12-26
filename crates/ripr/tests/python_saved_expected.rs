@@ -112,16 +112,16 @@ fn finding(old: &str, new: &str, text: &str, test: &str) -> Result<Value, String
         .ok_or_else(|| format!("no finding on line {line}"))
 }
 
-const OLD: &str = "class K:\n    def __init__(self, cap=0):\n        self.cap = cap\n\n    def size(self):\n        return self.cap + 1\n\n\nclass Other:\n    def count(self):\n        return 2\n";
-const NEW: &str = "class K:\n    def __init__(self, cap=0):\n        self.cap = cap\n\n    def size(self):\n        return self.cap + 2\n\n\nclass Other:\n    def count(self):\n        return 2\n";
+const OLD: &str = "class K:\n    def __init__(self, cap=0):\n        self.cap = cap\n        self.log = []\n\n    def size(self):\n        return self.cap + 1\n\n\nclass Other:\n    def count(self):\n        return 2\n";
+const NEW: &str = "class K:\n    def __init__(self, cap=0):\n        self.cap = cap\n        self.log = []\n\n    def size(self):\n        return self.cap + 2\n\n\nclass Other:\n    def count(self):\n        return 2\n";
 
 fn class_of(test: &str) -> Result<String, String> {
-    let finding = finding(
-        OLD,
-        NEW,
-        "self.cap + 2",
-        &format!("from size import K, Other\n\n\n{test}"),
-    )?;
+    module_class(&format!("from size import K, Other\n\n\n{test}"))
+}
+
+/// The class of the changed line under a whole test module.
+fn module_class(module: &str) -> Result<String, String> {
+    let finding = finding(OLD, NEW, "self.cap + 2", module)?;
     Ok(finding["classification"].as_str().unwrap_or("").to_string())
 }
 
@@ -135,6 +135,9 @@ fn an_expected_value_from_the_same_method_is_not_credited() -> Result<(), String
         "def test_size():\n    k = K()\n    j = K()\n    expected = j.size()\n    assert k.size() == expected\n",
         "def test_size():\n    k = K()\n    assert k.size() == K().size()\n",
         "def test_size():\n    expected = K().size()\n    assert K().size() == expected\n",
+        // Through the module, and with a string argument.
+        "import size\n\n\ndef test_size():\n    k = size.K()\n    expected = k.size()\n    assert size.K().size() == expected\n",
+        "def test_size():\n    k = K(cap=int('0'))\n    expected = k.size()\n    assert k.size() == expected\n",
     ] {
         let class = class_of(test)?;
         if class != "weakly_exposed" {
@@ -152,6 +155,10 @@ fn an_independent_expected_value_keeps_credit() -> Result<(), String> {
         // Another class's method, and a local of another type.
         "def test_size():\n    k = K()\n    expected = Other().count()\n    assert k.size() == expected\n",
         "def test_size():\n    k = K()\n    o = Other()\n    expected = o.count()\n    assert k.size() == expected\n",
+        // An attribute between the constructor and the method.
+        "def test_size():\n    expected = K().log.count(1) + 2\n    assert K().size() == expected\n",
+        // A receiver that a parameter, not the module constant, supplies.
+        "class Fake:\n    def size(self):\n        return 2\n\n\nk = K()\n\n\n@pytest.mark.parametrize('k', [Fake()])\ndef test_size(k):\n    expected = k.size()\n    assert K().size() == expected\n",
         // A receiver the test does not build from the class itself.
         "def test_size():\n    k = K()\n    box = {\"size\": lambda: 2}\n    expected = box[\"size\"]()\n    assert k.size() == expected\n",
         "def test_size():\n    k = K()\n    words = [\"a\", \"b\"]\n    expected = len(words)\n    assert k.size() == expected\n",
@@ -160,6 +167,19 @@ fn an_independent_expected_value_keeps_credit() -> Result<(), String> {
         if class != "exposed" {
             return Err(format!(
                 "the expected value is independent: {class} for {test:?}"
+            ));
+        }
+    }
+    // A reference model: a class of the same name that the test file
+    // defines, at module level or inside the test.
+    for module in [
+        "import size\n\n\nclass K:\n    def size(self):\n        return 2\n\n\ndef test_size():\n    expected = K().size()\n    assert size.K().size() == expected\n",
+        "import size as m\n\n\ndef test_size():\n    class K:\n        def size(self):\n            return 2\n\n    ref = K()\n    expected = ref.size()\n    assert m.K().size() == expected\n",
+    ] {
+        let class = module_class(module)?;
+        if class != "exposed" {
+            return Err(format!(
+                "the reference class is the test's own: {class} for {module:?}"
             ));
         }
     }
