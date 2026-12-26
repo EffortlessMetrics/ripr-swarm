@@ -87,6 +87,7 @@ test = [
   { name = "check_to_gate_chain", path = "tests/check_to_gate_chain.rs", test = false },
   { name = "checkout_anchored_locations", path = "tests/checkout_anchored_locations.rs", test = false },
   { name = "ci_summary_code_span_breakout", path = "tests/ci_summary_code_span_breakout.rs", test = false },
+  { name = "ci_summary_manual_review", path = "tests/ci_summary_manual_review.rs", test = false },
   { name = "cli_error_message_snapshots", path = "tests/cli_error_message_snapshots.rs", test = false },
   { name = "cli_exit_code_contract", path = "tests/cli_exit_code_contract.rs", test = false },
   { name = "cli_help_hierarchy", path = "tests/cli_help_hierarchy.rs", test = false },
