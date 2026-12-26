@@ -1,0 +1,6 @@
+# A function of the same name in another package is no rival (#21601).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/same_name_in_two_packages.rs::a_change_beside_a_namesake_of_another_package_keeps_its_credit",
+]
