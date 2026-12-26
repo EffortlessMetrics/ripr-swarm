@@ -5498,6 +5498,26 @@ keys); do not take the next number.
   `test.each` tuple can supply the input and expected string together when the
   callback passes a literal array cell directly to the owner in one assertion.
 
+- #21212 (one of several changed lines): when more than one code line of the
+  owner's body changed (lines of the signature do not count) and the only thing the finding could say is that no assertion
+  ties to this line, a strong exact assertion (`toBe`, `toEqual`,
+  `toStrictEqual`, `node:assert` strict equality) on the whole result of an
+  owner call makes the line `infection_unknown` instead of `weakly_exposed`.
+  The finding names that test and credits nothing. The line stays
+  `weakly_exposed` when it compares a parameter or a plain copy of one, when
+  it asks what text one starts with, ends with or holds
+  (`input.startsWith("data:")`), when it is an `if` on a parameter, its member
+  or the negation of one, when
+  it is an `if` on a local that holds such a comparison, when it is an `if`
+  whose arm has a `throw` among its statements, when it is a `case` whose
+  label no related test names in any spelling, when it runs only behind a
+  condition (inside an `if`, `else`, `case`, `default` or `catch`), when the
+  assertion reads anything but the whole result or expects only `true`,
+  `false`, `null` or `undefined`, when the line is in a loop or a callback and
+  the assertion expects only what an empty input leaves (`0`, `1`, `[]`, `{}`,
+  `''`), and when
+  it is the owner's only changed line. Pinned by
+  `crates/ripr/tests/typescript_rewritten_owner.rs`.
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in
   `|| d` or `?? d` changes behavior only on a falsy or nullish input, so an
   exact assertion on any other input passes on both versions. The finding
@@ -6935,6 +6955,10 @@ keys); do not take the next number.
   locates the changed default and reads call arguments; `ts_unused_default`
   in `classifier.rs` applies it in `ts_apply_post_ladder_rules` and the
   infection stage, withdrawing credit only on proof.
+- #21212: `crates/ripr/src/analysis/language/typescript/rewritten_owner.rs`
+  finds the whole-result assertion and refuses the concrete gaps;
+  `classify_resolved_owner` in `classifier.rs` asks it last, only for a weak
+  finding whose limitation is still the ladder's own.
 - #16969: `crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs`
   reads the dropped operand; `ts_return_change_witnessed` in `classifier.rs`
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
