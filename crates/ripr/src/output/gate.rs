@@ -183,12 +183,6 @@ pub(crate) fn build_gate_decision_report(
         "agent_receipt",
         &mut warnings,
     );
-    warn_for_optional_json(
-        &input.root,
-        input.mutation_calibration.as_ref(),
-        "mutation_calibration",
-        &mut warnings,
-    );
 
     let recommendation_calibration =
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
