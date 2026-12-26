@@ -212,7 +212,14 @@ fn conftest_hooks_and_module_setup_that_patch_keep_the_limit() -> Result<(), Str
     let module_setup = "import calc\n\n\ndef setup_module(module):\n    calc.price = lambda x: x * 2\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
     assert_mocked(&[("tests/test_calc.py", module_setup)], "setup_module")?;
     let top_level = "import calc\nfrom unittest.mock import patch\n\npatch('calc.price', return_value=6).start()\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
-    assert_mocked(&[("tests/test_calc.py", top_level)], "top-level start")
+    assert_mocked(&[("tests/test_calc.py", top_level)], "top-level start")?;
+    // `import calc.rates` binds `calc`, so the write goes through it too
+    // (#21435 review).
+    let dotted = "import calc.rates\n\ncalc.price = lambda x: x * 2\n";
+    assert_mocked(
+        &[("tests/conftest.py", dotted), ("tests/test_calc.py", TEST)],
+        "conftest write through a dotted import",
+    )
 }
 
 #[test]
