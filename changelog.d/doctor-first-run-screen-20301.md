@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr doctor`: a run that finds a problem no longer ends with `ripr progress: failed [repo]` on stderr under its own `!` lines, which read like a crash of ripr itself; the report and exit code 3 are unchanged. An invalid `ripr.toml` no longer puts a literal `\u{0a}` in the default-base row. A `package.json` that declares no dependencies (for example a `node --test` project) is no longer told to run `npm install`, and a JavaScript-only project gets one Node row instead of a second one named `typescript` (#20301).
