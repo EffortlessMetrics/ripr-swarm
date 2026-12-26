@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_const_whole_export_tests.rs::const_bound_function_is_the_whole_export",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_const_whole_export_tests.rs::const_form_keeps_the_binding_identity_checks",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_const_whole_export_tests.rs::other_bindings_are_not_the_whole_export",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_const_whole_export_tests.rs::named_export_of_the_same_function_keeps_its_named_relation",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_const_whole_export_tests.rs::const_form_shares_the_file_level_gate",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners/whole_export_const.rs",
+]
