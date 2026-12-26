@@ -76,12 +76,35 @@ pub(crate) fn spec_addenda_violations(root: &Path) -> Result<Vec<String>, String
                     "{shown_file}:1 title must start with `{title}` and name the change"
                 ));
             }
-            if !lines.any(|line| !line.trim().is_empty()) {
+            let body = lines.collect::<Vec<_>>();
+            if let Some(index) = body.iter().position(|line| line.starts_with("Status:")) {
+                violations.push(format!(
+                    "{shown_file}:{} an addendum has no `Status:` line; it takes the status of {spec_id}",
+                    index + 2
+                ));
+            }
+            if !has_visible_text(&body.join("\n")) {
                 violations.push(format!("{shown_file} has a title and no rule text"));
             }
         }
     }
     Ok(violations)
+}
+
+/// Whether Markdown shows any text once `<!-- ... -->` comments are removed.
+/// An unclosed comment hides the rest of the file.
+fn has_visible_text(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        if !rest[..start].trim().is_empty() {
+            return true;
+        }
+        let Some(end) = rest[start..].find("-->") else {
+            return false;
+        };
+        rest = &rest[start + end + 3..];
+    }
+    !rest.trim().is_empty()
 }
 
 fn read_dir_sorted(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
@@ -237,6 +260,16 @@ mod tests {
         )?;
         write(
             &root,
+            &format!("{dir}/6-comment-only.md"),
+            "# RIPR-SPEC-0238 addendum: a\n\n<!-- to do:\nwrite the rule -->\n<!-- open\n",
+        )?;
+        write(
+            &root,
+            &format!("{dir}/7-own-status.md"),
+            "# RIPR-SPEC-0238 addendum: a\n\nStatus: deprecated\n\nbody <!-- note -->\n",
+        )?;
+        write(
+            &root,
             &format!("{dir}/nested/5-deep.md"),
             "# RIPR-SPEC-0238 addendum: a\n\nbody\n",
         )?;
@@ -245,6 +278,8 @@ mod tests {
             "docs/specs/RIPR-SPEC-0238.d/2-wrong-title.md:1 title must start with",
             "docs/specs/RIPR-SPEC-0238.d/3-no-name.md:1 title must start with",
             "docs/specs/RIPR-SPEC-0238.d/4-no-text.md has a title and no rule text",
+            "docs/specs/RIPR-SPEC-0238.d/6-comment-only.md has a title and no rule text",
+            "docs/specs/RIPR-SPEC-0238.d/7-own-status.md:3 an addendum has no `Status:` line",
             "docs/specs/RIPR-SPEC-0238.d/Closure.md must be named",
             "docs/specs/RIPR-SPEC-0238.d/nested is a directory",
             "docs/specs/RIPR-SPEC-0999.d extends `RIPR-SPEC-0999`, which has no spec file",

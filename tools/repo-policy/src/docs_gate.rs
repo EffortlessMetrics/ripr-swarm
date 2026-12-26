@@ -503,6 +503,78 @@ fn spec_addendum_spec_id(rel: &str) -> Option<String> {
         .then(|| spec_id.to_string())
 }
 
+/// The per-file addendum rules of `cargo xtask check-spec-format`
+/// (`xtask/src/spec_addenda.rs`), mirrored here because this package cannot
+/// depend on xtask. Keep the two in step.
+fn check_spec_addendum(
+    rel: &str,
+    spec_id: &str,
+    text: &str,
+    spec_exists: bool,
+    violations: &mut Vec<String>,
+) {
+    if !spec_exists {
+        violations.push(format!(
+            "{rel} extends `{spec_id}`, which has no spec file in docs/specs [check-spec-format]"
+        ));
+    }
+    let name = rel.rsplit('/').next().unwrap_or_default();
+    let well_named = name
+        .strip_suffix(".md")
+        .and_then(|stem| stem.split_once('-'))
+        .is_some_and(|(number, slug)| {
+            !number.is_empty()
+                && number.chars().all(|value| value.is_ascii_digit())
+                && !slug.is_empty()
+                && !slug.starts_with('-')
+                && !slug.ends_with('-')
+                && slug.chars().all(|value| {
+                    value.is_ascii_lowercase() || value.is_ascii_digit() || value == '-'
+                })
+        });
+    if !well_named {
+        violations.push(format!(
+            "{rel} must be named `<pr-or-issue>-<slug>.md` in lowercase letters, digits and hyphens [check-spec-format]"
+        ));
+    }
+    let title = format!("# {spec_id} addendum: ");
+    let mut lines = text.lines();
+    let first_line = lines.next().unwrap_or_default();
+    if !first_line.starts_with(&title) || first_line.trim_end().len() <= title.trim_end().len() {
+        violations.push(format!(
+            "{rel}:1 title must start with `{title}` and name the change [check-spec-format]"
+        ));
+    }
+    let body = lines.collect::<Vec<_>>();
+    if let Some(index) = body.iter().position(|line| line.starts_with("Status:")) {
+        violations.push(format!(
+            "{rel}:{} an addendum has no `Status:` line; it takes the status of {spec_id} [check-spec-format]",
+            index + 2
+        ));
+    }
+    let body = body.join("\n");
+    let mut rest = body.as_str();
+    let mut visible = false;
+    while let Some(start) = rest.find("<!--") {
+        if !rest[..start].trim().is_empty() {
+            visible = true;
+            break;
+        }
+        match rest[start..].find("-->") {
+            Some(end) => rest = &rest[start + end + 3..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    if !visible && rest.trim().is_empty() {
+        violations.push(format!(
+            "{rel} has a title and no rule text [check-spec-format]"
+        ));
+    }
+}
+
 /// Every spec id present under `docs/specs/`, mapped to its file names, so
 /// duplicate detection and index membership see the whole inventory and
 /// not only the changed files.
@@ -872,12 +944,13 @@ fn check_scoped_tree(root: &Path, changed: &[String]) -> Result<DocsGateReport, 
         if let Some(spec_id) = spec_addendum_spec_id(&rel) {
             // A spec addendum (docs/SPEC_FORMAT.md) is not a spec record;
             // `cargo xtask check-spec-format` owns the rest of its shape.
-            let title = format!("# {spec_id} addendum: ");
-            if !text.lines().next().unwrap_or_default().starts_with(&title) {
-                violations.push(format!(
-                    "{rel}:1 title must start with `{title}` [check-spec-format]"
-                ));
-            }
+            check_spec_addendum(
+                &rel,
+                &spec_id,
+                &text,
+                inventory.contains_key(&spec_id),
+                &mut violations,
+            );
         } else if rel.starts_with("docs/specs/")
             && rel.ends_with(".md")
             && rel != "docs/specs/README.md"
@@ -1347,13 +1420,60 @@ fn markdown_blob(checkout: &Path, oid: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        changed_files, create_staging_dir, resolve_commit, spec_addendum_spec_id,
-        verify_checkout_at,
+        changed_files, check_spec_addendum, create_staging_dir, resolve_commit,
+        spec_addendum_spec_id, verify_checkout_at,
     };
     use std::path::Path;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn a_changed_addendum_gets_the_per_file_spec_format_rules() {
+        let check = |rel: &str, text: &str, spec_exists: bool| {
+            let mut violations = Vec::new();
+            check_spec_addendum(rel, "RIPR-SPEC-0238", text, spec_exists, &mut violations);
+            violations
+        };
+        let dir = "docs/specs/RIPR-SPEC-0238.d";
+        let good = "# RIPR-SPEC-0238 addendum: closure\n\n<!-- note -->\nAdds a case to rule 1.\n";
+        assert_eq!(
+            check(&format!("{dir}/20594-closure.md"), good, true),
+            Vec::<String>::new()
+        );
+        for (rel, text, spec_exists, expected) in [
+            ("20594-closure.md", good, false, "which has no spec file"),
+            ("draft.md", good, true, "must be named"),
+            (
+                "1-a.md",
+                "# RIPR-SPEC-0243 addendum: a\n\nbody\n",
+                true,
+                ":1 title must start with",
+            ),
+            (
+                "1-a.md",
+                "# RIPR-SPEC-0238 addendum: \n\nbody\n",
+                true,
+                ":1 title must start with",
+            ),
+            (
+                "1-a.md",
+                "# RIPR-SPEC-0238 addendum: a\n\nStatus: deprecated\n\nbody\n",
+                true,
+                ":3 an addendum has no `Status:` line",
+            ),
+            (
+                "1-a.md",
+                "# RIPR-SPEC-0238 addendum: a\n\n<!-- to do:\nwrite -->\n<!-- open\n",
+                true,
+                "has a title and no rule text",
+            ),
+        ] {
+            let violations = check(&format!("{dir}/{rel}"), text, spec_exists);
+            assert_eq!(violations.len(), 1, "{rel}: {violations:#?}");
+            assert!(violations[0].contains(expected), "{violations:#?}");
+        }
     }
 
     #[test]
