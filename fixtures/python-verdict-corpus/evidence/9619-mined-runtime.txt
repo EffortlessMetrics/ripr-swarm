@@ -1,5 +1,5 @@
 Source: #9619 mined-pattern slice (#6650/#6651); Python 3.10.12 / stdlib unittest / x86_64 Linux.
-Command: python3 -m unittest -v in an isolated copy of the named subject before or after the recorded one-line diff.
+Command: python3 -m unittest in an isolated copy of the named subject before or after the recorded one-line diff.
 Full subjects are authored here; excerpts retain every file, so full and excerpt runtime truth use byte-identical projects.
 
 authored-py-mined-traps baseline: exit 0
@@ -21,7 +21,7 @@ OK
 
 py-mined-control-imported-mixin-decoy after return None: exit 1
 FAIL: test_missing_uses_default (tests.test_cache_positive.PositiveCacheTest)
-Ran 4 tests in 0.001s
+Ran 4 tests in 0.000s
 FAILED (failures=1)
 
 py-mined-trap-same-method-decoy after return None: exit 0
