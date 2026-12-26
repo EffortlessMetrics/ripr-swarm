@@ -337,7 +337,9 @@ Native `CHANGES_REQUESTED` remains a separate veto until its native decisive
 state is superseded. Review timestamp and native ID order these statements,
 independently of input-page order; missing submission timestamps still refuse.
 A negated change/repair phrase is resolved work, not a blocker: `no code change
-needed`, `no changes needed` and `without a change` admit, while `Code change
+needed`, `no changes needed` and `without a change` admit, as does a phrase with
+a subject word from the closed set in `review_disposition.py` such as `no cache
+version change is needed`, while `Code change
 needed`, `A change is needed`, `Changes required` and `Repairs required` still
 refuse. The phrase is stripped only when it ends a sentence and no recognized
 refutation cue appears before it in the same clause or after it in the same
@@ -519,7 +521,7 @@ workflow file.
 | --- | --- | --- | --- |
 | Required | Cheap merge-safety and policy invariants. | `fmt`, `cargo check`, clippy, focused tests, static-language, file/workflow/process/dependency policy, output-contract checks for schema/output changes. | Blocking on ordinary PRs that touch the relevant surface. |
 | Advisory | Evidence that helps review but should not block routine work until calibrated. | coverage, Test Analytics, `ripr` self-dogfood, SARIF upload, agent-loop artifacts, Droid review, future Clippy lints, broad security posture scans. | Upload artifacts or comments; do not fail the PR by default. |
-| On-demand / release | Expensive, slow, or release-bearing proof. | `cargo package`, `cargo publish --dry-run`, VSIX packaging, server archive checks, release readiness, full workspace proof. | Run only from each lane's wired `main`, manual dispatch, `release-check`, or `full-ci` trigger; avoid default PR blocking. |
+| On-demand / release | Expensive, slow, or release-bearing proof. | `cargo package`, `cargo xtask publish-dry-run`, VSIX packaging, server archive checks, release readiness, full workspace proof. | Run by each lane's named manual, scheduled or callable route; the `release-check` and `full-ci` labels start no release lane; avoid default PR blocking. |
 
 The current `ci.yml` still carries some release-like proof in the primary Rust
 job. Treat that as legacy posture while the CI split is rolled out. New CI work
@@ -1373,9 +1375,8 @@ preflight for the admitted head`, on the admitted PR preview (#17709).
 It checks out the preview at depth two to verify its second parent, then runs
 `cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
 It checks workflow and agent-skill policy without restoring a product cache
-or building RIPR or native tests. Product-scoped G still runs full
-`xtask ci-policy`, including native file-policy coverage. Docs-only G retains
-its selected docs qualification.
+or building RIPR or native tests. Product-scoped G requires complete policy
+and native file-policy coverage. Docs-only G retains its selected qualification.
 H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
 forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.
 Its Result requires current metadata verdicts, that preflight to succeed and all
@@ -1533,13 +1534,17 @@ cold recomputation. #7827 pins these domains and mandatory consumers; #7685 owns
 contamination controls. Hit rates, persistence and cold cost require native proof;
 restore errors remain infrastructure failures.
 
-Required Rust qualification runs `cargo xtask ci-policy` before product proof.
-It owns dependency, process and network checks once, retaining their original
-diagnostics and failure propagation; the summary reports the grouped outcome.
-Its other policy gates run before `check-file-policy`, whose
-test-valued `covered_by` enumeration builds the `ripr` and xtask test binaries
-(about 11 minutes hosted), so a cheap gate failure ejects a queue entry before
-that build (#17438). Local `precommit` keeps file policy first.
+Rust qualification runs dependency, process and network checks once. Their
+original diagnostics and exit statuses remain authoritative. Cheap policy
+checks precede native enumeration in the gates job (#17438). Local `precommit`
+keeps file policy first.
+
+The standalone `cargo xtask ci-policy` checks the complete inventory. With
+packed qualification, `ci-policy-native gate` checks the independent targets
+and reports `full_proof_pending`. The packed job runs
+`target/debug/xtask ci-policy-native ripr` against its prepared workspace.
+Result requires both receipts for the same plan, tree and attempt before
+accepting coverage (#13705).
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses `precommit` with the
@@ -2461,7 +2466,11 @@ log instead of leaving the summary empty. When `target/ripr/review/comments.json
 exists, the summary opens with "What RIPR found in this pull request": the count
 of changed-behavior spots where the tests may not notice a wrong result, the first
 spot with its missing check, and the `ripr agent repair` start when it is a plain
-`ripr agent repair ...` command (an unfinished analysis is never reported as clean). On a PR with readable guidance, the front page shows the gate status, analysis
+`ripr agent repair ...` command (an unfinished analysis is never reported as clean).
+A changed line RIPR has no test to suggest for (a card whose `gap_state` is
+present and not `actionable`) is not one of those spots: the summary and the
+pull request summary comment count such lines apart, name the first, and do not
+call the result clean. On a PR with readable guidance, the front page shows the gate status, analysis
 limits and available report paths in the `ripr-reports` artifact. Open
 `ripr/reports/index.md` there to navigate the complete packet. Missing guidance
 and non-PR runs retain the detailed diagnostic sections. To preview those
@@ -2504,7 +2513,8 @@ published) or a commit SHA of `EffortlessMetrics/ripr`, not a branch. The defaul
 `pull_request` event the Action fetches the base branch and deepens a shallow
 checkout in doubling steps (50, 100, ... 1,600 commits, then the rest) until
 HEAD meets the base, so the diff has a merge base (#14800). A full checkout is
-not touched. An explicit branch `base` (`origin/main` or `main`) or full
+not touched. An explicit branch `base` (`origin/main`, `main` or
+`refs/heads/main`) or full
 commit SHA is fetched and deepened the same way; a `base` starting with `-` is
 refused with exit 2 (#15399). On a `push` event to the default branch the base
 is the commit before the push, so the pushed commits are what ripr checks. A
@@ -2514,8 +2524,11 @@ report commits that branch already had. A
 run on any other ref with no pull request base (a push to another branch, a
 manual `workflow_dispatch` or scheduled run there)
 compares with the default branch, which the Action fetches and deepens the
-same way (#17884). A manual or scheduled run on the default branch itself has
-nothing to compare and reports an empty diff. With a base such as a tag or
+same way (#17884). A manual, scheduled or first-push run on the default branch
+itself compares with `origin/<default branch>`, whatever that branch is called,
+so it has nothing to compare and reports an empty diff (#20395). If `ripr.toml`
+sets `analysis.base_ref`, those runs use it instead (with `fetch-base`, the
+default branch is still the one fetched and named). With a base such as a tag or
 `origin/main~1`, use `fetch-depth: 0`. If history is still missing,
 `ripr check` names the repair.
 
@@ -3783,7 +3796,7 @@ clearing action here and in their detail text.
 | `claim_identity_missing` | Governing claim or acceptance delta is missing or a placeholder. | Copy the named PR-template lines into the body with a real claim and acceptance delta. |
 | `competing_candidate` | Trusted candidates share a claim and delta. | Record the accepted winner/losing disposition or a proposed replacement in the winning PR body before qualification. |
 | `generated_scope_oversized` | Declared generated lines exceed 40,000. | Split oversized regeneration from the hand-written change while preserving both caps. |
-| `qualification_scope_oversized` | Counted hand-written files/lines exceed 160/3000. | Shrink or recompose handwritten scope, or add the exact data family declaration to both `.gitattributes` and `GENERATED_DECLARATION_ALLOWED`, validate with `--check-attributes`, and land that policy separately. After green qualification, re-apply `merge-ready` and enqueue through the native queue. |
+| `qualification_scope_oversized` | Counted hand-written files/lines exceed 160/3,700 (the values `routed-rust.yml` passes). | Shrink or recompose handwritten scope, or add the exact data family declaration to both `.gitattributes` and `GENERATED_DECLARATION_ALLOWED`, validate with `--check-attributes`, and land that policy separately. After green qualification, re-apply `merge-ready` and enqueue through the native queue. |
 | `generated_declaration_invalid` | `.gitattributes` declares an unsupported shape. | Remove the declaration, or add the exact data-only family and producer to `GENERATED_DECLARATION_ALLOWED`; run `--check-attributes` on the corrected file. |
 | `token_missing` | Read-only GitHub token is absent. | Supply the read-only token and retry. |
 | `repository_missing` | Repository identity is absent. | Supply `<owner>/<repository>` and retry. |
@@ -4057,16 +4070,17 @@ Planned CI work:
 A branch is ready to merge when:
 
 - required gates for touched areas pass on a committed tree
-- the branch is current enough for repository freshness policy, or a maintainer
-  has approved an explicit freshness exception using
-  [Merge freshness and watcher policy](MERGE_WATCH_POLICY.md)
+- the exact head has a `REVIEW_READY` review and a green
+  `Ripr Rust Small Result`, and it lands through the merge queue
+  ([merge flow](MERGE_FLOW.md)); a behind-only branch needs no update
+  ([Merge freshness and watcher policy](MERGE_WATCH_POLICY.md))
 - docs and changelog are updated for user-visible changes
 - static output language rules are preserved
 - spec-test-code traceability is present for behavior changes
 
 Local `--allow-dirty` packaging checks are useful during review but are not a
-substitute for plain package and publish dry-run checks on the final committed
-branch.
+substitute for `cargo package -p ripr --list` and `cargo xtask publish-dry-run`
+on the final committed branch.
 
 ## Invocation-local policy preparation
 

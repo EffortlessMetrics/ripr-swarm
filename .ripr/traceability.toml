@@ -5836,7 +5836,10 @@ tests = [
   "crates/ripr/tests/ripr_check_action.rs::a_base_that_looks_like_an_option_is_refused_before_git_or_ripr_run",
   "crates/ripr/tests/ripr_check_action.rs::a_push_to_another_branch_compares_with_the_fetched_default_branch",
   "crates/ripr/tests/ripr_check_action.rs::a_push_to_the_default_branch_compares_with_the_commit_before_the_push",
-  "crates/ripr/tests/ripr_check_action.rs::a_first_push_to_the_default_branch_leaves_the_base_to_ripr",
+  "crates/ripr/tests/ripr_check_action.rs::a_run_with_no_push_on_the_default_branch_compares_with_it_by_name",
+  "crates/ripr/tests/ripr_check_action.rs::a_stale_main_beside_the_default_branch_is_not_the_base",
+  "crates/ripr/tests/ripr_check_action.rs::a_configured_base_ref_is_left_to_ripr_on_the_default_branch",
+  "crates/ripr/tests/ripr_check_action.rs::a_full_branch_ref_base_is_fetched_as_its_remote_branch",
   "crates/ripr/tests/ripr_check_action.rs::the_failure_reason_keeps_the_fix_hint_and_drops_progress_lines",
   "crates/ripr/tests/ripr_check_action.rs::the_action_silences_progress_without_a_flag_a_pinned_release_may_lack",
 ]
@@ -6511,6 +6514,8 @@ spec = "docs/specs/RIPR-SPEC-0047-editor-gap-projection.md"
 tests = [
   "crates/ripr/src/lsp/diagnostics.rs::tests::append_gap_record_diagnostics_reads_default_ledger",
   "crates/ripr/src/lsp/diagnostics.rs::tests::append_gap_record_diagnostics_fails_closed_for_invalid_artifacts",
+  "editors/vscode/test/suite/extension.test.ts::openRelatedTest accepts module test files only when TypeScript is enabled",
+  "editors/vscode/test/suite/extension.test.ts::openRelatedTest rejects stale, disabled, non-workspace, and unsupported targets",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -6518,6 +6523,8 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/lsp/diagnostics.rs",
+  "crates/ripr/src/lsp/actions.rs",
+  "editors/vscode/src/client.ts",
   "xtask/src/main.rs",
 ]
 outputs = [
@@ -12508,6 +12515,7 @@ tests = [
   "crates/ripr/src/cli/rerun/tests.rs::rerun_gap_requires_explicit_ledger",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rerun_missing_gap_ledger_recovery_executes_the_rust_producer",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rerun_missing_gap_ledger_help_names_source_specific_capture_steps",
+  "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rust_gap_receipt_requires_the_anchored_owner_or_a_direct_caller",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rerun_default_gap_ledger_binds_producer_root_before_scope_recomputation",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rerun_gap_ledger_preserves_literal_percent_root_and_refuses_encoded_sibling",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::lsp_real_gap_ledger_admits_symlink_selected_root_and_refuses_foreign_checkout",
@@ -16821,6 +16829,10 @@ fixtures = [
   "fixtures/err_tuple_payload_call_control",
   "fixtures/guard_return_literal_parameter_tail_exact_pin",
   "fixtures/guard_return_literal_parameter_tail_input_control",
+  "fixtures/err_early_return_converted_tail_exact_pin",
+  "fixtures/err_early_return_converted_same_variant_control",
+  "fixtures/err_early_return_workspace_map_err_control",
+  "fixtures/err_early_return_appended_conversion_control",
   "fixtures/err_tail_if_arm_exact_pin",
   "fixtures/err_tail_if_arm_same_variant_control",
   "fixtures/err_else_if_arm_exact_pin",
@@ -21662,6 +21674,8 @@ tests = [
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_receiver_call_of_the_same_name_does_not_front_for_the_owner",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_real_conditional_owner_call_still_outranks_the_limit_refusal",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_spaced_or_module_qualified_owner_call_still_counts_as_the_owner",
+  "crates/ripr/tests/refusal_note_owner_identity.rs::a_namesake_only_refusal_supplies_neither_the_reason_nor_the_note",
+  "crates/ripr/tests/refusal_note_owner_identity.rs::a_conditional_owner_call_still_supplies_the_refused_context",
   "crates/ripr/tests/unpolled_future_limit.rs::a_dropped_unpolled_future_is_a_named_limit_not_reach",
   "crates/ripr/tests/unpolled_future_limit.rs::other_dropped_shapes_are_named_too",
   "crates/ripr/tests/unpolled_future_limit.rs::an_awaited_call_in_a_tokio_test_keeps_its_reading",
@@ -22782,10 +22796,25 @@ tests = [
   "xtask/src/precommit_v2.rs::tests::unreached_packages_are_computed_only_for_a_bounded_local_change_set",
   "xtask/src/precommit_v2.rs::tests::composition_passes_unreached_packages_to_policy_and_discloses_them",
   "xtask/src/policy/file_policy.rs::tests::selectors_of_unreached_packages_are_not_built_and_never_read_as_listed",
+  "xtask/src/policy/file_policy_native_receipt_tests.rs::current_linux_ledger_is_exhaustive_and_disjoint",
+  "xtask/src/policy/file_policy_native_receipt_tests.rs::every_declaration_has_one_exact_host_and_native_subject",
+  "xtask/src/policy/file_policy_native_receipt_tests.rs::pending_gate_accepts_only_its_original_ledger_once",
+  "xtask/src/policy/file_policy_native_receipt_tests.rs::authorization_rejects_an_ordinary_pr_or_foreign_group",
+  "xtask/src/policy/file_policy_native_receipt_tests.rs::compiler_probes_cannot_compile_dirty_units",
+  "xtask/src/policy/file_policy_native_receipt_tests.rs::aggregate_deadline_clamps_each_child_and_refuses_exhaustion",
+  "xtask/src/policy/file_policy_native_receipt_tests.rs::overlapping_publications_keep_distinct_temporary_files",
+  "xtask/src/policy/file_policy_native_receipt_tests.rs::overlapping_write_failure_cleans_only_its_owned_temporary",
+  "xtask/src/policy/file_policy_prepared.rs::tests::listing_must_be_fresh_and_match_every_recursive_compiler_unit",
+  "xtask/src/policy/file_policy_prepared.rs::tests::inventory_rejects_foreign_or_ambiguous_prepared_executables",
+  "xtask/src/policy/file_policy_prepared.rs::tests::producer_and_plan_bindings_include_attempt_and_full_library_context",
 ]
 fixtures = []
 code = [
   "xtask/src/policy/file_policy.rs",
+  "xtask/src/policy/file_policy_native_receipt.rs",
+  "xtask/src/policy/file_policy_prepared.rs",
+  "xtask/src/command.rs",
+  "xtask/src/dispatch.rs",
   "xtask/src/cargo_job_cap.rs",
   "xtask/src/covered_by_reach.rs",
   "xtask/src/policy/library_selector.rs",
@@ -23879,12 +23908,25 @@ tests = [
   "crates/ripr/tests/self_type_respelling.rs::a_spelling_the_files_do_not_prove_equivalent_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_bare_value_path_needs_the_struct_that_owns_the_name",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_call_added_to_a_rewrapped_chain_keeps_only_its_line",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::neighbouring_statements_are_compared_one_by_one",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_removed_call_leaves_its_statement_whole",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::code_added_while_joining_lines_leaves_its_statement_whole",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::an_edit_in_a_wrapped_match_arm_keeps_the_arm_head",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::an_edit_that_seeds_nothing_itself_leaves_its_statement_whole",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_line_two_statements_share_is_kept_when_either_changed",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_long_run_of_equal_tokens_is_cut_once",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::what_the_parser_cannot_settle_stays_probed",
+  "crates/ripr/tests/rewrapped_statement.rs::a_rewrapped_edit_reports_what_the_already_wrapped_edit_reports",
+  "crates/ripr/tests/rewrapped_statement.rs::a_rewrapped_edit_keeps_a_finding",
 ]
 fixtures = []
 code = [
   "crates/ripr/src/analysis/probes/diff.rs",
   "crates/ripr/src/analysis/probes/identifier_rename.rs",
   "crates/ripr/src/analysis/probes/self_type_respelling.rs",
+  "crates/ripr/src/analysis/probes/rewrapped_statement.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0348-pure-reformats-seed-no-probes.md",

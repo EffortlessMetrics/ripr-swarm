@@ -92,9 +92,6 @@ fn an_or_guard_with_an_operand_the_reader_cannot_read_keeps_credit() -> Result<(
         "x == \"a\" or check(x)",
         // A conditional expression is not a disjunction of comparisons.
         "x == \"a\" or (y if x else 0)",
-        // An `or` in brackets is not split.
-        "(x == \"a\" or x == \"b\") and y > 2",
-        "y > 2 and (x == \"a\" or x == \"b\")",
         // The second operand names a value no row binds.
         "x == \"a\" or x == LIMIT",
     ] {
@@ -102,6 +99,18 @@ fn an_or_guard_with_an_operand_the_reader_cannot_read_keeps_credit() -> Result<(
         assert_eq!(
             classify_line(&owner, 3, "size(\"abc\")", "3")?,
             ExposureClass::Exposed,
+            "{guard}"
+        );
+    }
+    // An `or` in brackets that groups one whole operand is read as that
+    // operand's own condition (#17965; this row pinned it as unread before).
+    for guard in [
+        "(x == \"a\" or x == \"b\") and y > 2",
+        "y > 2 and (x == \"a\" or x == \"b\")",
+    ] {
+        assert_eq!(
+            classify_line(&guarded(guard), 3, "size(\"abc\")", "3")?,
+            ExposureClass::WeaklyExposed,
             "{guard}"
         );
     }

@@ -18,6 +18,7 @@ fn test_row(bindings: &[(&str, &str)]) -> CallRow {
         text: "quote(..)".to_string(),
         elements: std::collections::BTreeMap::new(),
         dict_keys: std::collections::BTreeMap::new(),
+        lengths: Default::default(),
         bindings: bindings
             .iter()
             .map(|(parameter, value)| {
