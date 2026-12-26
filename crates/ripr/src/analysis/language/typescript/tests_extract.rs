@@ -7,6 +7,15 @@ use super::registration_tables::{
 };
 use super::*;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6453-activation-projection: shared witness integration follows in #6391"
+    )
+)]
+pub(super) mod activation;
+
 #[path = "tests_extract_inline_loader.rs"]
 mod inline_loader;
 

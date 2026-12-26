@@ -210,6 +210,8 @@ pub(crate) use ripr_contract::domain::rust_markers_at;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::shell_quote_file_arg_for_host;
 #[cfg(feature = "lang-typescript")]
+pub(crate) use ripr_contract::domain::test_activation;
+#[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::ts_oracle_kind_matches_seam;
 pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare;
 pub(crate) use ripr_contract::domain::why_capped_line;
