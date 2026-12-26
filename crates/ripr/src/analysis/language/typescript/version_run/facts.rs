@@ -21,6 +21,20 @@ const WRITING_METHODS: [&str; 14] = [
     "compile",
 ];
 
+/// Built-in objects whose functions the reader runs as the language has them.
+const BUILTINS: [&str; 10] = [
+    "Array",
+    "Boolean",
+    "JSON",
+    "Math",
+    "Number",
+    "Object",
+    "Reflect",
+    "RegExp",
+    "String",
+    "globalThis",
+];
+
 #[derive(Default)]
 pub(super) struct FileFacts {
     /// Names assigned, updated, deleted from, or changed through a method;
@@ -39,6 +53,8 @@ pub(super) struct FileFacts {
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
     in_target: usize,
+    /// See [`FileFacts::keeps_builtins`].
+    hands_on_a_builtin: bool,
 }
 
 impl FileFacts {
@@ -61,6 +77,20 @@ impl FileFacts {
     /// Whether `name` has one declaration in the whole file.
     pub(super) fn declared_once(&self, name: &str) -> bool {
         self.declared.get(name) == Some(&1)
+    }
+
+    /// Whether the built-in functions are the language's own as far as the file
+    /// shows: it writes to none, declares none again, keeps none under another
+    /// name, reaches no prototype, and imports no local module for its effect
+    /// alone (`import "./setup"`).
+    pub(super) fn keeps_builtins(&self, source: &str) -> bool {
+        !self.hands_on_a_builtin
+            && !BUILTINS
+                .iter()
+                .any(|name| self.written.contains(*name) || self.declared.contains_key(*name))
+            && !["prototype", "getPrototypeOf", "__proto__"]
+                .iter()
+                .any(|name| source.contains(name))
     }
 
     /// The names the file refers to.
@@ -126,6 +156,21 @@ impl<'a> Visit<'a> for FileFacts {
         *self.declared.entry(name.name.to_string()).or_default() += 1;
     }
 
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        self.hands_on_a_builtin |=
+            import.specifiers.is_none() && import.source.value.starts_with('.');
+        walk::walk_import_declaration(self, import);
+    }
+
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        if let Some(value) = &declared.init
+            && let Expression::Identifier(name) = unwrapped_any(value)
+        {
+            self.hands_on_a_builtin |= BUILTINS.contains(&name.name.as_str());
+        }
+        walk::walk_variable_declarator(self, declared);
+    }
+
     fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
         self.in_target += 1;
         walk::walk_assignment_target(self, target);
@@ -148,6 +193,23 @@ impl<'a> Visit<'a> for FileFacts {
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
         self.reads(member.object());
         walk::walk_member_expression(self, member);
+    }
+
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        self.reads(&spread.argument);
+        walk::walk_spread_element(self, spread);
+    }
+
+    fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
+        self.reads(&each.right);
+        walk::walk_for_of_statement(self, each);
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        if binary.operator == BinaryOperator::In {
+            self.reads(&binary.right);
+        }
+        walk::walk_binary_expression(self, binary);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -221,7 +283,8 @@ impl<'a> Visit<'a> for FileFacts {
     }
 }
 
-/// The literals written on one line.
+/// The literals written on one line, and after them the ones on the owner's
+/// other lines: a changed default may decide only above a limit written there.
 #[derive(Default)]
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
@@ -232,12 +295,19 @@ pub(super) struct LineLiterals {
 }
 
 impl LineLiterals {
-    pub(super) fn read(program: &Program<'_>, line: &Range<u32>) -> Self {
-        let mut literals = Self {
-            line: line.clone(),
-            ..Self::default()
+    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: Range<u32>) -> Self {
+        let on = |line: Range<u32>| {
+            let mut literals = Self {
+                line,
+                ..Self::default()
+            };
+            literals.visit_program(program);
+            literals
         };
-        literals.visit_program(program);
+        let mut literals = on(line.clone());
+        let others = on(owner);
+        literals.words.extend(others.words);
+        literals.numbers.extend(others.numbers);
         literals
     }
 
@@ -277,5 +347,31 @@ impl<'a> Visit<'a> for LineLiterals {
         if self.holds(literal.span) && self.numbers.len() < 4 {
             self.numbers.push(literal.value);
         }
+    }
+
+    fn visit_reg_exp_literal(&mut self, literal: &RegExpLiteral<'a>) {
+        if !self.holds(literal.span) {
+            return;
+        }
+        // The plain text runs of the pattern, and a space for `\s`.
+        let pattern = literal.regex.pattern.text.as_str();
+        if pattern.contains("\\s") {
+            self.word(" ");
+        }
+        let mut run = String::new();
+        let mut letters = pattern.chars();
+        while let Some(letter) = letters.next() {
+            match letter {
+                '\\' => match letters.next() {
+                    Some(escaped) if !escaped.is_ascii_alphanumeric() => run.push(escaped),
+                    _ => self.word(&std::mem::take(&mut run)),
+                },
+                '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
+                    self.word(&std::mem::take(&mut run));
+                }
+                plain => run.push(plain),
+            }
+        }
+        self.word(&run);
     }
 }

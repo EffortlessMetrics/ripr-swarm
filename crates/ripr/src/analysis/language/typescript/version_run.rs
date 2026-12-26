@@ -7,16 +7,16 @@
 //! owner still returns the same value on both versions, so the assertion
 //! passes on both. Rule 18 (`literal_eval`) decides this for a changed
 //! `return <expression>;` alone. This reader takes a whole small function:
-//! defaults, locals, branches, and the functions and constants of the same
-//! file.
+//! defaults, destructuring, `const` locals, branches, loops, callbacks and
+//! the functions and constants of the same file.
 //!
 //! It only shows that no assertion can tell the two versions apart. Every
 //! assertion handed in must read, agree on both versions, and one of
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
-//! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds. It never grants credit.
+//! an import, `this`, `new`, `throw`, module state, a clock, a name the test
+//! rebinds. It never grants credit.
 
 use super::*;
 use interpreter::{Binding, Run, declared_names, unwrapped};
@@ -27,8 +27,10 @@ use std::ops::Range;
 use values::{Value, text};
 
 mod budget;
+mod builtins;
 mod facts;
 mod interpreter;
+mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -68,6 +70,9 @@ pub(super) struct ObservingFile {
 pub(super) struct Unseen {
     /// A call on which the versions differ, with both results.
     pub(super) example: Option<Example>,
+    /// Built-in globals the reading used; the caller checks that no test
+    /// file replaces one.
+    pub(super) globals: BTreeSet<&'static str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -127,7 +132,8 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         if !budget::is_left() {
             return None;
         }
-        Some(Unseen { example })
+        let globals = old.run.globals.union(&new.run.globals).copied().collect();
+        Some(Unseen { example, globals })
     })
     .ok()
     .flatten()
@@ -154,6 +160,9 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
+        if !facts.keeps_builtins(source) {
+            return None;
+        }
         let names = steady_names(&program.body, &facts);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
@@ -174,7 +183,7 @@ impl<'a> Version<'a> {
             run,
             owner,
             name,
-            literals: facts::LineLiterals::read(program, line),
+            literals: facts::LineLiterals::read(program, line, span.start..span.end),
             facts,
         })
     }
@@ -186,6 +195,11 @@ impl<'a> Version<'a> {
             .shared
             .iter()
             .all(|name| self.facts.only_reads(name) && !self.facts.exported.contains(*name))
+            && self
+                .run
+                .globals
+                .iter()
+                .all(|name| !self.facts.written.contains(*name))
     }
 }
 
@@ -228,10 +242,18 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             tested.push(call.clone());
         }
     }
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
+    let mut words: Vec<String> = Vec::new();
+    for word in old.literals.words.iter().chain(&new.literals.words) {
+        if !words.contains(word) {
+            words.push(word.clone());
+        }
+    }
+    let mut numbers: Vec<f64> = Vec::new();
+    for number in old.literals.numbers.iter().chain(&new.literals.numbers) {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
     let mut probes = 0;
     let mut unwritten = false;
     for call in tested {
@@ -372,6 +394,11 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
             let mut axis = Vec::new();
             axis.extend(Value::array(items.iter().rev().cloned().collect()));
             axis.extend(Value::array(Vec::new()));
+            if items.is_empty() {
+                let numbers = vec![Value::Num(2.0), Value::Num(3.0)];
+                axis.extend(Value::array(numbers));
+                axis.extend(text("a").and_then(|word| Value::array(vec![word])));
+            }
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, words, numbers) {
                     let mut items = items.to_vec();

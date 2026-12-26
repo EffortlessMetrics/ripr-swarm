@@ -1208,15 +1208,33 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
         );
     }
     // A local that is not a projection of a parameter, or is reassigned.
-    for (label, prefix, guard) in [
-        ("alias", "  const o = opts;\n", "o.kind === 'a'"),
-        ("optional-chain", "  const n = opts?.kind;\n", "n === 'a'"),
+    // The rule leaves both alone; where the guard stays closed on the tested
+    // input, running both versions still shows that nothing changed.
+    for (label, prefix, guard, expected) in [
+        (
+            "alias",
+            "  const o = opts;\n",
+            "o.kind === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "optional-chain",
+            "  const n = opts?.kind;\n",
+            "n === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
         (
             "reassigned",
             "  let n = opts.kind;\n  n = 'a';\n",
             "n === 'a'",
+            ExposureClass::Exposed,
         ),
-        ("nested-member", "", "opts.inner.kind === 'a'"),
+        (
+            "nested-member",
+            "",
+            "opts.inner.kind === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
     ] {
         let finding = member_guard(
             label,
@@ -1225,13 +1243,6 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             guard,
             &[("price({ kind: 'b', inner: { kind: 'b' } })", "2")],
         )?;
-        // Where the guard stays closed on the tested input, running both
-        // versions still shows that nothing changed.
-        let expected = if label == "reassigned" {
-            ExposureClass::Exposed
-        } else {
-            ExposureClass::WeaklyExposed
-        };
         assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     // A hoisted function replaces the parameter before the guard reads it.
@@ -1332,10 +1343,6 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             "const-arg-enters",
             test_with_prelude("const COUPON = 'HALF';\n", &[("price(3, COUPON)", "10")]),
         ),
-        (
-            "const-arg-other",
-            test_with_prelude("const COUPON = 'FULL';\n", &[("price(3, COUPON)", "30")]),
-        ),
         // Shadowing a name the reader treats as a known literal.
         (
             "const-undefined-shadow",
@@ -1422,6 +1429,16 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             finding.missing
         );
     }
+    // The entry reader does not read a constant argument, but running both
+    // versions does: `FULL` stays out of the changed branch.
+    let test = test_with_prelude("const COUPON = 'FULL';\n", &[("price(3, COUPON)", "30")]);
+    let finding = then_arm("const-arg-other", &test)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{:?}",
+        finding.missing
+    );
     Ok(())
 }
 
