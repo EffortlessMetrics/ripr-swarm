@@ -23,7 +23,7 @@
 use super::*;
 
 /// Rows beyond this bound leave the table unresolved.
-const MAX_TABLE_ROWS: usize = 64;
+pub(super) const MAX_TABLE_ROWS: usize = 64;
 
 /// Ban on a statement list that holds dynamic-code routes (`eval`, `with`, a
 /// `\u` escape) that could rewrite a table the scanner counted as untouched.
