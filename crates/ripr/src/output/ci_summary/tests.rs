@@ -2627,8 +2627,17 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
             .recv_timeout(Duration::from_secs(10))
             .map_err(|err| format!("render blocked on {path}: {err}"))?
             .map_err(|err| format!("render failed on {path}: {err}"))?;
+        // A link is also named as refused (#17514); nothing else changes.
+        let refused = if plant == "zero" {
+            format!(
+                "\n### Report files not read\n- `{path}`: it is a link; delete it, or replace it with a regular file.\n\n"
+            )
+        } else {
+            String::new()
+        };
         assert_eq!(
-            with_non_regular, absent_baseline,
+            with_non_regular,
+            format!("{absent_baseline}{refused}"),
             "non-regular {path} must match the absent-artifact baseline"
         );
         let _ = fs::remove_file(&target);
@@ -2699,7 +2708,11 @@ fn full_report_does_not_publish_a_file_a_link_names_outside_the_repository() -> 
     fs::remove_file(&plan)?;
     std::os::unix::fs::symlink(outside.root.join("private.txt"), &plan)?;
     let summary = fixture.render(&["rust"])?;
-    assert!(summary.contains("Full report: ripr/review/comment-publish-plan.md"));
     assert!(!summary.contains("OUTSIDE TEXT"), "{summary}");
+    assert!(
+        summary.contains("### Report files not read")
+            && summary.contains("- `target/ripr/review/comment-publish-plan.md`: it is a link"),
+        "{summary}"
+    );
     Ok(())
 }

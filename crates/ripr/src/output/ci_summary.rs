@@ -55,6 +55,8 @@ use crate::output::markdown::code_span;
 use crate::output::sarif::{SARIF_RESULTS_BYTES_ENV, sarif_results_cut};
 use jq::{Doc, Fail, Inline, Q, RepoRelative, captured, inline};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -232,6 +234,63 @@ fn panel_input(
     }
 }
 
+/// The report files one render reads under the checkout, and the ones it
+/// refused to read (#17514). Every report read, listing and presence check
+/// goes through here; the panel replay's declared inputs are contained by
+/// `checkout_ledger_path`.
+struct ReportFiles {
+    root: PathBuf,
+    refused: RefCell<BTreeMap<String, &'static str>>,
+}
+
+impl ReportFiles {
+    fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            refused: RefCell::default(),
+        }
+    }
+
+    /// The contained regular file at `name`; a refused one is recorded.
+    fn path(&self, name: &str) -> Option<PathBuf> {
+        crate::bounded_input::contained_report_file(&self.root, name).unwrap_or_else(|reason| {
+            self.refused.borrow_mut().insert(name.to_string(), reason);
+            None
+        })
+    }
+
+    fn bytes(&self, name: &str) -> Option<Vec<u8>> {
+        crate::bounded_input::read_repository_file_bytes(self.path(name)?).ok()
+    }
+
+    fn doc(&self, name: &str) -> Option<Doc> {
+        self.path(name).map(|path| Doc::read(&path))
+    }
+
+    /// The contained directory at `name`; a refused one is recorded.
+    fn directory(&self, name: &str) -> Option<PathBuf> {
+        crate::bounded_input::contained_report_directory(&self.root, name).unwrap_or_else(
+            |reason| {
+                self.refused.borrow_mut().insert(name.to_string(), reason);
+                None
+            },
+        )
+    }
+
+    /// Whether anything sits at `name`, readable or not. A refused link counts;
+    /// a file seen only through a directory outside the root does not.
+    fn occupied(&self, name: &str) -> bool {
+        let leaf = self.root.join(name).symlink_metadata();
+        match crate::bounded_input::contained_report_file(&self.root, name) {
+            Ok(_) => leaf.is_ok(),
+            Err(reason) => {
+                self.refused.borrow_mut().insert(name.to_string(), reason);
+                leaf.is_ok_and(|metadata| metadata.file_type().is_symlink())
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct PanelPresentation {
     blocked_gate: bool,
@@ -342,12 +401,9 @@ fn panel_presentation(
 
 /// Render the job front page or the detailed local preview.
 pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
-    let read = |name: &str| {
-        let path = input.root.join(name);
-        path.is_file().then(|| Doc::read(&path))
-    };
-    let start_here = read(START_HERE_JSON);
-    let first_action = read(FIRST_ACTION_JSON);
+    let files = ReportFiles::new(&input.root);
+    let start_here = files.doc(START_HERE_JSON);
+    let first_action = files.doc(FIRST_ACTION_JSON);
     let event_base = (!input.base_ref.is_empty()).then(|| format!("origin/{}", input.base_ref));
     let stale_start = start_here.as_ref().is_some_and(|doc| {
         doc.values.iter().any(|packet| {
@@ -366,7 +422,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             .iter()
             .any(|action| stale_saved_action(action, &input.root, event_base.as_deref()))
     });
-    let front_panel = read(FRONT_PANEL_JSON);
+    let front_panel = files.doc(FRONT_PANEL_JSON);
     let panel = front_panel
         .as_ref()
         .and_then(|doc| {
@@ -377,6 +433,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
         panel,
         stale_start,
         stale_action,
+        files,
         root: input.root.clone(),
         relative: repo_relative_for(&input.root),
         out: Vec::new(),
@@ -462,6 +519,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
                 summary.full_report(path);
             }
         }
+        summary.refused_reports();
         return summary.out;
     }
     summary.start_here();
@@ -489,6 +547,7 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
     summary.guidance_annotations();
     summary.inline_comments(&input.comment_mode, full);
     summary.known_limits();
+    summary.refused_reports();
     summary.out
 }
 
@@ -593,6 +652,7 @@ struct Summary {
     stale_start: bool,
     stale_action: bool,
     root: PathBuf,
+    files: ReportFiles,
     relative: RepoRelative,
     out: Vec<u8>,
     /// A folded governance section carried a count that is not exactly `0`.
@@ -617,12 +677,25 @@ impl Summary {
     }
 
     fn is_file(&self, path: &str) -> bool {
-        self.root.join(path).is_file()
+        self.files.path(path).is_some()
     }
 
     fn doc(&self, path: &str) -> Option<Doc> {
-        let path = self.root.join(path);
-        path.is_file().then(|| Doc::read(&path))
+        self.files.doc(path)
+    }
+
+    /// Names each report file the render refused to read, and why.
+    fn refused_reports(&mut self) {
+        let refused = self.files.refused.take();
+        if refused.is_empty() {
+            return;
+        }
+        self.blank();
+        self.line("### Report files not read");
+        for (path, reason) in refused {
+            self.line(&format!("- {}: {reason}.", code_span(&path)));
+        }
+        self.blank();
     }
 
     /// One report kept inline, collapsed, as every report was before
@@ -633,13 +706,9 @@ impl Summary {
             artifact_path(path)
         ));
         self.blank();
-        // The whole file is published, so a committed link must not name a
-        // file outside the repository.
-        let file = self.root.join(path);
-        let bytes = crate::atomic_file::ensure_path_within_root(&self.root, &file, "report")
-            .ok()
-            .and_then(|()| crate::bounded_input::read_repository_file_bytes(file).ok())
-            .unwrap_or_default();
+        // The whole file is published. `ReportFiles` refuses a linked file, so
+        // this is a regular file inside the repository.
+        let bytes = self.files.bytes(path).unwrap_or_default();
         self.out.extend(bytes);
         self.blank();
         self.line("</details>");
@@ -730,12 +799,13 @@ impl Summary {
         self.line("RIPR is advisory static evidence. It does not edit source, generate tests, or run mutation testing.");
         self.blank();
         self.gate_verdict(gate_mode);
-        let report =
-            crate::bounded_input::read_repository_file_bytes(self.root.join(COMMENTS_JSON))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        let check = crate::bounded_input::read_repository_file_bytes(self.root.join(CHECK_JSON))
-            .ok()
+        let report = self
+            .files
+            .bytes(COMMENTS_JSON)
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let check = self
+            .files
+            .bytes(CHECK_JSON)
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let lines = report
             .as_ref()
@@ -815,6 +885,8 @@ impl Summary {
     /// report left by an earlier run under another mode is never worded as
     /// this run's verdict. Every other state prints nothing here.
     fn gate_verdict(&mut self, gate_mode: &str) {
+        // `for_run` refuses a linked decision silently; record it by name.
+        let _ = self.files.path(GATE_JSON);
         let verdict = gate_verdict::GateVerdict::for_run(&self.root, gate_mode);
         let Some(verdict) = verdict else {
             return;
@@ -1336,7 +1408,9 @@ impl Summary {
         }
         let mut values = Vec::new();
         for path in paths {
-            let doc = Doc::read(&self.root.join(path));
+            let Some(doc) = self.doc(path) else {
+                return Some(Err(Fail));
+            };
             if doc.broken {
                 return Some(Err(Fail));
             }
@@ -1534,9 +1608,7 @@ impl Summary {
             .doc(WORKFLOW_AGENT_REVIEW_SUMMARY_ARTIFACT)
             .map(|doc| doc.optional(&["static_movement.state"]))
             .unwrap_or_default();
-        if movement == "missing_artifact"
-            && self.root.join(WORKFLOW_AGENT_RECEIPT_ARTIFACT).exists()
-        {
+        if movement == "missing_artifact" && self.files.occupied(WORKFLOW_AGENT_RECEIPT_ARTIFACT) {
             // Something is at the receipt path but the review summary read no
             // static movement from it (unreadable, not JSON, or no seam).
             // "No receipt yet" would send the reader to start a repair over
@@ -1576,7 +1648,7 @@ impl Summary {
         self.line("- Agent compatibility copies: `ripr/agent/`");
         self.line("- Repo reports, badges, SARIF, and receipts: `ripr/reports/`");
         self.line("- CI labels and plan inputs: `ci/`");
-        if self.root.join("target/ripr/review").is_dir() {
+        if self.files.directory("target/ripr/review").is_some() {
             self.line("- PR test guidance report: `ripr/review/`");
         } else {
             self.line("- PR test guidance report: not generated yet");
@@ -1967,7 +2039,11 @@ impl Summary {
     /// `target/ripr/reports/preview-promotion-*-*<suffix>`, in the shell's
     /// glob order.
     fn preview_promotion_files(&self, suffix: &str) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(self.root.join(REPORTS)) else {
+        // Checked before listing: no name from an outside directory is shown.
+        let Some(reports) = self.files.directory(REPORTS) else {
+            return Vec::new();
+        };
+        let Ok(entries) = fs::read_dir(reports) else {
             return Vec::new();
         };
         let mut names = entries
@@ -2435,11 +2511,9 @@ impl Summary {
     /// absent, or malformed check document — or for a consumable envelope
     /// without an outcome — so those keep their downstream handling.
     fn analysis_refusal_status(&mut self) {
-        let bytes =
-            match crate::bounded_input::read_repository_file_bytes(self.root.join(CHECK_JSON)) {
-                Ok(bytes) => bytes,
-                Err(_) => return,
-            };
+        let Some(bytes) = self.files.bytes(CHECK_JSON) else {
+            return;
+        };
         let value: Value = match serde_json::from_slice(&bytes) {
             Ok(value) => value,
             Err(_) => return,

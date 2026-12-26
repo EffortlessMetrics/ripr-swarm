@@ -157,8 +157,10 @@ pub(crate) fn load_exception_ledger_from_text(
     text: &str,
     display: &str,
 ) -> Result<ExceptionLedger, String> {
-    let raw: RawExceptionLedger = toml::from_str(text)
-        .map_err(|err| format!("exception policy `{display}` is not valid TOML: {err}; edit the file to fix it, then rerun"))?;
+    let raw: RawExceptionLedger = toml::from_str(text).map_err(|err| {
+        let cause = super::input::toml_error_without_excerpt(text, &err);
+        format!("exception policy `{display}` is not valid TOML: {cause}; edit the file to fix it, then rerun")
+    })?;
     validate_ledger(raw, display)
 }
 
