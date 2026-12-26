@@ -2708,7 +2708,11 @@ fn full_report_does_not_publish_a_file_a_link_names_outside_the_repository() -> 
     fs::remove_file(&plan)?;
     std::os::unix::fs::symlink(outside.root.join("private.txt"), &plan)?;
     let summary = fixture.render(&["rust"])?;
-    assert!(summary.contains("Full report: ripr/review/comment-publish-plan.md"));
     assert!(!summary.contains("OUTSIDE TEXT"), "{summary}");
+    assert!(
+        summary.contains("### Report files not read")
+            && summary.contains("- `target/ripr/review/comment-publish-plan.md`: it is a link"),
+        "{summary}"
+    );
     Ok(())
 }

@@ -706,8 +706,8 @@ impl Summary {
             artifact_path(path)
         ));
         self.blank();
-        // The whole file is published. `ReportFiles` refuses a committed link
-        // that names a file outside the repository.
+        // The whole file is published. `ReportFiles` refuses a linked file, so
+        // this is a regular file inside the repository.
         let bytes = self.files.bytes(path).unwrap_or_default();
         self.out.extend(bytes);
         self.blank();
