@@ -173,3 +173,51 @@ fn kept_name_scopes_equal_a_fresh_reading_and_follow_the_text() -> Result<(), Bo
     assert_eq!(reads.get(), expected + 2);
     Ok(())
 }
+
+/// #13754: the pass itself asks the memo under the text of the file whose
+/// tests it visits, and a pass over kept scopes leaves the index as a pass
+/// without a memo does.
+#[test]
+fn the_pass_keeps_scopes_under_the_visited_file_text() -> Result<(), Box<dyn Error>> {
+    use super::{ScopeMemo, normalize_renamed_import_calls_through};
+
+    let source = format!("{HEADER}        assert_eq!(dt(100), 100);\n    }}\n}}\n");
+    let root = std::env::temp_dir().join(format!(
+        "ripr-renamed-import-pass-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='t'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    std::fs::write(root.join("src/lib.rs"), &source)?;
+    let mut index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    let _ = std::fs::remove_dir_all(&root);
+    let calls = |index: &crate::analysis::facts::RustIndex| -> Vec<(usize, String)> {
+        index
+            .tests()
+            .iter()
+            .flat_map(|test| test.calls.iter().map(|call| (call.line, call.name.clone())))
+            .collect()
+    };
+    let built = calls(&index);
+    assert!(
+        built.iter().any(|(_, name)| name == "owner"),
+        "fixture premise: the build wrote the alias call: {built:?}"
+    );
+
+    let memo = ScopeMemo::default();
+    assert_eq!(memo.held().0, 0);
+    for _ in 0..2 {
+        normalize_renamed_import_calls_through(&mut index, Some(&memo))?;
+        assert_eq!(calls(&index), built);
+        assert_eq!(memo.held().0, 1, "one visited file renames an import");
+    }
+    // The remembered text is the file's own: asking for it adds nothing.
+    assert!(memo.text(&source).is_some());
+    assert_eq!(memo.held().0, 1);
+    normalize_renamed_import_calls_through(&mut index, None)?;
+    assert_eq!(calls(&index), built);
+    Ok(())
+}

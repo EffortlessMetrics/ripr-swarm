@@ -2,10 +2,16 @@
 //! (#13754).
 //!
 //! An editor save rebuilds the workspace index twice, and several index
-//! passes parse or scan one file's text for an answer that depends on
-//! nothing else: the name scopes around a test, the file's `use .. as test`
-//! import, whether the file renames an import at all. Every save asked
-//! again for every unchanged file. `ripr lsp` keeps those answers in memory.
+//! passes parse one file's text for an answer that depends on nothing else:
+//! the name scopes around a test, the file's `use .. as test` import. Every
+//! save asked again for every unchanged file. `ripr lsp` keeps those answers
+//! in memory. A reading that is as cheap as the lookup (a line scan) is not
+//! worth keeping: a hit hashes and compares the whole text.
+//!
+//! The byte limit is an estimate, not a measurement: a text is charged its
+//! length and an answer what its reading's cheap count says, so the memory
+//! held can be a small multiple of the limit. It still grows only with the
+//! texts read, and a clear drops every superseded text.
 //!
 //! A stale answer is impossible by construction. Each memo is used for one
 //! reading that is a pure function of the file text and the lookup key; a
@@ -179,7 +185,7 @@ impl<K: Eq + Hash + Clone, V: Clone> ProcessTextMemo<K, V> {
 
     /// Remembered texts and charged bytes.
     #[cfg(test)]
-    fn held(&self) -> (usize, usize) {
+    pub(crate) fn held(&self) -> (usize, usize) {
         self.state
             .lock()
             .map_or((0, 0), |state| (state.texts, state.bytes))
@@ -210,7 +216,8 @@ pub(crate) fn enabled<K, V>(
 }
 
 /// `read`'s answer through `memo` when there is one, and `read()` itself
-/// otherwise: the one route every memoized reading takes.
+/// otherwise, for a reading asked once per text. A reading with several
+/// keys per text takes [`ProcessTextMemo::text`] once instead.
 pub(crate) fn answer_through<K: Eq + Hash + Clone, V: Clone>(
     memo: Option<&ProcessTextMemo<K, V>>,
     source: &str,

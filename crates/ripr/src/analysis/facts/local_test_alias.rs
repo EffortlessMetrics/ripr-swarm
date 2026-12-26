@@ -486,6 +486,7 @@ mod memo_tests {
                 );
             }
         }
+        assert_eq!(memo.held().0, 3, "each text is remembered once");
         assert_ne!(
             shown(test_alias_target_through(Some(&memo), edited)),
             fresh,

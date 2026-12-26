@@ -48,6 +48,13 @@ use crate::analysis::syntax::renamed_import::{
 use std::sync::{Arc, LazyLock};
 
 pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<(), String> {
+    normalize_renamed_import_calls_through(index, scope_memo())
+}
+
+fn normalize_renamed_import_calls_through(
+    index: &mut RustIndex,
+    memo: Option<&ScopeMemo>,
+) -> Result<(), String> {
     let mut rewrites = Vec::new();
     let mut identities = SpelledPathIdentities::default();
     for facts in index.files.values() {
@@ -55,7 +62,7 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
         if !spells_a_renaming_import(&facts.source) {
             continue;
         }
-        let mut kept = KeptScopes::of(scope_memo(), &facts.source);
+        let mut kept = KeptScopes::of(memo, &facts.source);
         for &id in &facts.tests {
             let test = &index.test_facts[id];
             if test.generated.is_some() || !test.body.contains('(') {
@@ -106,7 +113,8 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
 }
 
 type ScopeKey = (String, usize, usize);
-type ScopeMemo = ProcessTextMemo<ScopeKey, Option<Arc<NameScopes>>>;
+type KeptAnswer = Option<Arc<NameScopes>>;
+type ScopeMemo = ProcessTextMemo<ScopeKey, KeptAnswer>;
 
 /// The name-scope memo of a long-lived server; `None` in one-shot commands.
 fn scope_memo() -> Option<&'static ScopeMemo> {
@@ -123,7 +131,9 @@ fn scope_memo() -> Option<&'static ScopeMemo> {
 struct KeptScopes<'a> {
     memo: Option<&'a ScopeMemo>,
     source: &'a str,
-    text: Option<Option<TextAnswers<ScopeKey, Option<Arc<NameScopes>>>>>,
+    /// Unset until the first test asks; then the file text's entry, or
+    /// `None` when the text cannot be remembered.
+    text: Option<Option<TextAnswers<ScopeKey, KeptAnswer>>>,
 }
 
 impl<'a> KeptScopes<'a> {
