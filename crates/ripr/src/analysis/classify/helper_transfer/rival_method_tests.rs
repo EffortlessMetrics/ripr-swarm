@@ -254,3 +254,40 @@ fn a_stored_macro_answer_is_not_reused_for_other_names() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Each crate keeps its own stored answer (#13577): a bench target that
+/// rebinds `vec` is refused, and the library beside it is not, whichever is
+/// asked first. A caller with no file reads every crate, so it is refused.
+#[test]
+fn a_stored_macro_answer_stays_in_its_own_crate() -> Result<(), String> {
+    let library = Path::new("src/lib.rs");
+    let bench = Path::new("benches/speed.rs");
+    let expected = [(Some(library), false), (Some(bench), true), (None, true)];
+    for reversed in [false, true] {
+        let mut index = index_of(&[
+            (
+                "src/lib.rs",
+                "pub fn total(n: u64) -> u64 { assert!(n > 0); n }\n",
+            ),
+            (
+                "benches/speed.rs",
+                "macro_rules! vec { ($($x:tt)*) => { 0 }; }\nfn main() { vec![1]; }\n",
+            ),
+        ])?;
+        // Neither file is a module of the other: each is its own crate root.
+        index.execution_module_parents = Some(BTreeMap::new());
+        let mut cases = expected.to_vec();
+        if reversed {
+            cases.reverse();
+        }
+        for (file, rebound) in cases {
+            let answer = transparent_macro_name_rebound_for("{ assert!(n > 0); n }", &index, file);
+            if answer != rebound {
+                return Err(format!(
+                    "{file:?} (reversed: {reversed}) expected {rebound}, got {answer}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
