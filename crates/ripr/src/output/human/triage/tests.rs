@@ -449,6 +449,39 @@ fn hand_written_predicate_step_matches_the_predicate_shape() {
     }
 }
 
+/// #20899: an FFI or binding finding tells the reader to check the other
+/// language's tests, so no Rust stub is offered beside it, in text or JSON.
+#[test]
+fn a_cross_language_limited_finding_offers_no_rust_stub() {
+    let mut finding = super::super::tests::sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.probe.family = ProbeFamily::Predicate;
+    assert!(
+        offers_test_stub(&finding),
+        "control: a plain gap offers one"
+    );
+    let navigation = crate::app::FindingNavigation::legacy().with_stub_routes(vec![
+        crate::app::test_stub::StubRoute {
+            finding_id: finding.id.clone(),
+            decision: crate::app::test_stub::StubRouteDecision::Stub {
+                file: "src/lib.rs".to_string(),
+                line: 3,
+                kind: "predicate",
+            },
+        },
+    ]);
+    let stub_command = |finding: &Finding| {
+        finding_routes_json(&navigation, finding)
+            .get("stub_command")
+            .is_some()
+    };
+    assert!(stub_command(&finding));
+
+    finding.static_limit_kind = Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved);
+    assert!(!offers_test_stub(&finding));
+    assert!(!stub_command(&finding));
+}
+
 /// #10710 review: render the selected finding with a stub decision and a
 /// repair refusal, and return the screen.
 fn render_with_refusal(
