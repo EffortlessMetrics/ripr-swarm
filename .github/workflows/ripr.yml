@@ -3,7 +3,7 @@ on: pull_request
 permissions:
   contents: read
 jobs:
-  quickstart:
+  path:
     strategy:
       fail-fast: false
       matrix:
@@ -11,25 +11,37 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-      - uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@9b2b1badc752fc088a6bfddd976ca1620e8f0696
-  formats:
-    strategy:
-      fail-fast: false
-      matrix:
-        format: [github, sarif, json]
+        with:
+          path: repo
+      - uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@bab0aaef62a6aeb88cc89d68ac945917caddfe2d
+        with:
+          working-directory: repo
+  path-without-input:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          path: repo
       - id: ripr
-        uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@9b2b1badc752fc088a6bfddd976ca1620e8f0696
+        continue-on-error: true
+        uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@bab0aaef62a6aeb88cc89d68ac945917caddfe2d
+      - shell: bash
+        env:
+          OUTCOME: ${{ steps.ripr.outcome }}
+        run: |
+          echo "outcome without the input: $OUTCOME"
+          [ "$OUTCOME" = failure ]
+  outcome:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        format: [json, sarif-compact]
+        base: ['', HEAD]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: EffortlessMetrics/ripr-swarm/.github/actions/ripr-check@3e364dd0bf0ae675d8f358b9abd7188520da23e6
         with:
           format: ${{ matrix.format }}
-      - name: Show outputs
-        shell: bash
-        env:
-          REPORT: ${{ steps.ripr.outputs.report }}
-          CODE: ${{ steps.ripr.outputs.exit-code }}
-        run: |
-          echo "exit-code=$CODE report=$REPORT"
-          wc -c "$REPORT"
-          head -c 3000 "$REPORT"
+          base: ${{ matrix.base }}
