@@ -294,7 +294,12 @@ impl ChangedWrite<'_> {
                 return read();
             }
             let (call, position) = argument_of(borrow.syntax())?;
-            if plain && last_word(&call) == "take" && position == 0 {
+            // `std::mem::take(&mut s)`, unless the workspace has its own `take`.
+            if plain
+                && last_word(&call) == "take"
+                && position == 0
+                && self.named("take", None).next().is_none()
+            {
                 return Some(Value::untouched(&value.ty));
             }
             if self.leaves_argument(&call, position, 0) {
