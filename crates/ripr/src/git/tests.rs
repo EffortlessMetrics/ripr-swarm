@@ -1575,6 +1575,52 @@ fn deadline_kills_pipe_inheriting_descendants_without_blocking_the_reader() -> R
     Ok(())
 }
 
+/// #21208: a descendant that outlives the kill and holds the output pipes
+/// must not make a timed-out call wait for it. The descendant creates the
+/// marker when it ends, three seconds in: a collector that waits for the pipes
+/// to close returns after the marker exists. The marker must then appear, or
+/// no descendant outlived the kill and the fixture proved nothing.
+#[cfg(unix)]
+#[test]
+fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
+    let marker = dir.path().join("descendant-ended");
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "(sleep 3; : > \"$1\") & wait", "sh"])
+        .arg(&marker);
+    let result = collect_output_with_optional_deadline_and_limit(
+        command,
+        Some(Duration::from_millis(200)),
+        64 * 1024,
+        "pipe-holding-descendant-test",
+    );
+    let descendant_ended = marker.exists();
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => return Err("a hung invocation must fail, not collect output".to_string()),
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!("expected the named timeout error, got: {err}"));
+    }
+    if descendant_ended {
+        return Err(
+            "the timed-out call returned only after its pipe-holding descendant ended".to_string(),
+        );
+    }
+    let waited = Instant::now();
+    while !marker.exists() {
+        if waited.elapsed() > Duration::from_secs(30) {
+            return Err("no descendant outlived the timeout kill to create the marker".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 #[test]
 fn zero_deadline_errors_before_spawning() -> Result<(), String> {
     if reexec_harness() {
