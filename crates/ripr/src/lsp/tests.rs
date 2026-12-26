@@ -22192,6 +22192,30 @@ fn resolved_findings_name_only_a_new_test() -> Result<(), String> {
     reject(&|row| row.miss = Some(crate::domain::RelatedTestMiss::NoAssertion))?;
     reject(&|row| row.role = crate::domain::RelatedTestRole::ExaminedOnly)?;
 
+    // A doctest's name carries the line of its example. Text added above
+    // it moves that line; the doctest is still the same test.
+    let mut doc_gap = gap.clone();
+    doc_gap
+        .related_tests
+        .push(related("src/pricing.rs - price (line 12)", 12));
+    let mut doc_moved = doc_gap.clone();
+    doc_moved.class = ExposureClass::Exposed;
+    doc_moved.related_tests[1] = related("src/pricing.rs - price (line 14)", 14);
+    assert_eq!(named(&doc_gap, &doc_moved)?, None);
+    // Only that exact suffix is dropped.
+    assert_eq!(
+        named(&gap, &doc_moved)?.as_deref(),
+        Some("src/pricing.rs - price (line 14)")
+    );
+    let mut lookalike = exposed.clone();
+    lookalike
+        .related_tests
+        .push(related("leaves small totals (line x)", 20));
+    assert_eq!(
+        named(&gap, &lookalike)?.as_deref(),
+        Some("leaves small totals (line x)")
+    );
+
     // A bounded row list can hide a test, so "new" is not provable.
     let mut bounded = one_added.clone();
     bounded.related_tests_matched_total = Some(9);

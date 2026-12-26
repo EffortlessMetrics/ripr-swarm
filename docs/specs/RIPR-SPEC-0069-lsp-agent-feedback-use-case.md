@@ -458,7 +458,9 @@ the only word about a live finding:
   test is one of them. No name is given when either snapshot lists fewer
   rows than its matched total. A test that was already related is never
   named, also when its assertion was strengthened, because row contents can
-  follow the finding's class; a renamed test reads as new. It is static evidence, not a runtime mutation outcome. The VS
+  follow the finding's class; a renamed test reads as new. A doctest is
+  matched without the ` (line N)` suffix of its name, so text added above
+  the example does not make it new. It is static evidence, not a runtime mutation outcome. The VS
   Code client shows one information message per row set and adds the rows to the status
   detail, so a diagnostic that stops after a saved test reads as progress,
   not a silent failure.

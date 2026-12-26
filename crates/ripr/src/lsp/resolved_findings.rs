@@ -105,7 +105,8 @@ pub(super) fn resolved_since(
 /// - there is exactly one such new test; or
 /// - there are several and the witness-selected test is one of them.
 ///
-/// Rows are static evidence, so a renamed test reads as new here.
+/// Rows are static evidence, so a renamed test reads as new here. A doctest
+/// is matched without the line its name carries (see [`line_free_name`]).
 fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
     let bounded = |finding: &Finding| {
         finding
@@ -116,7 +117,7 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
         return None;
     }
     let same_test = |left: &RelatedTest, right: &RelatedTest| {
-        left.file == right.file && left.name == right.name
+        left.file == right.file && line_free_name(&left.name) == line_free_name(&right.name)
     };
     let is_new = |test: &RelatedTest| !before.related_tests.iter().any(|row| same_test(row, test));
     let mut added: Vec<&RelatedTest> = Vec::new();
@@ -138,6 +139,18 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
         .iter()
         .any(|test| same_test(test, selected))
         .then(|| selected.name.clone())
+}
+
+/// A test name without the trailing ` (line N)` a doctest name carries
+/// (`src/lib.rs - price (line 12)`). That line moves when text is added
+/// above the example, which must not make the doctest read as a new test.
+/// Two examples on one item then share a name, so a second example added to
+/// an item that already had one is not named.
+fn line_free_name(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" (line "))
+        .filter(|(_, line)| !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit()))
+        .map_or(name, |(head, _)| head)
 }
 
 fn was_open_gap(finding: &Finding) -> bool {
