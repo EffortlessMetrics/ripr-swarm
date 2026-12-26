@@ -34,7 +34,9 @@ use super::{
 ///   parametrize marks ([`only_the_decorator_supplies_arguments`]), so
 ///   nothing else holds the dict before the call;
 /// - the body has no branch, loop or early exit under which a case could
-///   skip the call ([`body_may_skip_the_call`]);
+///   skip the call ([`body_may_skip_the_call`]), and the statement holding the
+///   call opens the body with nothing called before it
+///   ([`call_opens_the_body`]);
 /// - every case's value is a dict display whose keys are distinct string
 ///   literals spelling identifiers, none repeating a keyword written at the
 ///   call (Python refuses that call), and whose values are scalar literals
@@ -64,6 +66,7 @@ pub(super) fn case_keyword_arglists(test: &PythonTest, arglist: &str) -> Option<
         || test_body_binds_local(test, name)
         || case_name_may_be_rebound(&test.body_text, name)
         || !length_boundary::named_once(&test.body_text, name)
+        || !call_opens_the_body(test, name)
     {
         return None;
     }
@@ -138,6 +141,22 @@ fn body_may_skip_the_call(test: &PythonTest) -> bool {
             !body[..at].ends_with(is_python_identifier_char)
                 && !body[at + word.len()..].starts_with(is_python_identifier_char)
         })
+    })
+}
+
+/// Whether the statement passing `**name` is the first thing the test body
+/// does, with nothing evaluated before the call: the body opens with `assert`
+/// and no call closes before `**name`. A helper called first
+/// (`require(flag)`, a column holding `pytest.skip`) can end a case before
+/// the call with no branch word in the body (#21647 review).
+fn call_opens_the_body(test: &PythonTest, name: &str) -> bool {
+    let Some(body) = test_body_after_header(&test.body_text) else {
+        return false;
+    };
+    let unpack = format!("**{name}");
+    body.find(&unpack).is_some_and(|at| {
+        let before = body[..at].trim_start();
+        before.starts_with("assert ") && !before.contains(')')
     })
 }
 

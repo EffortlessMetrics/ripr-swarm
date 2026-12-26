@@ -184,6 +184,18 @@ fn keywords_the_decorator_does_not_fix_stay_undecidable() -> Result<(), String> 
                 "    assert expected is None or natural(items, **kwargs) == expected\n",
             ),
         ),
+        // Something is called before the call: a helper may skip the case.
+        (
+            "helper first",
+            TEST.replace(call, &format!("    require(expected)\n{call}")),
+        ),
+        (
+            "call earlier in the statement",
+            TEST.replace(
+                call,
+                "    assert check(expected) == natural(items, **kwargs)\n",
+            ),
+        ),
         // Not a parametrize argname: a fixture.
         (
             "fixture",
