@@ -2720,20 +2720,82 @@ fn boundary_literals(expression: &str) -> Vec<String> {
     literals
 }
 
+/// #20139: whether `probe` is about a comparison whose boundary input decides
+/// the result. `flag` and `items.is_empty()` compare nothing. A condition
+/// edited only beside its comparisons (`!flag && a > 1` to `flag && a > 1`,
+/// `&&` to `||`) moves no boundary either. An unchanged condition keeps its
+/// predicate reading: what the edit changed is then what it selects. A
+/// returned value needs a comparison that itself changed.
+pub(super) fn probes_a_comparison(probe: &Probe) -> bool {
+    let after = signed_comparisons(&probe.expression);
+    if after.is_empty() {
+        return false;
+    }
+    let before = probe
+        .before_condition
+        .as_deref()
+        .or(probe.before.as_deref());
+    let comparison_changed = before.is_some_and(|before| signed_comparisons(before) != after);
+    match probe.family {
+        ProbeFamily::Predicate => {
+            comparison_changed
+                || before.is_none_or(|before| {
+                    super::activation::condition_without_layout(before)
+                        == super::activation::condition_without_layout(&probe.expression)
+                })
+        }
+        ProbeFamily::ReturnValue => comparison_changed,
+        _ => false,
+    }
+}
+
+/// The comparisons among the top-level conditions of `text`, layout removed,
+/// in a fixed order, each with whether an odd number of `!` applies to it:
+/// `!(a > 1)` and `a > 1` differ, `a > 1 && b` and `b && a > 1` do not.
+fn signed_comparisons(text: &str) -> Vec<(bool, String)> {
+    let condition = super::activation::clean_operand(text);
+    let mut comparisons: Vec<_> = signed_conditions(&condition, false)
+        .into_iter()
+        .filter(|(_, condition)| comparison_operands(condition).is_some())
+        .map(|(negated, condition)| {
+            (
+                negated,
+                super::activation::condition_without_layout(condition),
+            )
+        })
+        .collect();
+    comparisons.sort();
+    comparisons
+}
+
 /// The top-level conditions of a boolean predicate: `a > 1 && (b < 2 ||
 /// c)` -> `a > 1`, `b < 2`, `c`. Enclosing parentheses and a leading `!`
 /// are peeled before cutting; `&&`/`||` inside strings, comments, nested
 /// parentheses, brackets, or braces are not cuts.
 fn boolean_conditions(expression: &str) -> Vec<&str> {
+    signed_conditions(expression, false)
+        .into_iter()
+        .map(|(_, condition)| condition)
+        .collect()
+}
+
+/// [`boolean_conditions`] with whether the peeled `!`s around each condition,
+/// on top of `negated`, leave it negated.
+fn signed_conditions(expression: &str, mut negated: bool) -> Vec<(bool, &str)> {
     let mut condition = expression.trim();
     loop {
-        let unwrapped = condition.trim_start_matches('!').trim();
+        let bare = condition.trim_start_matches('!');
+        let marks = condition.len() - bare.len();
+        let unwrapped = bare.trim();
         match unwrapped
             .strip_prefix('(')
             .and_then(|inner| inner.strip_suffix(')'))
             .filter(|inner| balanced(inner))
         {
-            Some(inner) => condition = inner.trim(),
+            Some(inner) => {
+                condition = inner.trim();
+                negated ^= marks % 2 == 1;
+            }
             None => break,
         }
     }
@@ -2758,10 +2820,12 @@ fn boolean_conditions(expression: &str) -> Vec<&str> {
         idx += 1;
     }
     if cuts.is_empty() {
-        return vec![condition];
+        return vec![(negated, condition)];
     }
     cuts.push(&condition[start..]);
-    cuts.into_iter().flat_map(boolean_conditions).collect()
+    cuts.into_iter()
+        .flat_map(|cut| signed_conditions(cut, negated))
+        .collect()
 }
 
 /// Whether every parenthesis in `text` closes inside it, so `(a) && (b)`

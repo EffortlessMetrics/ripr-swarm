@@ -4,17 +4,24 @@
 //! so a bound name used to leave the fold unread and the finding `exposed`
 //! at an input that cannot tell the versions apart.
 //!
+//! #20188: the same holds when the name is passed more than once
+//! (`price(a, a)`) or copied to another local first (`let b = a;`).
+//!
 //! Invisibility only: the resolved literal feeds the one reading that can
 //! withhold credit. A name is resolved under a deliberately narrow rule, so
 //! every other spelling keeps the unread fold and today's verdict.
 
-use super::{block_stays_open, is_ident_byte, whole_integer_literal};
+use super::{is_ident_byte, whole_integer_literal};
 
 /// `arguments` with each plain name replaced by the integer literal its one
 /// immutable `let` binds in `body`. A name [`bound_integer_literal`] does not
 /// read is kept as it is.
 pub(super) fn with_let_bound_literals(body: &str, arguments: Vec<String>) -> Vec<String> {
     let mut masked = None;
+    let names: Vec<String> = arguments
+        .iter()
+        .map(|argument| argument.trim().to_string())
+        .collect();
     arguments
         .into_iter()
         .map(|argument| {
@@ -24,10 +31,13 @@ pub(super) fn with_let_bound_literals(body: &str, arguments: Vec<String>) -> Vec
             }
             let masked = masked
                 .get_or_insert_with(|| crate::analysis::extract::mask_comments_and_strings(body));
-            bound_integer_literal(body, masked, name).unwrap_or(argument)
+            bound_integer_literal(body, masked, name, &names, COPY_DEPTH).unwrap_or(argument)
         })
         .collect()
 }
+
+/// How many `let b = a;` copies a name is followed through (#20188).
+const COPY_DEPTH: usize = 4;
 
 fn is_plain_name(text: &str) -> bool {
     text.bytes()
@@ -36,28 +46,57 @@ fn is_plain_name(text: &str) -> bool {
         && text.bytes().all(is_ident_byte)
 }
 
-/// The integer literal `name` holds at its one use in `body`.
+/// The integer literal `name` holds at the call whose arguments are
+/// `arguments`.
 ///
 /// The code of the body (`masked`: comments and strings erased, offsets kept)
-/// must hold the name exactly twice: first as the binder of
-/// `let name[: type] = <integer literal>;`, then as the use. Two occurrences
-/// leave no room for a `let mut`, a reassignment, a borrow, a shadowing
+/// must hold the name first as the binder of
+/// `let name[: type] = <integer literal>;` and after that only as
+///
+/// - a whole argument of the one call (`price(a, a)`, #20188): as many
+///   occurrences as `arguments` holds the name, written in one flat argument
+///   list, so a second call, a pattern or an operand is not among them; and
+/// - the whole initializer of another `let` (`let b = a;`, #20188), which
+///   copies the integer and leaves the name as it was.
+///
+/// That leaves no room for a `let mut`, a reassignment, a borrow, a shadowing
 /// `let`, a loop variable, a closure parameter or a match binding, since each
-/// would spell the name again. The block holding the `let` must still be open
-/// at the use, so the use is in the binding's scope.
-fn bound_integer_literal(body: &str, masked: &str, name: &str) -> Option<String> {
+/// would spell the name in another place. The block holding the `let` must
+/// still be open at every such occurrence, so each is in the binding's scope.
+/// An initializer that is itself a plain name is read through that name's own
+/// binding under the same rule, up to `depth` copies.
+fn bound_integer_literal(
+    body: &str,
+    masked: &str,
+    name: &str,
+    arguments: &[String],
+    depth: usize,
+) -> Option<String> {
     let mut occurrences = name_offsets(masked, name);
-    let (binder, usage) = (occurrences.next()?, occurrences.next()?);
-    if occurrences.next().is_some() {
-        return None;
-    }
+    let binder = occurrences.next()?;
     let before = masked.get(..binder)?.trim_end();
     let keyword = before.strip_suffix("let")?;
     if keyword.bytes().next_back().is_some_and(is_ident_byte) {
         return None;
     }
+    // A `let` under a `cfg` attribute may be compiled out, and the name is
+    // then whatever else is in scope. The attributes stand between the end of
+    // the previous statement and the `let`, however they are spelled.
+    let attributes = match keyword.rfind([';', '{', '}']) {
+        Some(end) => keyword.get(end + 1..)?,
+        None => keyword,
+    };
+    // A closer with no opener here means that end was inside an attribute, so
+    // an earlier one is out of view.
+    scope_depth(attributes, 0)?;
+    if ["cfg", "cfg_attr"]
+        .iter()
+        .any(|attribute| name_offsets(attributes, attribute).next().is_some())
+    {
+        return None;
+    }
     let after_name = binder + name.len();
-    let statement_end = after_name + masked.get(after_name..usage)?.find(';')?;
+    let statement_end = after_name + masked.get(after_name..)?.find(';')?;
     let declaration = masked.get(after_name..statement_end)?.trim_start();
     let initializer_at = match declaration.strip_prefix(':') {
         Some(annotated) => {
@@ -72,14 +111,111 @@ fn bound_integer_literal(body: &str, masked: &str, name: &str) -> Option<String>
     if initializer.starts_with('=') {
         return None;
     }
-    if !block_stays_open(masked.get(statement_end..usage)?) {
+    let expected = arguments
+        .iter()
+        .filter(|argument| argument.as_str() == name)
+        .count();
+    let mut uses: Vec<usize> = Vec::new();
+    let mut scope = 0;
+    let mut read_to = statement_end;
+    for at in occurrences {
+        scope = scope_depth(masked.get(read_to..at)?, scope)?;
+        read_to = at;
+        if !is_copy_initializer(masked, at, name) {
+            uses.push(at);
+            if uses.len() > expected {
+                return None;
+            }
+        }
+    }
+    if uses.len() != expected {
         return None;
+    }
+    if let (Some(first), Some(last)) = (uses.first(), uses.last()) {
+        let opens = masked.get(..*first)?.trim_end();
+        let closes = masked.get(last + name.len()..)?.trim_start();
+        if !(opens.ends_with('(') || opens.ends_with(','))
+            || !(closes.starts_with(',') || closes.starts_with(')'))
+            || masked
+                .get(*first..*last)?
+                .contains(['(', ')', '{', '}', '[', ']', ';', '|', '='])
+        {
+            return None;
+        }
     }
     let literal = body
         .get(statement_end - initializer.len()..statement_end)?
         .trim();
-    whole_integer_literal(literal)?;
-    Some(literal.to_string())
+    if whole_integer_literal(literal).is_some() {
+        return Some(literal.to_string());
+    }
+    let source = masked
+        .get(statement_end - initializer.len()..statement_end)?
+        .trim();
+    if depth == 0 || source == name || !is_plain_name(source) {
+        return None;
+    }
+    bound_integer_literal(body, masked, source, arguments, depth - 1)
+}
+
+/// The delimiter depth after `text`, entered at `depth`, or `None` once a
+/// delimiter opened before the `let` closes. Every kind counts: a `}` ends the
+/// block that holds the `let`, and a `)` or `]` ends the macro input that only
+/// spells it (`stringify!(let k = 2;)`).
+fn scope_depth(text: &str, mut depth: usize) -> Option<usize> {
+    for byte in text.bytes() {
+        match byte {
+            b'{' | b'(' | b'[' => depth += 1,
+            b'}' | b')' | b']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    Some(depth)
+}
+
+/// Whether the occurrence of `name` at `at` is the whole initializer of a
+/// plain `let other[: type] = name;`.
+fn is_copy_initializer(masked: &str, at: usize, name: &str) -> bool {
+    let Some(after) = masked.get(at + name.len()..) else {
+        return false;
+    };
+    if !after.trim_start().starts_with(';') {
+        return false;
+    }
+    let Some(before) = masked.get(..at) else {
+        return false;
+    };
+    let Some(head) = before.trim_end().strip_suffix('=') else {
+        return false;
+    };
+    let statement = match head.rfind([';', '{', '}']) {
+        Some(start) => head.get(start + 1..).unwrap_or(""),
+        None => head,
+    };
+    let Some(pattern) = statement
+        .trim_start()
+        .strip_prefix("let")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+    else {
+        return false;
+    };
+    let pattern = pattern.trim();
+    let pattern = pattern.strip_prefix("mut ").unwrap_or(pattern).trim();
+    let binder = match pattern.split_once(':') {
+        Some((binder, ty)) => {
+            if ty.trim().is_empty()
+                || !ty
+                    .trim()
+                    .bytes()
+                    .all(|byte| is_ident_byte(byte) || byte == b':')
+            {
+                return false;
+            }
+            binder.trim()
+        }
+        None => pattern,
+    };
+    is_plain_name(binder) && binder != name
 }
 
 /// The byte offsets of the whole-identifier occurrences of `name` in `text`.

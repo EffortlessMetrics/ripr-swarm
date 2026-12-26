@@ -131,10 +131,10 @@ and the `` `mod <name>`: <label> `` detail spelling.
 
 ## Test Mapping
 
-- `crates/ripr/src/cli/commands/agent.rs`:
+- `crates/ripr/src/cli/commands/agent_tests.rs`:
   `unparseable_selected_file_refusal_leads_with_the_plain_hint`,
   `other_inline_region_refusals_do_not_lead_with_the_parse_hint`.
-- `crates/ripr/src/edit_cage/mod.rs`:
+- `crates/ripr/src/edit_cage/tests.rs`:
   `unparseable_predicate_agrees_with_the_real_observation_and_cage` binds the
   predicate to the real observation and `evaluate_edit_cage`, for a broken
   new test, broken production code, and a parseable production edit.

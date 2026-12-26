@@ -228,7 +228,7 @@ Start-here path:
   - `ripr doctor` checks whether the local workspace and config can produce evidence.
   - `ripr check` is the ordinary first-value analysis; `ripr pilot` is the guided repo-adoption workflow.
   - `ripr repair`, `ripr continue`, and `ripr status` are the ordinary repair transaction; `ripr agent repair` and `ripr agent status` stay as the advanced spellings, `ripr agent card` is the compact default handoff for one gap, and the lower-level brief, packet, verify, and receipt commands remain available for control and debugging.
-  - `ripr first-pr` and `ripr start-here` compose `target/ripr/reports/start-here.{json,md}` from existing artifacts; they do not run analysis or repair a gap.
+  - `ripr first-pr` and `ripr start-here` compose `target/ripr/reports/start-here.{json,md}` from existing artifacts; they do not run analysis or repair a gap. Pass `--run-chain` to make the missing artifacts first.
   - Safe next action means repair one named gap, regenerate a missing or malformed artifact, or stop on no-action.
   - Missing artifact, stale evidence, wrong root, malformed artifact, and no actionable gap are explicit recovery states.
   - Verify command, receipt command, and receipt path are the static proof rail; receipts are advisory, not runtime adequacy or gate approval.

@@ -588,3 +588,43 @@ fn an_integration_test_on_its_own_or_a_renamed_type_is_not_exposed() -> Result<(
     );
     Ok(())
 }
+
+/// #20424: `source` holds the owner's comparison as `{cmp}`; the diff changes
+/// it from `before` to `after`, and `body` is the integration test's body.
+fn field_class(source: &str, before: &str, after: &str, body: &str) -> Result<String, String> {
+    let changed = source.replace("{cmp}", after);
+    let line = source
+        .lines()
+        .position(|line| line.contains("{cmp}"))
+        .ok_or("no comparison in the source")?;
+    let text = source.lines().nth(line).ok_or("no comparison line")?;
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{0} +{0} @@\n-{1}\n+{2}\n",
+        line + 1,
+        text.replace("{cmp}", before),
+        text.replace("{cmp}", after),
+    );
+    let test = format!("use receiver_boundary::*;\n\n#[test]\nfn t() {{\n    {body}\n}}\n");
+    let finding = predicate_finding_with(&changed, &diff, Some(&test))?;
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no classification: {finding}"))
+}
+
+#[test]
+fn a_tuple_index_is_not_the_boundary_value() -> Result<(), String> {
+    // #20424: `n = 1` equals the index of `pair.1`, whose value is 9. The test
+    // passes before and after the edit.
+    let source = "pub fn over(pair: (u64, u64), n: u64) -> bool {\n    {cmp}\n}\n";
+    assert_ne!(
+        field_class(
+            source,
+            "n > pair.1",
+            "n >= pair.1",
+            "assert!(!over((3, 9), 1));"
+        )?,
+        "exposed"
+    );
+    Ok(())
+}

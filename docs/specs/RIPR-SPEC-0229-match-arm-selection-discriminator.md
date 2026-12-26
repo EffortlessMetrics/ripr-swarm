@@ -225,6 +225,27 @@ unresolved, token matching does not confirm the arm either: only a resolved
 selecting call with an exact oracle confirms, and otherwise the finding
 stays below `exposed`.
 
+### A variant another site still yields does not confirm
+
+Where no selector can be compared (a removed arm, a computed scrutinee),
+the token rule is all that is left, and it must not read a variant on the
+arm's result side as the arm's own when the function yields that variant
+somewhere else. For `"" => Unit::Byte,` removed from a function whose other
+return path is `None => (n.len(), Unit::Byte)`, an assertion expecting
+`Unit::Byte` passes on both trees (#20413, found on `hexyl`). So a
+result-side variant that the owner body spells outside the changed arm's
+line is dropped from the arm's tokens; a variant in the arm's pattern is
+kept, and so is a result-side variant no other line of the owner names.
+The search is by name over the owner's code with comments and strings
+masked, so it fails closed: a like-named variant of another enum drops the
+token too.
+
+Known limit: a removed arm that shared its variant with another arm reads
+`weakly_exposed` even when a test's input selected the removed arm
+(`2 => Unit::Byte` removed, `by_int(2) == Unit::Byte` asserted, another arm
+also returning `Unit::Byte`). The removed line has no selector on the new
+side to compare, so the reading stays below `exposed`.
+
 ### An unchanged arm body adds no finding
 
 When only an arm's head changed (`"warning" | "warn" => Ok(Level::Warn)`
@@ -588,7 +609,13 @@ implies but does not spell out:
   inline module's own items are read, not the declaring file's root. A
   declaration inside an inline module records no provenance edge; then the
   parent is established only when exactly one indexed inline declaration's
-  default (or `#[path]`) file layout names the test file. That layout reads
+  default (or `#[path]`) file layout names the test file. A declaration
+  that no test build contains does not count while another one does: its
+  `#[cfg]`, or the one on an inline module around it, is false whatever the
+  platform and features are, as `#[cfg(any())]` and `#[cfg(not(test))]` are.
+  A gate that `test` alone does not decide, such as `unix` or a feature,
+  leaves the declaration counted, so parents that disagree stay ambiguous
+  (#20074). That layout reads
   the `#[path]` literal and the module name from the parsed declaration
   (#20074): a doc comment mentioning `#[path = ".."]` is not a path
   attribute, `#[path = "tz.rs"] mod tests;` names `tz.rs` under the name
@@ -831,13 +858,12 @@ the diff changes `None => 1` to `None => 0`.
   a macro defined outside the file that spells an item declaration of the
   owner's name (`emit!(fn suit_color(..) { .. });`) is ambiguous the same
   way; a call or bare mention there, and a std macro that expands to a
-  literal (`stringify!`), are not (#8467). Unit tests: `macro_item_names.rs`
-  `tests` and the `helper_transfer.rs` unit test
+  literal (`stringify!`), are not (#8467). Unit tests: `crates/ripr/src/analysis/classify/macro_item_names/tests.rs` and the `crates/ripr/src/analysis/classify/helper_transfer/tests.rs` unit test
   `test_call_is_shadowed_by_a_macro_defined_same_named_fn`, plus the shared-gate
   test `macro_defined_same_name_is_a_foreign_rebind_for_every_gate_caller` in
-  `reveal.rs` (covering the owner-pin callers).
+  `crates/ripr/src/analysis/classify/reveal/tests.rs` (covering the owner-pin callers).
 - `crates/ripr/tests/match_arm_table_selection.rs` and the
-  `arm_selection.rs` unit tests
+  `crates/ripr/src/analysis/classify/arm_selection/tests.rs` unit tests
   `integer_scrutinee_arithmetic_evaluates_the_input`,
   `a_value_equal_literal_respelling_reads_as_unchanged` and
   `a_constant_row_table_lends_its_cells_to_the_owner_call` (decisions 6
@@ -850,12 +876,12 @@ the diff changes `None => 1` to `None => 0`.
   value drops the return value; a changed, suffixed, float or string value
   keeps it. Verdict corpus cases `mined-allowlist-listed-row-ftp` and
   `mined-allowlisted-row-gopher`.
-- `crates/ripr/src/analysis/classify/arm_selection.rs` unit tests for
+- `crates/ripr/src/analysis/classify/arm_selection/tests.rs` unit tests for
   ranges and moved-input credit (examples 7 to 9):
   `integer_range_arms_select_by_value`,
   `an_input_that_moved_to_an_unequal_result_credits_a_changed_pattern`,
   `moved_input_credit_needs_provably_unequal_results`; and
-  `crates/ripr/src/analysis/probes/diff.rs`
+  `crates/ripr/src/analysis/probes/diff/tests.rs`
   `an_uncut_old_arm_head_carries_its_old_body`.
 - Verdict corpus cases `spec0229-unselected-range-arm` (example 7),
   `spec0229-range-widened-inside-input` and
@@ -908,6 +934,12 @@ observation or a strong oracle. Assertions inside a skipped branch or an uncalle
 closure are also refused. Direct standard assertions and supported eagerly called
 local check helpers retain their credit. Admission filters assertion facts while
 preserving the original test summary and assertion cardinality.
+
+For a changed arm, an equality assertion contributes discriminator evidence
+only when its bare macro name has no confirmed rebinding at that invocation
+(#18471). A module-local replacement can discard the expected value and run a
+different arm. Diff and repository analysis share the binding-site lookup.
+An unaffected equality in the same test can still discriminate the changed arm.
 
 The public API controls in `crates/ripr/tests/match_arm_assert_admission.rs` bind a
 changed unknown-option parser arm to out-of-line tests. The adversarial fixture

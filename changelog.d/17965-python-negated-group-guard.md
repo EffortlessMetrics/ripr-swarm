@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit under `if not (weight is None or express):` or `if not a > 5:` no longer reads `exposed` when the negated condition holds for every observed test input, so the arm never runs. The finding reads `weakly_exposed` and names the guard as the missing input. `not` is read over a comparison, a parenthesized condition or another `not`, and a parenthesized `or` is read as one operand of an `and`; a group holding a call, a tuple, a conditional expression, a generator or a lambda keeps the previous reading (#17965).

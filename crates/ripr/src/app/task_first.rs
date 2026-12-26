@@ -16,7 +16,8 @@ use crate::analysis::canonical_gap::{
     canonical_gap_identity, probe_id_names_seam, producer_gap_id_names_seam,
 };
 use crate::analysis::repair_route::{
-    RepairPacketIneligibility, humanize_evidence, repair_packet_eligibility,
+    RepairPacketIneligibility, humanize_evidence, loop_header_range_bound_probe,
+    repair_packet_eligibility,
 };
 use crate::analysis::test_stub::{
     SAME_BOUNDARY_OUTPUT_GUIDANCE, TestStubRefusal, rust_test_stub_for_selected_classified_seam,
@@ -506,11 +507,32 @@ fn route_not_ready_reason(
     } else {
         format!("{label} (missing evidence: {missing})")
     };
+    // An unconfirmed activation stage is named above, but it says what ripr
+    // could not confirm, not what a test must add. It takes no part in the
+    // choice of a manual route below, which answers the other items (#12257).
+    let actionable = missing_evidence
+        .iter()
+        .filter(|item| {
+            item.as_str() != crate::analysis::repair_route::UNCONFIRMED_ACTIVATION_EVIDENCE
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let missing_evidence = actionable.as_slice();
     // A file with no test module blocks the producer's own new-test proposal,
     // but `ripr agent stub` adds one, so the target facts do not keep the
     // manual routes below from applying: only the discriminator fact does.
     let routable = stub_routable_missing_evidence(entry, missing_evidence);
-    let adds_module = routable.is_some();
+    let stub_adds_home = routable.is_some();
+    // The note names a fact only the no-module blocker establishes (#15279).
+    let adds_module = stub_adds_home
+        && entry
+            .evidence
+            .new_test_target
+            .as_ref()
+            .is_some_and(|admission| {
+                admission.blocker
+                    == Some(crate::analysis::new_test_target::NewTestProposalBlocker::NoTestModule)
+            });
     let missing_evidence = routable.as_deref().unwrap_or(missing_evidence);
     // The skeleton's call to the owner is the missing test input when no test
     // calls the owner at all, so that gap does not keep the stub route back.
@@ -518,7 +540,7 @@ fn route_not_ready_reason(
     // Nothing else missing once the module blocker or the owner-call gap is
     // routed means only the test home or the call is absent, and the stub
     // supplies it (#11466, #11895).
-    let stub_supplies_rest = adds_module || without_owner_gap.is_some();
+    let stub_supplies_rest = stub_adds_home || without_owner_gap.is_some();
     let missing_evidence = without_owner_gap.as_deref().unwrap_or(missing_evidence);
     // #10622: a Rust predicate boundary whose only missing fact
     // is the boundary discriminator has a concrete manual route —
@@ -784,7 +806,15 @@ fn stub_routable_missing_evidence(
 ) -> Option<Vec<String>> {
     use crate::analysis::new_test_target::NewTestProposalBlocker;
     let admission = entry.evidence.new_test_target.as_ref()?;
-    if admission.blocker != Some(NewTestProposalBlocker::NoTestModule) {
+    // #15279: a package with no `tests/` layout is the same dead end from the
+    // other side. The proposal looked for an integration file because the
+    // owner file has no inline module, and the stub adds that module.
+    if !matches!(
+        admission.blocker,
+        Some(
+            NewTestProposalBlocker::NoTestModule | NewTestProposalBlocker::MissingIntegrationLayout
+        )
+    ) {
         return None;
     }
     let blocked = admission.missing_reason()?;
@@ -1354,9 +1384,15 @@ pub(crate) fn resolve_repair_start_with_progress(
         && gripped_on_change > 0
         && open_on_change == 0
         && candidates.is_empty();
+    let loop_range_only_on_change = matches!(scope, Some(ChangeScope::TouchesSeams(_)))
+        && classified
+            .iter()
+            .filter(|entry| !off_change(entry))
+            .all(loop_header_range_bound_probe)
+        && classified.iter().any(|entry| !off_change(entry));
     let mut change = if all_changed_checked {
         NoEligibleChange::AlreadyChecked
-    } else if matches!(scope, Some(ChangeScope::TouchesNoSeam(_))) {
+    } else if matches!(scope, Some(ChangeScope::TouchesNoSeam(_))) || loop_range_only_on_change {
         NoEligibleChange::NoRepairableCode
     } else if matches!(scope, Some(ChangeScope::TouchesSeams(_))) && open_on_change > 0 {
         NoEligibleChange::OpenOnChange
@@ -1374,16 +1410,18 @@ pub(crate) fn resolve_repair_start_with_progress(
                 .map(|(_, reason)| reason),
         );
     } else {
-        for (reason, label, count, hints_differ) in blocked_groups {
-            let mut text = format!("{label}: {reason}");
-            if count > 1 {
-                text.push_str(&format!(" (and {} other gaps in the same state", count - 1));
-                if hints_differ {
-                    text.push_str("; the next step may differ for them, see `ripr check`");
+        if !loop_range_only_on_change {
+            for (reason, label, count, hints_differ) in blocked_groups {
+                let mut text = format!("{label}: {reason}");
+                if count > 1 {
+                    text.push_str(&format!(" (and {} other gaps in the same state", count - 1));
+                    if hints_differ {
+                        text.push_str("; the next step may differ for them, see `ripr check`");
+                    }
+                    text.push(')');
                 }
-                text.push(')');
+                changed_reasons.push(text);
             }
-            changed_reasons.push(text);
         }
         let mut gripped_off_change = 0usize;
         let mut gripped_other_check = 0usize;
@@ -1463,8 +1501,14 @@ pub(crate) fn resolve_repair_start_with_progress(
         }
         // A change on lines with no repairable code says so first, even when
         // no repairable spot elsewhere carries that lead (#11111 burn-down).
-        if eligible_off_change == 0
-            && let Some(ChangeScope::TouchesNoSeam(lines)) = &scope
+        if (eligible_off_change == 0 || loop_range_only_on_change)
+            && let Some(lines) = scope.as_ref().and_then(|scope| match scope {
+                ChangeScope::TouchesNoSeam(lines) => Some(lines.clone()),
+                ChangeScope::TouchesSeams(files) if loop_range_only_on_change => {
+                    changed_rust_production_lines(files)
+                }
+                _ => None,
+            })
         {
             lead_reasons.insert(
                 0,
@@ -1584,6 +1628,9 @@ pub(crate) fn resolve_repair_start_with_progress(
             candidates = kept;
             change = change_after_closure(change, !candidates.is_empty(), left_open, before > 0);
         }
+    }
+    if loop_range_only_on_change {
+        change = NoEligibleChange::NoRepairableCode;
     }
     if change == NoEligibleChange::AlreadyChecked && !all_changed_checked && gripped_on_change > 0 {
         // Check's closure found every changed candidate already noticed, so
@@ -2818,6 +2865,31 @@ pub(crate) fn count_gripped_seams_check_reads_open(
     )
 }
 
+/// How many seams pilot withholds on the change (`withheld_on_change`) the
+/// default `ripr check` reads as a gap (#16230): a finding on that seam that
+/// is neither `exposed` nor unreached or limited. Check's Start here can then
+/// name a spot pilot's ranking never lists. `findings` is the one check run
+/// the caller already made for the change.
+pub(crate) fn count_withheld_seams_check_reads_as_gap(
+    classified: &[crate::analysis::ClassifiedSeam],
+    withheld_on_change: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
+    findings: &[crate::domain::Finding],
+) -> usize {
+    classified
+        .iter()
+        .filter(|entry| withheld_on_change(entry))
+        .filter(|entry| {
+            findings.iter().any(|finding| {
+                finding.class != crate::domain::ExposureClass::Exposed
+                    && !super::gap_bound_repair::finding_reads_unreached_or_limited(finding)
+                    && super::repair_card_handoff::finding_names_seam_by_location(
+                        finding, entry, classified,
+                    )
+            })
+        })
+        .count()
+}
+
 /// An exact seam start still needs the same no-path veto as the editor and
 /// MCP when the current change binds an unreached finding to it.
 pub(crate) fn changed_seam_no_path_start_refusal(
@@ -3576,7 +3648,7 @@ pub(crate) fn repair_start_withheld_note(
                 // #17339: after an ended attempt, the remaining work is the
                 // test that attempt added, not a caged existing test.
                 (Some(edited), _) => format!(
-                    "strengthening the assertion of the test you added (`{edited}`) by hand, leaving the existing tests unchanged: assert the exact value the changed code produces now at the changed input"
+                    "strengthening the assertion of the test you added (`{edited}`) by hand, leaving the existing tests unchanged: assert the exact value the change is meant to produce at the changed input (if the code produces something else, report it instead of asserting it)"
                 ),
                 (None, Some(test)) => {
                     format!("strengthening the oracle of the related test {test} by hand")
@@ -5465,7 +5537,8 @@ pub(crate) fn select_continue_attempt(
             }
             RepairAttemptInventoryEntry::Invalid { directory, error } => {
                 return Err(format!(
-                    "continue selection refused: attempt row `{directory}` is invalid: {error}"
+                    "continue selection refused: attempt row `{directory}` is invalid: {error}; remove `{}/{directory}` to discard that attempt, then rerun `ripr continue`",
+                    crate::app::repair_attempt::REPAIR_ATTEMPT_DIRECTORY
                 ));
             }
         }

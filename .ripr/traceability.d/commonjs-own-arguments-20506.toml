@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_default_function_tests.rs::own_arguments_and_exports_passed_to_a_call_keep_the_whole_export",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_default_function_tests.rs::wrapper_arguments_and_other_module_reads_still_refuse",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners/gate_exempt.rs",
+]

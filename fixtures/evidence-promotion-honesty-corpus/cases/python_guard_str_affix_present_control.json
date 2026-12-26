@@ -1,0 +1,20 @@
+{
+  "id": "python_guard_str_affix_present_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_guard_str_affix_present_control",
+  "vector": "input_with_the_suffix_enters_the_endswith_guard_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

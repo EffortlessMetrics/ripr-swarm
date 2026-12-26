@@ -1,4 +1,4 @@
-# Pin RIPR-SPEC-0246 rule 13: a changed line in a callback the tests never run (#20152).
+# Pin RIPR-SPEC-0246 rule 14: a changed line in a callback the tests never run (#20152).
 [[extend]]
 id = "RIPR-SPEC-0246"
 tests = [

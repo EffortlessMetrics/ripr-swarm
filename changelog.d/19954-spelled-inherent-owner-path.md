@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that calls `path::Type::name(..)` no longer reads a changed inherent method as `exposed` when another function answers the call: a second type re-exported, renamed or aliased to the name, a trait method in place of an owner that is private or compiled out, or a module or crate bound to the package's own name in the test file. A call nothing else could answer keeps its credit however the path is spelled (`super::`, an imported module, a renamed crate) (#19954).

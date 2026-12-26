@@ -213,6 +213,95 @@ fn insert_sarif_bound_properties(
     properties.insert("limited_results_bound".to_string(), json!(true));
     properties.insert("document_complete".to_string(), json!(false));
 }
+
+const SARIF_RESULTS_BOUND_NOTIFICATION_ID: &str = "limited_results_bound";
+
+/// #20332: a byte-bound cut was disclosed only in ripr's own run properties,
+/// which code scanning does not read. Like the incomplete-analysis (#17337)
+/// and seam-limit (#17411) disclosures, it gets a declared notification and a
+/// warning-level `toolExecutionNotifications` entry. The run executed and its
+/// results are valid, so `executionSuccessful` stays true; an invocation
+/// another disclosure already wrote keeps its own value and entries. No
+/// result or rule is added, and the results array and its byte budget are
+/// untouched.
+fn insert_results_bound_notification(run: &mut Value, bound: &SarifResultsBound) {
+    let omitted = bound.total - bound.rendered;
+    let descriptor = json!({
+        "id": SARIF_RESULTS_BOUND_NOTIFICATION_ID,
+        "shortDescription": {
+            "text": "ripr left results out of this file to stay within its byte budget, so a short result list is not a complete result."
+        }
+    });
+    let notification = json!({
+        "level": "warning",
+        "descriptor": { "id": SARIF_RESULTS_BOUND_NOTIFICATION_ID },
+        "message": { "text": format!(
+            "ripr left {omitted} of {} results out to stay within the {}-byte results budget, so a result missing here is not a clean result. Set {SARIF_RESULTS_BYTES_ENV} to a larger byte count, or 0 to remove the cap, and rerun.",
+            bound.total, bound.budget
+        ) },
+        "properties": {
+            "results_total": bound.total,
+            "results_omitted": omitted,
+            "results_byte_budget": bound.budget,
+            "control": SARIF_RESULTS_BYTES_ENV
+        }
+    });
+    match run["tool"]["driver"]["notifications"].as_array_mut() {
+        Some(declared) => declared.push(descriptor),
+        None => run["tool"]["driver"]["notifications"] = json!([descriptor]),
+    }
+    let existing = run
+        .get_mut("invocations")
+        .and_then(|invocations| invocations.get_mut(0))
+        .and_then(|invocation| invocation.get_mut("toolExecutionNotifications"))
+        .and_then(Value::as_array_mut);
+    match existing {
+        Some(entries) => entries.push(notification),
+        None => {
+            run["invocations"] = json!([
+                {
+                    "executionSuccessful": true,
+                    "toolExecutionNotifications": [notification]
+                }
+            ]);
+        }
+    }
+}
+
+/// What a rendered SARIF document says its byte bound left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SarifCut {
+    pub(crate) omitted: u64,
+    pub(crate) total: u64,
+    pub(crate) budget: u64,
+}
+
+/// The byte-bound cut a rendered SARIF document discloses, read from the run
+/// properties [`insert_sarif_bound_properties`] writes, so the log and job
+/// summary lines cannot disagree with the file. `None` for an uncut document.
+pub(crate) fn sarif_results_cut(document: &Value) -> Option<SarifCut> {
+    let properties = document.get("runs")?.get(0)?.get("properties")?;
+    let number = |name: &str| properties.get(name).and_then(Value::as_u64);
+    Some(SarifCut {
+        omitted: number("results_omitted").filter(|omitted| *omitted > 0)?,
+        total: number("results_total")?,
+        budget: number("results_byte_budget")?,
+    })
+}
+
+/// The `ripr check` stderr line for a byte-bounded SARIF document.
+pub(crate) fn sarif_results_cut_warning(rendered: &str) -> Option<String> {
+    // Only a bounded document names the property; skip parsing the rest.
+    if !rendered.contains("\"results_omitted\"") {
+        return None;
+    }
+    let cut = sarif_results_cut(&serde_json::from_str(rendered).ok()?)?;
+    Some(format!(
+        "ripr: warning: SARIF results were cut: {} of {} left out to stay within the {}-byte results budget; set {SARIF_RESULTS_BYTES_ENV} to a larger byte count, or 0 to remove the cap, and rerun",
+        cut.omitted, cut.total, cut.budget
+    ))
+}
+
 /// Match the producers' Unicode scalar-value columns. SARIF 2.1.0 §3.14.27
 /// requires this declaration for nonempty text results; empty runs may carry it.
 const SARIF_COLUMN_KIND: &str = "unicodeCodePoints";
@@ -592,6 +681,9 @@ fn sarif_document_repo_seam(
         "properties": props
     });
     insert_repo_seam_notifications(&mut run, limit_info, evidence_limitations);
+    if let Some(bound) = results_bound {
+        insert_results_bound_notification(&mut run, bound);
+    }
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
@@ -788,6 +880,9 @@ fn sarif_document(
     });
     if let Some(outcome) = analysis_outcome.filter(|outcome| !outcome.kind.is_complete()) {
         insert_incomplete_analysis_notification(&mut run, outcome);
+    }
+    if let Some(bound) = disclosures.results_bound {
+        insert_results_bound_notification(&mut run, bound);
     }
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,

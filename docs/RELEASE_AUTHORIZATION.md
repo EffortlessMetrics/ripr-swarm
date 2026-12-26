@@ -296,7 +296,7 @@ or unknown field is refused. Flags are JSON booleans, not strings.
 | `channels` | One `{channel, result}` entry for each channel the packet authorizes and no other, ascending by channel; `result` is `completed_exact`, `failed_terminal` or `not_started` |
 | `aggregate` | `pending`, `completed_exact` or `failed_terminal` |
 | `credentials` | Booleans `requested` and `used`; `used` requires `requested` |
-| `publication_performed` | Boolean |
+| `publication_performed` | Boolean; `true` also when a write by an earlier attempt of the run cannot be ruled out |
 | `probe_tag_deleted` | Boolean for a `reserved_probe` packet, `null` for every other profile |
 | `created_at` | `YYYY-MM-DDTHH:MM:SSZ`, not earlier than the packet's `created_at` |
 
@@ -635,10 +635,10 @@ name; if invalidation fails, observation does not begin. Sibling reports and
 directories remain intact. This command posts no start or terminal record,
 requests no channel credential and publishes nothing. The environment job's
 [execution-start command](RELEASE_PUBLICATION_ROUTES.md#execution-start)
-records and reads back a canonical start. Per-channel execution, terminal
-recording, separate channel
-environments and non-cancelling workflow concurrency remain later #1646
-integration slices. GitHub comments are mutable and deletable, and comment
+records and reads back a canonical start, and each channel writer
+[records its completed result](RELEASE_PUBLICATION_ROUTES.md#completion-record).
+Marketplace continuations and reserved-probe execution remain later #1646
+slices. GitHub comments are mutable and deletable, and comment
 POST is not a mutex; read-only admission does not establish exactly-once
 publication. The public workflow integration and real reserved probe are
 also still required.
@@ -765,7 +765,7 @@ prior receipt with that exact name is invalidated; other evidence survives.
 
 This is the reachable A2 reader after A1 event observation. A3 still has to
 join durable execution start/readback and the real channel transport. Final
-fan-in, terminal consumption, legacy writer retirement and public workflow
+fan-in, legacy writer retirement and public workflow
 integration remain later #1646 slices. The full #1469 ship-generation and
 readiness outcome stays open, as do the accepted deferred attestation
 programmes; this bounded input join does not restore them.

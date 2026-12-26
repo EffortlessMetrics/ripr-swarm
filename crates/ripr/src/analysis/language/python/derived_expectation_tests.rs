@@ -195,6 +195,98 @@ fn given_an_imported_or_owner_built_receiver_then_the_owner_is_matched() {
     }
 }
 
+#[test]
+fn an_imported_forwarder_uses_the_defining_module_of_its_aliased_callee() {
+    let actual =
+        "def parse(value):\n    return value + 1\ndef local(value):\n    return parse(value)\n";
+    let reference = "def parse(value):\n    return 2\ndef local(value):\n    return parse(value)\n";
+    for (bridge, want) in [
+        (
+            "from arrays import parse as read\ndef expected(value):\n    return read(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "from reference import parse as read\ndef expected(value):\n    return read(value)\n",
+            OracleStrength::Strong,
+        ),
+        (
+            "from arrays import parse as read\ndef expected(value):\n    read = lambda _: 2\n    return read(value)\n",
+            OracleStrength::Strong,
+        ),
+        (
+            "from arrays import local as read\ndef expected(value):\n    return read(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "from reference import local as read\ndef expected(value):\n    return read(value)\n",
+            OracleStrength::Strong,
+        ),
+        // A call the module does not place may run any definition of the name.
+        (
+            "import arrays\ndef expected(value):\n    return arrays.parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "from arrays import *\ndef expected(value):\n    return parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "def expected(value):\n    from arrays import parse\n    return parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "import arrays\nfrom reference import parse\ndef expected(value):\n    return arrays.parse(value) or parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        // A wrapper may carry the name of the function it wraps.
+        (
+            "import arrays\ndef parse(value):\n    return arrays.parse(value)\ndef expected(value):\n    return parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "def parse(value):\n    return 2\ndef expected(value):\n    return parse(value)\n",
+            OracleStrength::Strong,
+        ),
+    ] {
+        let files = [
+            (Path::new("arrays.py"), actual),
+            (Path::new("reference.py"), reference),
+            (Path::new("bridge.py"), bridge),
+        ];
+        let owners = files
+            .iter()
+            .flat_map(|(path, src)| extract_owners(path, src))
+            .collect::<Vec<_>>();
+        for (import, call) in [
+            ("from arrays import parse", "parse"),
+            ("import arrays as a", "a.parse"),
+        ] {
+            let source = format!(
+                "{import}\nfrom bridge import expected\ndef test_parse():\n    assert {call}(1) == expected(1)\n"
+            );
+            let mut tests = extract_tests(Path::new(TESTS), &source);
+            derived_expectation::demote_derived_expectations(
+                &mut tests,
+                &owners,
+                |path| {
+                    if path == Path::new(TESTS) {
+                        return Some(source.as_str());
+                    }
+                    files
+                        .iter()
+                        .find_map(|(file, src)| (*file == path).then_some(*src))
+                },
+                |_| None,
+            );
+            let strengths: Vec<_> = tests
+                .iter()
+                .flat_map(|test| test.assertions.iter().map(|a| &a.oracle_strength))
+                .collect();
+            assert_eq!(strengths, [&want], "{bridge}\n{source}");
+        }
+    }
+}
+
 const VER_SOURCE: &str = "class Ver:\n    def __init__(self, text):\n        self._parts = tuple(text.split(\".\"))\n\n    def __hash__(self):\n        return hash(self._parts)\n\n    def __len__(self):\n        return len(self._parts)\n\n    def __str__(self):\n        return \".\".join(self._parts)\n";
 
 /// The one assertion's strength over the `Ver` owners, read both from a
@@ -350,4 +442,56 @@ fn persisted_bindings_are_read_in_place_of_a_parse() {
         strengths_with(OWNERS, SOURCE, &source, Some(&empty)),
         vec![OracleStrength::Strong]
     );
+}
+
+#[test]
+fn callable_aliases_and_writes_to_the_observed_dictionary_slot_are_derived() {
+    for (setup, expected, derives) in [
+        ("d = {}\n    d[0] = f(2)", "d[00]", true),
+        (
+            "d = {}\n    d['a.b'] = f(2)\n    d['b.c'] = 2",
+            "d['b.c']",
+            false,
+        ),
+        (
+            "d = {'row': {}}\n    d['row']['a'] = f(2)\n    d['row']['b'] = 2",
+            "d['row']['b']",
+            false,
+        ),
+        (
+            "d = {'row': {}}\n    d['row']['a'] = f(2)",
+            "d['row']['a']",
+            true,
+        ),
+        ("alias = f", "alias(2)", true),
+        ("alias = ref", "alias(2)", false),
+        ("original = f\n    alias = original", "alias(2)", true),
+        ("expected, other = [6], f(2)", "expected", false),
+        ("other, expected = [6], f(2)", "expected", true),
+        (
+            "expected = {}\n    expected['row'] = f(2)",
+            "expected[\"row\"]",
+            true,
+        ),
+        (
+            "expected = {'other': 6}\n    expected['row'] = f(2)",
+            "expected['other']",
+            false,
+        ),
+        (
+            "expected = {}\n    expected[key] = f(2)",
+            "expected['row']",
+            true,
+        ),
+        ("expected = {}\n    expected[1] = f(2)", "expected[1]", true),
+    ] {
+        let test = format!(
+            "from src.m import f, ref\n\ndef test_a():\n    {setup}\n    assert f(2) == {expected}\n"
+        );
+        if derives {
+            assert!(demoted(&test), "{test}");
+        } else {
+            assert!(credited(&test), "{test}");
+        }
+    }
 }

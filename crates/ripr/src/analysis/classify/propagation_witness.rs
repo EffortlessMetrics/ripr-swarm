@@ -220,6 +220,8 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
                     // identity above would read as a qualified path.
                     || (accumulates_into_returned_local(probe, sink)
                         && !opaque_path_text(&probe.expression))
+                    || (range_bound_reaches_returned_local(probe, sink)
+                        && !opaque_path_text(&probe.expression))
                     // #7063: the payload-carrying source and its
                     // variant-named sink share no path identity.
                     || constructs_its_error_on_its_line(probe, sink, declared_error_variant, offset_core_is_integer)))
@@ -231,6 +233,7 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
     let edge_status = if is_question_mark_sink(sink)
         || returns_itself_on_its_line(probe, sink)
         || accumulates_into_returned_local(probe, sink)
+        || range_bound_reaches_returned_local(probe, sink)
         || constructs_its_error_on_its_line(
             probe,
             sink,
@@ -487,6 +490,22 @@ pub(in crate::analysis) fn early_return_literal_witness(
     };
     witness.semantic_digest = witness.compute_semantic_digest();
     Some(witness)
+}
+
+/// #20724: [`early_return_literal_witness`] for a `String` payload built from a
+/// literal (`return "a".to_string();`). It is asked before the token adapter
+/// ([`current_path_witness_with_operators`]): the payload's method name is a
+/// semantic token, so that adapter would settle for a partial witness.
+pub(in crate::analysis) fn owned_text_return_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+    sinks: &[FlowSinkFact],
+) -> Option<PropagationWitnessV1> {
+    let expression = normalize_semantic_text(&probe.expression);
+    let payload = expression.strip_prefix("return ")?;
+    (payload.ends_with(')') && super::owner_pin::closed_guard_literal_payload(payload))
+        .then(|| early_return_literal_witness(probe, owner, index, sinks))?
 }
 
 /// Evaluate only an unshadowed bare `concat!` whose whole owner body is a
@@ -793,7 +812,14 @@ fn early_return_exit(
     let changed_line = probe.location.line.checked_sub(owner.start_line)?;
     // `direct_return_identity` strips the syntactic `return ` wrapper: the
     // flow producer names this sink by the payload (`100` for `return 100;`).
-    let payload = direct_return_identity(&probe.expression)?;
+    // It refuses every payload with a call; the text forms the closed guard
+    // reading evaluates (`"a".to_string()`, #20724) are the exception.
+    let payload = direct_return_identity(&probe.expression).or_else(|| {
+        normalize_semantic_text(&probe.expression)
+            .strip_prefix("return ")
+            .filter(|payload| super::owner_pin::closed_guard_literal_payload(payload))
+            .map(str::to_string)
+    })?;
     let limitation = match super::owner_pin::scalar_early_return_exit(
         &owner.body,
         &probe.expression,
@@ -1205,6 +1231,28 @@ fn returns_itself_on_its_line(probe: &Probe, sink: &FlowSinkFact) -> bool {
 /// statement's own line. Only `loop_accumulator_at` makes flow emit that
 /// sink for an update statement, so equal names bind the update to the
 /// return. Whether a test observes the sum is reveal's question.
+/// RIPR-SPEC-0370: the changed `for` header range reaches the returned
+/// accumulator named as the flow sink on the same line.
+fn range_bound_reaches_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {
+    if probe.family != ProbeFamily::ReturnValue
+        || sink.kind != FlowSinkKind::ReturnValue
+        || sink.line != probe.location.line
+    {
+        return false;
+    }
+    if !crate::analysis::syntax::loop_accumulator::is_loop_header_range_probe_expression(
+        &probe.expression,
+    ) {
+        return false;
+    }
+    // SPEC-0370 flow names the accumulator local, not the range text or a call.
+    let sink_text = normalize_semantic_text(&sink.text);
+    !sink_text.is_empty()
+        && sink_text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 fn accumulates_into_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {
     if probe.family != ProbeFamily::ReturnValue
         || sink.kind != FlowSinkKind::ReturnValue
