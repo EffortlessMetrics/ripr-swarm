@@ -7,6 +7,6 @@ fn large_orders_get_a_discount() {
 
 #[test]
 fn shipping_is_free_at_the_threshold() {
-    assert_eq!(shipping(5_000), 0);
-    assert_eq!(shipping(4_999), 499);
+    assert_eq!(shipping(6_000), 0);
+    assert_eq!(shipping(5_999), 499);
 }

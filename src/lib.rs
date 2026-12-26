@@ -9,7 +9,7 @@ pub fn discount(total: u64) -> u64 {
 
 /// Shipping fee in cents.
 pub fn shipping(total: u64) -> u64 {
-    if total >= 5_000 {
+    if total >= 6_000 {
         0
     } else {
         499
