@@ -196,15 +196,12 @@ mod tests {
             .collect()
     }
 
-    /// The publish-extension workflow in this repository attaches the VSIX with
-    /// an inline no-clobber release step (the release version is a dispatch
-    /// input, and the attach job holds no checkout to build the helper from),
-    /// so the prebuilt-helper transport is not a CI-enforced invocation here.
-    /// This pins that boundary: the helper stays dispatchable, and the
-    /// workflow's attachment never reaches it implicitly or bypasses the
-    /// no-replacement rule.
+    /// The release transaction puts the VSIX on the Release (ripr#1646), and
+    /// `publish-extension.yml` only promotes it. This pins that boundary: the
+    /// helper stays dispatchable, and the workflow neither calls it nor writes
+    /// a release asset itself.
     #[test]
-    fn release_vsix_prebuilt_helper_is_cataloged_as_enforced() {
+    fn release_vsix_helper_is_not_wired_into_the_marketplace_workflow() {
         let workflow = include_str!("../../../.github/workflows/publish-extension.yml");
         assert!(matches!(
             crate::command::XtaskCommand::parse(
@@ -218,34 +215,8 @@ mod tests {
                 .contains(&("release-upload-vsix".to_string(), String::new())),
             "the helper is not wired into this workflow; update the docs and this test together if it becomes so"
         );
-        let attachment = workflow
-            .split("  attach-release-asset:")
-            .nth(1)
-            .and_then(|rest| rest.split("\n  publish-vs-marketplace:").next());
-        assert!(attachment.is_some());
-        if let Some(attachment) = attachment {
-            assert!(attachment.contains("gh release upload \"$release_tag\" \"dist/$name\""));
-            assert!(!attachment.contains("--clobber"));
-        }
-    }
-
-    #[test]
-    fn release_vsix_workflow_passes_tag_as_data() {
-        let workflow = include_str!("../../../.github/workflows/publish-extension.yml");
-        let attachment = workflow
-            .split("  attach-release-asset:")
-            .nth(1)
-            .and_then(|rest| rest.split("\n  publish-vs-marketplace:").next());
-        assert!(attachment.is_some());
-        if let Some(attachment) = attachment {
-            // The dispatch input reaches the script through env, never through
-            // template expansion inside the script text.
-            assert!(attachment.contains("RAW_VERSION: ${{ github.event.inputs.version }}"));
-            assert!(attachment.contains("version=\"${RAW_VERSION#v}\""));
-            assert!(attachment.contains("release_tag=\"v${version}\""));
-            assert!(!attachment.contains("tag=\"${{"));
-            assert!(!attachment.contains("--clobber"));
-            assert!(!attachment.contains("gh release create"));
+        for write in ["gh release upload", "gh release create", "--clobber"] {
+            assert!(!workflow.contains(write), "{write}");
         }
     }
 

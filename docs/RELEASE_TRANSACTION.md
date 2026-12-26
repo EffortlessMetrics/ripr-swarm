@@ -861,7 +861,7 @@ for the candidate from the unqualified form (#2792).
 | Negative corpus | source exact release checkout, **[LOCAL-MUTATING]** | `(cd "$SOURCE_ROOT" && cargo xtask release-negative-corpus --version <VERSION>)` plus the `summary` guard above | Controlled negative injections fail for intended reasons and restoration passes (#2792); smoke unless the qualified group is passed |
 | Linux/Windows | source release workflow artifacts, **[READ-ONLY]** when inspecting exact `SOURCE_RELEASE_HEAD` outputs | Workflow artifacts bound to `SOURCE_RELEASE_HEAD` | Platform proof; one OS is not the other |
 | Server | source exact release checkout, **[LOCAL-MUTATING]** | `(cd "$SOURCE_ROOT" && cargo xtask release-server-archive ...)`; `(cd "$SOURCE_ROOT" && cargo xtask release-server-manifest ...)` | Archive, manifest, checksum shape |
-| VSIX | source exact release checkout, **[LOCAL-MUTATING]** | `npm --prefix editors/vscode ci`, compile, package | Local package/version proof |
+| VSIX | source exact release checkout, **[LOCAL-MUTATING]**, then a read-only `release-vsix.yml` dispatch at `SOURCE_RELEASE_HEAD` | `npm --prefix editors/vscode ci`, compile, package; the dispatch binds the retained server manifest and keeps the `ripr-release-vsix` artifact | Local package/version proof; the artifact is the only VSIX this release publishes |
 | Badge | source exact release checkout, **[LOCAL-MUTATING]** | `(cd "$SOURCE_ROOT" && cargo xtask repo-badge-artifacts)` plus generated-clean/badge policy checks | Generated endpoint/freshness proof |
 
 Use [`RELEASE_BINARIES.md`](RELEASE_BINARIES.md),
@@ -1359,38 +1359,55 @@ SERVER_MANIFEST_SHA256="$(sha256sum "$PACKET_ROOT/ripr-server-manifest-v${VERSIO
 printf '%s\n' "$SERVER_MANIFEST_SHA256" > "$PACKET_ROOT/server-manifest.sha256"
 ```
 
-Before the source publisher can use the swarm workflow prepared under #9333,
-the source owner must adopt and verify it at the release commit. In that
-workflow the dispatch commit and the peeled stable tag must equal `source_sha`.
-The manifest's raw digest, product, repository, commit, tree, and target roster
-bind its relative subjects. Each expected archive must occur exactly once on
-the release and its size and SHA-256 must match the manifest.
+Before the source publisher can use the swarm workflows prepared under #9333,
+the source owner must adopt and verify them at the release commit.
 
-For a fresh VSIX the workflow binds the receipted digest into the editor
-descriptor and runs `cargo xtask vscode-package --catalog` with the stable
-catalog from `cargo xtask release-distribution-catalog`. It also checks the
-catalog bytes inside the VSIX against the generated catalog. On a second
-channel dispatch, supply the digest of the first attached VSIX as
-`vsix_sha256`. The workflow checks those exact bytes, the catalog, and the
-embedded manifest digest again. Each marketplace job rechecks the attachment
-digest. This stable dispatch accepts no RC placement. An RC catalog rehearsal
-requires an explicitly supplied RC tag and confers no publishing authority.
-The attach job re-checks the VSIX digest and the embedded `manifest_sha256`
-before its Release write. A publish job treats a version already on its channel
-as published only when the channel serves this release's exact bytes; other
-bytes, an unexpected status or a failed fetch fail the job (see
+`publish-extension.yml` refuses a dispatch whose run commit is not `source_sha`
+or whose `v$VERSION` tag does not peel to it. The manifest's raw digest,
+product, repository, commit, tree, and target roster bind its relative
+subjects. Each expected archive must occur exactly once on the release and its
+size and SHA-256 must match the manifest. The workflow then requires
+`package.json` to equal the version, and downloads the VSIX that is already on
+the Release. Those bytes must match `vsix_sha256`, embed `manifest_sha256`,
+carry the catalog of this release and pass `cargo xtask vscode-verify-vsix`;
+each publish job re-checks their SHA-256. The workflow never builds a VSIX and
+never writes to the Release. When VS Code Marketplace is withheld, skip its two
+blocks.
+
+`release-vsix.yml` builds that VSIX before publication, its artifact is what
+the ship packet records, and the GitHub release transaction uploads it. It
+binds the receipted digest into the editor descriptor and runs
+`cargo xtask vscode-package --catalog` with the catalog from
+`cargo xtask release-distribution-catalog`. That catalog names the stable
+release first and the exact release candidate given as `rc_tag` as the only
+fallback, so the same file finds its server on the release candidate and, later,
+on the stable release (ripr#1639, ripr#1642). Another release candidate needs
+another VSIX.
+
+A publish job treats a version already on its channel as published only when
+the channel serves this release's exact bytes; other bytes, an unexpected
+status or a failed fetch fail the job (see
 [RELEASE_MARKETPLACE.md](RELEASE_MARKETPLACE.md#ci-publish)).
 Swarm qualification and source qualification have separate repository and
 commit identities (#3807 R8-F2).
 
 ```bash
 set -euo pipefail
-# [EXTERNAL-PUBLISHING] repo=source; explicit #1470 VSIX-asset and VS Marketplace authorization only
-require_authorized "VSIX GitHub asset upload when applicable"
+# [LOCAL-MUTATING] repo=packet; require the VSIX on the Release to be the retained release-vsix.yml build
+# VSIX_SHA256 comes from the release authorization's subjects, never from the download.
+[[ "${VSIX_SHA256:?set it to the authorized VSIX digest}" =~ ^[0-9a-f]{64}$ ]]
+gh release download "v${VERSION}" --repo EffortlessMetrics/ripr --pattern "ripr-${VERSION}.vsix" --dir "$PACKET_ROOT"
+echo "${VSIX_SHA256}  $PACKET_ROOT/ripr-${VERSION}.vsix" | sha256sum -c -
+printf '%s\n' "$VSIX_SHA256" > "$PACKET_ROOT/vsix.sha256"
+```
+
+```bash
+set -euo pipefail
+# [EXTERNAL-PUBLISHING] repo=source; explicit #1470 VS Marketplace authorization only
 require_authorized "VS Code Marketplace publication"
 DISPATCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 gh api --hostname github.com --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-before.json"
-gh workflow run publish-extension.yml --repo github.com/EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION" -f source_sha="$SOURCE_RELEASE_HEAD" -f manifest_sha256="$SERVER_MANIFEST_SHA256" -f publish_vs_marketplace=true -f publish_open_vsx=false
+gh workflow run publish-extension.yml --repo github.com/EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION" -f source_sha="$SOURCE_RELEASE_HEAD" -f manifest_sha256="$SERVER_MANIFEST_SHA256" -f vsix_sha256="$VSIX_SHA256" -f publish_vs_marketplace=true -f publish_open_vsx=false
 ```
 
 ```bash
@@ -1405,21 +1422,11 @@ jq -e --arg sha "$SOURCE_RELEASE_HEAD" '.headSha == $sha and .status == "complet
 
 ```bash
 set -euo pipefail
-# [LOCAL-MUTATING] repo=packet; record the digest of the VSIX the first dispatch attached to the Release
-gh release download "v${VERSION}" --repo EffortlessMetrics/ripr --pattern "ripr-${VERSION}.vsix" --dir "$PACKET_ROOT"
-VSIX_SHA256="$(sha256sum "$PACKET_ROOT/ripr-${VERSION}.vsix" | cut -d' ' -f1)"
-printf '%s\n' "$VSIX_SHA256" > "$PACKET_ROOT/vsix.sha256"
-```
-
-```bash
-set -euo pipefail
 # [EXTERNAL-PUBLISHING] repo=source; explicit #1470 Open VSX authorization only
 require_authorized "Open VSX publication"
-# With no earlier dispatch this one attaches the VSIX, which is its own #1470 item.
-test -n "${VSIX_SHA256:-}" || require_authorized "VSIX GitHub asset upload when applicable"
 DISPATCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 gh api --hostname github.com --paginate --slurp "repos/EffortlessMetrics/ripr/actions/workflows/publish-extension.yml/runs?per_page=100&event=workflow_dispatch" | jq '[.[] | .workflow_runs[]]' > "$PACKET_ROOT/extension-runs-open-vsx-before.json"
-gh workflow run publish-extension.yml --repo github.com/EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION" -f source_sha="$SOURCE_RELEASE_HEAD" -f manifest_sha256="$SERVER_MANIFEST_SHA256" -f vsix_sha256="${VSIX_SHA256:-}" -f publish_vs_marketplace=false -f publish_open_vsx=true
+gh workflow run publish-extension.yml --repo github.com/EffortlessMetrics/ripr --ref "$RELEASE_REF" -f version="$VERSION" -f source_sha="$SOURCE_RELEASE_HEAD" -f manifest_sha256="$SERVER_MANIFEST_SHA256" -f vsix_sha256="$VSIX_SHA256" -f publish_vs_marketplace=false -f publish_open_vsx=true
 ```
 
 ```bash

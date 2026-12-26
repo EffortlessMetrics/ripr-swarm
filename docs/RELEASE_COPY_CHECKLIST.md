@@ -160,10 +160,8 @@ questions, not new wording, heading, or badge-count gates.
 - [ ] Server archive checksums match the manifest.
 - [ ] Trigger dependent marketplace and crates.io publication only after verifying
       the GitHub Release assets. Dependent workflows must consume the right set.
-- [ ] For the first marketplace channel, check the release VSIX's catalog and
-      record the digest of the file attached to the release. For the second
-      channel, verify the attached bytes against that digest and the same
-      catalog. See the [release transaction](RELEASE_TRANSACTION.md).
+- [ ] `publish-extension.yml` is dispatched with the authorized `vsix_sha256`, so it
+      publishes the VSIX on this release and no other build.
 - [ ] The 0.11 draft names both selected alpha adapters, PyPI `ripr-rs` and npm
       `@effortlessmetrics/ripr`. Check the frozen-candidate installs, wheelhouse,
       isolated npm registry, and same-target archive/wheel/npm payloads in the

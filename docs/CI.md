@@ -2410,8 +2410,8 @@ comment listener was retired in #12973.
 The auxiliary jobs retain their own cache and runner contracts. See the current
 [workflow declarations](../.github/workflows/) for exact job guards and timeouts.
 
-Publication workflow `publish-extension.yml`, the read-only server-binary
-rehearsal `release-server-binaries.yml`, and branch protection
+Publication workflow `publish-extension.yml`, the read-only release VSIX builder
+`release-vsix.yml` and server-binary rehearsal `release-server-binaries.yml`, and branch protection
 (`.github/settings.yml`) are intentionally out of scope for this placement
 change. Public release publication belongs to `EffortlessMetrics/ripr`.
 

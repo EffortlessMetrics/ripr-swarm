@@ -418,7 +418,7 @@ tag when it is cut.
 `cargo xtask release-server-manifest` also regenerates
 `editors/vscode/src/serverDescriptor.ts` with that digest, which is useful for
 local rehearsals. The descriptor's authoritative source at release is the
-publish workflow: `publish-extension.yml` runs
+VSIX build workflow: `release-vsix.yml` runs
 `cargo xtask release-bind-server-descriptor --version <V> --manifest <file>
 --manifest-sha256 <receipted digest>` before compiling, so the packaged
 extension embeds the digest of the manifest actually published (the command
