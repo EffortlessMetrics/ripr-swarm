@@ -9026,6 +9026,47 @@ fn worktree_refresh_names_an_untracked_test_file_that_closes_a_gap() -> Result<(
             "a committed refresh must not name a file HEAD holds: {list}"
         ));
     }
+
+    // More related tests than a finding keeps: the untracked file's test may
+    // be one the list dropped, so the answer names the file and says a test
+    // there may count, instead of calling it unread.
+    for index in 1..=11 {
+        write(
+            &format!("tests/a{index:02}.rs"),
+            "use untracked_test_fixture::label;\n\n#[test]\nfn small() {\n    assert_eq!(label(1), \"small\");\n}\n",
+        )?;
+    }
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a01.rs", "tests/a02.rs", "tests/a03.rs"],
+    )?;
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a04.rs", "tests/a05.rs", "tests/a06.rs"],
+    )?;
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a07.rs", "tests/a08.rs", "tests/a09.rs"],
+    )?;
+    fixture_git_ok(&root, &["add", "tests/a10.rs", "tests/a11.rs"])?;
+    let (refresh, list) = refresh_and_list("capped", "worktree")?;
+    let may_count = |text: &str| {
+        text.contains("tests/new.rs")
+            && text.contains("a test there may still count toward this snapshot")
+            && text.contains("git add")
+    };
+    let remedy = refresh
+        .pointer("/scope/untracked_edits/remedy")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let listed = list["limitations"]
+        .as_array()
+        .is_some_and(|all| all.iter().filter_map(Value::as_str).any(may_count));
+    if !may_count(remedy) || !listed {
+        return Err(format!(
+            "a capped related-test list must say the untracked test may count: {refresh} {list}"
+        ));
+    }
     Ok(())
 }
 
