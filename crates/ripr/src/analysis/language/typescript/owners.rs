@@ -212,7 +212,13 @@ pub(crate) fn owners_from_program(
         &entry_imports,
         &repeated_names,
     ));
-    assign_class_entries(&mut owners, &instance_fields, &repeated_names);
+    let arrow_fields = super::arrow_fields::field_names(&program.body);
+    assign_class_entries(
+        &mut owners,
+        &instance_fields,
+        &repeated_names,
+        &arrow_fields,
+    );
     // A method of a module-private class an exported entry constructs
     // (`Class.method` graph node, #15928) also carries those entries.
     for owner in &mut owners {
@@ -3316,6 +3322,26 @@ fn collect_probe_shapes(
                 shape,
             ));
         }
+        /// `(n) => n * 2` as the whole value of a name: what stands after
+        /// the arrow is returned.
+        fn concise_arrow_value(&mut self, value: &Expression<'_>) {
+            if let Expression::ArrowFunctionExpression(arrow) = value.get_inner_expression()
+                && arrow.expression
+                && let [Statement::ExpressionStatement(body)] = arrow.body.statements.as_slice()
+                && !matches!(
+                    body.expression.get_inner_expression(),
+                    Expression::ArrowFunctionExpression(_)
+                )
+            {
+                if let Expression::ConditionalExpression(conditional) =
+                    body.expression.get_inner_expression()
+                {
+                    self.guard_predicate(conditional.test.span());
+                }
+                let shape = value_shape(&body.expression);
+                self.push(body.expression.span(), shape);
+            }
+        }
         /// A guard test (`if`/`while`/conditional) outranks a statement
         /// sharing its line (`if (s >= 404) { return 1; }` is the guard's
         /// change, not the return's); other tests rank with statements so
@@ -3583,24 +3609,19 @@ fn collect_probe_shapes(
             // a standalone property line keeps the line-text field shape.
             // A property candidate would also claim a lookup-table
             // declarator line that must stay non-specific (#11250).
-            if let Some(init) = &it.init
-                && let Expression::ArrowFunctionExpression(arrow) = init.get_inner_expression()
-                && arrow.expression
-                && let [Statement::ExpressionStatement(body)] = arrow.body.statements.as_slice()
-                && !matches!(
-                    body.expression.get_inner_expression(),
-                    Expression::ArrowFunctionExpression(_)
-                )
-            {
-                if let Expression::ConditionalExpression(conditional) =
-                    body.expression.get_inner_expression()
-                {
-                    self.guard_predicate(conditional.test.span());
-                }
-                let shape = value_shape(&body.expression);
-                self.push(body.expression.span(), shape);
+            if let Some(init) = &it.init {
+                self.concise_arrow_value(init);
             }
             oxc_ast_visit::walk::walk_variable_declarator(self, it);
+        }
+
+        fn visit_property_definition(&mut self, it: &oxc_ast::ast::PropertyDefinition<'a>) {
+            // `add = (n) => n * 2;` in a class is the method written as a
+            // field, not a value the class stores.
+            if let Some(value) = &it.value {
+                self.concise_arrow_value(value);
+            }
+            oxc_ast_visit::walk::walk_property_definition(self, it);
         }
     }
     let mut collector = Collector {

@@ -155,6 +155,22 @@ fn declared_class<'a>(statement: &'a Statement<'a>) -> Option<(&'a Class<'a>, bo
     }
 }
 
+/// `(class, field)` of every field that is an owner of a named class.
+pub(super) fn field_names(body: &[Statement<'_>]) -> std::collections::BTreeSet<(String, String)> {
+    if !is_es_module(body) {
+        return Default::default();
+    }
+    body.iter()
+        .filter_map(declared_class)
+        .filter_map(|(class, _)| Some((class, class.id.as_ref()?.name.as_str())))
+        .flat_map(|(class, class_name)| {
+            arrow_fields(class)
+                .into_iter()
+                .map(move |(_, _, name)| (class_name.to_string(), name))
+        })
+        .collect()
+}
+
 /// Byte spans of every field that is an owner.
 pub(super) fn field_spans(body: &[Statement<'_>]) -> Vec<(usize, usize)> {
     if !is_es_module(body) {

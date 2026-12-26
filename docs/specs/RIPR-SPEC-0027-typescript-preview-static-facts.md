@@ -100,7 +100,9 @@ Owners the adapter must recognise:
   name can hold: a `static`, decorated, `declare` or computed field, a name the
   class declares twice, and a field that the file assigns again (`x.handle =`,
   `this[key] =`, `Object.assign(this, ...)`) yield no owner and stay named by
-  `typescript_owner_extraction_partial`
+  `typescript_owner_extraction_partial`. Such a field is a
+  caller and a callee of the class's other members like a method, and what
+  stands after the arrow of a one-line field is the value it returns
 - exported and default-exported variants of the above
 - top-level CommonJS assignment exports whose value is a function or arrow
   (#4545): `exports.NAME = ...` and `module.exports.NAME = ...` (owner

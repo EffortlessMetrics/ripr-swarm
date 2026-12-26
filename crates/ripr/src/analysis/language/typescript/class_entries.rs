@@ -35,8 +35,10 @@
 //!   annotation, or a nested `class`, drops the whole method;
 //! - a generator method (`*items()`, `async *items()`) only creates an
 //!   iterator, so it is neither a caller nor a callee;
-//! - a name an instance field of the class defines (`helper = () => 2`)
-//!   replaces the prototype method on every instance and is not a callee;
+//! - a name an instance field of the class defines (`helper = wrap(f)`)
+//!   replaces the prototype method on every instance and is not a callee. An
+//!   arrow function that is the one value of its field (`arrow_fields`) is
+//!   read as the method it stands for, both as callee and as caller;
 //! - a name that appears twice in the file's class (overloads, getter and
 //!   setter pairs) is not a node, and a name some method assigns on `this`
 //!   (`this.name = ...`) or defines on `this` is shadowed on the instance and
@@ -64,6 +66,7 @@ pub(crate) fn assign_class_entries(
     owners: &mut [TypeScriptOwner],
     instance_fields: &BTreeMap<String, BTreeSet<String>>,
     repeated_names: &BTreeSet<String>,
+    arrow_fields: &BTreeSet<(String, String)>,
 ) {
     let mut by_class: BTreeMap<(PathBuf, String), Vec<usize>> = BTreeMap::new();
     for (index, owner) in owners.iter().enumerate() {
@@ -80,13 +83,19 @@ pub(crate) fn assign_class_entries(
         }
     }
     let mut assignments: Vec<(usize, Vec<TypeScriptModuleEntry>)> = Vec::new();
-    for indices in by_class.values() {
+    for ((_, class_name), indices) in &by_class {
         let members: Vec<&TypeScriptOwner> = indices.iter().map(|&index| &owners[index]).collect();
-        let fields = members
-            .first()
-            .and_then(|member| member.class_name.as_ref())
-            .and_then(|class_name| instance_fields.get(class_name));
-        assignments.extend(class_entries_for(indices, &members, fields));
+        let arrows: BTreeSet<&str> = arrow_fields
+            .iter()
+            .filter(|(class, _)| class == class_name)
+            .map(|(_, field)| field.as_str())
+            .collect();
+        assignments.extend(class_entries_for(
+            indices,
+            &members,
+            instance_fields.get(class_name),
+            &arrows,
+        ));
     }
     for (index, entries) in assignments {
         owners[index].module_entries = entries;
@@ -97,6 +106,7 @@ fn class_entries_for(
     indices: &[usize],
     members: &[&TypeScriptOwner],
     instance_fields: Option<&BTreeSet<String>>,
+    arrows: &BTreeSet<&str>,
 ) -> Vec<(usize, Vec<TypeScriptModuleEntry>)> {
     // A name that occurs twice in the class is ambiguous, so it is no node.
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -111,7 +121,8 @@ fn class_entries_for(
             // A decorator can replace the caller or the helper outright.
             member.source_text.is_some()
                 && !member.decorated
-                && instance_fields.is_none_or(|fields| !fields.contains(&member.name))
+                && (arrows.contains(member.name.as_str())
+                    || instance_fields.is_none_or(|fields| !fields.contains(&member.name)))
                 && matches!(
                     member.method_kind,
                     TypeScriptMethodKind::Ordinary
@@ -119,7 +130,8 @@ fn class_entries_for(
                         | TypeScriptMethodKind::Constructor
                 )
                 && counts.get(member.name.as_str()) == Some(&1)
-                && member.source_text.as_deref().is_some_and(is_plain_method)
+                && (arrows.contains(member.name.as_str())
+                    || member.source_text.as_deref().is_some_and(is_plain_method))
         })
         .collect();
     // Source of every method of the class (including the ones that are not
@@ -149,7 +161,12 @@ fn class_entries_for(
         let Some(source) = node.source_text.as_deref() else {
             continue;
         };
-        let Some(executed) = executed_this_source(source) else {
+        let executed = if arrows.contains(node.name.as_str()) {
+            arrow_as_method(source).and_then(|method| executed_this_source(&method))
+        } else {
+            executed_this_source(source)
+        };
+        let Some(executed) = executed else {
             continue;
         };
         for &callee in &callable {
@@ -234,6 +251,24 @@ pub(super) fn executed_this_source(source: &str) -> Option<String> {
         return None;
     }
     Some(code)
+}
+
+/// The arrow function of a field (`(n) => this.add(n)`) as a method with that
+/// body. The arrow has the instance's own `this`.
+fn arrow_as_method(arrow: &str) -> Option<String> {
+    let code = super::tests_extract::byte_preserving_code_mask(arrow)?;
+    let mut depth = 0usize;
+    for (index, ch) in code.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && code[index..].starts_with("=>") => {
+                return Some(format!("run() {{ {}; }}", arrow.get(index + 2..)?));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `false` for a generator: its `*` sits before the parameter list, outside
