@@ -792,7 +792,7 @@ fn format_tail_witness_completes_a_fmt_write_tail_and_refuses_a_rebound_write() 
     let owner = constant_owner(&body);
     let probe = probe_at(ProbeFamily::ReturnValue, expression, 2);
     let sinks = super::super::local_flow_sinks(&probe, Some(&owner));
-    let witness = format_tail_witness(&probe, &owner, Some(&body), &sinks);
+    let witness = format_tail(&probe, &owner, Some(&body), &sinks);
     assert!(
         complete_direct_witness(&probe, witness.as_ref()),
         "{witness:?} {sinks:?}"
@@ -811,7 +811,7 @@ fn format_tail_witness_completes_a_fmt_write_tail_and_refuses_a_rebound_write() 
     ] {
         let source = format!("{prefix}{body}");
         assert!(
-            format_tail_witness(&probe, &owner, Some(&source), &sinks).is_none(),
+            format_tail(&probe, &owner, Some(&source), &sinks).is_none(),
             "{source}"
         );
     }
@@ -835,7 +835,7 @@ fn format_tail_witness_refuses_a_file_that_may_rebind_format() {
     let owner = constant_owner(&body);
     let probe = probe_at(ProbeFamily::ReturnValue, expression, 2);
     let sinks = super::super::local_flow_sinks(&probe, Some(&owner));
-    let witness = format_tail_witness(&probe, &owner, Some(&body), &sinks);
+    let witness = format_tail(&probe, &owner, Some(&body), &sinks);
     assert!(
         complete_direct_witness(&probe, witness.as_ref()),
         "{witness:?} {sinks:?}"
@@ -848,7 +848,7 @@ fn format_tail_witness_refuses_a_file_that_may_rebind_format() {
         ])
     );
     // No owner source, or a file that may bind another `format`.
-    assert!(format_tail_witness(&probe, &owner, None, &sinks).is_none());
+    assert!(format_tail(&probe, &owner, None, &sinks).is_none());
     for prefix in [
         "macro_rules! format { ($($t:tt)*) => { String::new() }; }\n",
         "use other::format;\n",
@@ -856,17 +856,17 @@ fn format_tail_witness_refuses_a_file_that_may_rebind_format() {
     ] {
         let source = format!("{prefix}{body}");
         assert!(
-            format_tail_witness(&probe, &owner, Some(&source), &sinks).is_none(),
+            format_tail(&probe, &owner, Some(&source), &sinks).is_none(),
             "{source}"
         );
     }
     // Another family or line gets nothing.
     let predicate = probe_at(ProbeFamily::Predicate, expression, 2);
     let sinks = super::super::local_flow_sinks(&predicate, Some(&owner));
-    assert!(format_tail_witness(&predicate, &owner, Some(&body), &sinks).is_none());
+    assert!(format_tail(&predicate, &owner, Some(&body), &sinks).is_none());
     let elsewhere = probe_at(ProbeFamily::ReturnValue, expression, 3);
     let sinks = super::super::local_flow_sinks(&elsewhere, Some(&owner));
-    assert!(format_tail_witness(&elsewhere, &owner, Some(&body), &sinks).is_none());
+    assert!(format_tail(&elsewhere, &owner, Some(&body), &sinks).is_none());
 }
 
 #[test]
@@ -2558,4 +2558,14 @@ fn return_call_embedding_range_literal_does_not_complete_range_bound_witness() {
     let probe = probe_at(ProbeFamily::ReturnValue, "ignore(1..n)", line);
     let sinks = vec![sink(FlowSinkKind::ReturnValue, "acc", line)];
     assert!(current_path_witness(&probe, &sinks).is_none());
+}
+
+/// [`format_tail_witness`] for a file whose manifest nothing vouches for.
+fn format_tail(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    source: Option<&str>,
+    sinks: &[FlowSinkFact],
+) -> Option<PropagationWitnessV1> {
+    format_tail_witness(probe, owner, source, sinks, &Default::default(), &|_| false)
 }

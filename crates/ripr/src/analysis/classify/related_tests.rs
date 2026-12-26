@@ -9122,6 +9122,22 @@ fn workspace_defines_macro(index: &RustIndex, name: &str) -> bool {
     })
 }
 
+/// Whether `node` is an item, or a macro call that may expand to one its
+/// neighbours see. A macro in expression position (`Cart::new(vec![1])`)
+/// binds no name outside its own expansion (#21779); one that stands as a
+/// statement may.
+fn may_declare_an_item(node: &SyntaxNode) -> bool {
+    if !ast::MacroCall::can_cast(node.kind()) {
+        return ast::Item::can_cast(node.kind());
+    }
+    node.parent()
+        .filter(|parent| ast::MacroExpr::can_cast(parent.kind()))
+        .and_then(|expression| expression.parent())
+        .is_none_or(|around| {
+            ast::ExprStmt::can_cast(around.kind()) || ast::StmtList::can_cast(around.kind())
+        })
+}
+
 /// Assertion token trees are not expression descendants of the source AST.
 /// Parse only their evaluated operands, preserving the original invocation as
 /// the lexical scope anchor. Diagnostics and unsupported macros add no proof.
@@ -9228,7 +9244,7 @@ fn assertion_arguments_resolve_with(
                 || (all_named_calls.is_some()
                     && ast::CallExpr::cast(node.clone())
                         .is_some_and(|call| !matches!(call.expr(), Some(ast::Expr::PathExpr(_)))))
-                || (ast::Item::can_cast(node.kind()) && node != *wrapper.syntax())
+                || (may_declare_an_item(&node) && node != *wrapper.syntax())
                 || ast::LetStmt::cast(node)
                     .is_some_and(|binding| !matches!(binding.pat(), Some(ast::Pat::WildcardPat(_))))
         }) {

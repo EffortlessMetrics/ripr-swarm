@@ -418,7 +418,7 @@ reveal-side oracle strength reads an expected operand that is a plain name bound
 once by a readable immutable `let`, or naming exactly one in-scope constant, as if its
 value were written in place: it weakens only where the inline value would (it
 calls the owner and differs from the owner side at most in owner-call
-arguments, order or grouping). A same-named local, a field, a struct literal or
+arguments, order or grouping, or it calls a function that runs the owner). A same-named local, a field, a struct literal or
 a value built by another receiver keeps its credit.
 
 The scalar self-computed cap maps Strong and Medium to Weak and preserves

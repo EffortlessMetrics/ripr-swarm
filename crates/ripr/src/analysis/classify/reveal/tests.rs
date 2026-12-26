@@ -3603,6 +3603,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
             arm_lent_selected: false,
+            arm_local_selected: false,
             arm_result_remapped: false,
             arm_float_change: None,
             arm_float_blind: false,
@@ -8938,24 +8939,28 @@ fn expected_operand_holding_an_owner_value_is_weak_and_unconfirmed() {
         "assert!(EXPECTED == tax(RATE));",
         "tax",
         false,
+        &|_, _| false,
         &held("tax(RATE)")
     ));
     assert!(expected_operand_bound_to_owner(
         "assert_eq!(tax(4), EXPECTED);",
         "tax",
         false,
+        &|_, _| false,
         &held("crate::tax(2)")
     ));
     assert!(!expected_operand_bound_to_owner(
         "assert_eq!(tax(RATE), tax(RATE));",
         "tax",
         false,
+        &|_, _| false,
         &|_| Some("tax(RATE)".to_string())
     ));
     assert!(!expected_operand_bound_to_owner(
         "assert_eq!(EXPECTED, OTHER);",
         "tax",
         false,
+        &|_, _| false,
         &|_| Some("tax(RATE)".to_string())
     ));
     // A value that differs outside its owner calls, or never calls the
@@ -8975,6 +8980,7 @@ fn expected_operand_holding_an_owner_value_is_weak_and_unconfirmed() {
                 "assert_eq!(cart.tax(), EXPECTED);",
                 "tax",
                 false,
+                &|_, _| false,
                 &held(value)
             ),
             "{value}"
@@ -8984,8 +8990,24 @@ fn expected_operand_holding_an_owner_value_is_weak_and_unconfirmed() {
         "assert_eq!(tax(RATE), EXPECTED);",
         "tax",
         false,
+        &|_, _| false,
         &|_| None
     ));
+    // #21775: a held call of a function that runs the owner moves with it.
+    let runs_tax = |_: Option<&str>, name: &str| name == "invoice";
+    for (value, moves) in [("invoice(RATE)", true), ("list_price(RATE)", false)] {
+        assert_eq!(
+            expected_operand_bound_to_owner(
+                "assert_eq!(tax(RATE), EXPECTED);",
+                "tax",
+                false,
+                &runs_tax,
+                &held(value)
+            ),
+            moves,
+            "{value}"
+        );
+    }
 }
 
 // #9329: a receiver call of the owner's name is not a call of a free
@@ -9011,6 +9033,7 @@ fn a_receiver_call_of_a_free_owners_name_is_not_a_call_of_the_owner() {
         "assert_eq!(expected.to_string(), got);",
         "to_string",
         true,
+        &|_, _| false,
         &|_| Some("x.to_string()".to_string())
     ));
     // A direct call of the free owner still counts.

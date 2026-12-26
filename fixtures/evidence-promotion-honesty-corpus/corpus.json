@@ -15352,7 +15352,7 @@
       "language": "rust",
       "tier": "pure",
       "source_fixture": "fixtures/verification_prelude_glob_plain_import",
-      "vector": "plain_import_of_crate_name_keeps_verification_prelude_glob_foreign",
+      "vector": "module_item_hides_a_foreign_glob_that_shares_a_prelude_crate_name",
       "probe_family": "return_value",
       "assertions": [
         {
@@ -15363,11 +15363,7 @@
           "count": 1
         },
         {
-          "type": "must_not_promote"
-        },
-        {
-          "type": "maximum_class",
-          "class": "static_unknown"
+          "type": "must_promote"
         }
       ]
     },

@@ -1,0 +1,14 @@
+# An exact check of an early literal, text or `format!` error (#21720).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/error_payload_21720.rs::an_exact_check_of_the_error_notices_its_value",
+  "crates/ripr/tests/error_payload_21720.rs::a_check_that_may_miss_the_changed_error_earns_nothing",
+  "crates/ripr/tests/error_payload_21720.rs::a_second_source_of_the_error_earns_nothing",
+  "crates/ripr/tests/error_payload_21720.rs::a_converted_error_may_drop_the_text",
+  "crates/ripr/src/analysis/classify/owner_pin/error_payload/tests.rs::a_returned_error_is_read_by_what_builds_it",
+  "crates/ripr/src/analysis/classify/owner_pin/error_payload/tests.rs::a_text_error_reads_through_its_unchanged_forms",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/error_payload.rs",
+]
