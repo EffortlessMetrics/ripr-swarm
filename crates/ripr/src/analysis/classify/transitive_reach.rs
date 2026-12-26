@@ -3125,6 +3125,34 @@ impl<'a> TransitiveReachIndex<'a> {
         }
     }
 
+    /// The name of a test that sits in `owner_file` beside the owner, given
+    /// that `witness` reaches the owner (#18998): the witness itself, or, when
+    /// the witness is a doc example, the first ordinary test of that file. A
+    /// doc example compiles as its own crate, so it never shows a place where
+    /// a test can call a private owner directly (#20671).
+    pub(in crate::analysis) fn test_beside_owner<'s>(
+        &'s self,
+        owner_file: &Path,
+        witness: &'s TransitiveWitness,
+    ) -> Option<&'s str> {
+        if witness.test_file != owner_file {
+            return None;
+        }
+        let file_tests = self.index.files().get(owner_file)?.tests;
+        let witness_is_doc_example = file_tests.iter().any(|test| {
+            test.name == witness.test_name
+                && test.start_line == witness.test_line
+                && self.index.doctest_source(test).is_some()
+        });
+        if !witness_is_doc_example {
+            return Some(&witness.test_name);
+        }
+        file_tests
+            .iter()
+            .find(|test| self.index.doctest_source(test).is_none())
+            .map(|test| test.name.as_str())
+    }
+
     /// Declaration context for display only. The lexical candidate walk is
     /// unchanged; this does not establish runtime reach across this boundary.
     pub(in crate::analysis) fn private_helper_boundary(

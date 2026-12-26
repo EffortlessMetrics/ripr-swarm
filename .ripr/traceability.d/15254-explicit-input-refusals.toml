@@ -11,6 +11,7 @@ tests = [
   "crates/ripr/tests/cli_smoke/explicit_input_refusals.rs::required_input_commands_refuse_missing_inputs",
   "crates/ripr/tests/cli_smoke/explicit_input_refusals.rs::gate_warns_on_stderr_when_an_optional_input_is_unavailable",
   "crates/ripr/tests/cli_smoke/explicit_input_refusals.rs::gate_names_an_unavailable_mutation_calibration_once",
+  "crates/ripr/tests/cli_smoke/explicit_input_refusals.rs::json_inputs_that_do_not_parse_are_refused_like_missing_ones",
 ]
 code = [
   "crates/ripr/src/cli/commands.rs::SuppliedInputReads",
