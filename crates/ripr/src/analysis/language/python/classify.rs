@@ -61,7 +61,7 @@ use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
     SinkAlignmentChange, classify_sink_alignment_prepared, enclosing_literal_pair,
-    owner_global_names, sink_alignment_and_rows,
+    owner_global_names, same_class_raise_argument_edit, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
@@ -1526,6 +1526,21 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
             )
         })
+        .or_else(|| {
+            // #20580: a module-level edit no test relates to, in a module a
+            // test takes a name from, often through the package.
+            related_candidates
+                .is_empty()
+                .then(|| {
+                    super::static_limits::module_import_use_limit(
+                        owner,
+                        owners,
+                        owner_source,
+                        all_tests,
+                    )
+                })
+                .flatten()
+        })
     };
     // A literal keyword-argument line (`stacklevel=3,`) is read as the call it
     // continues (#16018), so the limits that look for that call see it.
@@ -1711,14 +1726,27 @@ fn classify_change_for_owner_inner<'a>(
     // The credited assertion can read a stand-in its own test assigned over
     // the owner (#17969).
     let static_limit = static_limit.or_else(|| {
-        if strongest_strength < OracleStrength::Strong.rank() || !alignment.observes() {
+        if strongest_strength < OracleStrength::Strong.rank() {
             return None;
         }
-        super::owner_substitution::stand_in_limit(
-            alignment.credited.as_ref(),
-            &related_candidates,
-            owner,
-        )
+        if alignment.observes() {
+            return super::owner_substitution::stand_in_limit(
+                alignment.credited.as_ref(),
+                &related_candidates,
+                owner,
+            );
+        }
+        // An edit inside a raise's arguments earns no credit from the class
+        // name a test spells (#20640). When every strong test replaces the
+        // owner, none of them runs the raise, so none is a test to strengthen.
+        old_line_text
+            .filter(|old| same_class_raise_argument_edit(old, line_text))
+            .and_then(|_| {
+                super::owner_substitution::every_strong_test_stand_in_limit(
+                    &related_candidates,
+                    owner,
+                )
+            })
     });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as
@@ -3492,8 +3520,12 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_caller_chain_cut_limit);
+    let module_import_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::static_limits::is_module_import_use_limit);
     let reach_not_established =
-        unbound_dunder_reach || generated_machine_reach || caller_walk_reach;
+        unbound_dunder_reach || generated_machine_reach || caller_walk_reach || module_import_reach;
     let reach_state = if reach_not_established {
         StageState::Unknown
     } else {
@@ -3509,6 +3541,8 @@ fn classify_change_for_owner_inner<'a>(
             "ripr related no test to `{}` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established.",
             owner.name
         )
+    } else if module_import_reach {
+        "A Python test uses a name of this module, whose import runs the changed line; the preview adapter does not follow the value to the test.".to_string()
     } else if unbound_dunder_reach {
         format!(
             "`{}` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established.",
@@ -3656,6 +3690,28 @@ fn classify_change_for_owner_inner<'a>(
         )
     })
     .flatten();
+    // #17435: an uncredited `assertNotIn(owner(..), cache)` / `assert owner(..)
+    // in seen` compares the owner's whole returned value against a
+    // collection, so it may already catch a return-value edit. Same handling
+    // as the boundary case: the verdict stays, the repair is withheld and the
+    // assertion is disclosed.
+    let uncredited_membership_assertion = (uncredited_boundary_assertion.is_none()
+        && static_limit.is_none()
+        && matches!(class, ExposureClass::WeaklyExposed)
+        && matches!(family, ProbeFamily::ReturnValue))
+    .then(|| {
+        super::uncredited_membership::uncredited_membership_assertion(owner, &related_candidates)
+    })
+    .flatten();
+    let repair_withheld_by_existing_assertion =
+        uncredited_boundary_assertion.is_some() || uncredited_membership_assertion.is_some();
+    if let Some((test_name, assertion)) = &uncredited_membership_assertion {
+        missing.clear();
+        missing.push(format!(
+            "`{test_name}` already checks the result of `{}` against a collection in `{assertion}`, but static evidence does not read that membership check as an exact check. Run that test against the change before adding another one.",
+            owner.name
+        ));
+    }
     if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         // Replace the generic "add or strengthen an assertion" advice: the
         // suite may already hold that assertion.
@@ -3670,7 +3726,7 @@ fn classify_change_for_owner_inner<'a>(
         && has_oracle_eligible_relation
         && !unproven_list_equality
         && !imported_literal_gap
-        && uncredited_boundary_assertion.is_none()
+        && !repair_withheld_by_existing_assertion
     {
         if let Some(reading) = masked_environment {
             vec![MissingDiscriminatorFact {
@@ -4022,6 +4078,10 @@ fn classify_change_for_owner_inner<'a>(
         format!(
             "`{assertion}` calls the owner on the changed boundary, but static evidence cannot read it as an exact check; no repair is suggested."
         )
+    } else if let Some((_, assertion)) = &uncredited_membership_assertion {
+        format!(
+            "`{assertion}` checks the owner's result against a collection, but static evidence cannot read it as an exact check; no repair is suggested."
+        )
     } else {
         missing_discriminators
             .first()
@@ -4103,21 +4163,22 @@ fn classify_change_for_owner_inner<'a>(
     let presentation_allowed = missing_discriminators.is_empty();
     let mut repair_placement = (!unproven_list_equality
         && !imported_literal_gap
-        && uncredited_boundary_assertion.is_none())
-    .then(|| {
-        // #19813: the changed raise's builtin class, so an error-path card
-        // skips a test whose expected classes cannot catch it.
-        let raised_chain = owner_source
-            .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
-        python_repair_placement_for_owner(
-            &class,
-            Some(owner),
-            &related_candidates,
-            &repair_family,
-            raised_chain.as_deref(),
-        )
-    })
-    .flatten();
+        && !repair_withheld_by_existing_assertion)
+        .then(|| {
+            // #19813: the changed raise's builtin class, so an error-path card
+            // skips a test whose expected classes cannot catch it.
+            let raised_chain = owner_source.and_then(|source| {
+                super::exception_variant::raised_builtin_chain(line_text, source)
+            });
+            python_repair_placement_for_owner(
+                &class,
+                Some(owner),
+                &related_candidates,
+                &repair_family,
+                raised_chain.as_deref(),
+            )
+        })
+        .flatten();
     if missing_branch.is_some()
         && let Some(placement) = &mut repair_placement
     {
@@ -4187,6 +4248,24 @@ fn classify_change_for_owner_inner<'a>(
         *cap = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
     }
 
+    // No related test holds a graded assertion on the changed behavior, yet
+    // one does hold a strong assertion on another: the cap is the missing
+    // observation, not a weak assertion (#20254). A graded weak assertion on
+    // the changed behavior stays the reason the finding is capped.
+    if strongest_strength <= OracleStrength::Unknown.rank()
+        && related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+            .flat_map(|candidate| &candidate.test.assertions)
+            .any(|assertion| assertion.oracle_strength == OracleStrength::Strong)
+    {
+        for cap in &mut confidence_basis {
+            if *cap == crate::domain::ConfidenceCap::OracleBelowStrong {
+                *cap = crate::domain::ConfidenceCap::ObservationNotConfirmed;
+            }
+        }
+    }
+
     // The general preview cap reads the family-selected assertion. Here
     // the observed inputs already establish which earlier stage is missing.
     if missing_branch.is_some() {
@@ -4249,6 +4328,11 @@ fn classify_change_for_owner_inner<'a>(
     if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         evidence.push(format!(
             "uncredited_boundary_assertion: {assertion} ({test_name})"
+        ));
+    }
+    if let Some((test_name, assertion)) = &uncredited_membership_assertion {
+        evidence.push(format!(
+            "uncredited_membership_assertion: {assertion} ({test_name})"
         ));
     }
     for discriminator in &missing_discriminators {

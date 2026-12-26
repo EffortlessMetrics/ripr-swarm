@@ -129,9 +129,10 @@ after a related test's line first) and reports `observed_values_total` and
 An agent edits the worktree, so `ripr_refresh` with no `source` makes the
 same choice as `ripr check` (#13096): it analyzes saved staged and unstaged
 tracked edits when any exist, and the committed default-branch diff when the
-tree is clean or has only untracked files. The result then reports
-`requested_source: "default"` beside `captured_source` so the choice is
-visible. `{"source": "worktree"}` or `{"source": "committed"}` forces one
+tree is clean or has only untracked files. Every refresh result reports
+`requested_source` (`"default"` when omitted) beside `captured_source`, so the
+choice is visible for a clean tree too (`captured_source` is `null` until a
+snapshot exists). `{"source": "worktree"}` or `{"source": "committed"}` forces one
 input. A worktree snapshot is tagged `source: "worktree"` and discloses that
 unsaved editor buffers are outside. The findings producer and the seam
 inventory each record the raw Rust bytes they read; when they agree
@@ -369,8 +370,9 @@ arguments; URI decoding applies only to resource reads (#13229).
 `ripr_workspace_status` and `ripr://workspace/status` return the same JSON
 document, schema `ripr-mcp-workspace-status-v1`. It wraps:
 
-- the `ripr-workspace-status-v1` workspace block (resolved once at startup,
-  never re-resolved): root validation state, discovery source, repository
+- the `ripr-workspace-status-v1` workspace block (the root is resolved once at
+  startup, never re-resolved; the configuration posture follows the last
+  completed refresh): root validation state, discovery source, repository
   markers, a root `error_code` when unavailable, and a hashed host-local
   `identity` — the absolute path is never returned; the configuration
   posture (`loaded` with its `project_config_identity` when the root's
@@ -476,7 +478,10 @@ call, `ping` or a `notifications/cancelled` written after it is answered (or
 applied) beside the refresh, a repeated refresh is refused in flight while the
 attempt runs (and held in order once it has ended), and a cancelled held read
 gets no reply (#17790). A second held request stops reading until the refresh
-ends, so poll status rather than queueing evidence reads. A client-side timeout stops nothing: the attempt
+ends, so poll status rather than queueing evidence reads. A request that reuses
+the id of one still unanswered is refused with `-32600` under a null id,
+naming the duplicate, and is not run; the first request keeps its id and its
+reply (#20442). An answered request's id is free again. A client-side timeout stops nothing: the attempt
 still runs to its end. Do not re-send `ripr_refresh` while it runs; poll
 `ripr_workspace_status` until `attempt_state` leaves `in_flight`. It then
 reports that attempt's outcome: the committed snapshot, or the typed failure
@@ -506,7 +511,9 @@ Codex's `config.toml`, or `MCP_TOOL_TIMEOUT` for Claude Code).
 The workspace's own `ripr.toml` is honored (#6825): refresh resolves it
 through the same `load_for_root` the CLI uses — a loaded config runs (the
 session profile discloses `loaded` with its `config_identity` and enabled
-languages), a config-less root runs built-in defaults including the
+languages, resolved at startup and replaced by the profile each completed
+refresh used, so a `ripr.toml` added, edited or removed while the server runs
+shows in status after the next refresh), a config-less root runs built-in defaults including the
 zero-config language auto-enable, and a present-but-unreadable or unparseable
 config fails the attempt closed with `config_invalid`. Provider
 configuration stays unloaded.
@@ -609,6 +616,20 @@ existing tests` instead of `findings below` (the `kind` is unchanged). An unknow
 an `invalid_argument` tool failure (`isError: true`, see "Argument errors" below)
 naming the accepted tokens in `failure.data.allowed` (the echoed token is
 truncated to stay bounded). Empty filter strings and non-boolean `repair_ready` values are `invalid_argument` failures too.
+
+Preview languages (#20438): TypeScript, JavaScript and Python evidence is
+advisory, and the answers grade it as `ripr check --format json` does. The
+refresh `snapshot` carries `preview_languages`, one row per changed preview
+language that was analyzed (`language`, `file_count`, `enabled`, `analyzed`,
+`why`), also when it found nothing: an empty result there is not a Rust-grade
+clean one. `ripr_get_gap` adds `language_status`, `confidence` and
+`confidence_why_capped` to a preview finding. In its `evidence`, the verify
+command of a nested package is spelled as it runs from the server root,
+`(cd -- packages/a && ...)` (#20433). A changed language that was not analyzed,
+for example because `ripr.toml` leaves it out of `[languages] enabled`, is
+listed in `languages_not_analyzed` on the refresh `snapshot` and the gap list
+`outcome` with the same row shape, and `why` names the setting (#20436). All of
+these are absent for a Rust diff that Rust analyzed.
 
 Owner opt-outs (#14138): a finding `ripr check` withholds because its changed
 owner carries `#[mutants::skip]` is not a canonical item. The id set is
@@ -937,6 +958,10 @@ omission or an uncommitted inline test target), `seam_ambiguous` (several seams 
 seam inventory is truncated by the seam limit, or its completeness could not
 be established, so `ripr repair` refuses every item; widen the budget with
 `RIPR_REPO_EXPOSURE_SEAM_LIMIT`).
+`worktree_source_not_committed` covers a snapshot of either source whose
+findings and seam inventory were not shown to read the same Rust bytes, such as
+a committed refresh over an untracked Rust file: `ineligibility.detail` names
+the cause, and `next` is `commit_then_refresh` over the snapshot's own base.
 When that gate refuses an item, its reason is the item's first failing gate,
 ahead of the producer-side reasons such as `fix_site_not_established` (the one
 exception is a saved-worktree snapshot, #7357, whose withheld verdict is a

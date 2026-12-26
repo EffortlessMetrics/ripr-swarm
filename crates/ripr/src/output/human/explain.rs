@@ -374,6 +374,18 @@ fn verdict_changers(finding: &Finding, owner_signature: Option<&str>) -> Vec<Str
             RelatedTestMiss::AssertionInert => {
                 "use a plain, always-run `assert_eq!`/`assert!` ripr can resolve".to_string()
             }
+            // An assertion shown ungraded checks another behavior; the exact
+            // discriminator named below is the assertion to add (#20254).
+            RelatedTestMiss::ObservationUnconfirmed
+                if test.oracle_strength == OracleStrength::Unknown
+                    && exact_assertion_fact(
+                        &finding.activation.missing_discriminators,
+                        &finding.probe.family,
+                    )
+                    .is_some() =>
+            {
+                continue;
+            }
             RelatedTestMiss::ObservationUnconfirmed => {
                 "assert on the changed value itself, by name".to_string()
             }

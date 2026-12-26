@@ -345,11 +345,7 @@ pub(crate) fn build_diff_report(
                         enabled: advisory.enabled,
                         analyzed,
                         category: "preview_language_advisory",
-                        why: if analyzed {
-                            "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean".to_string()
-                        } else {
-                            advisory.unaudited_why(&output.language_runs)
-                        },
+                        why: advisory.report_why(&output.language_runs),
                         nested_packages,
                         nested_packages_with_changes,
                         suggested_check_root,

@@ -1525,6 +1525,48 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     Ok(())
 }
 
+/// #20325: the job summary's headline states the same minimum and the same
+/// left-out count as the pull request comment.
+#[test]
+fn the_headline_counts_findings_past_the_item_limit() -> TestResult {
+    let fixture = Fixture::new("headline-capped")?;
+    let report = |scope: Value| {
+        json!({
+            "analysis_scope": scope,
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [{
+                "owner": "pricing::total",
+                "seam": {"file": "src/pricing.rs", "line": 4},
+                "placement": {"path": "src/pricing.rs", "line": 4, "mode": "exact_seam_line"},
+                "missing_discriminator": "100 (equality boundary)",
+            }],
+        })
+    };
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &report(json!({"cap_omitted_seams": 1})),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**At least 1 changed-behavior spot where the tests may not"),
+        "{head}"
+    );
+    assert!(
+        head.contains("item limit: 1 more finding for this change is neither here nor in"),
+        "{head}"
+    );
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &report(json!({"cap_omitted_seams": 0})),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(head.contains("**1 changed-behavior spot where"), "{head}");
+    assert!(!head.contains("item limit"), "{head}");
+    Ok(())
+}
+
 /// #17926: a gap-ledger report's card has no seam or owner; the headline
 /// names its placement and the missing check instead of `unknown:0`.
 #[test]
@@ -2681,5 +2723,25 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
         with_refusal.contains("#### PR analysis did not run"),
         "producer refusal must surface in the summary:\n{with_refusal}"
     );
+    Ok(())
+}
+
+/// `--full` publishes the plan file's text, so a link out of the repository
+/// is not read; a regular file still is.
+#[cfg(unix)]
+#[test]
+fn full_report_does_not_publish_a_file_a_link_names_outside_the_repository() -> TestResult {
+    let fixture = Fixture::complete("linked-report")?;
+    let outside = Fixture::complete("linked-report-outside")?;
+    outside.write("private.txt", "OUTSIDE TEXT\n")?;
+    assert!(fixture.render(&["rust"])?.contains("# Plan"));
+    let plan = fixture
+        .root
+        .join("target/ripr/review/comment-publish-plan.md");
+    fs::remove_file(&plan)?;
+    std::os::unix::fs::symlink(outside.root.join("private.txt"), &plan)?;
+    let summary = fixture.render(&["rust"])?;
+    assert!(summary.contains("Full report: ripr/review/comment-publish-plan.md"));
+    assert!(!summary.contains("OUTSIDE TEXT"), "{summary}");
     Ok(())
 }
