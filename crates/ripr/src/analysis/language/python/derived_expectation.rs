@@ -531,8 +531,8 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
     }
 }
 
-/// The root of a method call proven to run on an instance of the owner's
-/// class. It is no owner name, so it relates only to another proven call of
+/// The root of a method call known to run on an instance of the owner's
+/// class. It is no owner name, so it relates only to another such call of
 /// the same method: a call resolved by bare name on the other side (an
 /// imported `statistics.mean`, a `self.ref.mean()`) may be an independent
 /// reference and keeps its credit (#21738).
