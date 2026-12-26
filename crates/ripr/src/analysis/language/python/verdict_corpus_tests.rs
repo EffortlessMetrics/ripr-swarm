@@ -3981,9 +3981,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (init_alias, 6),
         (post_init_alias, 11),
         (marker_alias, 11),
-        (conditional_init, 8),
         (conditional_new, 8),
-        (conditional_redefinition, 4),
         (field_unpacked.as_str(), 9),
         (field_reannotated.as_str(), 9),
         (field_annotated_twice.as_str(), 9),
@@ -4034,6 +4032,25 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
                 true,
             ),
             "{owner}"
+        );
+    }
+    // #21803: another branch of the class body replaces `__init__`, so the
+    // finding does not say which definition the constructor calls run.
+    for (owner, line) in [(conditional_init, 8), (conditional_redefinition, 4)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{owner}");
+        assert!(
+            finding.missing.iter().any(|line| line
+                .contains("another branch of the class body also defines `Config.__init__`")),
+            "{owner}: {:?}",
+            finding.missing
         );
     }
     // An `object` base, an empty base class and a base of plain methods of
