@@ -235,7 +235,7 @@ Its stable fields are:
   "last_success_input_identity": "input:<snapshot-input-fingerprint>",
   "last_success_age_ms": 1234,
   "run_status": "stale",
-  "failure": { "kind": "analysis_error", "message": "bounded detail" },
+  "failure": { "kind": "base_unresolvable", "message": "bounded detail", "next_step": "bounded step" },
   "pending": false,
   "retry_command": "ripr.refresh",
   "repair_actions_available": false,
@@ -281,6 +281,13 @@ gap artifacts and enabled languages for clients that project those details. A
 completion log must not override a typed failed, cancelled, or superseded
 state. Timing and queue fields belong only in this health surface, never in
 diagnostic or semantic gap identities.
+
+`failure.message` is cut at 240 characters, so a remedy at its end can be lost.
+`failure.next_step` is one bounded step that can work in this repository, which
+the server chooses from its Git facts: commit once, clear or set
+`ripr.baseRef`, correct `analysis.base_ref`, or open a folder inside a
+repository. It is null when those facts name none. A client shows it in place
+of its own advice, and claims retained evidence only when `snapshot_id` is set.
 
 `current_input_identity` identifies the effective root, saved-workspace
 revision, repository and session configuration, requested/resolved base,
