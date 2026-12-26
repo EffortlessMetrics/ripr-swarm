@@ -8,7 +8,12 @@
 //!    the stub is written into) to a constructor of `T` whose arguments are
 //!    all literals, copied with the same arguments — an existing `#[test]`
 //!    (not `should_panic`, not a ripr stub) has already shown that this exact
-//!    call compiles and runs there;
+//!    call compiles and runs there. The test is an item of a module (one
+//!    declared inside a function, a `const` block or an impl is never
+//!    collected), the call sits in no module nested in the scope, and the
+//!    scope or the calling test's own body imports the owner's module or
+//!    type from `super` as a plain unattributed `use`, since without it the
+//!    bare name may be a prelude type such as `Vec` (#21677);
 //! 2. a no-argument constructor named `new`, `empty` or `default`, in that
 //!    order;
 //! 3. `<T as ::core::default::Default>::default()` when `T`, spelled without
