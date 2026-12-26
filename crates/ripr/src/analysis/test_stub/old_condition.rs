@@ -17,8 +17,8 @@
 use super::super::facts::rust_source_text;
 use super::super::seams::{RepoSeam, SeamKind};
 use super::super::syntax::parse_clean_source_file;
-use super::one_line;
 use super::separating::parse_condition;
+use super::{one_line, spaced_tokens};
 use crate::analysis_outcome::ChangedLineIndex;
 use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
@@ -89,24 +89,27 @@ fn read(change: ConditionChange<'_>, seam: &RepoSeam, source: &str) -> Option<Ol
     let was = match change.constant {
         // Only the constant changed; the function reads as it did.
         Some((name, declaration)) => edit
-            .without(&[], None)
+            .without(None, None)
             .then(|| with_old_constant(seam, name, declaration))??,
         None => match edit.replaced(&target, before.syntax()) {
             Some(was) => was,
-            None => edit
-                .added(&target, diff.lines_of(&path)?, source.text.as_ref())?
-                .to_string(),
+            None => edit.added(&target)?.to_string(),
         },
     };
-    let changed = change.constant.map(|(name, _)| name);
-    let words = identifiers(&target.text().to_string())
-        .chain(identifiers(&was))
-        .map(str::to_string)
-        .collect::<BTreeSet<_>>();
-    words
+    let constants = Constants {
+        change,
+        diff,
+        path: &path,
+        new: &new,
+        old: &old,
+    };
+    let names = edit
+        .new
         .iter()
-        .filter(|word| Some(word.as_str()) != changed)
-        .all(|word| same_constant(word, &new, &old, diff))
+        .chain(&edit.old)
+        .map(|token| token.text.as_str());
+    constants
+        .unchanged(names.flat_map(identifiers).map(str::to_string).collect())
         .then_some(OldSide::Was(was))
 }
 
@@ -144,13 +147,13 @@ fn old_file(new: &str, added: &BTreeSet<usize>, removed: &[(usize, String)]) -> 
 /// The seam's condition in the new file.
 fn target(new: &SourceFile, seam: &RepoSeam) -> Option<SyntaxNode> {
     let offset = TextSize::try_from(seam.byte_offset()).ok()?;
-    let text = squash(seam_condition(seam)?.syntax());
+    let text = spaced_tokens(seam_condition(seam)?.syntax());
     new.syntax()
         .descendants()
         .filter(|node| {
             node.text_range().contains_inclusive(offset)
                 && ast::Expr::can_cast(node.kind())
-                && squash(node) == text
+                && spaced_tokens(node) == text
         })
         .min_by_key(|node| node.text_range().len())
 }
@@ -195,51 +198,126 @@ fn functions_at(file: &SourceFile, place: &[String]) -> Vec<ast::Fn> {
         .collect()
 }
 
-/// Whether the function `name` has no old form: no Rust file in the diff lost
-/// a function of that name, and this file lost none it could have been
-/// renamed from.
+/// Whether the function `name` has no old form: every function of the old
+/// file is still at its place, so none was renamed or moved here, and no Rust
+/// file in the diff lost a function of that name.
 fn is_new_function(
     name: &str,
     new: &SourceFile,
     old: &SourceFile,
     diff: &ChangedLineIndex,
 ) -> bool {
-    let names = |file: &SourceFile| {
+    let places = |file: &SourceFile| {
         file.syntax()
             .descendants()
             .filter_map(ast::Fn::cast)
-            .filter_map(|function| Some(function.name()?.text().to_string()))
+            .map(|function| place_of(&function))
             .collect::<BTreeSet<_>>()
     };
-    names(old).is_subset(&names(new)) && !removes(diff, &["fn"], name)
-}
-
-/// Whether a removed line declares `name` after one of `keywords`.
-fn removes(diff: &ChangedLineIndex, keywords: &[&str], name: &str) -> bool {
-    diff.removed_lines().any(|(_, text)| {
-        let words = identifiers(text).collect::<Vec<_>>();
-        words
-            .windows(2)
-            .any(|pair| keywords.contains(&pair[0]) && pair[1] == name)
-    })
-}
-
-/// Whether `name` means the same constant before and after the change. True
-/// for a name that is no constant.
-fn same_constant(name: &str, new: &SourceFile, old: &SourceFile, diff: &ChangedLineIndex) -> bool {
-    let declared = |file: &SourceFile| {
-        file.syntax()
-            .descendants()
-            .filter(|node| ast::Const::can_cast(node.kind()) || ast::Static::can_cast(node.kind()))
-            .filter(|node| {
-                node.children()
-                    .find_map(ast::Name::cast)
-                    .is_some_and(|declared| declared.text() == name)
-            })
-            .map(|node| squash(&node))
+    let removed = diff.removed_lines().any(|(_, text)| {
+        identifiers(text)
             .collect::<Vec<_>>()
-    };
-    declared(new) == declared(old) && !removes(diff, &["const", "static", "mut"], name)
+            .windows(2)
+            .any(|pair| pair == ["fn", name])
+    });
+    places(old).is_subset(&places(new)) && !removed
+}
+
+/// What the names a function reads stood for before and after the change.
+struct Constants<'a> {
+    change: ConditionChange<'a>,
+    diff: &'a ChangedLineIndex,
+    /// The function's file, as the diff spells it.
+    path: &'a str,
+    new: &'a SourceFile,
+    old: &'a SourceFile,
+}
+
+impl Constants<'_> {
+    /// Whether every constant in `names`, and every one those are made of,
+    /// is the same before and after, other than the one the finding is about.
+    fn unchanged(&self, names: BTreeSet<String>) -> bool {
+        let reported = self.change.constant.map(|(name, _)| name);
+        let mut seen = BTreeSet::new();
+        let mut queue = names.into_iter().collect::<Vec<_>>();
+        while let Some(name) = queue.pop() {
+            if Some(name.as_str()) == reported || !seen.insert(name.clone()) {
+                continue;
+            }
+            let here = declarations(self.new, &name);
+            if here != declarations(self.old, &name)
+                || imports(self.new, &name) != imports(self.old, &name)
+            {
+                return false;
+            }
+            queue.extend(
+                here.iter()
+                    .flat_map(|text| identifiers(text))
+                    .map(str::to_string),
+            );
+            let constant = name.starts_with(|c: char| c.is_ascii_uppercase())
+                && !name.contains(|c: char| c.is_ascii_lowercase());
+            if constant && here.is_empty() {
+                let Some(elsewhere) = self.elsewhere(&name) else {
+                    return false;
+                };
+                queue.extend(elsewhere);
+            }
+        }
+        true
+    }
+
+    /// The names that the declarations of `name` in the diff's other files
+    /// read. `None` when the diff changes one of those declarations.
+    fn elsewhere(&self, name: &str) -> Option<Vec<String>> {
+        let mut read = Vec::new();
+        for (path, added) in self.diff.changed_files() {
+            if path == self.path || !path.ends_with(".rs") {
+                continue;
+            }
+            // A deleted file has only its old side.
+            let text = std::fs::read(self.change.root.join(path)).unwrap_or_default();
+            let new = rust_source_text(&text);
+            let old = old_file(new.text.as_ref(), added, self.diff.removed_lines_of(path));
+            if !new.text.contains(name) && !old.contains(name) {
+                continue;
+            }
+            let new = declarations(&parse_clean_source_file(new.text.as_ref())?.tree(), name);
+            if new != declarations(&parse_clean_source_file(&old)?.tree(), name) {
+                return None;
+            }
+            read.extend(
+                new.iter()
+                    .flat_map(|text| identifiers(text))
+                    .map(str::to_string),
+            );
+        }
+        Some(read)
+    }
+}
+
+/// The constants and statics named `name` in `file`, as text.
+fn declarations(file: &SourceFile, name: &str) -> Vec<String> {
+    file.syntax()
+        .descendants()
+        .filter(|node| ast::Const::can_cast(node.kind()) || ast::Static::can_cast(node.kind()))
+        .filter(|node| {
+            node.children()
+                .find_map(ast::Name::cast)
+                .is_some_and(|declared| declared.text() == name)
+        })
+        .map(|node| spaced_tokens(&node))
+        .collect()
+}
+
+/// The imports of `file` that name `name` or may bring in any name.
+fn imports(file: &SourceFile, name: &str) -> Vec<String> {
+    file.syntax()
+        .descendants()
+        .filter(|node| ast::Use::can_cast(node.kind()))
+        .map(|node| spaced_tokens(&node))
+        .filter(|text| text.contains('*') || identifiers(text).any(|word| word == name))
+        .collect()
 }
 
 fn identifiers(text: &str) -> impl Iterator<Item = &str> {
@@ -272,7 +350,7 @@ struct Edit {
 impl Edit {
     /// Whether the new function without the code in `dropped`, except the
     /// part in `kept`, is the old one.
-    fn without(&self, dropped: &[TextRange], kept: Option<TextRange>) -> bool {
+    fn without(&self, dropped: Option<TextRange>, kept: Option<TextRange>) -> bool {
         self.new
             .iter()
             .filter(|token| {
@@ -330,7 +408,7 @@ impl Edit {
 
     /// The constant an added condition stands in for: what it would have to
     /// be for the new function to do what the old one did.
-    fn added(&self, target: &SyntaxNode, added: &BTreeSet<usize>, source: &str) -> Option<bool> {
+    fn added(&self, target: &SyntaxNode) -> Option<bool> {
         let mut negated = false;
         let mut child = target.clone();
         let was = loop {
@@ -347,20 +425,20 @@ impl Edit {
                 let other = [binary.lhs()?, binary.rhs()?]
                     .into_iter()
                     .find(|side| *side.syntax() != child)?;
-                if self.without(&[parent.text_range()], Some(other.syntax().text_range())) {
+                if self.without(Some(parent.text_range()), Some(other.syntax().text_range())) {
                     break op == ast::LogicOp::And;
                 }
             } else if let Some(branch) = ast::IfExpr::cast(parent.clone()) {
                 if *branch.condition()?.syntax() != child {
                     return None;
                 }
-                break self.added_branch(&branch, added, source)?;
+                break self.added_branch(&branch)?;
             } else if ast::MatchGuard::can_cast(parent.kind()) {
                 let arm = parent.parent()?;
-                if self.without(&[parent.text_range()], None) {
+                if self.without(Some(parent.text_range()), None) {
                     break true;
                 }
-                if self.without(&[arm.text_range()], None) {
+                if self.without(Some(arm.text_range()), None) {
                     break false;
                 }
                 return None;
@@ -374,12 +452,7 @@ impl Edit {
 
     /// Which branch of an added `if` the old function took: `true` for the
     /// one its condition guards.
-    fn added_branch(
-        &self,
-        branch: &ast::IfExpr,
-        added: &BTreeSet<usize>,
-        source: &str,
-    ) -> Option<bool> {
+    fn added_branch(&self, branch: &ast::IfExpr) -> Option<bool> {
         let range = branch.syntax().text_range();
         let ran = |block: &ast::BlockExpr| {
             let inner = block.stmt_list().and_then(|list| {
@@ -388,15 +461,16 @@ impl Edit {
                     list.r_curly_token()?.text_range().start(),
                 ))
             });
-            self.without(&[range], Some(block.syntax().text_range()))
-                || inner
-                    .is_some_and(|inner| !inner.is_empty() && self.without(&[range], Some(inner)))
+            self.without(Some(range), Some(block.syntax().text_range()))
+                || inner.is_some_and(|inner| {
+                    !inner.is_empty() && self.without(Some(range), Some(inner))
+                })
         };
         let then = ran(&branch.then_branch()?);
         let otherwise = match branch.else_branch() {
             Some(ast::ElseBranch::Block(block)) => ran(&block),
             Some(ast::ElseBranch::IfExpr(next)) => {
-                self.without(&[range], Some(next.syntax().text_range()))
+                self.without(Some(range), Some(next.syntax().text_range()))
             }
             None => false,
         };
@@ -405,56 +479,23 @@ impl Edit {
             (false, false) => {}
             (then, _) => return Some(then),
         }
-        // Neither branch is old code: the whole chain is new. Guards added
-        // beside it are left out as well.
-        let mut chain = branch.syntax().clone();
-        loop {
-            let from_else = chain
-                .parent()
-                .and_then(ast::IfExpr::cast)
-                .and_then(|outer| {
-                    let start = outer.else_token()?.text_range().start();
-                    Some((outer, TextRange::new(start, chain.text_range().end())))
-                });
-            let Some((outer, tail)) = from_else else {
-                break;
-            };
-            if self.without(&[tail], None) {
-                return Some(false);
+        // Neither branch is old code, so the whole `if` is new. With code of
+        // its own behind `else`, no condition would bring the old result back.
+        if branch.else_branch().is_some() {
+            return None;
+        }
+        let node = branch.syntax();
+        let dropped = match (
+            node.parent().and_then(ast::IfExpr::cast),
+            node.parent().and_then(ast::ExprStmt::cast),
+        ) {
+            (Some(outer), _) => {
+                TextRange::new(outer.else_token()?.text_range().start(), range.end())
             }
-            chain = outer.syntax().clone();
-        }
-        let statement = |node: SyntaxNode| {
-            node.parent()
-                .filter(|parent| ast::ExprStmt::can_cast(parent.kind()))
-                .unwrap_or(node)
+            (None, Some(statement)) => statement.syntax().text_range(),
+            (None, None) => range,
         };
-        let chain = statement(chain);
-        let mut dropped = vec![chain.text_range()];
-        if self.without(&dropped, None) {
-            return Some(false);
-        }
-        let line = |at: TextSize| {
-            source
-                .get(..usize::from(at))
-                .map_or(1, |head| head.matches('\n').count() + 1)
-        };
-        dropped.extend(
-            chain
-                .siblings(ra_ap_syntax::Direction::Next)
-                .chain(chain.siblings(ra_ap_syntax::Direction::Prev))
-                .filter(|node| {
-                    let guard = match ast::ExprStmt::cast(node.clone()) {
-                        Some(statement) => statement.expr(),
-                        None => ast::Expr::cast(node.clone()),
-                    };
-                    let range = node.text_range();
-                    matches!(guard, Some(ast::Expr::IfExpr(_)))
-                        && (line(range.start())..=line(range.end())).all(|at| added.contains(&at))
-                })
-                .map(|node| node.text_range()),
-        );
-        self.without(&dropped, None).then_some(false)
+        self.without(Some(dropped), None).then_some(false)
     }
 }
 
@@ -512,13 +553,4 @@ fn was_text(text: &str) -> Option<String> {
     (!(text.contains('\n') && text.contains('"')))
         .then(|| one_line(text))
         .filter(|text| parse_condition(text).is_some())
-}
-
-/// The node's text without whitespace or comments.
-fn squash(node: &SyntaxNode) -> String {
-    node.descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
-        .map(|token| token.text().to_string())
-        .collect()
 }

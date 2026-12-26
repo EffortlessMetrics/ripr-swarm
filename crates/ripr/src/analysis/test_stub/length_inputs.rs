@@ -225,7 +225,7 @@ impl Context<'_> {
                 if let Some((param, chars)) = self.local_length(&name) {
                     return Some(Side::Length { param, chars });
                 }
-                self.constant(&name).map(Side::Number)
+                root_constant(self.file, self.owner, &name).map(Side::Number)
             }
             _ => None,
         }
@@ -311,81 +311,80 @@ impl Context<'_> {
         }
         self.length_of(&statement.initializer()?)
     }
+}
 
-    /// The value of the file-root `const name: <integer> = <literal>;`, when
-    /// it is the only item of that name in the file and nothing imports or
-    /// renames another one in.
-    fn constant(&self, name: &str) -> Option<i128> {
-        let named = |node: &ra_ap_syntax::SyntaxNode| {
-            node.children()
-                .find_map(ast::Name::cast)
-                .is_some_and(|n| unraw(n.text()) == unraw(name))
-        };
-        // A bare name in an owner inside a module resolves in that module,
-        // and a const generic parameter of the owner or an enclosing impl
-        // or trait shadows the file-root const.
-        let generic = |node: &ra_ap_syntax::SyntaxNode| {
-            node.children()
-                .filter_map(ast::GenericParamList::cast)
-                .any(|list| {
-                    list.generic_params()
-                        .any(|param| !matches!(param, ast::GenericParam::LifetimeParam(_)))
-                })
-        };
-        if self
-            .owner
-            .syntax()
-            .ancestors()
-            .any(|node| node.kind() == SyntaxKind::MODULE || generic(&node))
-        {
-            return None;
-        }
-        let mentions = |node: &ra_ap_syntax::SyntaxNode| {
-            node.descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .any(|token| unraw(token.text()) == unraw(name))
-        };
-        let mut found = None;
-        for node in self.file.syntax().descendants() {
-            let item_macro = node.kind() == SyntaxKind::MACRO_CALL
-                && node.parent().is_some_and(|parent| {
-                    matches!(
-                        parent.kind(),
-                        SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST
-                    )
-                });
-            match node.kind() {
-                SyntaxKind::USE_TREE | SyntaxKind::RENAME if mentions(&node) => return None,
-                SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF if mentions(&node) => return None,
-                SyntaxKind::MACRO_CALL if item_macro && mentions(&node) => return None,
-                _ if ast::Item::can_cast(node.kind()) && named(&node) => {
-                    if found.is_some() || node.parent()?.kind() != SyntaxKind::SOURCE_FILE {
-                        return None;
-                    }
-                    let constant = ast::Const::cast(node.clone())?;
-                    // An attribute (`#[cfg(..)]`) may remove it from the
-                    // test build, where a glob could supply another value.
-                    if constant.attrs().next().is_some() {
-                        return None;
-                    }
-                    let ty = constant.ty()?.syntax().text().to_string();
-                    if !is_integer_type(ty.trim()) {
-                        return None;
-                    }
-                    let ast::Expr::Literal(literal) = constant.body()? else {
-                        return None;
-                    };
-                    let value = parse_integer(&literal.syntax().text().to_string())?;
-                    if value < 0 {
-                        return None;
-                    }
-                    found = Some(value);
-                }
-                _ => {}
-            }
-        }
-        found
+/// The value of the file-root `const name: <integer> = <literal>;`, when
+/// it is the only item of that name in the file and nothing imports or
+/// renames another one in.
+pub(super) fn root_constant(file: &SourceFile, owner: &ast::Fn, name: &str) -> Option<i128> {
+    let named = |node: &ra_ap_syntax::SyntaxNode| {
+        node.children()
+            .find_map(ast::Name::cast)
+            .is_some_and(|n| unraw(n.text()) == unraw(name))
+    };
+    // A bare name in an owner inside a module resolves in that module,
+    // and a const generic parameter of the owner or an enclosing impl
+    // or trait shadows the file-root const.
+    let generic = |node: &ra_ap_syntax::SyntaxNode| {
+        node.children()
+            .filter_map(ast::GenericParamList::cast)
+            .any(|list| {
+                list.generic_params()
+                    .any(|param| !matches!(param, ast::GenericParam::LifetimeParam(_)))
+            })
+    };
+    if owner
+        .syntax()
+        .ancestors()
+        .any(|node| node.kind() == SyntaxKind::MODULE || generic(&node))
+    {
+        return None;
     }
+    let mentions = |node: &ra_ap_syntax::SyntaxNode| {
+        node.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| unraw(token.text()) == unraw(name))
+    };
+    let mut found = None;
+    for node in file.syntax().descendants() {
+        let item_macro = node.kind() == SyntaxKind::MACRO_CALL
+            && node.parent().is_some_and(|parent| {
+                matches!(
+                    parent.kind(),
+                    SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST
+                )
+            });
+        match node.kind() {
+            SyntaxKind::USE_TREE | SyntaxKind::RENAME if mentions(&node) => return None,
+            SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF if mentions(&node) => return None,
+            SyntaxKind::MACRO_CALL if item_macro && mentions(&node) => return None,
+            _ if ast::Item::can_cast(node.kind()) && named(&node) => {
+                if found.is_some() || node.parent()?.kind() != SyntaxKind::SOURCE_FILE {
+                    return None;
+                }
+                let constant = ast::Const::cast(node.clone())?;
+                // An attribute (`#[cfg(..)]`) may remove it from the
+                // test build, where a glob could supply another value.
+                if constant.attrs().next().is_some() {
+                    return None;
+                }
+                let ty = constant.ty()?.syntax().text().to_string();
+                if !is_integer_type(ty.trim()) {
+                    return None;
+                }
+                let ast::Expr::Literal(literal) = constant.body()? else {
+                    return None;
+                };
+                let value = parse_integer(&literal.syntax().text().to_string())?;
+                if value < 0 {
+                    return None;
+                }
+                found = Some(value);
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 fn single_segment(path: &ast::PathExpr) -> Option<String> {

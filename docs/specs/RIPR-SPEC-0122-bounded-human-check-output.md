@@ -626,11 +626,13 @@ the function, token for token:
 - the old expression in the same place;
 - `true`/`false` for an operand added to an `&&`/`||` chain;
 - `false` for an added `if`, `else if` or guarded match arm whose branch is
-  new, and `true` when the added condition guards code that ran before. Other `if` statements added beside it do not matter;
+  new, and `true` when the added condition guards code that ran before. Two
+  guards added together leave it unknown, because the other one still answers;
 - for a changed constant, the consumer's comparison with the old literal,
   when the consuming function did not change.
 
-Every other constant the two conditions read must be unchanged as well.
+Every other constant the function reads must be unchanged as well, through the
+constants it is made of, its imports and the diff's other files.
 Otherwise the old condition is unknown: a rewrite such as swapped branches or
 a clamp turned into a guard can give the same result at the value the
 conditions alone would suggest.
@@ -939,17 +941,18 @@ an added guard or `||` operand, or `true` for an added `&&` operand; text that
 is not one Rust expression is a usage error, as is a `--kind` other than
 `predicate`. Integer parameters and `&str` lengths compared with an integer
 literal, a file-root constant or each other are tried at the new limit, the
-old limit, then up to two steps from each, inside the parameter type's range.
+old limit, up to two steps from each, then next to the function's other integer
+literals, inside the parameter type's range.
 A length in characters and one in bytes are not compared with each other. The
 new limit keeps the text described above. Otherwise:
 
 - the `expected` label reads "with the old `C` it returns `N`", or "without
   this condition it returns `N`", instead of naming the neighbor operator;
 - an input for which ripr can tell that the owner returns the same value
-  either way (equal constants or integer arithmetic, or a return reached
-  before the comparison) is skipped, and when none is left the stub is
-  refused as `same_old_output`. A result ripr cannot evaluate, such as a
-  helper call, is not checked;
+  either way is skipped: equal constants, equal integer arithmetic that stays
+  in its type's range, or a return reached before the comparison. When none is
+  left the stub is refused as `same_old_output`. A result ripr cannot evaluate
+  (a helper call, a `let`, an input the stub leaves open) is not checked;
 - two conditions that agree for every value are refused as `same_condition`;
 - an input that cannot be written as a value states the condition in its
   fill-in label, and two conditions that cannot be compared are named

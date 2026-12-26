@@ -34,7 +34,10 @@
 use super::super::seams::RepoSeam;
 use super::super::syntax::fn_signature::OwnerSignature;
 use super::super::syntax::parse_clean_source_file;
+use super::is_integer_type;
+use super::length_inputs::root_constant;
 use super::match_inputs::{full_use_path, mentions, parse_integer, unit_variants, unraw};
+use super::separating::type_range;
 use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, TextRange, TextSize};
 
@@ -51,6 +54,9 @@ enum Val {
 
 struct Context<'a> {
     file: &'a SourceFile,
+    /// The integer parameters with their type's range, and the owner, for
+    /// comparing two results.
+    owner: Option<(&'a ast::Fn, &'a OwnerSignature)>,
     /// `(parameter, written text, value)` for each input the stub wrote.
     inputs: Vec<(String, String, Option<Val>)>,
     allow_paths: bool,
@@ -326,6 +332,7 @@ pub(super) fn expected_value(
     }
     let mut context = Context {
         file: &file,
+        owner: Some((&owner, signature)),
         inputs: inputs
             .iter()
             .map(|(name, text)| (name.clone(), text.clone(), input_value(text, &file)))
@@ -421,6 +428,7 @@ pub(in crate::analysis) fn condition_value(
 ) -> Option<bool> {
     let context = Context {
         file,
+        owner: None,
         inputs: inputs
             .iter()
             .map(|(name, text)| (name.clone(), text.clone(), input_value(text, file)))
@@ -624,10 +632,26 @@ impl Context<'_> {
     /// The value of a written parameter named by a bare path.
     fn param_value(&self, expr: &ast::Expr) -> Option<Val> {
         let name = self.param_name(expr)?;
-        self.inputs
+        let input = self
+            .inputs
             .iter()
-            .find(|(input, _, _)| unraw(input) == unraw(&name))
-            .and_then(|(_, _, value)| value.clone())
+            .find(|(input, _, _)| unraw(input) == unraw(&name));
+        match input {
+            Some((_, text, value)) => value
+                .clone()
+                .or_else(|| self.named_constant(text).map(Val::Int)),
+            None if self.is_parameter(&name) => None,
+            None => self.named_constant(&name).map(Val::Int),
+        }
+    }
+
+    fn is_parameter(&self, name: &str) -> bool {
+        self.owner.is_some_and(|(_, signature)| {
+            signature
+                .params
+                .iter()
+                .any(|param| param.name.as_deref().map(unraw) == Some(unraw(name)))
+        })
     }
 
     fn param_name(&self, expr: &ast::Expr) -> Option<String> {
@@ -643,43 +667,90 @@ impl Context<'_> {
 
     /// The text that stands for a returned expression.
     fn result(&self, expr: &ast::Expr) -> Option<String> {
-        let constant = self.constant(expr);
-        let Some(comparison) = self.compares.filter(|_| constant.is_none()) else {
-            return constant;
+        let Some(comparison) = self.compares else {
+            return self.constant(expr);
         };
         if let Some(value) = self.condition(expr) {
             return Some(value.to_string());
         }
-        if let Some(value) = self.arithmetic(expr) {
+        if let Some((value, _)) = self.arithmetic(expr) {
             return Some(value.to_string());
+        }
+        if let Some(constant) = self.constant(expr) {
+            return Some(constant);
         }
         let range = expr.syntax().text_range();
         (!range.contains_range(comparison)).then(|| format!("the expression at {range:?}"))
     }
 
-    /// `+`, `-` and `*` on integer literals and written parameters.
-    fn arithmetic(&self, expr: &ast::Expr) -> Option<i128> {
+    /// Integer arithmetic on literals, constants and written parameters, with
+    /// the range of its type when an operand shows it. `None` where a step
+    /// leaves that range: the code panics or wraps there.
+    fn arithmetic(&self, expr: &ast::Expr) -> Option<(i128, Option<(i128, i128)>)> {
+        let within = |value: i128, range: Option<(i128, i128)>| {
+            range
+                .is_none_or(|(low, high)| (low..=high).contains(&value))
+                .then_some((value, range))
+        };
         match expr {
             ast::Expr::ParenExpr(paren) => self.arithmetic(&paren.expr()?),
             ast::Expr::PrefixExpr(prefix) if prefix.op_kind()? == ast::UnaryOp::Neg => {
-                self.arithmetic(&prefix.expr()?)?.checked_neg()
+                let (value, range) = self.arithmetic(&prefix.expr()?)?;
+                within(value.checked_neg()?, range)
+            }
+            ast::Expr::CastExpr(cast) => {
+                let (value, _) = self.arithmetic(&cast.expr()?)?;
+                let ty = cast.ty()?.syntax().text().to_string();
+                is_integer_type(&ty)
+                    .then(|| within(value, Some(type_range(&ty))))
+                    .flatten()
             }
             ast::Expr::BinExpr(bin) => {
                 let ast::BinaryOp::ArithOp(op) = bin.op_kind()? else {
                     return None;
                 };
-                let (lhs, rhs) = (self.arithmetic(&bin.lhs()?)?, self.arithmetic(&bin.rhs()?)?);
-                match op {
+                let (lhs, left) = self.arithmetic(&bin.lhs()?)?;
+                let (rhs, right) = self.arithmetic(&bin.rhs()?)?;
+                let value = match op {
                     ast::ArithOp::Add => lhs.checked_add(rhs),
                     ast::ArithOp::Sub => lhs.checked_sub(rhs),
                     ast::ArithOp::Mul => lhs.checked_mul(rhs),
+                    ast::ArithOp::Div => lhs.checked_div(rhs),
+                    ast::ArithOp::Rem => lhs.checked_rem(rhs),
                     _ => None,
-                }
+                };
+                within(value?, left.or(right))
             }
-            _ => match self.operand(expr)? {
-                Val::Int(value) => Some(value),
-                _ => None,
-            },
+            _ => {
+                let Val::Int(value) = self.operand(expr)? else {
+                    return None;
+                };
+                let range = self.param_name(expr).and_then(|name| {
+                    let (_, signature) = self.owner?;
+                    let param = signature
+                        .params
+                        .iter()
+                        .find(|param| param.name.as_deref().map(unraw) == Some(unraw(&name)))?;
+                    let ty = param.ty.trim();
+                    is_integer_type(ty).then(|| type_range(ty))
+                });
+                Some((value, range))
+            }
+        }
+    }
+
+    /// The value of `NAME`, `NAME + 1` or `NAME - 1` for a constant this file
+    /// shows, while two results are compared.
+    fn named_constant(&self, text: &str) -> Option<i128> {
+        self.compares?;
+        let (owner, _) = self.owner?;
+        let mut words = text.split_whitespace();
+        let value = root_constant(self.file, owner, words.next()?)?;
+        match (words.next(), words.next(), words.next()) {
+            (None, None, None) => Some(value),
+            (Some("+"), Some(step), None) => value.checked_add(parse_integer(step)?),
+            (Some("-"), Some(step), None) => value.checked_sub(parse_integer(step)?),
+            _ => None,
         }
     }
 
@@ -715,6 +786,11 @@ impl Context<'_> {
                     let name = path_node.segment()?.name_ref()?.text().to_string();
                     if name == "None" {
                         return Some(name);
+                    }
+                    if self.compares.is_some()
+                        && let Some(Val::Int(value)) = self.param_value(expr)
+                    {
+                        return Some(value.to_string());
                     }
                     return self
                         .inputs

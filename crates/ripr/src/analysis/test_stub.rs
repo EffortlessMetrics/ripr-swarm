@@ -213,7 +213,7 @@ impl TestStubRefusal {
                 "the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them"
             }
             Self::SameOldOutput => {
-                "the function returns the same value with the old and the new condition for every input ripr tried, so asserting on that return value cannot distinguish them"
+                "the function returns the same value with the old and the new condition for every input ripr tried, so none of them tells the two apart"
             }
             Self::SameCondition => {
                 "the old and the new condition give the same answer for every input, so no test can distinguish them"
@@ -1751,6 +1751,21 @@ fn boundary_inputs(seam: &RepoSeam, signature: &OwnerSignature) -> Vec<(String, 
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// The node's tokens with one space between them, without comments.
+fn spaced_tokens(node: &ra_ap_syntax::SyntaxNode) -> String {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            !matches!(
+                token.kind(),
+                ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT
+            )
+        })
+        .map(|token| token.text().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The constant or literal a written value starts with: `10` for `-10`,

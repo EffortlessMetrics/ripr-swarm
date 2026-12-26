@@ -721,6 +721,15 @@ impl ChangedLineIndex {
         self.files.get(path)
     }
 
+    /// Each changed file with its changed new-side lines.
+    pub fn changed_files(
+        &self,
+    ) -> impl Iterator<Item = (&str, &std::collections::BTreeSet<usize>)> {
+        self.files
+            .iter()
+            .map(|(path, lines)| (path.as_str(), lines))
+    }
+
     /// Record the removed lines of one changed file, each as its place in the
     /// new file and its text.
     pub fn record_removed_lines(

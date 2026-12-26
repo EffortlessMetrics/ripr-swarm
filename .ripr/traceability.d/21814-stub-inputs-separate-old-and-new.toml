@@ -16,6 +16,7 @@ tests = [
   "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_second_edit_in_the_function_leaves_the_old_side_unknown",
   "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_function_is_new_only_when_the_diff_removes_no_old_form_of_it",
   "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_changed_constant_names_the_old_limit",
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_constant_changed_out_of_sight_leaves_the_old_side_unknown",
   "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::an_input_where_both_versions_return_the_same_is_not_suggested",
   "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_condition",
   "crates/ripr/tests/agent_stub_at_disclosure.rs::check_and_its_stub_suggest_an_input_that_tells_old_from_new",

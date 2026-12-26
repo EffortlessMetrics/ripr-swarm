@@ -19,6 +19,7 @@
 //!   When the two conditions cannot be compared, it says that instead of
 //!   naming the new boundary.
 
+use super::super::facts::rust_source_text;
 use super::super::seams::{RepoSeam, SeamKind};
 use super::super::syntax::fn_signature::{
     ComparisonFact, OwnerSignature, single_comparison, single_logical,
@@ -27,8 +28,8 @@ use super::super::syntax::parse_clean_source_file;
 use super::length_inputs::{self, MAX_LENGTH, Side};
 use super::match_inputs::parse_integer;
 use super::{boundary_names_hold, is_integer_type, one_line};
-use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast;
+use ra_ap_syntax::{AstNode, TextSize};
 
 /// One way to tell the changed condition from the old one.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +137,7 @@ pub(super) fn compare(
     let Some(comparison) = single_comparison(seam.expression()) else {
         return Some(Comparison::Differ(vec![logical(seam, &new, was, &old)]));
     };
+    let others = integers_near(seam, source);
     let Old::Compares(old_comparison) = &old else {
         let Old::Always(value) = old else {
             return Some(Comparison::Differ(vec![Some(unread(&new, was))]));
@@ -145,6 +147,7 @@ pub(super) fn compare(
             new: &new,
             was: None,
             old: Truth::Always(value),
+            others,
         };
         return Some(question.answer(&comparison, sides.0));
     };
@@ -156,6 +159,7 @@ pub(super) fn compare(
             op: Op::read(&old_comparison.op)?,
             sides: old_sides?,
         },
+        others,
     };
     Some(question.answer(&comparison, new_sides))
 }
@@ -284,6 +288,10 @@ impl Operand {
         match self {
             Self::Param { range, .. } => *range,
             Self::Length { .. } => (0, MAX_LENGTH),
+            // The length of a collection, a slice or an iterator.
+            Self::Text(text) if text.ends_with(". len ( )") || text.ends_with(". count ( )") => {
+                (0, i128::MAX)
+            }
             _ => (i128::MIN, i128::MAX),
         }
     }
@@ -347,9 +355,48 @@ fn sides(
     (new, pair())
 }
 
+/// The integer literals of the function around the seam, few enough to try.
+fn integers_near(seam: &RepoSeam, source: &str) -> Vec<i128> {
+    let source = rust_source_text(source.as_bytes());
+    let numbers = || {
+        let file = parse_clean_source_file(source.text.as_ref())?.tree();
+        let offset = TextSize::try_from(seam.byte_offset()).ok()?;
+        let owner = file
+            .syntax()
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|function| function.syntax().text_range().contains(offset))
+            .max_by_key(|function| function.syntax().text_range().start())?;
+        let mut numbers = Vec::new();
+        for literal in owner
+            .body()?
+            .syntax()
+            .descendants()
+            .filter_map(ast::Literal::cast)
+        {
+            let Some(value) = parse_integer(&literal.syntax().text().to_string()) else {
+                continue;
+            };
+            let negative = literal
+                .syntax()
+                .parent()
+                .and_then(ast::PrefixExpr::cast)
+                .is_some_and(|prefix| prefix.op_kind() == Some(ast::UnaryOp::Neg));
+            let value = if negative { -value } else { value };
+            if !numbers.contains(&value) {
+                numbers.push(value);
+            }
+        }
+        Some(numbers)
+    };
+    let mut numbers = numbers().unwrap_or_default();
+    numbers.truncate(8);
+    numbers
+}
+
 /// The values of an integer type. `isize` and `usize` read as 64-bit, and the
 /// upper half of `u128` is out of reach, which only drops candidates.
-fn type_range(ty: &str) -> (i128, i128) {
+pub(super) fn type_range(ty: &str) -> (i128, i128) {
     match ty {
         "u8" => (0, u8::MAX.into()),
         "u16" => (0, u16::MAX.into()),
@@ -374,6 +421,9 @@ struct Question<'a> {
     /// The old condition's text; `None` when there was no condition.
     was: Option<&'a str>,
     old: Truth,
+    /// Integers the function reads elsewhere. An earlier branch may answer
+    /// for every value near the changed limits, and not past its own.
+    others: Vec<i128>,
 }
 
 /// The two operands of the changed comparison, the free one first.
@@ -487,7 +537,11 @@ impl Question<'_> {
         let neighbors = [-1, 1, -2, 2]
             .into_iter()
             .flat_map(|step| limits.map(|at| at.and_then(|at| at.checked_add(step))));
-        for value in limits.into_iter().chain(neighbors).flatten() {
+        let others = self
+            .others
+            .iter()
+            .flat_map(|at| [Some(*at), at.checked_sub(1), at.checked_add(1)]);
+        for value in limits.into_iter().chain(neighbors).chain(others).flatten() {
             if seen.contains(&value)
                 || value < low
                 || value > high
@@ -669,6 +723,10 @@ fn string_of(length: i128, pattern: &str) -> String {
     format!("\"{text}\"")
 }
 
+/// `text` with one space between tokens. A literal keeps its own spaces.
 fn squash(text: &str) -> String {
-    text.split_whitespace().collect()
+    let Some(expr) = parse_condition(text) else {
+        return text.trim().to_string();
+    };
+    super::spaced_tokens(expr.syntax())
 }

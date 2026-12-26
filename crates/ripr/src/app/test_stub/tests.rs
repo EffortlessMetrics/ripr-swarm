@@ -662,10 +662,14 @@ fn limited_journey_hidden_unique_stub_is_not_projected() -> Result<(), String> {
         selected_inventory_calls,
         "hidden unique route must add no classified inventory lookup"
     );
-    assert!(
-        routes.contains(&selected_route),
-        "selected full decision preserved"
-    );
+    // The selected route is the full decision. Read with the diff, it also
+    // names the inputs that tell the old condition from the new (#21814).
+    let mut full = selected_route;
+    let StubRouteDecision::Stub { preview, .. } = &mut full.decision else {
+        return Err(format!("selected stub route: {full:?}"));
+    };
+    preview.derived_inputs = vec!["qty = 10".to_string()];
+    assert!(routes.contains(&full), "{routes:?}");
     INVENTORY_ENTRY_FACTS_CALLS.with(|count| count.set(original_count));
     assert!(routes.iter().all(|route| route.finding_id != hidden.id));
     assert!(routes.iter().any(

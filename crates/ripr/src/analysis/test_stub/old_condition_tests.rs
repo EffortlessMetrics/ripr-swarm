@@ -129,7 +129,7 @@ fn a_moved_limit_or_added_guard_changes_the_suggested_input() -> Result<(), Stri
             "pub fn owner(name: &str) -> bool {\n    name.len() >= 5\n}\n".to_string(),
             "name.len() >= 5",
             "name.len() >= 3",
-            "name = \"xxxx\"",
+            "name = \"xxx\"",
             true,
         ),
     ];
@@ -203,7 +203,7 @@ fn a_label_states_the_condition_when_no_value_can_be_written() -> Result<(), Str
             method("self.len > 5"),
             "self.len > 5",
             "self.len > 7",
-            "set it so `subject.len == 6`",
+            "set it so `subject.len == 7`",
         ),
         (
             method("self.len > 5"),
@@ -361,12 +361,6 @@ fn an_added_condition_was_false_unless_it_wraps_code_that_ran() -> Result<(), St
             "    if v > 9 {\n        return 1;\n    } else if v < 0 {\n        return 3;\n    }\n    2",
             was("false"),
         ),
-        // Two guards added together.
-        (
-            "    v",
-            "    if v < 0 {\n        return 0;\n    }\n    if v > 9 {\n        return 9;\n    }\n    v",
-            was("false"),
-        ),
         (
             "    match v {\n        1 => 5,\n        _ => 6,\n    }",
             "    match v {\n        1 if v < 0 => 5,\n        _ => 6,\n    }",
@@ -387,6 +381,17 @@ fn an_added_condition_was_false_unless_it_wraps_code_that_ran() -> Result<(), St
         (
             "    v",
             "    if v < 0 {\n        v\n    } else {\n        v\n    }",
+            OldSide::Unknown,
+        ),
+        // Two guards added together: without one, the other still answers.
+        (
+            "    v",
+            "    if v < 0 {\n        return 0;\n    }\n    if v < 9 {\n        return 9;\n    }\n    v",
+            OldSide::Unknown,
+        ),
+        (
+            "    v",
+            "    if v < 0 {\n        return 0;\n    } else if v < 9 {\n        return 9;\n    }\n    v",
             OldSide::Unknown,
         ),
         // An added condition behind another added one.
@@ -469,6 +474,17 @@ fn a_function_is_new_only_when_the_diff_removes_no_old_form_of_it() -> Result<()
     // Renamed in this file.
     let renamed = returns_bool("v >= 10").replace("owner", "older");
     assert_eq!(side(&renamed, &new, "v >= 11")?, OldSide::Unknown);
+    // Its `impl` was renamed, with the `fn` line unchanged.
+    let method = |ty: &str, limit: &str| {
+        format!(
+            "pub struct A;\npub struct B;\nimpl {ty} {{\n    pub fn owner(v: i64) -> bool {{\n        v >= {limit}\n    }}\n}}\n"
+        )
+    };
+    let index = diff("src/lib.rs", &method("A", "10"), &method("B", "11"));
+    assert_eq!(
+        side_in(&index, None, &method("B", "11"), "v >= 11")?,
+        OldSide::Unknown
+    );
     // Moved here from another file.
     let mut moved = diff("src/lib.rs", "", &new);
     moved.record_removed_lines(
@@ -532,6 +548,45 @@ fn a_changed_constant_names_the_old_limit() -> Result<(), String> {
     Ok(())
 }
 
+/// A constant can change without its own declaration doing so.
+#[test]
+fn a_constant_changed_out_of_sight_leaves_the_old_side_unknown() -> Result<(), String> {
+    let owner = |op: &str| format!("pub fn owner(v: i64) -> bool {{\n    v {op} MAX\n}}\n");
+    let same = "pub const MAX: i64 = 10;\n";
+    let cases = [
+        (same, same, was("v > MAX")),
+        (
+            "const BASE: i64 = 10;\nconst MAX: i64 = BASE;\n",
+            "const BASE: i64 = 11;\nconst MAX: i64 = BASE;\n",
+            OldSide::Unknown,
+        ),
+        (
+            "mod a { pub const MAX: i64 = 10; }\nmod b { pub const MAX: i64 = 11; }\nuse a::MAX;\n",
+            "mod a { pub const MAX: i64 = 10; }\nmod b { pub const MAX: i64 = 11; }\nuse b::MAX;\n",
+            OldSide::Unknown,
+        ),
+    ];
+    for (old, new, expected) in cases {
+        let new = format!("{new}{}", owner(">="));
+        assert_eq!(
+            side(&format!("{old}{}", owner(">")), &new, "v >= MAX")?,
+            expected,
+            "{new}"
+        );
+    }
+    // A constant the body returns changed with the limit.
+    let capped = |cap: &str, limit: &str| {
+        format!(
+            "const CAP: i64 = {cap};\npub fn owner(v: i64) -> i64 {{\n    if v >= {limit} {{\n        return CAP;\n    }}\n    v\n}}\n"
+        )
+    };
+    assert_eq!(
+        side(&capped("10", "10"), &capped("11", "11"), "v >= 11")?,
+        OldSide::Unknown
+    );
+    Ok(())
+}
+
 /// The conditions differ at the boundary or beside it, but the results do not.
 #[test]
 fn an_input_where_both_versions_return_the_same_is_not_suggested() -> Result<(), String> {
@@ -544,6 +599,14 @@ fn an_input_where_both_versions_return_the_same_is_not_suggested() -> Result<(),
         (
             "    if v <= 5 {\n        return 7;\n    }\n    if v == 5 {\n        return 8;\n    }\n    9",
             "v == 5",
+        ),
+        (
+            "    if v == 0 {\n        return 0;\n    }\n    v * 15 / 100",
+            "v == 0",
+        ),
+        (
+            "    if v == 0 {\n        return 0;\n    }\n    (v as i32 as i64) * 2",
+            "v == 0",
         ),
         // An earlier branch answers first.
         (
@@ -573,7 +636,25 @@ fn an_input_where_both_versions_return_the_same_is_not_suggested() -> Result<(),
             stub.derived_inputs
         );
     }
+    // The old code panics at the limit, so the results do differ.
+    let underflow = "pub fn owner(v: u32) -> u32 {\n    if v == 0 {\n        return 0;\n    }\n    v * (v - 1)\n}\n";
+    assert_eq!(
+        stub(underflow, "v == 0", "false")?.derived_inputs,
+        ["v = 0"]
+    );
+    // A limit and a result named by a constant.
+    let clamp = "const MAX: i64 = 10;\npub fn owner(v: i64) -> i64 {\n    if v >= MAX {\n        return MAX;\n    }\n    v\n}\n";
+    assert_eq!(
+        stub(clamp, "v >= MAX", "false")?.derived_inputs,
+        ["v = MAX + 1"]
+    );
     let moved = [
+        // Every value near the limit meets an earlier branch.
+        (
+            "    if v <= 100 {\n        return 5;\n    }\n    if v > 40 {\n        return 3;\n    }\n    v",
+            "v > 40",
+            "v = 101",
+        ),
         (
             "    if v <= 0 {\n        return 0;\n    }\n    v * 2",
             "v <= 0",
@@ -598,6 +679,15 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
     let shadowed = "pub fn owner(v: u8) -> i16 {\n    let v = v as i16 - 200;\n    if v < 0 {\n        return 7;\n    }\n    v * 2\n}\n";
     let shadowed = stub(shadowed, "v < 0", "false")?;
     assert!(shadowed.derived_inputs.is_empty());
+    // Only the text inside the string changed.
+    let spaces = "pub fn owner(v: &str) -> bool {\n    v == \"a,b\"\n}\n";
+    assert!(stub(spaces, "v == \"a,b\"", "v == \"a, b\"").is_ok());
+    // A length is never negative, so these two are the same condition.
+    let length = "pub fn owner(v: &[u8]) -> bool {\n    v.len() > 0\n}\n";
+    assert_eq!(
+        stub(length, "v.len() > 0", "v.len() != 0").err().as_deref(),
+        Some("same_condition")
+    );
     let units = "pub fn owner(s: &str) -> bool {\n    s.chars().count() > 5\n}\n";
     let units = stub(units, "s.chars().count() > 5", "s.len() > 5")?;
     assert!(units.derived_inputs.is_empty());
