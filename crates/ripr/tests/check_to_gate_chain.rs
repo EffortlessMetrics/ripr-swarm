@@ -1984,6 +1984,18 @@ fn gate_check_root_holding_the_changed_package_still_blocks() -> Result<(), Stri
     if scoped.status.code() != Some(0) {
         return Err(diagnose("--root py with its own pyproject.toml", &scoped));
     }
+    // A JavaScript workspace marked only by its workspace file is one too.
+    let web = root.join("web");
+    std::fs::create_dir_all(&web).map_err(|error| format!("create web: {error}"))?;
+    std::fs::write(web.join("pnpm-workspace.yaml"), "packages:\n  - apps/*\n")
+        .map_err(|error| format!("write pnpm workspace: {error}"))?;
+    let scoped = run_ripr(
+        root,
+        &["gate", "check", "--root", "web", "--base", "HEAD~1"],
+    )?;
+    if scoped.status.code() != Some(0) {
+        return Err(diagnose("--root web with its own pnpm workspace", &scoped));
+    }
     Ok(())
 }
 
