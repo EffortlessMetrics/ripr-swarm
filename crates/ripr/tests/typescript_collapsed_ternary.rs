@@ -464,3 +464,151 @@ fn a_collapse_whose_arm_moved_to_a_callee_does_not_claim_the_arm_is_gone() -> Re
     }
     Ok(())
 }
+
+/// The check report of a one-line change on line `line` of `owner`.
+fn line_report(
+    label: &str,
+    owner: &str,
+    (line, old): (usize, &str),
+    test: &str,
+) -> Result<Value, String> {
+    let count = owner.lines().count();
+    let body: String = owner
+        .lines()
+        .enumerate()
+        .map(|(index, text)| {
+            if index + 1 == line {
+                format!("-{old}\n+{text}\n")
+            } else {
+                format!(" {text}\n")
+            }
+        })
+        .collect();
+    let diff = format!(
+        "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,{count} +1,{count} @@\n{body}"
+    );
+    check_report(label, owner, &diff, test)
+}
+
+/// #21117: every rule that withdraws credit because no tested input separates
+/// the versions has the same problem as the collapse: the only call ripr could
+/// suggest is the one the test already makes. Each row's packet used to be
+/// complete. Its credited twin differs only in the tested arguments.
+#[test]
+fn a_change_no_tested_input_separates_offers_no_repair_packet() -> Result<(), String> {
+    let two = |types: &str, result: &str, body: &str| {
+        format!("export function f({types}): {result} {{\n  return {body};\n}}\n")
+    };
+    let flags = "a: boolean, b: boolean";
+    let numbers = "a: number, b: number";
+    let json = "export function f(a: string): any {\n  try {\n    return JSON.parse(a);\n  } catch {\n    return a + 'y';\n  }\n}\n".to_string();
+    // (label, owner, changed line, its old text, same-value call, separating call)
+    type Case<'a> = (
+        &'a str,
+        String,
+        usize,
+        &'a str,
+        (&'a str, &'a str),
+        (&'a str, &'a str),
+    );
+    let cases: [Case<'_>; 8] = [
+        (
+            "dropped conjunct",
+            two(flags, "boolean", "a"),
+            2,
+            "  return a && b;",
+            ("f(true, true)", "true"),
+            ("f(true, false)", "true"),
+        ),
+        (
+            "added conjunct",
+            two(flags, "boolean", "a && b"),
+            2,
+            "  return a;",
+            ("f(true, true)", "true"),
+            ("f(true, false)", "false"),
+        ),
+        (
+            "dropped term",
+            two(numbers, "number", "a"),
+            2,
+            "  return a + b;",
+            ("f(1, 0)", "1"),
+            ("f(1, 2)", "1"),
+        ),
+        (
+            "dropped term after a product",
+            two(numbers, "number", "a * 2"),
+            2,
+            "  return a * 2 + b;",
+            ("f(1, 0)", "2"),
+            ("f(1, 2)", "2"),
+        ),
+        (
+            "swapped rounding",
+            two("a: number", "number", "Math.ceil(a)"),
+            2,
+            "  return Math.floor(a);",
+            ("f(2)", "2"),
+            ("f(2.5)", "3"),
+        ),
+        (
+            "removed rounding",
+            two("a: number", "number", "a"),
+            2,
+            "  return Math.floor(a);",
+            ("f(2)", "2"),
+            ("f(2.5)", "2.5"),
+        ),
+        (
+            "compared operand",
+            two("ok: boolean, a: number", "boolean", "ok && a >= 5"),
+            2,
+            "  return ok && a > 5;",
+            ("f(true, 9)", "true"),
+            ("f(true, 5)", "true"),
+        ),
+        (
+            "JSON.parse catch arm",
+            json,
+            5,
+            "    return a + 'x';",
+            ("f('1')", "1"),
+            ("f('{')", "'{y'"),
+        ),
+    ];
+    for (label, owner, line, old, same, separating) in &cases {
+        let slug = label.replace([' ', '.'], "-");
+        let changed = owner
+            .lines()
+            .nth(line - 1)
+            .ok_or_else(|| format!("{label}: no line {line}"))?
+            .trim()
+            .trim_end_matches(';');
+        let report = line_report(&slug, owner, (*line, old), &test_file("f", &[*same]))?;
+        no_repair_packet(label, &report, changed)?;
+
+        let report = line_report(&slug, owner, (*line, old), &test_file("f", &[*separating]))?;
+        let class = &report["findings"][0]["classification"];
+        if class != "exposed" {
+            return Err(format!(
+                "{label}: a separating test is not credited: {class}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// #21117 control: the rules only withdraw an exact check. Where the related
+/// check is weak, the same edit still names the value to assert.
+#[test]
+fn a_weak_check_on_a_dropped_conjunct_keeps_its_target_check() -> Result<(), String> {
+    let owner = "export function f(a: boolean, b: boolean): boolean {\n  return a;\n}\n";
+    let test = "import { expect, test } from 'vitest';\nimport { f } from '../src/lib';\ntest('case', () => {\n  expect(f(true, false)).toBeDefined();\n});\n";
+    let report = line_report("weak-check", owner, (2, "  return a && b;"), test)?;
+    let finding = &report["findings"][0];
+    if finding["missing_discriminators"][0]["value"] != "return value == a" {
+        return Err(format!("the target check is gone: {finding}"));
+    }
+    Ok(())
+}

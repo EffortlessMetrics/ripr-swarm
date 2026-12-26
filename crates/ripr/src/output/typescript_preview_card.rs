@@ -342,7 +342,7 @@ fn suggested_assertion_shape(
             *step,
             crate::domain::TERNARY_COMPARISON_NEXT_STEP
                 | crate::domain::RETURNED_LITERAL_NEXT_STEP
-                | crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP
+                | crate::domain::INPUT_NOT_SHOWN_NEXT_STEP
         )
     }) {
         return step.to_string();

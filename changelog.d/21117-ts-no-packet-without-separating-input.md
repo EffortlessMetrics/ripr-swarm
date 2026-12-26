@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: when ripr says no tested input tells the old and the new code apart (a dropped `&&` condition or `+` term, a changed rounding call, a comparison inside a returned expression, a `catch` arm no test enters), the finding no longer comes with a "complete" repair packet that suggests the call the related test already makes. Its next step now asks for an input on which the versions differ (#21117).

@@ -93,7 +93,9 @@ absorbs an addend below 2^-52 of its own magnitude (`6499 + 1e-13 ===
 reads `weakly_exposed`, discrimination `weak`, and its missing line names
 the term and asks for an input that makes it non-zero. The discriminate
 summary then says a change-specific rule withdrew the credit and repeats
-that line, as it does after RIPR-SPEC-0246 rule 1.
+that line, as it does after RIPR-SPEC-0246 rule 1. No missing discriminator is
+named and no repair packet is offered, here and in rule 2: its target shape
+would be the call the related test already makes (#21117, RIPR-SPEC-0243).
 
 **Early-exit clause (#18186).** A call witnesses the term only when it
 reaches the changed line. Every `return` or `throw` that precedes the changed

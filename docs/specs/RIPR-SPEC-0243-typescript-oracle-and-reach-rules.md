@@ -3545,6 +3545,18 @@ and it is not shown to tell the versions apart. The next step asks for an input
 on which the versions differ and says the edit may be behavior-preserving when
 there is none (#20257).
 
+The same holds for every post-ladder rule that withdraws the credit because no
+tested input is shown to tell the versions apart (#21117): an arm or a default
+no call enters, a loop scale over elements that sum to zero, a collapsed
+condition, a `catch` arm, an added search element or replace call, and a
+dropped `&&` / `||` operand here; the spread override, the operand comparison,
+the neutral operand and the `??` fallback of RIPR-SPEC-0246; the additive term
+and the rounding call of RIPR-SPEC-0248. Each keeps its own missing line, names
+no missing discriminator, offers no repair packet and shares that next step
+where the finding stays `weakly_exposed`. A rule that asks for another
+assertion on the same input (an identity check, an uncloned result, an
+independent expected value) is not one of these.
+
 ### Static limits
 
 `static_limit_for_change` picks at most one limit, in order:
@@ -6287,7 +6299,9 @@ keys); do not take the next number.
   arm only, and arms that differ only by whitespace inside a string, a nested
   template or a regex literal (still a collapse, withheld when not entered),
   and, for #20257, an arm that moved into a guard or a changed callee and the
-  absence of a repair packet. Fixtures `typescript_vitest_collapsed_ternary_unentered` and
+  absence of a repair packet, which it also checks for the other
+  input-seeking rules (#21117), each beside a credited twin that passes a
+  separating input. Fixtures `typescript_vitest_collapsed_ternary_unentered` and
   `typescript_vitest_collapsed_ternary_entered_control` pin the production
   `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
 
@@ -6454,6 +6468,9 @@ keys); do not take the next number.
   `classifier.rs` withdraws the credit and marks the verdict
   `input_not_shown`, which leaves `missing_discriminators` empty so the
   repair packet stays withheld.
+- #21117: `TsLadderVerdict::withhold_for_input` in `classifier.rs` is the one
+  way these rules withdraw credit; it sets `input_not_shown` and the shared
+  next step together.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

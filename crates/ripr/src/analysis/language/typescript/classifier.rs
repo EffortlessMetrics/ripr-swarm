@@ -14329,6 +14329,20 @@ struct TsLadderVerdict {
     input_not_shown: bool,
 }
 
+impl TsLadderVerdict {
+    /// Withdraws the credit because no tested input is shown to tell the
+    /// versions apart; `missing` names the input. The related test's own call
+    /// is then not a repair target: a shape built from it would repeat a test
+    /// the user already has (#20257, #21117), so no target shape is named.
+    fn withhold_for_input(&mut self, missing: String) {
+        self.class = ExposureClass::WeaklyExposed;
+        self.discriminate_state = StageState::Weak;
+        self.missing = vec![missing];
+        self.input_not_shown = true;
+        self.next_step = Some(crate::domain::INPUT_NOT_SHOWN_NEXT_STEP.to_string());
+    }
+}
+
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
@@ -14438,9 +14452,7 @@ fn ts_apply_post_ladder_rules(
     if !matches!(context.probe_shape.family, ProbeFamily::Predicate)
         && let Some(guard) = ts_unentered_guard(context).or_else(|| ts_unrendered_jsx_arm(context))
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![guard.missing(&context.owner.name)];
+        verdict.withhold_for_input(guard.missing(&context.owner.name));
         return;
     }
     // #20152 case 1: a loop body that only scales the loop variable into
@@ -14461,9 +14473,7 @@ fn ts_apply_post_ladder_rules(
         && let Some(observed_calls) = ts_loop_scale_observed(context, &scale)
     {
         let observed = observed_calls.join(", ");
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
+        verdict.withhold_for_input(format!(
             "The change to `{}` only changes `{}` from `{} * {}` to `{} * {}` in the loop over `{}`, and every related test call passes an array whose scaled elements sum to the same `{}` on both versions: observed `{}` calls: {}. The returned value is the same, so no assertion can observe it. Add a case whose array elements do not sum to zero.",
             context.owner.name,
             scale.accumulator,
@@ -14475,25 +14485,21 @@ fn ts_apply_post_ladder_rules(
             scale.accumulator,
             context.owner.name,
             observed
-        )];
+        ));
         return;
     }
     // #15393: a changed default parameter value no related call lets apply.
     if let Some(unused) = ts_unused_default(context) {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![ts_unused_default_missing(&context.owner.name, &unused)];
+        verdict.withhold_for_input(ts_unused_default_missing(&context.owner.name, &unused));
         return;
     }
     // RIPR-SPEC-0246 rule 6: a changed line in a `catch` arm no related test
     // can make run.
     if ts_catch_arm_unreached(context) {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
+        verdict.withhold_for_input(format!(
             "The change to `{}` sits inside a `catch` arm, and no related test file shows a throwing or rejecting signal, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test whose call throws or rejects.",
             context.owner.name
-        )];
+        ));
         return;
     }
     // #13726: a condition replaced by `true` or `false` changes behavior
@@ -14519,20 +14525,16 @@ fn ts_apply_post_ladder_rules(
             ) == Some(false)
         })
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![collapsed.limitation(&context.owner.name)];
+        verdict.withhold_for_input(collapsed.limitation(&context.owner.name));
         return;
     }
     // #17777: a changed line in a `catch` arm that guards only
     // `JSON.parse(param)`, where every related owner call passes valid JSON.
     if let Some(param) = ts_catch_arm_json_parse_unreached(context) {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
+        verdict.withhold_for_input(format!(
             "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.",
             context.owner.name
-        )];
+        ));
         return;
     }
     // #18457: a changed line inside a closure the owner only hands to a call
@@ -14580,9 +14582,7 @@ fn ts_apply_post_ladder_rules(
             context.workspace_root,
         )
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
+        verdict.withhold_for_input(format!(
             "The change to `{}` only sets or drops `{}: {}` after spreading `{}`, and {reason}. Add a case whose `{}` lacks `{}` or holds another value there.",
             context.owner.name,
             change.key,
@@ -14590,7 +14590,7 @@ fn ts_apply_post_ladder_rules(
             change.subject,
             change.subject,
             change.key
-        )];
+        ));
         return;
     }
     // RIPR-SPEC-0248 rule 2: a rounding-function swap no tested input tells
@@ -14617,8 +14617,6 @@ fn ts_apply_post_ladder_rules(
             ),
         };
         if let Some(reason) = reason {
-            verdict.class = ExposureClass::WeaklyExposed;
-            verdict.discriminate_state = StageState::Weak;
             let edit = if swap.old_function == ROUNDING_IDENTITY {
                 format!("wraps `{}` in `Math.{}`", swap.operand, swap.new_function)
             } else if swap.new_function == ROUNDING_IDENTITY {
@@ -14632,10 +14630,10 @@ fn ts_apply_post_ladder_rules(
                     swap.old_function, swap.new_function, swap.operand
                 )
             };
-            verdict.missing = vec![format!(
+            verdict.withhold_for_input(format!(
                 "The change to `{}` only {edit}, and {reason}. Add a case whose input makes the pre-rounding value fractional.",
                 context.owner.name
-            )];
+            ));
             return;
         }
     }
@@ -14677,9 +14675,7 @@ fn ts_apply_post_ladder_rules(
             context.workspace_root,
         ) == ComparisonWitness::SameOutcome
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![edit.limitation(&context.owner.name)];
+        verdict.withhold_for_input(edit.limitation(&context.owner.name));
         return;
     }
     // #19444: and for a comparison that opens a continuation line, where the
@@ -14705,9 +14701,7 @@ fn ts_apply_post_ladder_rules(
         context.workspace_root,
     ) == ComparisonWitness::SameOutcome
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![edit.limitation(&context.owner.name)];
+        verdict.withhold_for_input(edit.limitation(&context.owner.name));
         return;
     }
     if matches!(context.probe_shape.family, ProbeFamily::ReturnValue)
@@ -14717,9 +14711,7 @@ fn ts_apply_post_ladder_rules(
             .is_some_and(|old| ts_identity_hides_edit(old, context.line_text))
         && ts_neutral_operand_hides(&change, context)
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
+        verdict.withhold_for_input(format!(
             "The change to `{}` is `{}` on `{}`, and every tested call passes `{}` for `{}`, so the inverse operator returns the same value. Add a case where `{}` is not `{}`.",
             context.owner.name,
             change.operator,
@@ -14728,7 +14720,7 @@ fn ts_apply_post_ladder_rules(
             change.parameter,
             change.parameter,
             change.neutral
-        )];
+        ));
         return;
     }
     if matches!(
@@ -14773,12 +14765,10 @@ fn ts_apply_post_ladder_rules(
             context.workspace_root,
         )
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
+        verdict.withhold_for_input(format!(
             "The change to `{}` only edits a fallback operand of a `??` chain, and no related test passes an input that reaches the changed operand: every tested `{}` either decides the result at an earlier operand or reads the same value in both versions. Add a case whose earlier operands are nullish and whose changed operand holds a value.",
             context.owner.name, change.subject
-        )];
+        ));
         return;
     }
     // #17417: an added array-search element or appended replace call
@@ -14794,10 +14784,7 @@ fn ts_apply_post_ladder_rules(
             context.workspace_root,
         )
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![added.limitation(&context.owner.name)];
-        verdict.input_not_shown = true;
+        verdict.withhold_for_input(added.limitation(&context.owner.name));
         return;
     }
     // #16969: one `&&` / `||` operand added or dropped. A literal fallback
@@ -14818,9 +14805,7 @@ fn ts_apply_post_ladder_rules(
             ) == Some(false)
         })
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![dropped.limitation(&context.owner.name)];
+        verdict.withhold_for_input(dropped.limitation(&context.owner.name));
         return;
     }
     // #17759: a conditional collapsed to one arm needs a tested input that
@@ -14831,23 +14816,15 @@ fn ts_apply_post_ladder_rules(
             ts_collapsed_arm_witnessed(&collapsed, old_expression, context.owner, arguments)
         })
     {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
         // #20257: only a change confined to this one line (in the file, or
         // in the owner while every other edit is an aligned replacement
         // outside it) may name the input that selected the dropped arm.
-        verdict.missing = vec![if context.single_line_replacement
-            || context.single_owner_replacement
-        {
+        let limitation = if context.single_line_replacement || context.single_owner_replacement {
             collapsed.limitation(&context.owner.name)
         } else {
             collapsed.limitation_among_other_changes(&context.owner.name)
-        }];
-        // #20257: the tested input gives the same value on both versions as
-        // far as ripr can tell, so a target shape built from its call would
-        // repeat a test the user already has.
-        verdict.input_not_shown = true;
-        verdict.next_step = Some(crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP.to_string());
+        };
+        verdict.withhold_for_input(limitation);
         return;
     }
     let Some(term) = context
@@ -14872,12 +14849,10 @@ fn ts_apply_post_ladder_rules(
             "is not shown to reach the asserted value: the changed sum is stored, sits on a path some calls skip, or is passed through another call, so an exact assertion can pass on both versions"
         }
         DroppedTermWitness::EarlyExit => {
-            verdict.class = ExposureClass::WeaklyExposed;
-            verdict.discriminate_state = StageState::Weak;
-            verdict.missing = vec![format!(
+            verdict.withhold_for_input(format!(
                 "The change to `{}` only adds or drops the additive term `{term}`, and every tested call that makes it non-zero may leave through a `return` or `throw` before the changed line, so the changed line is not shown to run. Add a case whose input makes `{term}` non-zero and passes the earlier exit.",
                 context.owner.name
-            )];
+            ));
             return;
         }
         DroppedTermWitness::Zero => {
@@ -14887,12 +14862,10 @@ fn ts_apply_post_ladder_rules(
             "is not shown to be non-zero for any tested input, and an exact assertion passes on both versions wherever it is 0"
         }
     };
-    verdict.class = ExposureClass::WeaklyExposed;
-    verdict.discriminate_state = StageState::Weak;
-    verdict.missing = vec![format!(
+    verdict.withhold_for_input(format!(
         "The change to `{}` only adds or drops the additive term `{term}`, which {reason}. Add a case whose input makes `{term}` non-zero.",
         context.owner.name
-    )];
+    ));
 }
 
 /// #20152 case 1: the observed owner calls when every one passes an
