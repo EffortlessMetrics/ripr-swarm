@@ -21,7 +21,9 @@
 //! claim an existing file does not exist (#5101).
 
 use crate::analysis::NoDefaultBaseStep;
-use crate::config::{CONFIG_FILE_NAME, ConfigValidationMachine, RiprConfig, load_for_root_failure};
+use crate::config::{
+    CONFIG_FILE_NAME, ConfigLoadFailure, ConfigValidationMachine, RiprConfig, load_for_root_failure,
+};
 use crate::domain::NextActionDoctorRecovery;
 use crate::domain::{
     CanonicalNextActionV1, LanguageId, LanguageStatus, NextActionCurrentness, NextActionDiffSource,
@@ -161,6 +163,9 @@ const BARE_REPOSITORY_EVIDENCE_MARK: &str = "is a bare Git repository with no wo
 /// ripr does not analyze, so the first-command selection reads the same fact
 /// the check line printed (#17269).
 const ONLY_UNANALYZED_SOURCE_MARK: &str = "it holds only source ripr does not analyze";
+/// Opening of the Rust skip reason used when the config load failed. The
+/// reduced-build case replaces exactly this reason, so both sites share it.
+const CONFIG_UNREAD_SKIP_PREFIX: &str = "ripr.toml could not be read, and ";
 
 fn bare_repository_evidence(root: &Path) -> String {
     format!(
@@ -244,6 +249,9 @@ pub(crate) enum DoctorFirstCommand {
     /// and would hit the same error. Name the config correction, not a
     /// check command (#8168).
     InvalidConfig,
+    /// The `config` check failed with no `ripr.toml` to correct: detection
+    /// found a language this binary was built without (#20845).
+    LanguageNotInBuild(LanguageId),
     /// A cargo_toml or required-runtime failure already named its `Fix:`.
     /// `ripr check` would hit the same prerequisite, so name the repairs
     /// above rather than a check command (#8168).
@@ -311,7 +319,9 @@ impl DoctorFirstCommand {
             .iter()
             .any(|check| check.name == "config" && check.status == DoctorCheckStatus::Fail)
         {
-            Self::InvalidConfig
+            report
+                .uncompiled_detected_language
+                .map_or(Self::InvalidConfig, Self::LanguageNotInBuild)
         } else if report.checks.iter().any(|check| {
             check.name == OUTPUT_LOCATION_CHECK && check.status == DoctorCheckStatus::Fail
         }) {
@@ -400,6 +410,7 @@ impl DoctorFirstCommand {
             | Self::UnbornHead
             | Self::DamagedRefs
             | Self::InvalidConfig
+            | Self::LanguageNotInBuild(_)
             | Self::FailedPrerequisites
             | Self::NoAnalyzableSource => None,
         }
@@ -556,6 +567,10 @@ impl DoctorFirstCommand {
                 "- Recommended first command: correct `ripr.toml` so it loads, then rerun `ripr doctor`"
                     .to_string(),
             ],
+            Self::LanguageNotInBuild(language) => vec![format!(
+                "- Recommended first command: use a ripr binary built with Cargo feature `{}`, then rerun `ripr doctor`",
+                language.required_feature()
+            )],
             Self::FailedPrerequisites => vec![
                 "- Recommended first command: fix the `!` checks above, then rerun `ripr doctor`"
                     .to_string(),
@@ -1333,6 +1348,11 @@ pub(crate) struct DoctorReport {
     /// `--timings` restores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) segments: Vec<DoctorSegmentTiming>,
+    /// Set when the `config` check failed only because detection found a
+    /// language this binary was built without, with no `ripr.toml` (#20845).
+    /// The `config` check evidence carries the words; this picks the recovery.
+    #[serde(skip)]
+    pub(crate) uncompiled_detected_language: Option<LanguageId>,
     /// The next step when no default base exists, probed once by the command
     /// adapter for the human screen. In memory only; never serialized.
     #[serde(skip)]
@@ -1365,6 +1385,7 @@ impl DoctorReport {
             canonical_next_action: None,
             elapsed_ms: None,
             segments: Vec::new(),
+            uncompiled_detected_language: None,
             no_default_base: None,
         }
     }
@@ -1745,6 +1766,13 @@ pub(crate) fn doctor_recovery_for_first_command(
             "config".to_string(),
             "correct `ripr.toml` so it loads, then rerun `ripr doctor`".to_string(),
         ),
+        DoctorFirstCommand::LanguageNotInBuild(language) => (
+            "config".to_string(),
+            format!(
+                "use a ripr binary built with Cargo feature `{}`, then rerun `ripr doctor`",
+                language.required_feature()
+            ),
+        ),
         DoctorFirstCommand::DamagedRefs => (
             "git_head".to_string(),
             "correct or restore the ref metadata and its read access using the Git check, then rerun `ripr doctor`".to_string(),
@@ -1886,6 +1914,9 @@ pub(crate) fn safe_next_action_recovery_line(
         "root_directory" => {
             "- Safe next action: fix the selected root first (see below); no check command can run until it exists"
         }
+        "config" if report.uncompiled_detected_language.is_some() => {
+            "- Safe next action: follow the `! Config` fix above; no check command can run at this root until then"
+        }
         "config" => {
             "- Safe next action: correct `ripr.toml` so it loads; no check command can run until it does"
         }
@@ -1964,7 +1995,7 @@ pub(crate) fn rust_toolchain_scope(
         }
         let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
         return RustToolchainScope::NotInScope(format!(
-            "ripr.toml could not be read, and Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
+            "{CONFIG_UNREAD_SKIP_PREFIX}Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
             names.join(", ")
         ));
     };
@@ -2599,6 +2630,10 @@ fn evaluate_doctor_core_with_probe_for_detection(
         Ok(loaded) => Ok(loaded.clone()),
         Err(failure) => Err(failure.human_display(root, cfg!(windows))),
     };
+    report.uncompiled_detected_language = match &config {
+        Err(ConfigLoadFailure::DetectedLanguageUnavailable { language, .. }) => Some(*language),
+        _ => None,
+    };
     let rust_scope = rust_scope_after_partial_detection(
         rust_toolchain_scope(&config_human, detected, located.is_some()),
         detection_partial,
@@ -2607,6 +2642,22 @@ fn evaluate_doctor_core_with_probe_for_detection(
     );
     let rust_scope =
         only_unanalyzed_source_scope(root, &config_human, detected, located.is_some(), rust_scope);
+    // With no `ripr.toml`, the skip reason must not say one could not be read.
+    // Only that reason is replaced: the unanalyzed-source and partial-detection
+    // reasons carry their own facts and stay as they are.
+    let rust_scope = match rust_scope {
+        RustToolchainScope::NotInScope(reason)
+            if report.uncompiled_detected_language.is_some()
+                && reason.starts_with(CONFIG_UNREAD_SKIP_PREFIX) =>
+        {
+            let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
+            RustToolchainScope::NotInScope(format!(
+                "Rust not detected at this root (no Cargo.toml or .rs files); detected: {}",
+                names.join(", ")
+            ))
+        }
+        scope => scope,
+    };
     let root_started = std::time::Instant::now();
     let root_path = DoctorRootPath::classify(root);
     let (root_status, root_evidence) = root_path.root_directory_evidence(root);
