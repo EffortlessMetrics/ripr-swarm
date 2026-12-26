@@ -15,8 +15,10 @@ use super::{
     split_glob_prefix, test_crate_binds_root, use_statement_binds_name, whole_word_offsets,
 };
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::facts::attributes_preserve_body;
-use crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items;
+use crate::analysis::facts::BUILT_IN_TEST_ATTRIBUTE_PATHS;
+use crate::analysis::facts::inert_attribute::{
+    BUILTIN_DERIVES, attribute_is_inert_builtin, builtin_derive_only,
+};
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
 use std::path::{Path, PathBuf};
@@ -91,59 +93,206 @@ fn direct_items(file: &ast::SourceFile, stack: &[String]) -> Option<Vec<ast::Ite
     Some(level.children().filter_map(ast::Item::cast).collect())
 }
 
-/// Whether the attribute may replace the item it sits on or write another
-/// one beside it. A compiler built-in, a known test harness and a standard
-/// derive do not. Any other attribute or derive may be a macro, and so may a
-/// known name that one of the `sources` imports from somewhere else.
-fn attribute_may_write_items(attribute: &ast::Attr, sources: &[&str]) -> bool {
+/// Compiler built-ins beside [`attribute_is_inert_builtin`]'s that write no
+/// item. No import can take a built-in attribute's name.
+const OTHER_BUILTIN_ATTRIBUTES: &[&str] = &[
+    "automatically_derived",
+    "cfg",
+    "ignore",
+    "macro_export",
+    "macro_use",
+    "no_mangle",
+    "path",
+    "should_panic",
+];
+
+/// Attribute paths beside [`BUILT_IN_TEST_ATTRIBUTE_PATHS`] that write no
+/// item but their own.
+const OTHER_HARNESS_ATTRIBUTE_PATHS: &[&str] = &["rustfmt::skip", "serial_test::serial"];
+
+fn is_harness_attribute(path: &str) -> bool {
+    BUILT_IN_TEST_ATTRIBUTE_PATHS.contains(&path) || OTHER_HARNESS_ATTRIBUTE_PATHS.contains(&path)
+}
+
+/// The path of an attribute, spaces removed; none when it is not a plain
+/// path (a comment or a raw identifier in it, for example).
+fn attribute_path(attribute: &ast::Attr) -> Option<String> {
     let text = attribute.syntax().text().to_string();
-    if !attributes_preserve_body([text.as_str()]) && !attribute_preserves_entry_items(&text) {
-        return true;
+    let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let body = compact.strip_prefix("#[")?;
+    let path = &body[..body.find(['(', '=', ']'])?];
+    (!path.is_empty()
+        && !path.starts_with(':')
+        && path
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':')))
+    .then(|| path.to_string())
+}
+
+/// What the imports of one file do to a macro name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameImport {
+    None,
+    /// Only plain imports of a known harness or of the standard library.
+    Known,
+    Other,
+}
+
+fn name_import(source: &str, name: &str) -> NameImport {
+    if !source.contains(name) {
+        return NameImport::None;
     }
-    // Only a derive or a `cfg_attr` names other macros in its arguments.
-    let head = text.find(['(', '=', ']']).map_or(&*text, |at| &text[..at]);
-    let names = if ["derive", "cfg_attr"]
+    let mut found = NameImport::None;
+    for import in flattened_use_paths(source) {
+        let path = import.path.trim_start_matches("::");
+        let path = path.strip_suffix("::self").unwrap_or(path);
+        let last = path.rsplit("::").next().unwrap_or(path);
+        let bound = import.alias.as_deref().unwrap_or(last);
+        if bound.trim_start_matches("r#") != name {
+            continue;
+        }
+        let standard = ["std::", "core::", "alloc::"]
+            .iter()
+            .any(|root| path.starts_with(root));
+        if import.alias.is_some() || !(standard || is_harness_attribute(path) || path == name) {
+            return NameImport::Other;
+        }
+        found = NameImport::Known;
+    }
+    found
+}
+
+/// The crates the imports of `name` in `source` start at.
+fn import_roots(source: &str, name: &str) -> Vec<String> {
+    if !source.contains(name) {
+        return Vec::new();
+    }
+    flattened_use_paths(source)
         .iter()
-        .any(|name| head.contains(name))
-    {
-        &*text
-    } else {
-        head
-    };
-    let words: Vec<&str> = names
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    sources.iter().any(|source| {
-        flattened_use_paths(source).iter().any(|import| {
-            let path = import.path.trim_start_matches("::");
-            let last = path.rsplit("::").next().unwrap_or(path);
-            let bound = import.alias.as_deref().unwrap_or(last);
-            let known = ["std::", "core::", "alloc::"]
-                .iter()
-                .any(|root| path.starts_with(root))
-                || attributes_preserve_body([format!("#[{path}]").as_str()]);
-            words.contains(&bound.trim_start_matches("r#"))
-                && (!known || import.alias.is_some())
-                && path.contains("::")
+        .filter(|import| import.path.rsplit("::").next() == Some(name))
+        .filter_map(|import| {
+            let (root, _) = import.path.trim_start_matches("::").split_once("::")?;
+            Some(root.to_string())
         })
+        .collect()
+}
+
+/// Whether any file gives the crate name `root` to something else: a module,
+/// an import or an `extern crate .. as root;`.
+fn crate_root_rebound(root: &str, index: &RustIndex) -> bool {
+    index.files().iter().any(|(_, facts)| {
+        let source: &str = &facts.data().source;
+        source.contains(root)
+            && (file_renames_to(source, root)
+                || file_renames_to(source, &format!("r#{root}"))
+                || name_import(source, root) == NameImport::Other
+                || declared_module_names(&mask_comments_and_strings(source)).contains(&root))
     })
 }
 
+/// Whether `source` brings the macros of a crate in by
+/// `#[macro_use] extern crate ..;`, which names none of them.
+fn imports_macros_unnamed(source: &str) -> bool {
+    source.contains("macro_use")
+        && parse_clean_source_file(source).is_none_or(|parse| {
+            parse
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::ExternCrate::cast)
+                .any(|item| {
+                    item.attrs().any(|attribute| {
+                        attribute.syntax().text().to_string().contains("macro_use")
+                    })
+                })
+        })
+}
+
 impl FreeOwnerBinding<'_> {
-    /// The text of `file` and of the owner's own files, whose imports may
-    /// give an attribute or derive name to a macro.
-    fn sources_that_name_attributes<'index>(
+    /// The text of `file`, of its crate root and of the owner's own files,
+    /// whose imports may give a macro's name to another macro.
+    fn sources_that_name_macros<'index>(
         &self,
         file: &Path,
         index: &'index RustIndex,
     ) -> Vec<&'index str> {
+        let file_root = composed_root(file, index);
         let owner_root = composed_root(self.owner_file, index);
-        [file, owner_root.as_path(), self.owner_file.as_path()]
-            .into_iter()
-            .filter_map(|path| index.files().get(path))
-            .map(|facts| -> &str { &facts.data().source })
-            .collect()
+        [
+            file,
+            file_root.as_path(),
+            owner_root.as_path(),
+            self.owner_file.as_path(),
+        ]
+        .into_iter()
+        .filter_map(|path| index.files().get(path))
+        .map(|facts| -> &str { &facts.data().source })
+        .collect()
+    }
+
+    /// Whether an attribute among `attributes`, all on one item of `file`,
+    /// may be a macro that replaces the item or writes another one beside
+    /// it. Only these are known not to: a compiler built-in, `#[test]`, a
+    /// harness attribute written by its full path or imported by it, and a
+    /// derive of bare standard names. The last three are names an import can
+    /// give to another macro, so none may. A `cfg_attr` may apply anything.
+    fn attributes_may_write_items(
+        &self,
+        attributes: &[ast::Attr],
+        file: &Path,
+        index: &RustIndex,
+    ) -> bool {
+        let sources = || self.sources_that_name_macros(file, index);
+        let name_taken = |name: &str| {
+            sources().iter().any(|source| {
+                name_import(source, name) == NameImport::Other
+                    || import_roots(source, name)
+                        .iter()
+                        .any(|root| crate_root_rebound(root, index))
+            })
+        };
+        let unnamed = || {
+            sources()
+                .iter()
+                .any(|source| imports_macros_unnamed(source))
+        };
+        let imported = |name: &str| {
+            index
+                .files()
+                .get(file)
+                .is_some_and(|facts| name_import(&facts.data().source, name) == NameImport::Known)
+        };
+        let paths: Vec<Option<String>> = attributes.iter().map(attribute_path).collect();
+        let is_rstest =
+            |path: &Option<String>| matches!(path.as_deref(), Some("rstest" | "rstest::rstest"));
+        attributes.iter().zip(&paths).any(|(attribute, path)| {
+            let Some(path) = path.as_deref() else {
+                return true;
+            };
+            if attribute_is_inert_builtin(attribute) || OTHER_BUILTIN_ATTRIBUTES.contains(&path) {
+                return false;
+            }
+            if path == "derive" {
+                let text = attribute.syntax().text().to_string();
+                return !builtin_derive_only(attribute)
+                    || unnamed()
+                    || BUILTIN_DERIVES
+                        .iter()
+                        .any(|name| text.contains(name) && name_taken(name));
+            }
+            if path == "test" {
+                return unnamed() || name_taken("test");
+            }
+            // `#[case(..)]` is read by the `rstest` above it.
+            if path == "case" {
+                return !paths.iter().any(is_rstest);
+            }
+            if let Some((root, _)) = path.split_once("::") {
+                return !is_harness_attribute(path) || crate_root_rebound(root, index);
+            }
+            let known = BUILT_IN_TEST_ATTRIBUTE_PATHS.contains(&path) || path == "serial";
+            !known || unnamed() || !imported(path) || name_taken(path)
+        })
     }
 
     /// Whether an attribute or derive on an item directly in the module
@@ -170,12 +319,13 @@ impl FreeOwnerBinding<'_> {
         else {
             return true;
         };
-        let sources = self.sources_that_name_attributes(file, index);
         items
             .iter()
             .filter(|item| any_item || matches!(item, ast::Item::Use(_) | ast::Item::Module(_)))
-            .flat_map(|item| item.attrs())
-            .any(|attribute| attribute_may_write_items(&attribute, &sources))
+            .any(|item| {
+                let attributes: Vec<ast::Attr> = item.attrs().collect();
+                self.attributes_may_write_items(&attributes, file, index)
+            })
     }
 
     /// Whether an attribute or derive on any item of the test's file may be
@@ -188,14 +338,15 @@ impl FreeOwnerBinding<'_> {
         let Some(parse) = parse_clean_source_file(&facts.data().source) else {
             return true;
         };
-        let sources = self.sources_that_name_attributes(file, index);
         parse
             .tree()
             .syntax()
             .descendants()
             .filter_map(ast::Item::cast)
-            .flat_map(|item| item.attrs())
-            .any(|attribute| attribute_may_write_items(&attribute, &sources))
+            .any(|item| {
+                let attributes: Vec<ast::Attr> = item.attrs().collect();
+                self.attributes_may_write_items(&attributes, file, index)
+            })
     }
 
     /// This binding with the #21350 routes switched on.
@@ -297,11 +448,8 @@ impl FreeOwnerBinding<'_> {
         let Some(parse) = parse_clean_source_file(source) else {
             return false;
         };
-        let sources = self.sources_that_name_attributes(file, index);
-        let names_cfg = |attribute: ast::Attr| {
-            attribute.syntax().text().to_string().contains("cfg")
-                || attribute_may_write_items(&attribute, &sources)
-        };
+        let names_cfg =
+            |attribute: ast::Attr| attribute.syntax().text().to_string().contains("cfg");
         let mut level = parse.tree().syntax().clone();
         for segment in stack {
             let mut named = level
@@ -319,7 +467,9 @@ impl FreeOwnerBinding<'_> {
             let Some(items) = module.item_list() else {
                 return false;
             };
-            if module.attrs().any(names_cfg)
+            let attributes: Vec<ast::Attr> = module.attrs().collect();
+            if attributes.iter().cloned().any(names_cfg)
+                || self.attributes_may_write_items(&attributes, file, index)
                 || items
                     .syntax()
                     .children()

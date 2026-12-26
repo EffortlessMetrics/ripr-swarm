@@ -423,6 +423,14 @@ pub fn derive_other(_: TokenStream) -> TokenStream {
 pub fn derive_debug(item: TokenStream) -> TokenStream {
     derive_twin(item)
 }
+#[proc_macro_attribute]
+pub fn serial(_: TokenStream, item: TokenStream) -> TokenStream {
+    beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;")
+}
+#[proc_macro_attribute]
+pub fn test(_: TokenStream, item: TokenStream) -> TokenStream {
+    beside(item, "pub static scale: fn(u32) -> u32 = |n| n * 5;")
+}
 "#;
 
 #[test]
@@ -439,7 +447,7 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
     let named = "mod rates;\npub mod tw;\npub use rates::scale;\n";
     let import = "use fx::scale;";
     // (case, library root, test file items, call, credited)
-    let cases: [(&str, String, &str, &str, bool); 12] = [
+    let cases: [(&str, String, &str, &str, bool); 21] = [
         (
             "attribute macro beside a glob re-export",
             format!("{glob}#[m::twin]\npub struct Z;\n"),
@@ -495,6 +503,69 @@ fn an_attribute_or_derive_that_may_write_the_name_stays_undecided() -> Result<()
             "use fx::*;\n#[derive(m::Twin)]\nstruct Z;",
             "scale(2)",
             false,
+        ),
+        (
+            "attribute macro outside test builds",
+            format!("{glob}#[cfg_attr(not(test), m::twin)]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "standard derive name from macro_use",
+            format!("#[macro_use]\nextern crate m;\n{glob}#[derive(Debug)]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "harness crate name from an import",
+            format!("{glob}use m as tokio;\n#[tokio::test]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "harness crate name from extern crate",
+            format!("{glob}extern crate m as tokio;\n#[tokio::test]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "harness crate name rebound in the test file",
+            glob.to_string(),
+            "use fx::*;\nuse m as tokio;\n#[tokio::test]\nstruct Z;",
+            "scale(2)",
+            false,
+        ),
+        (
+            "harness name from another macro",
+            format!("{glob}use m::twin;\nuse twin as serial;\n#[serial]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "harness name from a rebound crate",
+            format!("{glob}use m as serial_test;\nuse serial_test::serial;\n#[serial]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "test attribute from another crate",
+            format!("{glob}use m::test;\n#[test]\npub struct Z;\n"),
+            import,
+            "scale(2)",
+            false,
+        ),
+        (
+            "documented items",
+            format!("//! Rates.\n{glob}/// A type (see [`Debug`]).\n#[derive(Debug)]\npub struct Z;\n"),
+            "use fx::scale;\n/// Checks the factor.\n#[inline]\npub fn helper() {}",
+            "scale(2)",
+            true,
         ),
         (
             "standard derives and lints beside a glob re-export",

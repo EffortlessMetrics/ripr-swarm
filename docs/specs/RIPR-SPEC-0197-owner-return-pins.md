@@ -942,10 +942,16 @@ wrong credits.
      an import of `rates`. An attribute macro or a custom derive may write
      an item or replace the one it sits on, so the reading is not taken when
      any item of the test's file carries one, or when one sits on a `use` or
-     `mod` of a module the path enters. Compiler built-ins, the known test
-     harness attributes and the standard derives are not counted, unless the
-     file, the owner's file or the owner's crate root imports their name from
-     elsewhere; every other attribute or derive is, `#[derive(Serialize)]`
+     `mod` of a module the path enters. These are not counted: compiler
+     built-ins other than `cfg_attr`; `#[test]`; a known test harness
+     attribute written by its full path or imported by it; `#[case]` under
+     `#[rstest]`; and a derive of bare standard names. `test`, the harness
+     names and the derive names are counted after all when the file, its
+     crate root, the owner's file or the owner's crate root imports the name
+     from elsewhere or holds a `#[macro_use] extern crate`, or when any file
+     binds the harness crate's name to something else. A dependency that
+     `Cargo.toml` renames to a harness crate's name is not detected. Every
+     other attribute or derive is counted, `#[derive(Serialize)]`
      included. A test the rules above already credit keeps its
      credit whatever this reading says.
      Pinned by `crates/ripr/tests/free_module_path_reach.rs`.
