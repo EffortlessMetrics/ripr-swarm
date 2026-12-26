@@ -54,9 +54,8 @@ the gate's existing checks.
 
 A root inside the Cargo project that the change's Rust files belong to is
 refused (#21182). The rule applies when the root (`--root <dir>`, or the
-invoking directory) holds no `Cargo.toml` and no other project manifest
-(`ripr.toml`, a Python or TypeScript project file), and a directory above it,
-up to the Git top level, holds a `Cargo.toml`. Review-comments then reads
+invoking directory) holds no `Cargo.toml` and a directory above it, up to
+the Git top level, holds one. Review-comments then reads
 that upper directory's own diff and stops before analysis, naming that
 directory as the `--root` to use, when the diff changes a Rust file the root
 does not read as package code:
@@ -72,8 +71,12 @@ blocks. The refusal does not depend on what the project root would decide, so
 a test-only, rename-only or deletion-only Rust change from such a root is
 refused too. A project diff that cannot be read refuses the run with its own
 error. Gate check then exits `2` with a config_error report, like any other
-producer failure. Not refused: a root that holds its own `Cargo.toml` or
-other project manifest; a root that holds packages below it (`--root
+producer failure. A root that holds another project manifest of its own
+(`ripr.toml`, a Python or TypeScript project file) is a scope its caller
+chose: it is refused only for the second kind of file, so a Python project
+inside the repository is not refused because Rust changed elsewhere, while a
+`ripr.toml` in `src` does not lift the refusal. Not refused: a root that
+holds its own `Cargo.toml`; a root that holds packages below it (`--root
 crates`) while every changed Rust file of the project belongs to one of
 them; a root that is its own Git top level; a root with no manifest above
 it; and a change with no Rust file.

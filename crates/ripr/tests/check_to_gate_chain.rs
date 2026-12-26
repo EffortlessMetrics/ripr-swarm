@@ -1902,6 +1902,18 @@ fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Resul
         root,
     )?;
 
+    // A `ripr.toml` in `src` (what `ripr init` run there writes) does not make
+    // `src` a project that owns the changed `src/lib.rs`.
+    std::fs::write(root.join("src/ripr.toml"), "")
+        .map_err(|error| format!("write src/ripr.toml: {error}"))?;
+    assert_gate_check_refuses_the_root(
+        "run from src holding a ripr.toml",
+        &root.join("src"),
+        &check,
+        &root.join("src"),
+        root,
+    )?;
+
     // The project's diff decides, so a diff that cannot be read refuses the
     // run instead of letting it through.
     let unreadable = run_ripr_env(

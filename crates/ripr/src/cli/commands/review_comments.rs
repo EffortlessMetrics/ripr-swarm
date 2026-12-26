@@ -1370,12 +1370,15 @@ const OWN_PROJECT_MANIFESTS: [&str; 9] = [
 /// The refusal for a root that sits inside the Cargo project owning the
 /// change's Rust files (#21182), or `None` when the root reads them all.
 ///
-/// The rule applies when the root holds no `Cargo.toml` and no other project
-/// manifest, and a directory above it, up to the Git top level, holds a
-/// `Cargo.toml` (the enclosing project). That project's own diff is read, and
-/// the root is refused when it changes a Rust file the root does not read as
-/// package code: a file outside the root (`--root docs`, `--root tests`), or
-/// a file under it that no manifest at or below the root owns (`--root src`).
+/// The rule applies when the root holds no `Cargo.toml` and a directory above
+/// it, up to the Git top level, does (the enclosing project). That project's
+/// own diff is read, and the root is refused when it changes a Rust file the
+/// root does not read as package code: a file outside the root (`--root
+/// docs`, `--root tests`), or a file under it that no manifest at or below
+/// the root owns (`--root src`). A root with another project manifest of its
+/// own is refused only for the second kind: Rust changed outside a Python
+/// project is not its concern, but a `ripr.toml` written into `src` does not
+/// make the loose reading of `src/lib.rs` sound.
 /// A project diff that cannot be read refuses the run with its own error.
 ///
 /// A root that holds packages below it (`--root crates`) keeps working while
@@ -1385,12 +1388,9 @@ fn root_inside_changed_project_refusal(
     load_project_diff: impl FnOnce(&Path) -> Result<String, String>,
 ) -> Option<String> {
     let project = super::check::enclosing_cargo_package_above(root)?;
-    if OWN_PROJECT_MANIFESTS
+    let own_project = OWN_PROJECT_MANIFESTS
         .iter()
-        .any(|manifest| root.join(manifest).is_file())
-    {
-        return None;
-    }
+        .any(|manifest| root.join(manifest).is_file());
     let root_abs = std::fs::canonicalize(root).ok()?;
     let project_diff = match load_project_diff(&project) {
         Ok(diff) => diff,
@@ -1404,7 +1404,10 @@ fn root_inside_changed_project_refusal(
     };
     let unread = changed_rust_paths(&project, &project_diff)
         .into_iter()
-        .find(|path| !read_as_package_code(&project.join(path)))?;
+        .find(|path| {
+            let file = project.join(path);
+            !read_as_package_code(&file) && (!own_project || file.starts_with(&root_abs))
+        })?;
     let project_text = crate::output::path::human_path(&project);
     Some(format!(
         "review-comments root {} holds no Cargo.toml and sits inside the Cargo project at {project_text}, where this change touches the Rust file {}; from this root that file is not read as a package's code, so the gate would not see it: re-run with `--root {}`, or from that directory",
