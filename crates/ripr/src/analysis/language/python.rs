@@ -33,6 +33,7 @@ mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
 mod dead_local_store;
+mod except_clause;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -315,6 +316,7 @@ mod caller_rows;
 mod caplog_text;
 mod class_attr_pin;
 mod class_attr_reader;
+mod class_field_default;
 mod classify;
 mod coarse_projection;
 mod computed_argument;
@@ -434,10 +436,12 @@ mod self_container_reader;
 mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
+mod sole_element;
 mod source_facts;
 mod table_readers;
 mod table_reads;
 mod table_rows;
+mod uncredited_membership;
 mod value_helpers;
 #[cfg(test)]
 use discriminators::{
@@ -456,8 +460,9 @@ use discriminators::{
     top_level_python_segments,
 };
 use no_behavior::{
-    BracketEvidence, header_param_line_defaults, is_python_import_line, is_python_structural_line,
-    is_structural_def_header_text, multi_line_def_header_span, python_quiet_lines_covered_by_run,
+    BracketEvidence, header_param_line_defaults, is_annotation_only_header_line_change,
+    is_python_import_line, is_python_structural_line, is_structural_def_header_text,
+    line_is_direct_header_parameter, multi_line_def_header_span, python_quiet_lines_covered_by_run,
 };
 #[cfg(test)]
 use no_behavior::{
@@ -1211,10 +1216,11 @@ struct PythonAssertion {
     /// other owner; `owner_exact.rs` re-reads it as an exact pin per finding
     /// whose owner is `f` (#9814).
     owner_exact_callee: Option<String>,
-    /// Set for `self.assertTrue/assertFalse/assertIs(..)` whose class visibly
-    /// keeps unittest's own methods (`oracles/stock_receivers.rs`). A class
-    /// that may have its asserts replaced leaves it false, so the #17344
-    /// on-boundary read never trusts such a call (#17880).
+    /// Set for `self.assertTrue/assertFalse/assertIs/assertIn/assertNotIn(..)`
+    /// whose class visibly keeps unittest's own methods
+    /// (`oracles/stock_receivers.rs`). A class that may have its asserts
+    /// replaced leaves it false, so the #17344 on-boundary read and the
+    /// #17435 membership read only trust a stock call (#17880).
     #[serde(default)]
     stock_unittest_receiver: bool,
 }
@@ -2098,6 +2104,7 @@ impl PythonAdapter {
             &workspace_read.sources,
             &options.root,
         );
+        test_activation::apply_imported_marks(&mut all_tests, &workspace_read.sources);
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`
@@ -2868,26 +2875,42 @@ impl PythonAdapter {
                     continue;
                 }
                 let old_line_text = old_line.map(|removed| removed.text.as_str());
-                // Only a structural or default-carrying line can matter inside a
-                // multi-line header, so other lines skip the span lookup.
-                let in_multi_line_def_header = (is_structural_def_header_text(&added.text)
-                    || header_param_line_defaults(&added.text).is_some())
-                    && workspace_read
-                        .sources
-                        .get(&changed.path)
-                        .zip(owner_for_changed_line(
-                            &changed.path,
-                            added.line,
-                            &all_owners,
-                        ))
-                        .and_then(|(source, owner)| {
-                            *header_spans.entry(owner.start_line).or_insert_with(|| {
+                // Only a structural, default-carrying or annotated line can
+                // matter inside a multi-line header, so other lines skip the
+                // span lookup. The span comes before the annotation reading
+                // because that reading parses both lines (#20545).
+                let header_candidate = is_structural_def_header_text(&added.text)
+                    || header_param_line_defaults(&added.text).is_some();
+                let annotated_pair =
+                    old_line_text.filter(|old| old.contains(':') || added.text.contains(':'));
+                let header_around_line = (header_candidate || annotated_pair.is_some())
+                    .then(|| {
+                        workspace_read
+                            .sources
+                            .get(&changed.path)
+                            .zip(owner_for_changed_line(
+                                &changed.path,
+                                added.line,
+                                &all_owners,
+                            ))
+                    })
+                    .flatten()
+                    .and_then(|(source, owner)| {
+                        let (def_line, header_end) =
+                            (*header_spans.entry(owner.start_line).or_insert_with(|| {
                                 multi_line_def_header_span(source, owner.start_line)
-                            })
-                        })
-                        .is_some_and(|(def_line, header_end)| {
-                            (def_line..=header_end).contains(&added.line)
-                        });
+                            }))?;
+                        (def_line..=header_end)
+                            .contains(&added.line)
+                            .then_some((source, def_line))
+                    });
+                let in_multi_line_def_header = header_candidate && header_around_line.is_some();
+                let annotation_only_def_header_line = header_around_line
+                    .zip(annotated_pair)
+                    .is_some_and(|((source, def_line), old)| {
+                        line_is_direct_header_parameter(source, def_line, added.line)
+                            && is_annotation_only_header_line_change(old, &added.text)
+                    });
                 let no_behavior = PythonNoBehaviorContext {
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
@@ -2933,6 +2956,7 @@ impl PythonAdapter {
                     structural_def_header_line: in_multi_line_def_header
                         && is_structural_def_header_text(&added.text),
                     multi_line_def_header_line: in_multi_line_def_header,
+                    annotation_only_def_header_line,
                     // Removed lines carry the new-side line where the removal
                     // sits, so a replacement in place has equal coordinates.
                     sole_line_replacement: matches!(

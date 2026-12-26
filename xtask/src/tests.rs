@@ -6788,6 +6788,10 @@ fn non_rust_programming_policy_requires_retention_rule() {
         )
         .is_some()
     );
+    for file in ["replay_stryker.py", "test_replay_stryker.py"] {
+        let path = format!("benchmarks/mutation_spot_check/{file}");
+        assert!(non_rust_programming_retention_reason(&path).is_some());
+    }
     assert!(
         non_rust_programming_retention_reason("benchmarks/mutation_spot_check/other.py").is_none()
     );
@@ -9531,11 +9535,13 @@ jobs:
   rust-github:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
@@ -9545,11 +9551,13 @@ jobs:
   rust-github-tests:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-test-shards.yml
   docs-gate:
     name: Ripr Docs Gate
@@ -10301,8 +10309,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&any_label_request)
     );
     let skippable_result = workflow.replace(
-        "    if: always()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
-        "    if: success()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (success())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
     );
     assert_ne!(
         skippable_result, workflow,
@@ -10311,7 +10319,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     assert!(
         routed_rust_ready_event_contract_violations(&skippable_result)
             .iter()
-            .any(|violation| violation.contains("job-level `if: always()`")),
+            .any(|violation| violation.contains("result job must keep the job-level")),
         "a skippable result reports success when skipped: {:?}",
         routed_rust_ready_event_contract_violations(&skippable_result)
     );
@@ -10342,7 +10350,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -10395,6 +10403,10 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         .replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')\n",
             "true)\n",
+        )
+        .replace(
+            "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))\n",
+            "true))\n",
         );
         assert_ne!(
             unguarded, workflow,

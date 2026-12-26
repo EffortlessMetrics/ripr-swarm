@@ -3115,7 +3115,11 @@ pub(crate) fn write_repair_attempt_manifest(
     let mut rendered = serde_json::to_vec_pretty(manifest)
         .map_err(|error| format!("serialize repair attempt manifest failed: {error}"))?;
     rendered.push(b'\n');
-    write_bytes_atomic(&path, &rendered)?;
+    // #20775: the commitment goes down before the manifest. The inventory
+    // skips a directory with no manifest, so a process stopped between the
+    // two writes leaves a reservation every reader ignores; written the
+    // other way round it left a manifest without its commitment, a row
+    // that made every later `ripr continue` refuse.
     if manifest.state == RepairAttemptState::AwaitingEdit {
         let commitment_path = store
             .attempt_directory(&manifest.repair_attempt_id)
@@ -3131,6 +3135,7 @@ pub(crate) fn write_repair_attempt_manifest(
             write_bytes_atomic(&commitment_path, commitment.as_bytes())?;
         }
     }
+    write_bytes_atomic(&path, &rendered)?;
     Ok(path)
 }
 
@@ -5070,12 +5075,7 @@ fn lock_manifest_for_commit(
     attempt_id: &RepairAttemptId,
 ) -> Result<ManifestCommitLock, String> {
     let lock_path = attempt_dir.join(REPAIR_ATTEMPT_COMMIT_LOCK);
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
+    let file = crate::output::file_write::open_lock(&lock_path)
         .map_err(|error| format!("open {} failed: {error}", lock_path.display()))?;
     if let Err(error) = fs2::FileExt::try_lock_exclusive(&file) {
         if error.kind() == std::io::ErrorKind::WouldBlock
