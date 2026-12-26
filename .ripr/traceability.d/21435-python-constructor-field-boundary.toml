@@ -5,6 +5,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/receiver_field_tests.rs::a_constructor_argument_places_the_field_at_the_boundary",
   "crates/ripr/src/analysis/language/python/receiver_field_tests.rs::a_field_the_constructor_may_not_decide_is_not_read",
   "crates/ripr/src/analysis/language/python/receiver_field_tests.rs::a_same_named_class_of_another_module_lends_no_field",
+  "crates/ripr/src/analysis/language/python/receiver_field_tests.rs::equal_operands_do_not_credit_an_edit_that_gives_them_one_result",
+  "crates/ripr/src/analysis/language/python/receiver_field_tests.rs::a_field_a_nested_scope_writes_is_not_read",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/boundary/constructor_rows/receiver_fields.rs",

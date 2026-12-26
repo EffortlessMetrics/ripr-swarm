@@ -475,7 +475,13 @@ fn boundary_evidence_from_test_calls(
         if !fields.is_empty() {
             let strong = strong_candidates(related_candidates, focus);
             constructor_rows::bind_receiver_fields(
-                owner, source, line_text, &constants, &strong, &mut rows, &fields,
+                owner,
+                source,
+                (line_text, old_line_text),
+                &constants,
+                &strong,
+                &mut rows,
+                &fields,
             );
         }
     }

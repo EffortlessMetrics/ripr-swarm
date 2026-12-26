@@ -1486,7 +1486,8 @@ A method owner's comparison that reads a field through `self`
 the receiver when the constructor decides it (#21435). The owner is a plain
 method of a top-level class whose `__init__` stores the parameter unchanged,
 as the constructor rows (#17850) read it; no other method stores the field or
-lets `self` escape, the class scope does not bind the name, no statement of
+lets `self` escape, no function or class nested in a method or in `__init__`
+stores it, the class scope does not bind the name, no statement of
 the module assigns, augments or deletes an attribute reached through the
 class name (`Account.__init__ = _init`, `Account.balance = property(..)`),
 hands the class on as a value (`A = Account`, `patch(Account)`) or binds its
@@ -1505,7 +1506,11 @@ that writes the field or hands the object on lends no field value, and the
 call keeps the earlier reading. So does a comparison the call may not reach:
 one in an `and`/`or` chain, a comprehension or a lambda, or on one line of a
 longer statement, one inside a loop, `try` or `with`, one the method holds twice, and one under or after an
-`if` that the call's own arguments do not decide the needed way.
+`if` that the call's own arguments do not decide the needed way. When the edit
+does more than move the boundary of one comparison (`self.balance == amount`
+to `self.limit == amount`, `>` to `<`, another operand), equal operands can
+give both versions the same result. The call then gets the field values only
+when they read the old and the new comparison and give two different results.
 
 A boundary input that a test passes as a plain name resolves like a literal
 when the name is bound once in the test body, by a top-level single-target

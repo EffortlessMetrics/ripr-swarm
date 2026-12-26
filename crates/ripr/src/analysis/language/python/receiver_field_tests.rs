@@ -21,14 +21,27 @@ fn account(extra: &str) -> String {
 }
 
 fn classify(owner: &str, tests: &str) -> Result<ExposureClass, String> {
+    classify_edit(owner, 6, OLD, tests)
+}
+
+/// The class of `line` of `owner`, which was `old`.
+fn classify_edit(
+    owner: &str,
+    line: usize,
+    old: &str,
+    tests: &str,
+) -> Result<ExposureClass, String> {
     let owners = extract_owners(Path::new(OWNER_FILE), owner);
     let tests = extract_tests(Path::new(TEST_FILE), tests);
-    let new_line = owner.lines().nth(5).ok_or("owner has no line 6")?;
+    let new_line = owner
+        .lines()
+        .nth(line - 1)
+        .ok_or("owner has no such line")?;
     classify::classify_change_with_context(
         Path::new(OWNER_FILE),
-        6,
+        line,
         new_line,
-        Some(OLD),
+        Some(old),
         &owners,
         &tests,
         classify::PythonNoBehaviorContext::default(),
@@ -232,6 +245,112 @@ fn a_comparison_the_call_reaches_reads_the_field() -> Result<(), String> {
             (ExposureClass::Exposed, true),
             "{body}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn equal_operands_do_not_credit_an_edit_that_gives_them_one_result() -> Result<(), String> {
+    // Whether `Account(balance, limit).check(amount)` returns another value
+    // after the edit decides each row.
+    for (old, new, call, returned, seen) in [
+        (
+            "self.balance == amount",
+            "self.limit == amount",
+            "100, 100",
+            1,
+            false,
+        ),
+        (
+            "self.balance == amount",
+            "self.limit == amount",
+            "7, 100",
+            1,
+            true,
+        ),
+        (
+            "self.balance >= amount",
+            "self.limit >= amount",
+            "100, 100",
+            1,
+            false,
+        ),
+        (
+            "self.balance > amount",
+            "self.balance < amount",
+            "100, 0",
+            0,
+            false,
+        ),
+        (
+            "self.balance > amount",
+            "self.balance < amount",
+            "7, 0",
+            1,
+            true,
+        ),
+        (
+            "self.balance >= amount",
+            "self.balance <= amount",
+            "100, 0",
+            1,
+            false,
+        ),
+        (
+            "self.balance > amount",
+            "amount > self.balance",
+            "100, 0",
+            0,
+            false,
+        ),
+        (
+            "self.other == amount",
+            "self.balance == amount",
+            "100, 0",
+            1,
+            false,
+        ),
+        (
+            "self.balance >= amount",
+            "self.balance > amount",
+            "100, 0",
+            0,
+            true,
+        ),
+    ] {
+        let owner = format!(
+            "class Account:\n    def __init__(self, balance, limit):\n        self.balance = balance\n        self.limit = limit\n\n    def check(self, amount):\n        if {new}:\n            return 1\n        return 0\n"
+        );
+        let tests = format!(
+            "{IMPORTS}def test_check():\n    assert Account({call}).check(100) == {returned}\n"
+        );
+        let class = classify_edit(&owner, 7, &format!("        if {old}:"), &tests)?;
+        assert_eq!(
+            class == ExposureClass::Exposed,
+            seen,
+            "{old} to {new} with {call}: {class:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_field_a_nested_scope_writes_is_not_read() -> Result<(), String> {
+    let apply = "        def apply():\n            self.balance += 1\n\n        apply()\n";
+    let class = "        class Step:\n            self.balance += 1\n\n";
+    let reads = "        def show():\n            print(self.balance)\n\n        show()\n";
+    for (constructor, method, read) in [
+        (apply, "", false),
+        ("", apply, false),
+        ("", class, false),
+        ("", reads, true),
+    ] {
+        let owner = format!(
+            "class Account:\n    def __init__(self, balance):\n        self.balance = balance\n{constructor}\n    def can_withdraw(self, amount):\n{method}        return self.balance > amount\n"
+        );
+        let line = owner.lines().count();
+        let class = classify_edit(&owner, line, OLD, &format!("{IMPORTS}{ON_INLINE}"))?;
+        assert_eq!(class == ExposureClass::Exposed, read, "{owner}: {class:?}");
     }
     Ok(())
 }

@@ -10,8 +10,9 @@
 //! - the owner is a plain method (`self` first, no decorator) of a top-level
 //!   class whose `__init__` stores the parameter unchanged as the field
 //!   (the constructor rows' own reading, [`init_inputs`]);
-//! - no other method of the class stores the field, lets `self` escape, or
-//!   the class binds the field at class scope (a class attribute, property
+//! - no other method of the class stores the field or lets `self` escape, no
+//!   function or class nested in a method (`__init__` too) stores it, nor does
+//!   the class bind the field at class scope (a class attribute, property
 //!   or descriptor), no statement of the module writes an attribute through
 //!   the class name (`Account.__init__ = _init`), hands the class on as a
 //!   value (`patch(Account)`, `A = Account`) or binds its name again, and the
@@ -34,10 +35,19 @@
 //! read from that call's own arguments. A loop, `try`, or any guard the
 //! reader cannot decide lends no value.
 //!
+//! When the edit does more than move the boundary of one comparison
+//! (`self.balance == amount` to `self.limit == amount`, `>` to `<`), equal
+//! operands alone do not tell the two versions apart. A call then gets the
+//! values only when they read both comparisons and give two different results
+//! ([`tells_versions_apart`]).
+//!
 //! Any other shape leaves the rows as they were, so the gate keeps its
 //! reading. A receiver supplied by a fixture or a setup hook is not read.
 
-use super::super::{CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate};
+use super::super::{
+    CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate, name_rebound_in_owner,
+    resolve_gate_operand,
+};
 use super::{
     candidate_call_rows, class_definition, class_scope_bindings, collect_stores,
     file_names_class_outside_tests, imports_class_from_elsewhere, init_inputs, may_build_otherwise,
@@ -45,6 +55,7 @@ use super::{
 };
 use crate::analysis::language::python::OwnerKind;
 use crate::analysis::language::python::bool_oracle::count_bindings;
+use crate::analysis::language::python::guard_activation::compare_literal_values;
 use crate::analysis::language::python::guard_atoms::guard_condition_holds;
 use crate::analysis::language::python::guard_credit::condition_literals_supported;
 use crate::analysis::language::python::module_constants::{
@@ -53,7 +64,7 @@ use crate::analysis::language::python::module_constants::{
 use crate::analysis::language::python::related_tests::import_source_module_matches_owner;
 use crate::analysis::language::python::sink_alignment::parse_test_function_scope;
 use crate::analysis::language::python::source_facts::{extract_source_facts, parse_module_result};
-use rustpython_parser::ast::{Expr, Ranged, Stmt};
+use rustpython_parser::ast::{CmpOp, Expr, Ranged, Stmt};
 use std::collections::BTreeSet;
 
 /// Whether the changed line is one whole statement whose comparison nothing
@@ -61,24 +72,12 @@ use std::collections::BTreeSet;
 /// one conditional expression. A line that is part of a longer statement (`self.x > 4):`
 /// under `if (flag and`) is not whole, so what precedes it is unknown.
 fn comparison_decides_line(line_text: &str) -> bool {
-    let line = line_text.trim();
-    let line = match line.strip_prefix("el") {
-        Some(rest) if rest.starts_with("if ") || rest.starts_with("if(") => rest,
-        _ => line,
-    };
-    let path = std::path::Path::new("line.py");
-    // A header needs a body to parse.
-    let Ok(rustpython_parser::ast::Mod::Module(module)) = parse_module_result(path, line)
-        .or_else(|_| parse_module_result(path, &format!("{line}\n    pass\n")))
-    else {
-        return false;
-    };
-    let [statement] = module.body.as_slice() else {
+    let Some(statement) = whole_statement(without_elif(line_text.trim())) else {
         return false;
     };
     let mut chained = matches!(statement, Stmt::Expr(_));
     let mut conditionals = 0usize;
-    visit_statement_exprs(statement, &mut |expression| match expression {
+    visit_statement_exprs(&statement, &mut |expression| match expression {
         Expr::BoolOp(_)
         | Expr::Lambda(_)
         | Expr::ListComp(_)
@@ -89,6 +88,126 @@ fn comparison_decides_line(line_text: &str) -> bool {
         _ => {}
     });
     !chained && conditionals <= 1
+}
+
+/// `if x:` for `elif x:`, which does not parse alone.
+fn without_elif(line: &str) -> &str {
+    match line.strip_prefix("el") {
+        Some(rest) if rest.starts_with("if ") || rest.starts_with("if(") => rest,
+        _ => line,
+    }
+}
+
+/// The one statement `line` holds. A header gets a body to parse.
+fn whole_statement(line: &str) -> Option<Stmt> {
+    let path = std::path::Path::new("line.py");
+    let Ok(rustpython_parser::ast::Mod::Module(module)) = parse_module_result(path, line)
+        .or_else(|_| parse_module_result(path, &format!("{line}\n    pass\n")))
+    else {
+        return None;
+    };
+    let mut statements = module.body.into_iter();
+    statements.next().filter(|_| statements.next().is_none())
+}
+
+/// The one comparison of a line, and the text around it.
+#[derive(Debug, PartialEq, Eq)]
+struct LineComparison {
+    left: String,
+    operator: &'static str,
+    right: String,
+    before: String,
+    after: String,
+}
+
+impl LineComparison {
+    fn read(line_text: &str) -> Option<Self> {
+        let whole = line_text.trim();
+        let line = without_elif(whole);
+        let mut read = None;
+        let mut comparisons = 0usize;
+        visit_statement_exprs(&whole_statement(line)?, &mut |expression| {
+            let Expr::Compare(compare) = expression else {
+                return;
+            };
+            comparisons += 1;
+            let ([operator], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+            else {
+                return;
+            };
+            let operator = match operator {
+                CmpOp::Eq => "==",
+                CmpOp::NotEq => "!=",
+                CmpOp::Lt => "<",
+                CmpOp::LtE => "<=",
+                CmpOp::Gt => ">",
+                CmpOp::GtE => ">=",
+                _ => return,
+            };
+            let text = |part: &Expr| {
+                line.get(usize::from(part.start())..usize::from(part.end()))
+                    .map(str::to_string)
+            };
+            let start = whole.len() - line.len() + usize::from(compare.range.start());
+            let end = whole.len() - line.len() + usize::from(compare.range.end());
+            read = text(&compare.left)
+                .zip(text(right))
+                .zip(whole.get(..start).zip(whole.get(end..)))
+                .map(|((left, right), (before, after))| Self {
+                    left,
+                    operator,
+                    right,
+                    before: before.to_string(),
+                    after: after.to_string(),
+                });
+        });
+        read.filter(|_| comparisons == 1)
+    }
+
+    /// What the comparison gives for equal operands.
+    fn holds_when_equal(&self) -> bool {
+        matches!(self.operator, "==" | "<=" | ">=")
+    }
+
+    fn result(&self, row: &CallRow, constants: &[PythonModuleConstant]) -> Option<bool> {
+        compare_literal_values(
+            &resolve_gate_operand(&self.left, row, constants)?,
+            self.operator,
+            &resolve_gate_operand(&self.right, row, constants)?,
+        )
+    }
+}
+
+/// Whether equal operands, or else the values of `row`, make the old and the
+/// new line differ. `row` holds the constructor's values already.
+fn tells_versions_apart(
+    old: Option<&LineComparison>,
+    new: Option<&LineComparison>,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+) -> bool {
+    let (Some(old), Some(new)) = (old, new) else {
+        return false;
+    };
+    if (&old.before, &old.after) != (&new.before, &new.after) {
+        return false;
+    }
+    if (&old.left, &old.right) == (&new.left, &new.right)
+        && old.holds_when_equal() != new.holds_when_equal()
+    {
+        return true;
+    }
+    match (old.result(row, constants), new.result(row, constants)) {
+        (Some(old), Some(new)) => old != new,
+        _ => false,
+    }
+}
+
+/// The field a comparison operand reads through `self`.
+fn self_field(operand: &str) -> Option<&str> {
+    operand
+        .strip_prefix("self.")
+        .filter(|field| super::super::is_bare_name(field))
 }
 
 /// One `if` a call must decide a known way before the changed line runs.
@@ -213,11 +332,12 @@ fn gates_of_line(owner: &PythonOwner, source: &str, line_text: &str) -> Option<V
 
 /// Adds a `self.<field>` binding to each of `rows` whose test builds the
 /// owner's receiver in a way this module reads. `fields` are the attribute
-/// names the changed comparison reads through `self`.
+/// names the changed comparison reads through `self`; `old_line_text` is the
+/// line it replaced, if the diff pairs one.
 pub(in crate::analysis::language::python) fn bind_receiver_fields(
     owner: &PythonOwner,
     owner_source: &str,
-    line_text: &str,
+    (line_text, old_line_text): (&str, Option<&str>),
     constants: &[PythonModuleConstant],
     strong_candidates: &[&PythonRelatedCandidate<'_>],
     rows: &mut [CallRow],
@@ -251,8 +371,21 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
     let Some((parameters, aliases)) = init_inputs(&init, owner_source, class) else {
         return;
     };
+    let new = LineComparison::read(line_text);
+    let old = old_line_text.and_then(LineComparison::read);
+    // The old line may compare another field (`self.balance == amount` to
+    // `self.limit == amount`). Its value is read to compare the two versions.
+    let mut fields = fields.to_vec();
+    if let Some(old) = &old {
+        for operand in [&old.left, &old.right] {
+            if name_rebound_in_owner(owner_source, owner, operand) {
+                return;
+            }
+            fields.extend(self_field(operand).filter(|field| !fields.contains(field)));
+        }
+    }
     let mut field_parameters = Vec::new();
-    for field in fields {
+    for field in &fields {
         let attribute = format!("self.{field}");
         let Some((parameter, _)) = aliases.iter().find(|(_, alias)| *alias == attribute) else {
             return;
@@ -325,8 +458,14 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
             {
                 continue;
             }
+            let mut lent = row.clone();
             for (attribute, binding) in &values {
-                row.bindings.insert(attribute.clone(), binding.clone());
+                lent.bindings.insert(attribute.clone(), binding.clone());
+            }
+            if old_line_text.is_none()
+                || tells_versions_apart(old.as_ref(), new.as_ref(), &lent, constants)
+            {
+                *row = lent;
             }
         }
     }
@@ -376,6 +515,9 @@ fn class_leaves_field_alone(
             Stmt::AsyncFunctionDef(function) => (function.name.as_str(), &function.body),
             _ => continue,
         };
+        if nested_scope_stores(body, &attribute) {
+            return false;
+        }
         if name == "__init__" {
             continue;
         }
@@ -390,6 +532,27 @@ fn class_leaves_field_alone(
         }
     }
     true
+}
+
+/// Whether a function or class nested in the method `body` stores
+/// `attribute`: `def apply(): self.balance += 1`. The method may run it before
+/// the changed line.
+fn nested_scope_stores(body: &[Stmt], attribute: &str) -> bool {
+    let mut stores = false;
+    visit_statements(body, &mut |statement| {
+        let inner = match statement {
+            Stmt::FunctionDef(function) => &function.body,
+            Stmt::AsyncFunctionDef(function) => &function.body,
+            Stmt::ClassDef(definition) => &definition.body,
+            _ => return,
+        };
+        let mut stored = Vec::new();
+        stores |= collect_stores(inner, &mut stored).is_none()
+            || stored
+                .iter()
+                .any(|target| target == attribute || target == "self");
+    });
+    stores
 }
 
 /// Whether any statement of the owner's module, at any depth, assigns,
