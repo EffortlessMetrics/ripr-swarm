@@ -8272,8 +8272,8 @@ fn literal_value_tokens(expression: &str) -> Vec<String> {
 ///
 /// An input may still name a behavior the changed line has, so these stay:
 /// the owner's parameters and locals (#5830), an operand literal (#18046),
-/// and, for a changed comparison, the constant or number that is its boundary
-/// (`over(LIMIT)` beside `x > LIMIT`).
+/// and every name when the changed text compares, where an input names the
+/// boundary (`over(LIMIT)` beside `x > LIMIT`).
 fn tokens_outside_owner_inputs(
     context: &RevealMatchContext,
     expression: &str,
@@ -8284,7 +8284,8 @@ fn tokens_outside_owner_inputs(
     if !matches!(
         context.family,
         ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
-    ) {
+    ) || has_spaced_operator(expression, &RELATIONAL_OPERATORS)
+    {
         return None;
     }
     let owner = owner_call_inputs::Callee {
@@ -8296,20 +8297,18 @@ fn tokens_outside_owner_inputs(
     if outside == assertion_text {
         return None;
     }
-    let compares = has_spaced_operator(expression, &RELATIONAL_OPERATORS);
+    // A number stays unless it is the whole changed value.
     let value = expression.trim();
     let value = ["Some(", "Ok("]
         .iter()
         .find_map(|wrapper| value.strip_prefix(wrapper)?.strip_suffix(')'))
         .unwrap_or(value);
-    let spelled_values = literal_value_tokens(value);
+    let folded_value = literal_value_tokens(value);
     let input_only = |token: &String| {
-        let number = token.starts_with(|ch: char| ch.is_ascii_digit());
-        let stays = if number {
-            compares || !spelled_values.contains(token)
+        let stays = if token.starts_with(|ch: char| ch.is_ascii_digit()) {
+            token != value && !folded_value.contains(token)
         } else {
             context.owner_scoped_tokens.contains(token)
-                || compares && super::argument_fold::is_const_like(token)
         };
         !stays
             && contains_as_whole_word(assertion_text, token)

@@ -188,7 +188,7 @@ fn a_constructor_in_the_owner_call_input_does_not_observe_the_tail() -> Result<(
     if wrong.is_empty() {
         Ok(())
     } else {
-        Err(format!("expected weakly_exposed:\n{}", wrong.join("\n")))
+        Err(format!("expected no exposed:\n{}", wrong.join("\n")))
     }
 }
 

@@ -816,6 +816,19 @@ operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
 inside a comparison keep the earlier token credit. Other routes, such as the
 owner-return and reached-tail pins, still credit an assertion they establish.
 
+What a test passes the owner is not a read of what the owner returns
+(#21840). A called function, type, field name or string that the assertion
+spells only in the receiver, the arguments or the path of an owner call does
+not confirm: `V::new` in `assert_eq!(V::new(1, u64::MAX).next(), None)` is
+the test's own input beside a changed `Some(V::new(self.a, b))`. The same
+holds for a number that is the whole changed value (`Some(100)`). Outside
+those inputs, such as on the expected side, the name confirms as before. When the
+changed text compares (`x > LIMIT`), what the test passes the owner still
+confirms, because it names the boundary. The owner's parameter and local names keep the
+rule above. Proof:
+`a_constructor_in_the_owner_call_input_does_not_observe_the_tail` and
+`a_test_that_reaches_the_tail_and_pins_it_stays_exposed`.
+
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
 `discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion`.
