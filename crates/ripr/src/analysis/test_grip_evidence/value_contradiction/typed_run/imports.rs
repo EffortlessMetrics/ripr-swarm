@@ -189,8 +189,12 @@ pub(super) fn of_the_library(path: &ast::Path, node: &SyntaxNode) -> Option<Stri
         return None;
     }
     let first = path.first()?.clone();
-    if !["std", "core"].contains(&first.as_str()) || path.len() == 1 {
-        let file = node.ancestors().last()?;
+    let file = node.ancestors().last()?;
+    let of_std = ["std", "core"].contains(&first.as_str()) && path.len() > 1;
+    if of_std && means_another(&file, &first) || brings_unread_names(&file, &first) {
+        return None;
+    }
+    if !of_std {
         let mut meant = None;
         for item in file.descendants().filter_map(ast::Item::cast) {
             if declared_name(&item).is_some_and(|name| name == first) {
@@ -276,6 +280,63 @@ fn segments(path: &ast::Path) -> Option<Vec<String>> {
                 .then(|| plain(text.trim_start_matches("::")))
         })
         .collect()
+}
+
+/// Whether an item of `file` or an import from elsewhere has the name of a
+/// module of the standard library.
+pub(super) fn means_another(file: &SyntaxNode, name: &str) -> bool {
+    let mut items = file.descendants().filter_map(ast::Item::cast);
+    items.any(|item| {
+        let ast::Item::Use(import) = &item else {
+            return declared_name(&item).is_some_and(|declared| declared == name);
+        };
+        leaves(import).is_none_or(|leaves| {
+            leaves.iter().any(|leaf| {
+                let of_std = || matches!(leaf.path.first(), Some(first) if first == "std" || first == "core");
+                leaf.name.as_deref() == Some(name) && !of_std()
+            })
+        })
+    })
+}
+
+/// Whether `name` may come from a macro among the items of `file`, or from a
+/// glob over a module in a file of its own.
+fn brings_unread_names(file: &SyntaxNode, name: &str) -> bool {
+    let items = || file.descendants().filter_map(ast::Item::cast);
+    let elsewhere: Vec<String> = items()
+        .filter_map(|item| match item {
+            ast::Item::Module(module) if module.item_list().is_none() => module.name(),
+            _ => None,
+        })
+        .map(|module| plain(module.text()))
+        .collect();
+    items().any(|item| match &item {
+        ast::Item::MacroRules(_) => holds_word(item.syntax(), name),
+        ast::Item::MacroCall(_) => {
+            let parent = item.syntax().parent();
+            let of_a_module = parent.is_some_and(|parent| {
+                SourceFile::can_cast(parent.kind()) || ast::ItemList::can_cast(parent.kind())
+            });
+            of_a_module && holds_word(item.syntax(), name)
+        }
+        ast::Item::Use(import) => leaves(import).is_none_or(|leaves| {
+            leaves.iter().any(|leaf| {
+                leaf.name.is_none()
+                    && leaf
+                        .path
+                        .iter()
+                        .find(|part| !["self", "crate", "super"].contains(&part.as_str()))
+                        .is_some_and(|first| elsewhere.contains(first))
+            })
+        }),
+        _ => false,
+    })
+}
+
+fn holds_word(node: &SyntaxNode, name: &str) -> bool {
+    let tokens = node.descendants_with_tokens();
+    let mut tokens = tokens.filter_map(|element| element.into_token());
+    tokens.any(|token| token.text() == name)
 }
 
 /// The name an item puts beside the constants and modules of its scope.

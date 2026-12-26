@@ -1,6 +1,6 @@
 //! What the owner's file says of the names an owner uses.
 
-use super::imports::{declared_name, modules_around};
+use super::imports::{declared_name, means_another, modules_around};
 use super::reader::constant;
 use super::values::{Data, IntType, Shape};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
@@ -313,7 +313,7 @@ impl<'s> Context<'s> {
 
     pub(super) fn record(&self, name: &str) -> Option<Record> {
         let item = self.only::<ast::Struct>(name)?;
-        if self.touched(item.syntax()) {
+        if self.touched(item.syntax()) || self.has_own_drop(name) {
             return None;
         }
         let derived = derives(&item)?;
@@ -328,7 +328,7 @@ impl<'s> Context<'s> {
     /// `Kind::Variant`. The one that `Default` gives derives it.
     pub(super) fn variants(&self, name: &str) -> Option<Vec<Record>> {
         let item = self.only::<ast::Enum>(name)?;
-        if self.touched(item.syntax()) {
+        if self.touched(item.syntax()) || self.has_own_drop(name) {
             return None;
         }
         let derived = derives(&item)?;
@@ -376,6 +376,49 @@ impl<'s> Context<'s> {
             })
             .filter(|ty| self.has_type(ty))
             .collect()
+    }
+
+    /// Whether the file has a function `name` outside every `impl` and trait.
+    pub(super) fn has_a_function(&self, name: &str) -> bool {
+        let file = self.file.as_ref().map(|file| file.syntax().descendants());
+        let mut functions = file.into_iter().flatten().filter_map(ast::Fn::cast);
+        functions.any(|function| {
+            let parent = function.syntax().parent();
+            named(&function, name)
+                && !parent.is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()))
+        })
+    }
+
+    /// Whether the file gives `name`, a module of the standard library,
+    /// another meaning.
+    pub(super) fn means_another(&self, name: &str) -> bool {
+        match &self.file {
+            Some(file) => means_another(file.syntax(), name),
+            // Nothing says what the file imports.
+            None => !["std", "core"].contains(&name),
+        }
+    }
+
+    /// Whether `function` builds an array, or it or the file declares one.
+    pub(super) fn may_hold_an_array(&self, function: &SyntaxNode) -> bool {
+        let file = self.file.as_ref().map(|file| file.syntax().descendants());
+        let mut declared = file.into_iter().flatten().chain(function.descendants());
+        declared.any(|node| ast::ArrayType::can_cast(node.kind()))
+            || function
+                .descendants()
+                .any(|node| ast::ArrayExpr::can_cast(node.kind()))
+    }
+
+    /// Whether the file says what happens when a value of the type `name` goes.
+    fn has_own_drop(&self, name: &str) -> bool {
+        let file = self.file.as_ref().map(|file| file.syntax().descendants());
+        let mut blocks = file.into_iter().flatten().filter_map(ast::Impl::cast);
+        blocks.any(|block| {
+            let held = block.trait_().map(|held| held.syntax().text().to_string());
+            let ty = block.self_ty().map(|ty| ty.syntax().text().to_string());
+            held.is_some_and(|held| held.rsplit("::").next() == Some("Drop"))
+                && ty.is_some_and(|ty| without_lifetimes(&ty) == name)
+        })
     }
 
     /// Whether the file's struct or enum of this name is read.
