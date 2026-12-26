@@ -736,7 +736,7 @@ struct PythonOwner {
     rival_definition_modules: Vec<String>,
     /// Whether some file uses this top-level function in a way the caller walk
     /// does not follow, such as `REG = {"f": f}` (`other_uses.rs`, #20411).
-    /// Only filled for the functions of a changed file.
+    /// Only filled for the functions whose lines changed.
     #[serde(default)]
     used_otherwise: bool,
     /// Module-scope literal constants visible in a function/method owner
@@ -2540,9 +2540,7 @@ impl PythonAdapter {
         }
         other_uses::mark_other_uses(
             &mut all_owners,
-            python_changed_files
-                .iter()
-                .map(|changed| changed.path.as_path()),
+            python_changed_files.iter().copied(),
             &workspace_read.sources,
             &all_tests,
         );
