@@ -620,12 +620,23 @@ class PackedNextest(PackedProductFixture):
         calls = self.calls.read_bytes()
         folder = self.calls.parent / "ripr-package"
         receipt = folder / "package.json"
-        doc = json.loads(receipt.read_bytes())
+        original = receipt.read_bytes()
+        doc = json.loads(original)
         for name, value in (("job", "rust-test-shard"), ("attempt", "3"), ("run", "18"),
                             ("plan_digest", "b" * 64), ("repository", "other/repo")):
             with self.subTest(name=name):
                 receipt.write_text(json.dumps(dict(doc, subject={**doc["subject"], name: value})))
                 self.invoke("join-package", ok=False)
+        for field, value in (("cargo_exit", False), ("cargo_exit", 0.0), ("test", 0)):
+            with self.subTest(field=field, value=value):
+                changed = json.loads(original)
+                product = changed["product"]
+                target = product["units"][0]["profile"] if field == "test" else product
+                target[field] = value
+                receipt.write_text(json.dumps(changed))
+                self.invoke("join-package", ok=False)
+                self.assertFalse((self.prepared / "producer.json").exists())
+                (self.prepared / "ripr").unlink(missing_ok=True)
         receipt.write_text(json.dumps(doc))
         for key, value in [("PACKAGE_ID", ""), ("PACKAGE_ID", "0"), ("PACKED_WORKSPACE", "a" * 64)]:
             self.invoke("join-package", ok=False, **{key: value})

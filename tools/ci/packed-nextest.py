@@ -208,7 +208,7 @@ def prepared_cli(units, manifest):
     package = workspace_ripr()
     paths = [unit["executable"] for unit in units
              if unit["package_id"] == package and unit["target"]["kind"] == ["bin"]
-             and unit["target"]["name"] == "ripr" and not unit["profile"]["test"]
+             and unit["target"]["name"] == "ripr" and unit["profile"]["test"] is False
              and sorted(unit["features"]) == ["default", "lang-python", "lang-rust", "lang-typescript"]]
     require(len(paths) == 1 and paths[0] in manifest["files"], "missing default-feature ripr CLI")
     return paths[0]
@@ -245,8 +245,8 @@ def package_cli(cargo, frozen):
 
 def check_package_cli(package, manifest):
     frozen = ROOT / "ripr"
-    require(package["cargo_argv"] == PACKAGE_ARGS and package["cargo_exit"] == 0
-            and all(not u["profile"]["test"] and type(u["fresh"]) is bool for u in package["units"])
+    require(package["cargo_argv"] == PACKAGE_ARGS and type(package["cargo_exit"]) is int and package["cargo_exit"] == 0
+            and all(u["profile"]["test"] is False and type(u["fresh"]) is bool for u in package["units"])
             and prepared_cli(package["units"], manifest) == str(Path.cwd() / "target/debug/ripr")
             and not frozen.is_symlink() and frozen.is_file() and stat.S_IMODE(frozen.stat().st_mode) == 0o500
             and digest(frozen) == package["sha256"], "foreign or changed package-only CLI")
