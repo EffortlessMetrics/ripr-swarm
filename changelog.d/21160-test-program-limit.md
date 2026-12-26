@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- CI: the quick policy check on a `merge-ready` PR (`cargo policy preflight`) now refuses two mistakes that used to fail only in the merge queue: more than 250 files in `crates/ripr/tests/` that build as their own test program, and a production module whose file is named like a test and so is missing from the published package. Each merge run also prints the size of its test programs and the free disk left (#21160).

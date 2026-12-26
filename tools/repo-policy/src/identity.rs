@@ -157,6 +157,11 @@ pub fn preflight() -> Result<(), String> {
     let before = input_identity()?;
     crate::check_workflows_impl()?;
     crate::agent_skills::check()?;
+    // Not in the receipt: its inputs do not bind the ripr sources. The
+    // complete `xtask` checks judge the queued composition again.
+    if Path::new("crates/ripr/Cargo.toml").is_file() {
+        crate::test_file_layout::check()?;
+    }
     let after = input_identity()?;
     if before != after {
         return Err("policy inputs changed during preflight".into());

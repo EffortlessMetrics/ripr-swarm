@@ -298,6 +298,19 @@ jobs:
           cat "$state/log" 2>/dev/null || true
           df -h /
 
+      # #21160: test programs once came within about 9 GB of filling this disk.
+      # Print what they take and what is left, so growth shows in the log
+      # before a linker crash does. `check-workspace-shape` limits their number.
+      - name: Report the disk the test programs leave
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          # Cargo 1.100 keeps each program in target/debug/build/<package>/<hash>/out.
+          { find target/debug/build target/debug/deps -type f -perm -0100 -size +10M ! -name '*.so' -printf '%s\n' 2>/dev/null | awk '{ n++; s += $1 } END { printf "programs over 10 MB: %d, %.1f GiB\n", n, s / 1073741824 }'; } || true
+          free_gib="$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" || true
+          echo "free disk after the test build: ${free_gib:-unknown} GiB"
+          if [ "${free_gib:-99}" -lt 15 ]; then echo "::warning::only ${free_gib} GiB of disk is left after the test build (#21160)"; fi
+
       # Optional same-job help artifact; package/portable proof keeps normal Cargo.
       - name: Prepare the existing CLI for guide help
         env:
