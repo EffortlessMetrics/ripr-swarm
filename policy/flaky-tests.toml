@@ -109,7 +109,7 @@ guard = "producer_sigint_death_is_cancellation_once_the_cli_flag_arrives"
 
 [[flake]]
 id = "workflow-publish-interruption-terminal-retention"
-test = "ripr::workflow_publish_interruption after_terminated_at_terminal_retention_stays_unknown"
+test = "ripr::suite_s_z workflow_publish_interruption::after_terminated_at_terminal_retention_stays_unknown"
 lane = "Ripr Rust Small tests on GitHub Hosted (shard 3 of 4)"
 class = "baseline-race"
 status = "fixed"
@@ -228,7 +228,7 @@ guard = "isolated_child_inherited_ignored_sigint_takes_native_death"
 
 [[flake]]
 id = "windows-help-workspace-rejects-changed-contents"
-test = "ripr::help_workspace_cleanup help_workspace_still_rejects_changed_contents"
+test = "ripr::suite_g_i help_workspace_cleanup::help_workspace_still_rejects_changed_contents"
 lane = "Windows Advisory nightly"
 class = "platform-difference"
 status = "open"
@@ -405,7 +405,7 @@ root_cause = "A procfs read after a successful native probe raced the descendant
 
 [[flake]]
 id = "hostile-repos-memory-guard-fixed-wall"
-test = "ripr::hostile_repos package_over_the_narrowing_threshold_runs_until_the_memory_guard"
+test = "ripr::suite_g_i hostile_repos::package_over_the_narrowing_threshold_runs_until_the_memory_guard"
 lane = "native Windows e2e (developer host, five concurrent cargo lanes)"
 class = "wall-clock-bound"
 status = "fixed"
