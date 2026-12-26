@@ -5872,8 +5872,9 @@ way. All of these keep the previous reading:
   that is not plain (the same reading as the repair-start rule): the
   destructor still sees the part the assertion does not read. A type name
   that starts outside ASCII counts as a type name, and a workspace that
-  implements `Drop` for any type whose name starts with a lowercase letter
-  keeps the earlier reading, since that walk reads capitalised names only. A
+  has a non-plain `Drop` on a type whose name starts with a lowercase letter
+  or an underscore, or a source that does not parse, keeps the earlier
+  reading, since that walk reads capitalised names only. A
   workspace that cannot be read keeps the earlier reading too.
 
 #### A two-factor product pinned only at a zero factor (#19699)

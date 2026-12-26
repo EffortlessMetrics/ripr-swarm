@@ -138,10 +138,16 @@ index 1111111..2222222 100644
         .map(|finding| (finding.probe.family.as_str().to_string(), finding.class))
         .filter(|(family, _)| family == "return_value" || family == "field_construction")
         .collect();
-    if found.iter().any(|(family, _)| family == "return_value") {
+    // Both families must be present, so a class check never passes on none.
+    if ["return_value", "field_construction"]
+        .iter()
+        .all(|wanted| found.iter().any(|(family, _)| family == wanted))
+    {
         Ok(found)
     } else {
-        Err(format!("premise: a return_value finding: {found:?}"))
+        Err(format!(
+            "premise: a return_value and a field_construction finding: {found:?}"
+        ))
     }
 }
 
@@ -329,10 +335,19 @@ fn a_literal_past_the_leaf_cap_keeps_the_previous_reading() -> Result<(), String
             tail: &tail,
         };
         let found = classes(owner, "let v = f(11, 0); assert_eq!(v[0].total, 11);")?;
-        let exposed = found
-            .iter()
-            .any(|(_, class)| *class == ExposureClass::Exposed);
-        if exposed == read {
+        let exposed = |only: Option<&str>| {
+            found.iter().any(|(family, class)| {
+                only.is_none_or(|wanted| family == wanted) && *class == ExposureClass::Exposed
+            })
+        };
+        // Read: no family stays exposed. Past the cap: the returned value
+        // itself keeps its class, whatever the other family reads.
+        let kept = if read {
+            !exposed(None)
+        } else {
+            exposed(Some("return_value"))
+        };
+        if !kept {
             return Err(format!("{rows} rows: found {found:?}"));
         }
     }

@@ -1261,7 +1261,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                         && !*plain_drop.get_or_init(|| {
                             index.is_some_and(|index| {
                                 !super::names_non_plain_drop_type(owner, after, index)
-                                    && !super::declares_lowercase_drop_type(index)
+                                    && !crate::analysis::classify::workspace_has_uncapitalised_non_plain_drop(index)
                             })
                         })
                     {

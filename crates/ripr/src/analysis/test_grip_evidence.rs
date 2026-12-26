@@ -1965,32 +1965,6 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
     false
 }
 
-/// Whether any indexed source implements `Drop` for a type whose name starts
-/// with an ASCII lowercase letter (`impl Drop for guarded`). The type-name walk
-/// above reads capitalised words only, so a reader that must not miss a
-/// destructor asks this as well.
-pub(in crate::analysis) fn declares_lowercase_drop_type(index: &RustIndex) -> bool {
-    index.files().iter().any(|(_, facts)| {
-        let mut words = facts.source.split_whitespace();
-        let mut previous = "";
-        while let Some(word) = words.next() {
-            if word == "for"
-                && (previous == "Drop"
-                    || previous.ends_with("::Drop")
-                    || previous.ends_with(">Drop"))
-                && words
-                    .clone()
-                    .next()
-                    .is_some_and(|name| name.starts_with(|ch: char| ch.is_ascii_lowercase()))
-            {
-                return true;
-            }
-            previous = word;
-        }
-        false
-    })
-}
-
 /// Whether the owner's return type is one the caller (or an implementor)
 /// chooses, so the start cannot prove it plain: it names a generic parameter of
 /// the function or of the enclosing `impl`/`trait` header, is `Self` inside a
