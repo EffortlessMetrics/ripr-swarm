@@ -22,6 +22,9 @@ pub(crate) use facts::index_build_probe;
 pub(crate) use facts::{rust_source_raw_offset, rust_source_text};
 mod generated_rust_corpus;
 mod generator_header;
+// Raw `go list` record decoding. Crate-internal: no command reaches it yet,
+// and it is not part of the published library surface.
+pub(crate) mod go_list;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,
 };
