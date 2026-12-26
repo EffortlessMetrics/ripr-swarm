@@ -91,7 +91,7 @@ fn assert_reached(label: &str, line: usize, owner: &str, body: &str) -> Result<(
 
 fn assert_not_reached(label: &str, line: usize, owner: &str, body: &str) -> Result<(), String> {
     let finding = finding_for(label, SRC, &test_source(body), line, owner)?;
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
     Ok(())
 }
 
@@ -304,7 +304,7 @@ fn a_test_of_the_returned_callback_type_does_not_reach_its_body() -> Result<(), 
         RUN_TASK_LINE,
         "runTask",
     )?;
-    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finds_no_call(&finding), "{:?}", finding.class);
     Ok(())
 }
 

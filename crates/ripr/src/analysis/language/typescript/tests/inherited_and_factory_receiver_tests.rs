@@ -904,7 +904,7 @@ fn subclass_that_can_supply_its_own_member_stays_unreached() -> Result<(), Strin
 fn subclass_chain_that_does_not_bind_the_owner_class_stays_unreached() -> Result<(), String> {
     let base = base_cart();
     let other_base = class_source("BaseCart", "").replace("amount - 10", "amount - 20");
-    let rows: [(&str, Vec<(&str, &str)>); 4] = [
+    let rows: [(&str, Vec<(&str, &str)>); 3] = [
         // A same-named class of another module.
         (
             "recv-neg-other-same-named-base",
@@ -943,33 +943,46 @@ fn subclass_chain_that_does_not_bind_the_owner_class_stays_unreached() -> Result
                 ),
             ],
         ),
-        // Four classes below the owner is past the chain bound.
-        (
-            "recv-neg-chain-past-bound",
-            vec![
-                ("src/cart.ts", &base),
-                (
-                    "src/a.ts",
-                    "import { BaseCart } from './cart';\nexport class A extends BaseCart {}\n",
-                ),
-                (
-                    "src/b.ts",
-                    "import { A } from './a';\nexport class B extends A {}\n",
-                ),
-                (
-                    "src/c.ts",
-                    "import { B } from './b';\nexport class C extends B {}\n",
-                ),
-                (
-                    "src/special.ts",
-                    "import { C } from './c';\nexport class SpecialCart extends C {}\n",
-                ),
-            ],
-        ),
     ];
     for (label, files) in rows {
         assert_no_static_path(label, &files, &special_test(""))?;
     }
+    Ok(())
+}
+
+/// Four classes below the owner is past the chain bound: no test is related,
+/// and the classes still name each other, so "no test" is not said either
+/// (#21371).
+#[test]
+fn subclass_chain_past_the_bound_is_undecided() -> Result<(), String> {
+    let label = "recv-neg-chain-past-bound";
+    let base = base_cart();
+    let files: [(&str, &str); 5] = [
+        ("src/cart.ts", &base),
+        (
+            "src/a.ts",
+            "import { BaseCart } from './cart';\nexport class A extends BaseCart {}\n",
+        ),
+        (
+            "src/b.ts",
+            "import { A } from './a';\nexport class B extends A {}\n",
+        ),
+        (
+            "src/c.ts",
+            "import { B } from './b';\nexport class C extends B {}\n",
+        ),
+        (
+            "src/special.ts",
+            "import { C } from './c';\nexport class SpecialCart extends C {}\n",
+        ),
+    ];
+    let finding = finding(label, &files, &special_test(""))?;
+    assert!(
+        finding.related_tests.is_empty(),
+        "{label}: related: {:?}",
+        finding.related_tests
+    );
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
     Ok(())
 }
 

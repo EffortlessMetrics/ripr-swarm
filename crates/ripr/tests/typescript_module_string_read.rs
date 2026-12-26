@@ -262,6 +262,7 @@ fn an_exported_value_another_module_could_mutate_is_not_followed() -> Result<(),
 fn a_compound_assignment_or_update_is_not_a_read() -> Result<(), String> {
     let lib = "const GREETING = 'hi';\n\nexport function greet(name: string): string {\n  GREETING += name;\n  return name;\n}\n";
     let class = classification("compound", "const GREETING = 'hello';", lib, WEAK)?;
-    assert_eq!(class, "no_static_path");
+    // No credit, but the test runs `greet`, whose code names it (#21293).
+    assert_eq!(class, "static_unknown");
     Ok(())
 }

@@ -109,7 +109,7 @@ fn an_export_name_bound_to_another_value_does_not_credit_the_declaration() -> Re
         ),
     ] {
         let finding = finding(label, ext, exports, test)?;
-        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
         assert!(
             finding.related_tests.is_empty(),
             "{label}: {:?}",
