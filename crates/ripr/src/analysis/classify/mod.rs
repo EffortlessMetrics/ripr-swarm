@@ -268,6 +268,7 @@ pub(in crate::analysis) use owner_value_sink::{
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
+pub(in crate::analysis) use propagation_witness::error_payload_witness;
 pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
 pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,

@@ -5504,8 +5504,18 @@ fn analyze_related_assertions(
                         | OracleKind::Snapshot
                 ),
                 // A changed `return Err(..);` is an `error_path` probe; its
-                // pin compares the owner's whole `Err(..)` result.
-                ProbeFamily::ErrorPath => matches!(assertion.kind, OracleKind::ExactErrorVariant),
+                // pin compares the owner's whole `Err(..)` result. #21720: a
+                // pinned number or text error is an exact value.
+                ProbeFamily::ErrorPath => {
+                    matches!(assertion.kind, OracleKind::ExactErrorVariant)
+                        || return_admission.owner_return_pin_required
+                            && matches!(
+                                assertion.kind,
+                                OracleKind::ExactValue
+                                    | OracleKind::WholeObjectEquality
+                                    | OracleKind::RelationalCheck
+                            )
+                }
                 ProbeFamily::Predicate => matches!(assertion.kind, OracleKind::RelationalCheck),
                 // #7063: a field of a changed `return Err(E::V { .. })` is
                 // pinned by an `exact_error_variant` `assert_eq!` whose
@@ -8477,7 +8487,12 @@ fn assertion_matches_probe_detail_with_literals(
     } else if wrapper_seam {
         // A #3700 wrapper error seam stays unconfirmable: see above.
         false
-    } else if matches!(family, ProbeFamily::ErrorPath) && !assertion_observes_error(assertion) {
+    } else if matches!(family, ProbeFamily::ErrorPath)
+        && !assertion_observes_error(assertion)
+        // #21720: the owner's pin compares its own error, also where a local
+        // of any name holds it.
+        && !owner_return_pinned
+    {
         // A changed error path (`reader.read(buf)?`, `return Err(..)`) is
         // visible to a test only as an error. An assertion that never
         // touches an error (`assert_eq!(reader.len(), 10)`) cannot observe

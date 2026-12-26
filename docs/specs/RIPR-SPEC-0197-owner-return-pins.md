@@ -2884,6 +2884,25 @@ owner keeps its credit (a remaining false `exposed` for such owners).
 Float arguments are not folded (the fold is integer-only), so `owner(0.0)` is
 unchanged.
 
+### Early error values (#21720)
+
+A changed `return Err(payload);` whose payload is a literal, a text built from
+one (`"a".to_string()`, `String::from("a")`) or a `format!` with one changed
+fixed part reaches the caller as it is written, for the `return_value` and the
+`error_path` reading of the line. Every other exit must be `Ok(..)`, as rule 3
+asks for the `Err` head gate, so the new version has no other source of the old
+error and a test that pins the old one fails on it. The credit still needs that
+pin: shared words in another assertion confirm nothing.
+
+The test compares the call with `Err(..)`, or its `.unwrap_err()` or
+`.expect_err("..")` with the bare payload. Behind a text error, `.to_string()`
+and `.as_str()` give the same text back and are read through.
+
+These keep the reading they had: `"a".into()` (a conversion may drop or reword
+the text), a `format!` whose changed part is an argument or a placeholder, a
+file that may bind another `format!`, an `Err(..)` in a branch of the tail, a
+second `Err(..)` or a `?`, and `bail!`.
+
 ### Early error-variant pins (#7063)
 
 Rule 3 pins a changed early `return Err(..);` only when it is the body's one

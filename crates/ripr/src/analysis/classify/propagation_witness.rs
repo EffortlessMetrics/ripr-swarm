@@ -916,19 +916,7 @@ pub(in crate::analysis) fn format_tail_witness(
         return None;
     }
     // The file parse runs only for an owner whose tail already matched.
-    let rebound = crate::analysis::syntax::trusted_macro_binding_sites_in_context(
-        owner_source?,
-        crates,
-        &["format", "write"],
-        &super::owner_pin::assertion_context_macros(),
-        &|_, _| false,
-        verified_root,
-    );
-    let on_the_tail = |lines: (usize, usize)| (lines.0..=lines.1).contains(&tail_line);
-    if rebound
-        .iter()
-        .any(|(_, site)| site.scope.is_none_or(on_the_tail))
-    {
+    if may_rebind_format(owner_source?, tail_line, crates, verified_root) {
         return None;
     }
     let sink = sinks.iter().find(|sink| {
@@ -971,6 +959,93 @@ pub(in crate::analysis) fn format_tail_witness(
         },
         completeness: PathCompleteness::Complete,
         limitations: vec![tail_tag.into(), "static_local_flow_only".into()],
+        semantic_digest: String::new(),
+    };
+    witness.semantic_digest = witness.compute_semantic_digest();
+    Some(witness)
+}
+
+/// Whether a binding in `source` may give `format!` or `write!` on `line`
+/// another meaning.
+fn may_rebind_format(
+    source: &str,
+    line: usize,
+    crates: &std::collections::BTreeSet<String>,
+    verified_root: &dyn Fn(&str) -> bool,
+) -> bool {
+    let on_the_line = |lines: (usize, usize)| (lines.0..=lines.1).contains(&line);
+    crate::analysis::syntax::trusted_macro_binding_sites_in_context(
+        source,
+        crates,
+        &["format", "write"],
+        &super::owner_pin::assertion_context_macros(),
+        &|_, _| false,
+        verified_root,
+    )
+    .iter()
+    .any(|(_, site)| site.scope.is_none_or(on_the_line))
+}
+
+/// #21720: a changed `return Err(payload);` whose payload is a literal, a text
+/// built from one or a `format!` leaves the owner as it is written, so the
+/// changed value is the caller's error. Which exit a test's call takes is the
+/// owner pin's question. It is asked before the token adapter, which settles
+/// for a partial witness wherever the payload holds a name or a call.
+pub(in crate::analysis) fn error_payload_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    owner_source: Option<&str>,
+    sinks: &[FlowSinkFact],
+    crates: &std::collections::BTreeSet<String>,
+    verified_root: &dyn Fn(&str) -> bool,
+) -> Option<PropagationWitnessV1> {
+    use super::owner_pin::error_payload::{ErrorPayload, changed_error_payload};
+    let payload = changed_error_payload(probe, owner)?;
+    let sink = sinks.iter().find(|sink| {
+        sink.owner.as_ref() == Some(&owner.id)
+            && sink.kind == FlowSinkKind::ErrorVariant
+            && sink.line == probe.location.line
+            && canonical_error_identity(&sink.text) == canonical_error_identity(&probe.expression)
+    })?;
+    if payload == ErrorPayload::Format
+        && may_rebind_format(owner_source?, probe.location.line, crates, verified_root)
+    {
+        return None;
+    }
+    let identity = normalize_semantic_text(&probe.expression);
+    let sink_identity = canonical_error_identity(&sink.text);
+    let mut witness = PropagationWitnessV1 {
+        schema_version: SCHEMA_VERSION,
+        behavior: BehaviorIdentity {
+            owner: owner.id.clone(),
+            family: probe.family.as_str().into(),
+            delta: probe.delta.as_str().into(),
+            expression: identity.clone(),
+        },
+        source: PropagationEndpoint {
+            kind: "changed_behavior".into(),
+            identity: identity.clone(),
+            line: probe.location.line,
+        },
+        edges: vec![PropagationEdge {
+            kind: PropagationEdgeKind::ErrorVariant,
+            status: EdgeStatus::Established,
+            from: identity,
+            to: sink_identity.clone(),
+        }],
+        selected_helper_calls: Vec::new(),
+        fallible_check: None,
+        field_projection: None,
+        sink: PropagationEndpoint {
+            kind: sink.kind.as_str().into(),
+            identity: sink_identity,
+            line: sink.line,
+        },
+        completeness: PathCompleteness::Complete,
+        limitations: vec![
+            "error_payload_owner_exit".into(),
+            "static_local_flow_only".into(),
+        ],
         semantic_digest: String::new(),
     };
     witness.semantic_digest = witness.compute_semantic_digest();

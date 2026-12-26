@@ -476,6 +476,25 @@ impl ClassifiedProbeEvidence {
                 context.index,
                 &flow_sinks,
             )
+            .or_else(|| {
+                crate::analysis::classify::error_payload_witness(
+                    context.probe,
+                    owner,
+                    context
+                        .index
+                        .files()
+                        .get(&owner.file)
+                        .map(|facts| facts.data().source.as_ref()),
+                    &flow_sinks,
+                    context.index.macro_scope_crates(),
+                    &|krate| {
+                        context
+                            .index
+                            .drop_in_manifests
+                            .verified_root(&owner.file, krate)
+                    },
+                )
+            })
         });
         // The text's own words in an assertion say nothing about which exit the
         // call took (`assert_eq!(f(3), "0sec")` beside a changed `f(0)`).

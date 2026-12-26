@@ -46,6 +46,7 @@ mod block_tail;
 mod built_text;
 mod call_term_fold;
 mod display_field;
+pub(in crate::analysis::classify) mod error_payload;
 mod loop_range_bound;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
@@ -212,6 +213,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// `Err(\n    E::V(..),\n)` construction, so the gate was read against
     /// that enclosing construction and the line's own text holds no `Err(`.
     err_payload_line: bool,
+    /// #21720: the changed exit returns a text as its error, so
+    /// `.unwrap_err().to_string()` reads that text unchanged.
+    text_error: bool,
 }
 
 /// The tuple-struct owner's text, changed line and old text, and whether
@@ -7461,6 +7465,10 @@ impl OwnerReturnPin {
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
+            text_error: matches!(
+                error_payload::changed_error_payload(probe, owner),
+                Some(error_payload::ErrorPayload::Text | error_payload::ErrorPayload::Format)
+            ),
         })
     }
 
@@ -7579,6 +7587,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            text_error: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -7751,6 +7760,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            text_error: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -7875,6 +7885,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            text_error: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -8478,7 +8489,8 @@ impl OwnerReturnPin {
         // refuses.
         let unwrap_wrapper = match &self.path {
             ReturnPathGate::WholeValueField(gate) => gate.wrapper,
-            ReturnPathGate::ErrVariant { .. } => Some("Err"),
+            // #21720: every other exit is `Ok(..)`, on which these panic.
+            ReturnPathGate::ErrVariant { .. } | ReturnPathGate::Head("Err") => Some("Err"),
             ReturnPathGate::Head(head @ ("Ok" | "Some"))
             | ReturnPathGate::EarlyHead(head @ ("Ok" | "Some")) => {
                 // The opposite exit is read by spelling too: an imported
@@ -8496,7 +8508,12 @@ impl OwnerReturnPin {
             _ => None,
         };
         let unwrap_read: fn(&str) -> Option<&str> =
-            if matches!(self.path, ReturnPathGate::ErrVariant { .. }) {
+            if self.text_error && matches!(self.path, ReturnPathGate::Head("Err")) {
+                error_payload::unwrapped_text_err_call
+            } else if matches!(
+                self.path,
+                ReturnPathGate::ErrVariant { .. } | ReturnPathGate::Head("Err")
+            ) {
                 unwrapped_err_call
             } else {
                 unwrapped_call
@@ -8972,8 +8989,13 @@ impl OwnerReturnPin {
                                 )) =>
                         {
                             let bound_whole = |at: usize| {
+                                let operand = if self.text_error {
+                                    error_payload::same_text(operands[at])
+                                } else {
+                                    operands[at]
+                                };
                                 let initializer =
-                                    bound_owner_initializer(test, operands[at], &self.name)?;
+                                    bound_owner_initializer(test, operand, &self.name)?;
                                 // Each reading carries the call text its shape
                                 // resolved, with the `.unwrap()` / `.expect("..")`
                                 // or claims wrapper peeled (#7894 review).
