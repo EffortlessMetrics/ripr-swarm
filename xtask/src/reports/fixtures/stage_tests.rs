@@ -35,8 +35,31 @@ fn row_without_tests(line: &str) -> Option<String> {
     }
     let (row, comma) = line.strip_suffix(',').map_or((line, ""), |row| (row, ","));
     let (head, tests) = row.split_once(TESTS)?;
-    // An empty array is never written, so it is drift.
-    (tests.ends_with("]}") && tests != "]}").then(|| format!("{head}}}{comma}"))
+    // An empty array is never written, so it is drift. So is any member the
+    // row gained after `tests`.
+    let close = array_close(tests)?;
+    (close > 0 && &tests[close..] == "]}").then(|| format!("{head}}}{comma}"))
+}
+
+/// Where the array that `text` continues ends, reading past nested values and
+/// strings.
+fn array_close(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            _ if in_string => {}
+            b'[' | b'{' => depth += 1,
+            b']' if depth == 0 => return Some(at),
+            b']' | b'}' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]

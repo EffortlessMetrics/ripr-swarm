@@ -117,11 +117,21 @@ fn rust_slice_table_try_exit_does_not_project_no_call_path_attribution() -> Resu
 fn discriminate_names(
     case: &str,
     owner: &str,
-    (old, new): (&str, &str),
+    change: (&str, &str),
+    tests: &[(&str, &str)],
+) -> Result<Vec<String>, String> {
+    discriminate_names_after(case, owner, &[change], tests)
+}
+
+/// [`discriminate_names`] for several changed lines of one owner.
+fn discriminate_names_after(
+    case: &str,
+    owner: &str,
+    changes: &[(&str, &str)],
     tests: &[(&str, &str)],
 ) -> Result<Vec<String>, String> {
     let root = std::env::temp_dir().join(format!("ripr-13453-{}-{case}", std::process::id()));
-    let named = write_and_check(&root, owner, (old, new), tests);
+    let named = write_and_check(&root, owner, changes, tests);
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     named
 }
@@ -129,7 +139,7 @@ fn discriminate_names(
 fn write_and_check(
     root: &Path,
     owner: &str,
-    (old, new): (&str, &str),
+    changes: &[(&str, &str)],
     tests: &[(&str, &str)],
 ) -> Result<Vec<String>, String> {
     let write = |path: &str, text: &str| {
@@ -148,32 +158,35 @@ fn write_and_check(
         .map(|(name, assertion)| format!("#[test]\nfn {name}() {{\n    {assertion}\n}}\n"))
         .collect::<String>();
     write("tests/t.rs", &format!("use app::d;\n\n{body}"))?;
-    let line = owner
-        .lines()
-        .position(|line| line == new)
-        .ok_or("changed line missing")?
-        + 1;
-    write(
-        "change.patch",
-        &format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line} +{line} @@\n-{old}\n+{new}\n"
-        ),
-    )?;
+    let mut patch =
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n".to_string();
+    for (old, new) in changes {
+        let line = owner
+            .lines()
+            .position(|line| line == *new)
+            .ok_or("changed line missing")?
+            + 1;
+        patch.push_str(&format!("@@ -{line} +{line} @@\n-{old}\n+{new}\n"));
+    }
+    write("change.patch", &patch)?;
     let output = check_workspace(CheckInput {
         root: root.to_path_buf(),
         diff_file: Some(root.join("change.patch")),
         mode: Mode::Fast,
         ..CheckInput::default()
     })?;
-    let finding = output.findings.first().ok_or("no finding")?;
-    let reveal = &finding.ripr.reveal;
-    if reveal.discriminate.state != ripr::domain::StageState::Yes {
-        return Err(format!("control must read yes: {:?}", reveal.discriminate));
-    }
-    Ok(reveal
-        .discriminate
-        .attributed_tests
+    let credited = output
+        .findings
         .iter()
+        .map(|finding| &finding.ripr.reveal.discriminate)
+        .filter(|discriminate| discriminate.state == ripr::domain::StageState::Yes)
+        .collect::<Vec<_>>();
+    if credited.is_empty() {
+        return Err(format!("control must read yes: {:?}", output.findings));
+    }
+    Ok(credited
+        .iter()
+        .flat_map(|discriminate| &discriminate.attributed_tests)
         .map(|row| row.identity.name.clone())
         .collect())
 }
@@ -244,6 +257,67 @@ fn the_only_strong_assertion_is_not_named_when_it_passes_on_both_versions() -> R
     for (case, tests) in shapes {
         let named = discriminate_names(&format!("agrees-{case}"), owner, change, tests)?;
         assert!(named.is_empty(), "{case}: {named:?}");
+    }
+    Ok(())
+}
+
+/// An integer sign test is credited when its answer differs between the two
+/// versions. Only one that holds on the change can notice a later slip back.
+#[test]
+fn a_sign_test_is_named_only_when_it_holds_on_the_change() -> Result<(), String> {
+    let owner = "pub fn d(a: i32) -> i32 {\n    if a >= 100 { 2 } else { 1 }\n}\n";
+    let change = (
+        "    if a > 100 { 2 } else { 1 }",
+        "    if a >= 100 { 2 } else { 1 }",
+    );
+    for (case, assertion, holds) in [
+        ("positive", "assert!((d(100) - 1).is_positive());", true),
+        ("negated", "assert!(!(d(100) - 2).is_negative());", true),
+        (
+            "equals-false",
+            "assert_eq!((d(100) - 2).is_negative(), false);",
+            true,
+        ),
+        ("fails", "assert!((d(100) - 2).is_negative());", false),
+        (
+            "fails-negated",
+            "assert!(!(d(100) - 1).is_positive());",
+            false,
+        ),
+        (
+            "fails-equals",
+            "assert_eq!((d(100) - 2).is_negative(), true);",
+            false,
+        ),
+    ] {
+        let named = discriminate_names(
+            &format!("sign-{case}"),
+            owner,
+            change,
+            &[("sign", assertion)],
+        )?;
+        let expected: &[&str] = if holds { &["sign"] } else { &[] };
+        assert_eq!(named, expected, "{case}");
+    }
+    Ok(())
+}
+
+/// Two edits in one function: the old `d(50)` was 5 as well, through the other
+/// edit, so neither test notices. With the first edit alone both do.
+#[test]
+fn a_second_edit_in_the_function_names_nothing() -> Result<(), String> {
+    let owner = "pub fn d(a: i32) -> i32 {\n    if a >= 50 {\n        5\n    } else {\n        0\n    }\n}\n";
+    let changes = [
+        ("    if a > 50 {", "    if a >= 50 {"),
+        ("        5", "        0"),
+    ];
+    let exact = ("exact", "assert_eq!(d(50), 5);");
+    let sign = ("sign", "assert!((d(50) - 1).is_positive());");
+    for (name, test) in [("exact", exact), ("sign", sign)] {
+        let one = discriminate_names(&format!("one-edit-{name}"), owner, changes[0], &[test])?;
+        assert_eq!(one, [name]);
+        let two = discriminate_names_after(&format!("two-edits-{name}"), owner, &changes, &[test])?;
+        assert!(two.is_empty(), "{name}: {two:?}");
     }
     Ok(())
 }

@@ -2686,14 +2686,16 @@ impl ClassifiedProbeEvidence {
             reveal.related_total,
         );
         let mut observe_attribution = reveal.observe_attribution;
-        let mut discriminate_attribution = reveal.discriminate_attribution;
-        if discriminate_attribution.is_empty()
-            && discriminate.state == StageState::Yes
-            && let Some((owner, before)) = context.owner_fn.zip(context.probe.before.as_deref())
+        let mut discriminate_attribution = Vec::new();
+        if discriminate.state == StageState::Yes
+            && let Some((owner, old_line)) =
+                context.owner_fn.zip(context.owner_sole_change.as_deref())
+            && let Some(old_body) =
+                noticing_row::old_body(owner, context.probe.location.line, old_line)
         {
             discriminate_attribution.extend(noticing_row::noticing_row(
                 owner,
-                (before, &context.probe.expression),
+                &old_body,
                 &test_summaries,
                 context.index,
                 &reveal.discriminate_candidates,

@@ -1620,6 +1620,20 @@ pub(in crate::analysis) fn asserted_operand_separates_change(
     if before == after || current.matches(after).count() != 1 {
         return false;
     }
+    let baseline = current.replacen(after, before, 1);
+    sign_test_outcomes(owner, &baseline, test, oracle_text)
+        .is_some_and(|(changed, unchanged)| changed != unchanged)
+}
+
+/// Whether the integer sign test `oracle_text` holds on `owner`'s current text
+/// and on `baseline`, in that order. `None` for any other assertion and
+/// whenever a fold does not complete.
+fn sign_test_outcomes(
+    owner: &FunctionSummary,
+    baseline: &str,
+    test: &TestSummary,
+    oracle_text: &str,
+) -> Option<(bool, bool)> {
     if test
         .let_bindings
         .iter()
@@ -1627,57 +1641,122 @@ pub(in crate::analysis) fn asserted_operand_separates_change(
         || body_declares_same_name_fn(test, &owner.name)
         || body_imports_same_name(test, &owner.name)
     {
-        return false;
+        return None;
     }
-    // The asserted operand: the `assert!` condition (a leading `!` does not
-    // change that differing booleans give differing outcomes), or the
-    // owner-holding side of an `assert_eq!` against a boolean literal.
-    let actual = if let Some((condition, _negated)) = boolean_assertion_call(oracle_text) {
+    // The asserted operand and the boolean it must equal: the `assert!`
+    // condition, or the owner-holding side of an `assert_eq!` against a
+    // boolean literal.
+    let (actual, expected) = if let Some((condition, negated)) = boolean_assertion_call(oracle_text)
+    {
         let resolved = resolve_operands(vec![condition], oracle_text, test.body.as_str());
         let mut holding = resolved
             .iter()
             .map(|operand| operand.text.as_str())
             .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
         let (Some(actual), None) = (holding.next(), holding.next()) else {
-            return false;
+            return None;
         };
-        actual.to_string()
+        (actual.to_string(), !negated)
     } else {
-        let Some((asserts_inequality, _)) = equality_assertion_shape(oracle_text) else {
-            return false;
-        };
+        let (asserts_inequality, _) = equality_assertion_shape(oracle_text)?;
         if asserts_inequality {
-            return false;
+            return None;
         }
         let operands = invisibility_operands(oracle_text, test.body.as_str());
-        if !operands.iter().any(|operand| {
-            matches!(operand.text.trim(), "true" | "false")
-                && count_name_tokens(&operand.text, &owner.name) == 0
-        }) {
-            return false;
-        }
+        let expected = operands
+            .iter()
+            .find_map(|operand| match operand.text.trim() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            })?;
         let mut holding = operands
             .iter()
             .map(|operand| operand.text.as_str())
             .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
         let (Some(actual), None) = (holding.next(), holding.next()) else {
-            return false;
+            return None;
         };
-        actual.to_string()
+        (actual.to_string(), expected)
     };
     if !transformed_call::operand_is_integer_sign_test(&actual) {
-        return false;
+        return None;
     }
-    let baseline = current.replacen(after, before, 1);
-    let Some((current_fold, baseline_fold)) =
-        OwnerFold::read(current).zip(OwnerFold::read(&baseline))
-    else {
-        return false;
-    };
-    matches!(
-        transformed_operand_fold_values(&actual, &owner.name, current, &current_fold, &baseline_fold),
-        Some((Value::Bool(changed), Value::Bool(unchanged))) if changed != unchanged
-    )
+    let current = owner.body.as_str();
+    let (current_fold, baseline_fold) = OwnerFold::read(current).zip(OwnerFold::read(baseline))?;
+    match transformed_operand_fold_values(
+        &actual,
+        &owner.name,
+        current,
+        &current_fold,
+        &baseline_fold,
+    )? {
+        (Value::Bool(changed), Value::Bool(unchanged)) => {
+            Some((changed == expected, unchanged == expected))
+        }
+        _ => None,
+    }
+}
+
+/// The first integer sign test among `tests` that `eligible` accepts, holds on `owner`
+/// and fails with `baseline` in its place (#13453). The credit above only asks that the
+/// two answers differ, which a test that fails on the change also gives.
+pub(in crate::analysis) fn sign_test_notices<'t>(
+    owner: &FunctionSummary,
+    baseline: &str,
+    tests: &[&'t TestSummary],
+    index: Option<&RustIndex>,
+    mut eligible: impl FnMut(&TestSummary, &OracleFact) -> bool,
+) -> Option<(&'t TestSummary, &'t OracleFact)> {
+    tests.iter().find_map(|&test| {
+        if test_outcome_unread(test, owner, index) {
+            return None;
+        }
+        let unreached = unread_lines(test)?;
+        test.assertions
+            .iter()
+            .filter(|oracle| {
+                oracle
+                    .line
+                    .checked_sub(test.start_line)
+                    .is_some_and(|offset| !unreached.contains(&offset))
+            })
+            .find(|oracle| {
+                sign_test_outcomes(owner, baseline, test, &oracle.text) == Some((true, false))
+                    && eligible(test, oracle)
+            })
+            .map(|oracle| (test, oracle))
+    })
+}
+
+/// A case table, a shadowing binding or a same-name local fn makes the written
+/// call name something the fold does not evaluate. An ignored test never runs,
+/// so its assertions notice nothing; a `should_panic` test can pass on the old
+/// version by panicking later, so a pinned assertion does not decide its
+/// outcome.
+fn test_outcome_unread(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: Option<&RustIndex>,
+) -> bool {
+    case_row_bindings(test).is_some()
+        || crate::analysis::classify::is_ignored(test)
+        || super::is_should_panic(test)
+        || owner_name_rebinds_in_test(test, owner, index)
+}
+
+/// The body lines, counted from the test's first, whose assertions read
+/// nothing. An assertion in a literal-false block, an uncalled closure or after
+/// a `return` stays in `assertions` for execution admission to refuse; it never
+/// runs. A line with any dead code (`return; assert_eq!(..)`) reads nothing
+/// too, and an unbalanced body reads nothing at all (`None`).
+fn unread_lines(test: &TestSummary) -> Option<std::collections::BTreeSet<usize>> {
+    crate::analysis::extract::lines_touching_unreached(test.body.as_str())
+        .zip(deferred_lines(test))
+        .map(|(mut unreached, deferred)| {
+            unreached.extend(deferred);
+            unreached
+        })
 }
 
 /// What the related tests' asserted inputs say about a changed range bound
@@ -1775,21 +1854,15 @@ pub(in crate::analysis) fn owner_change_visibility(
 /// not say that none of them notices the change.
 pub(in crate::analysis) fn exact_separating_assertion<'t>(
     owner: &FunctionSummary,
-    before: &str,
-    after: &str,
+    baseline: &str,
     tests: &[&'t TestSummary],
     index: Option<&RustIndex>,
     mut eligible: impl FnMut(&TestSummary, &OracleFact) -> bool,
 ) -> Option<(&'t TestSummary, &'t OracleFact)> {
-    let current = owner.body.as_str();
-    if before == after || current.matches(after).count() != 1 {
-        return None;
-    }
-    let baseline = current.replacen(after, before, 1);
     let mut found = None;
     change_visibility_where(
         owner,
-        &baseline,
+        baseline,
         tests,
         true,
         None,
@@ -1913,30 +1986,11 @@ fn change_visibility_where<'t>(
         if mentions == 0 {
             continue;
         }
-        // A case table, a shadowing binding or a same-name local fn makes the
-        // written call name something the fold does not evaluate. An
-        // ignored test never runs, so its assertions notice nothing; a
-        // `should_panic` test can pass on the old version by panicking
-        // later, so a pinned assertion does not decide its outcome.
-        if case_row_bindings(test).is_some()
-            || crate::analysis::classify::is_ignored(test)
-            || super::is_should_panic(test)
-            || owner_name_rebinds_in_test(test, owner, index)
-        {
+        if test_outcome_unread(test, owner, index) {
             every_mention_agrees = false;
             continue;
         }
-        // An assertion in a literal-false block, an uncalled closure or
-        // after a `return` stays in `assertions` for execution admission
-        // to refuse; it never runs, so it reads nothing here. A line with
-        // any dead code (`return; assert_eq!(..)`) reads nothing too, and an
-        // unbalanced body reads nothing at all.
-        let unreached = crate::analysis::extract::lines_touching_unreached(test.body.as_str())
-            .zip(deferred_lines(test))
-            .map(|(mut unreached, deferred)| {
-                unreached.extend(deferred);
-                unreached
-            });
+        let unreached = unread_lines(test);
         let mut agreed_mentions = 0usize;
         let mut note = |reading: CallReading, exact: bool| -> Option<String> {
             match reading {

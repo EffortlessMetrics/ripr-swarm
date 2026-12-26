@@ -31,6 +31,16 @@ fn any_other_difference_is_still_drift() {
     assert!(!accepted(PLAIN, &weaker), "the state moved too");
     let empty = PLAIN.replace("},", ",\"tests\":[]},");
     assert!(!accepted(PLAIN, &empty), "an empty array is never written");
+    // Another member the row gained, before or after `tests`.
+    for member in [",\"extra\":[1]", ",\"extra\":{\"a\":[]}", ",\"tests\":[2]"] {
+        let after = NAMED.replace("]},", &format!("]{member}}},"));
+        assert!(!accepted(PLAIN, &after), "{after}");
+    }
+    let before = NAMED.replace(",\"tests\"", ",\"extra\":[1],\"tests\"");
+    assert!(!accepted(PLAIN, &before), "{before}");
+    // Brackets and quotes inside a name do not end the array.
+    let quoted = NAMED.replace("establishing", "a]}\\\"b[{");
+    assert!(accepted(PLAIN, &quoted), "{quoted}");
     // `tests` on something that is not a stage row.
     let name = |row: &str| row.replace("\"stage\"", "\"name\"");
     assert!(!accepted(&name(PLAIN), &name(NAMED)));

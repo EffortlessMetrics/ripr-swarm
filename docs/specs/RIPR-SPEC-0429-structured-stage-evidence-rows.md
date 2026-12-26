@@ -80,7 +80,11 @@ exists for that stage. Omitted means unavailable, not a proven empty set; the
 general `related_tests` decision set is not stage provenance on its own.
 
 On `discriminate`, a row is recorded only when the assertion was evaluated on
-both versions and its outcomes differ. In every other case `tests` is omitted.
+both versions, holds on the change and fails on the old code. In every other
+case `tests` is omitted. An integer sign test that fails on the change is not
+named, though its two answers differ. The old code is the function with its
+replaced line put back, so nothing is named when the diff changes more than one
+line of the function.
 Under `a * 2` to `a + 2`, `d(2) == 4` and `d(3) == 5` are both strong exact
 assertions, and only the second one notices the change. `d(2) == 4` is not
 named when it is the only assertion either.

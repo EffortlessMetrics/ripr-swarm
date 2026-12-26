@@ -552,8 +552,6 @@ pub(in crate::analysis) struct RevealOutcome {
     pub(in crate::analysis) removed_variant_pin_credited: bool,
     /// Producer-backed rows for the final observe reading (#13453).
     pub(in crate::analysis) observe_attribution: Vec<StageAttributedTestRef>,
-    /// Producer-backed rows for the final discriminate reading (#13453).
-    pub(in crate::analysis) discriminate_attribution: Vec<StageAttributedTestRef>,
     /// Confirmed rows at the strength discriminate reports. Any of them may
     /// pass on both versions, so none is attributed until one is read on both.
     pub(in crate::analysis) discriminate_candidates: Vec<RelatedTestRowIdentity>,
@@ -605,7 +603,6 @@ pub(in crate::analysis) fn reveal_outcome(
             fixture_receiver_credited: false,
             removed_variant_pin_credited: false,
             observe_attribution: Vec::new(),
-            discriminate_attribution: Vec::new(),
             discriminate_candidates: Vec::new(),
         };
     }
@@ -640,16 +637,6 @@ pub(in crate::analysis) fn reveal_outcome(
             role: StageTestAttributionRole::Establishing,
         })
         .collect::<Vec<_>>();
-    let discriminate_attribution = analysis
-        .discriminate_establishing
-        .as_ref()
-        .map(|identity| {
-            vec![StageAttributedTestRef {
-                identity: identity.clone(),
-                role: StageTestAttributionRole::Establishing,
-            }]
-        })
-        .unwrap_or_default();
     let discriminate = if analysis.refused_context && !analysis.matched_any {
         StageEvidence::new(
             StageState::No,
@@ -713,7 +700,6 @@ pub(in crate::analysis) fn reveal_outcome(
         fixture_receiver_credited: analysis.fixture_receiver_credited,
         removed_variant_pin_credited: analysis.removed_variant_pin_credited,
         observe_attribution,
-        discriminate_attribution,
         discriminate_candidates: analysis.discriminate_candidates,
     }
 }
@@ -741,10 +727,8 @@ struct RevealAssertionAnalysis {
     related: Vec<RelatedTest>,
     strongest: OracleStrength,
     strongest_kind: OracleKind,
-    /// The assertion row a both-versions rule found to notice the change
-    /// (`discriminate_row`).
-    discriminate_establishing: Option<RelatedTestRowIdentity>,
-    /// Confirmed rows at the winning strength, not yet read on both versions.
+    /// Confirmed rows at the winning strength (`discriminate_row`), not yet
+    /// read on both versions.
     discriminate_candidates: Vec<RelatedTestRowIdentity>,
     /// Assertion rows that confirmed observation for this probe.
     observe_establishing: Vec<RelatedTestRowIdentity>,
@@ -6324,8 +6308,7 @@ fn analyze_related_assertions(
                 if !constant_receipt {
                     discriminate_row.read(
                         relative_strength.rank(),
-                        sign_test_separates,
-                        observation_confirmed,
+                        sign_test_separates || observation_confirmed,
                         || RelatedTestRowIdentity {
                             name: test.name.clone(),
                             file: test.file.clone(),
@@ -6409,13 +6392,11 @@ fn analyze_related_assertions(
         }
     }
 
-    let (discriminate_establishing, discriminate_candidates) =
-        discriminate_row.at(strongest.rank());
+    let discriminate_candidates = discriminate_row.at(strongest.rank());
     RevealAssertionAnalysis {
         related,
         strongest,
         strongest_kind,
-        discriminate_establishing,
         discriminate_candidates,
         observe_establishing,
         strongest_proximity_only,
