@@ -37,6 +37,9 @@
 //! Measured 2026-12-24 on Linux x86_64, one worker: 1064 reads after merging
 //! main `c88a36d8a4` (#19988 on `main` atop the stack above).
 //!
+//! Measured 2026-12-26 on Linux x86_64, one worker: 1065 reads after merging
+//! main `9b2b1badc7` (post-queue eviction sync for #19861).
+//!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
 //! meaning anything. A deliberate cost raises the ceiling in the same change
@@ -56,7 +59,7 @@ const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 1064 (#19861 on `c88a36d8a4`).
+/// Total indexed reads across all rows. Measured: 1065 (#19861 after `9b2b1badc7` sync).
 const READS_CEILING: u64 = 1_320;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A
