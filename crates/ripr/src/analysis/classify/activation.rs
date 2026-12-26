@@ -4259,16 +4259,6 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
         }
         digits.parse().ok()
     }
-    fn holds(operator: &str, left: i128, right: i128) -> bool {
-        match operator {
-            ">=" => left >= right,
-            "<=" => left <= right,
-            "==" => left == right,
-            "!=" => left != right,
-            ">" => left > right,
-            _ => left < right,
-        }
-    }
     let (old_operator, old_left, old_right) = single_comparison(view.before.as_deref()?)?;
     let (new_operator, new_left, new_right) = single_comparison(&view.expression)?;
     if old_operator == new_operator || old_left != new_left || old_right != new_right {
@@ -4332,12 +4322,293 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
         readable_rows
             .into_iter()
             .find(|&(left, right)| {
-                holds(old_operator, left, right) != holds(new_operator, left, right)
+                comparison_holds(old_operator, left, right)
+                    != comparison_holds(new_operator, left, right)
             })
             .map_or(OperatorEditRows::Unseparated, |(left, right)| {
                 OperatorEditRows::Separates(format!("{new_left} = {left}, {new_right} = {right}"))
             }),
     )
+}
+
+/// #20541: the constant one side of a changed comparison names, whose own
+/// declaration the same diff moves to another integer (`CAP` from 10 to 20
+/// beside `n > CAP` to `n >= CAP`). The source on hand holds only the new
+/// value, so a reading that takes it for both versions misreads the old side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) struct MovedConstant {
+    /// The operand as the comparison spells it (`CAP`, `Self::CAP`).
+    operand: String,
+    before: i128,
+    after: i128,
+}
+
+impl MovedConstant {
+    pub(in crate::analysis) fn of_comparison(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        changed: &super::ChangedConsts,
+        index: &crate::analysis::rust_index::RustIndex,
+    ) -> Option<Self> {
+        if !matches!(
+            probe.family,
+            ProbeFamily::Predicate | ProbeFamily::ReturnValue
+        ) {
+            return None;
+        }
+        let (_, left, right) = single_comparison(&probe.expression)?;
+        let parameters = function_parameters(owner);
+        [left, right].into_iter().find_map(|operand| {
+            let name = crate::analysis::value_resolution::constant_operand_name(&operand)?;
+            if parameters.iter().any(|parameter| parameter == name) {
+                return None;
+            }
+            let (before, after) = changed.moved_integer(&owner.file, name)?;
+            // Another item or local of the name may be the one compared.
+            let source = &index.files().get(&owner.file)?.source;
+            if !declared_once(source, name)
+                || !names_the_declared_constant(source, owner, probe.location.line, &operand, name)
+            {
+                return None;
+            }
+            Some(Self {
+                operand: operand.clone(),
+                before,
+                after,
+            })
+        })
+    }
+
+    /// Whether every owner call of the related tests is read and none of
+    /// them evaluates the old comparison at the old value and the new one at
+    /// the new value differently, although some integer would. A test that
+    /// names the constant may feed the moved value to the owner, so it leaves
+    /// the reading unchanged.
+    pub(in crate::analysis) fn no_row_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        related_tests: &[&TestSummary],
+    ) -> bool {
+        let name = self.operand.rsplit("::").next().unwrap_or(&self.operand);
+        let comparisons = || {
+            Some((
+                single_comparison(view.before.as_deref()?)?,
+                single_comparison(&view.expression)?,
+            ))
+        };
+        let Some(((old_operator, old_left, old_right), (new_operator, new_left, new_right))) =
+            comparisons()
+        else {
+            return false;
+        };
+        if old_left != new_left
+            || old_right != new_right
+            || related_tests
+                .iter()
+                .any(|test| super::contains_as_whole_word(&test.body, name))
+        {
+            return false;
+        }
+        let parameters = function_parameters(owner);
+        let tested = if new_left == self.operand {
+            &new_right
+        } else {
+            &new_left
+        };
+        if !parameters.iter().any(|parameter| parameter == tested)
+            || parameter_may_be_rebound(owner, tested, view.location.line)
+        {
+            return false;
+        }
+        let holds = |operator: &str, tested: i128, constant: i128| {
+            if new_left == self.operand {
+                comparison_holds(operator, constant, tested)
+            } else {
+                comparison_holds(operator, tested, constant)
+            }
+        };
+        // Both sides change value only at the two constants, so these inputs
+        // stand for every integer. A move that cancels the operator change
+        // (`n > 10` to `n >= 11`) is an equivalent rewrite, and an exact pin
+        // on one keeps its reading (#17309), as its literal form does.
+        if [self.before, self.after]
+            .into_iter()
+            .flat_map(|constant| {
+                [
+                    constant.saturating_sub(1),
+                    constant,
+                    constant.saturating_add(1),
+                ]
+            })
+            .all(|value| {
+                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
+            })
+        {
+            return false;
+        }
+        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
+        // counts as unread instead of vanishing.
+        let mut calls = related_tests
+            .iter()
+            .flat_map(|test| test.calls.iter())
+            .filter(|call| call.name == owner.name)
+            .peekable();
+        let agrees = |value: &str| {
+            plain_integer(value).is_some_and(|value| {
+                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
+            })
+        };
+        let Some(position) = parameters.iter().position(|parameter| parameter == tested) else {
+            return false;
+        };
+        calls.peek().is_some()
+            && calls.all(|call| {
+                // The call facts of one line share its text, so each of its
+                // calls is read by itself and has to pass a plain integer.
+                let written = owner_calls_written(&call.text, &owner.name);
+                let read = owner_call_argument_rows(&call.text, &owner.name, is_free(owner));
+                if written > 1 {
+                    return read.len() == written
+                        && read
+                            .iter()
+                            .all(|row| row.get(position).is_some_and(|cell| agrees(cell)));
+                }
+                let rows = owner_call_parameter_values_where(
+                    related_tests,
+                    &owner.name,
+                    is_free(owner),
+                    &parameters,
+                    |_, seen| std::ptr::eq(seen, call),
+                    &ReceiverParameters::none(),
+                );
+                // A `#[case(..)]` row the reader cannot read is left out of
+                // `rows`, so the ones that remain are not all inputs. A loop
+                // in the test repeats each row that is read, so their number
+                // alone does not show it.
+                let reads_every_case = related_tests
+                    .iter()
+                    .filter(|test| test.calls.iter().any(|seen| std::ptr::eq(seen, call)))
+                    .all(|test| {
+                        let cases = crate::analysis::value_resolution::rstest_case_row_count(test);
+                        rows.len() >= cases
+                            && read.iter().flatten().all(|argument| {
+                                let readable = (0..cases)
+                                    .filter(|&at| test_case_scalar_at(test, argument, at).is_some())
+                                    .count();
+                                readable == 0 || readable == cases
+                            })
+                    });
+                !rows.is_empty()
+                    && reads_every_case
+                    && rows.iter().all(|row| {
+                        parameter_value(row, tested).is_some_and(|cell| agrees(&cell.value))
+                    })
+            })
+    }
+}
+
+/// How many calls of a function named `name` the line `text` writes.
+fn owner_calls_written(text: &str, name: &str) -> usize {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    masked
+        .match_indices(name)
+        .filter(|(at, _)| {
+            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            !masked[..*at].ends_with(is_word)
+                && masked[at + name.len()..]
+                    .trim_start()
+                    .starts_with(['(', ':'])
+        })
+        .count()
+}
+
+/// Whether `operand` in the function of `owner` that covers `line` is the
+/// constant `name` that `source` declares: an item of the function's own
+/// module, or for `Self::NAME` an item of an `impl` of the same type there. A
+/// module that imports another `NAME` declares none itself, and a `use` in
+/// the function's body may bring one in.
+fn names_the_declared_constant(
+    source: &str,
+    owner: &FunctionSummary,
+    line: usize,
+    operand: &str,
+    name: &str,
+) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
+    let module = |node: &SyntaxNode| {
+        node.ancestors().skip(1).find(|node| {
+            ast::ItemList::can_cast(node.kind()) || ast::SourceFile::can_cast(node.kind())
+        })
+    };
+    let implemented = |node: &SyntaxNode| {
+        let self_type = ast::Impl::cast(node.parent()?.parent()?)?.self_ty()?;
+        Some(self_type.syntax().text().to_string())
+    };
+    let read = || {
+        let parse = crate::analysis::syntax::parse_clean_source_file_memoized(source)?;
+        let root = parse.tree().syntax().clone();
+        let covers_the_line = |node: &SyntaxNode| {
+            let range = node.text_range();
+            let line_at = |end: usize| source.get(..end).map(|text| text.matches('\n').count() + 1);
+            line_at(range.start().into()).is_some_and(|first| first <= line)
+                && line_at(range.end().into()).is_some_and(|last| line <= last)
+        };
+        let function = root
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|function| {
+                function
+                    .name()
+                    .is_some_and(|bound| bound.text() == owner.name)
+                    && covers_the_line(function.syntax())
+            })
+            .last()?;
+        let constant = root
+            .descendants()
+            .filter_map(ast::Const::cast)
+            .find(|constant| constant.name().is_some_and(|bound| bound.text() == name))?;
+        let (function, constant) = (function.syntax(), constant.syntax());
+        let same_scope = if operand.starts_with("Self::") {
+            implemented(function)? == implemented(constant)?
+        } else {
+            constant.parent() == module(constant)
+        };
+        (same_scope
+            && module(function) == module(constant)
+            && !function
+                .descendants()
+                .any(|node| ast::Use::can_cast(node.kind())))
+        .then_some(())
+    };
+    read().is_some()
+}
+
+/// Whether `source` declares `name` as a `const`, `static` or `let` once.
+fn declared_once(source: &str, name: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let mut words = masked
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    let mut declared = 0;
+    while let Some(word) = words.next() {
+        if matches!(word, "const" | "static" | "let") && words.peek() == Some(&name) {
+            declared += 1;
+        }
+    }
+    declared == 1
+}
+
+fn comparison_holds(operator: &str, left: i128, right: i128) -> bool {
+    match operator {
+        ">=" => left >= right,
+        "<=" => left <= right,
+        "==" => left == right,
+        "!=" => left != right,
+        ">" => left > right,
+        _ => left < right,
+    }
 }
 
 fn plain_integer(text: &str) -> Option<i128> {

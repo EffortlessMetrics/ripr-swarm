@@ -105,6 +105,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// establishes. Gives the change a return-value sink and decides its
     /// infection; `None` keeps the ordinary reading.
     pub unary_tail: Option<super::UnaryTailChange>,
+    /// #20541: the constant the changed comparison names, when the diff also
+    /// moves its value.
+    pub moved_constant: Option<super::MovedConstant>,
     /// #14816: one `if` condition replaced by a literal `true`/`false`,
     /// with the base-side owner the diff establishes. Decides the
     /// predicate's infection by folding both versions; `None` keeps the
@@ -205,6 +208,7 @@ impl<'a> ProbeContext<'a> {
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,
+            moved_constant: None,
             literal_condition: None,
             guarded_return_exposed: false,
             owner_baseline: None,

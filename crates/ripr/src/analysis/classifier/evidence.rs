@@ -934,6 +934,28 @@ impl ClassifiedProbeEvidence {
             }
             _ => infect,
         };
+        // #20541: the diff moves the constant the comparison names as well as
+        // the comparison, and at every tested input the old pair and the new
+        // pair give the same answer.
+        let infect = if infect.state == StageState::Yes
+            && !owner_has_other_callers
+            && let Some(owner) = context.owner_fn
+            && context
+                .moved_constant
+                .as_ref()
+                .is_some_and(|moved| moved.no_row_separates(context.probe, owner, &test_summaries))
+        {
+            StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                format!(
+                    "The change also moves the constant that `{}` compares with, and at every related test input the old comparison with the old value and the new comparison with the new value give the same result; activation/infection is unknown",
+                    context.probe.expression.trim()
+                ),
+            )
+        } else {
+            infect
+        };
         // Pure additions and deletions retain their independent push-presence
         // witness. A paired replacement needs both old and new payloads. An
         // unplaced old side keeps the new contents endorsement unavailable.
@@ -2485,6 +2507,17 @@ impl ClassifiedProbeEvidence {
                     let Some(owner) = context.owner_fn else {
                         return false;
                     };
+                    // #20712: any family, both sides read one owner value.
+                    if crate::analysis::classify::both_sides_read_one_owner_value(
+                        &assertion.text,
+                        owner,
+                        context.index,
+                    ) {
+                        return true;
+                    }
+                    if !matches!(context.probe.family, ProbeFamily::Predicate) {
+                        return false;
+                    }
                     let change = context
                         .probe
                         .before
@@ -2552,6 +2585,24 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
+                    if assertion.kind != OracleKind::WholeObjectEquality {
+                        let shown = context.owner_fn.is_some_and(|owner| {
+                            assertion.text.contains("format")
+                                && owner_reach
+                                    .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                                    .assertion_compares_written_text(
+                                        test,
+                                        assertion,
+                                        owner,
+                                        &context.probe.expression,
+                                    )
+                        });
+                        return if shown {
+                            crate::analysis::classify::EffectObservation::WrittenText
+                        } else {
+                            crate::analysis::classify::EffectObservation::Unconfirmed
+                        };
+                    }
                     effect_carrier.as_ref().map_or(
                         crate::analysis::classify::EffectObservation::Possible,
                         |carrier| carrier.observation(test, assertion, context.index, pin_syntax),

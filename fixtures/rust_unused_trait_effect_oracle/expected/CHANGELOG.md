@@ -385,3 +385,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_unused_trait_effect_oracle (31)
+
+Reason:
+RIPR-SPEC-0094: #20707 a Display placeholder is text, so the parser-only check reads as an exact value, not a whole object
+
+Command:
+`cargo xtask goldens bless rust_unused_trait_effect_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

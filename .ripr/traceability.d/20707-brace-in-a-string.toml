@@ -1,0 +1,11 @@
+# A brace inside a string literal is text (#20707).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/unobserved_change.rs::a_brace_in_a_string_is_not_a_whole_object_comparison",
+  "crates/ripr/tests/unobserved_change.rs::the_whole_receiver_still_observes_the_write",
+  "crates/ripr/tests/unobserved_change.rs::a_rendering_of_the_written_text_observes_the_write",
+  "crates/ripr/tests/unobserved_change.rs::a_rendering_of_other_text_observes_no_write",
+  "crates/ripr/tests/unobserved_change.rs::a_wrapper_that_keeps_the_buffer_to_itself_shows_no_write",
+  "crates/ripr/tests/unobserved_change.rs::a_rendering_of_another_type_observes_no_write",
+]

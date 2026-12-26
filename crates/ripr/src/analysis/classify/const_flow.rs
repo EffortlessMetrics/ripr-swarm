@@ -96,6 +96,35 @@ impl ChangedConsts {
     ) -> Option<&ConstChange> {
         self.by_line.get(&(normalize_path(file), line))
     }
+
+    /// The old and new integer value of the one constant `name` whose
+    /// declaration in `file` the diff changes, when both are read and differ
+    /// (#20541).
+    pub(in crate::analysis) fn moved_integer(
+        &self,
+        file: &std::path::Path,
+        name: &str,
+    ) -> Option<(i128, i128)> {
+        let file = normalize_path(file);
+        let mut values = self
+            .by_line
+            .range((file.clone(), 0)..=(file, usize::MAX))
+            .filter_map(|(_, change)| {
+                let old = parse_const_decl(change.old_declaration.trim())?;
+                let new = parse_const_decl(change.new_declaration.trim())?;
+                (new.name == name).then_some((old, new))
+            });
+        let (Some((old, new)), None) = (values.next(), values.next()) else {
+            return None;
+        };
+        let (Value::Int(before), Value::Int(after)) = (
+            expr::evaluate_initializer(&old.init, old.ty)?,
+            expr::evaluate_initializer(&new.init, new.ty)?,
+        ) else {
+            return None;
+        };
+        (before != after).then_some((i128::from(before), i128::from(after)))
+    }
 }
 
 /// #11400: whether the paired declarations name one constant of one type

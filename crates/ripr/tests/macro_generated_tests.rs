@@ -193,6 +193,46 @@ fn an_arrow_between_row_elements_reads_like_the_hand_written_test() -> Result<()
 }
 
 #[test]
+fn an_optional_trailing_separator_keeps_the_table_tests_related() -> Result<(), String> {
+    // #20304: `$(,)?` after the repetition related none of the tests.
+    let table = |matcher: &str, body: &str, rows: &str| {
+        format!(
+            "    macro_rules! gate_cases {{\n        ({matcher}) => {{\n            $( #[test] fn $name() {{ {body} }} )*\n        }};\n    }}\n\n    gate_cases!({rows});\n"
+        )
+    };
+    let arrow = "$($name:ident: $input:expr => $want:expr),* $(,)?";
+    let comma = "$($name:ident, $input:expr, $want:expr);* $(;)?";
+    let calls = "assert_eq!(gate($input), $want);";
+    for (matcher, rows) in [
+        (arrow, "nine_is_closed: 9 => false, ten_is_open: 10 => true"),
+        (
+            arrow,
+            "nine_is_closed: 9 => false, ten_is_open: 10 => true,",
+        ),
+        (comma, "nine_is_closed, 9, false; ten_is_open, 10, true;"),
+    ] {
+        let finding = TempRepo::create(&table(matcher, calls, rows))?.predicate()?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{rows}: {finding:?}");
+        assert_eq!(finding.related_tests.len(), 2, "{rows}: {finding:?}");
+    }
+
+    // A row away from the edge reaches the owner and notices nothing.
+    let far = TempRepo::create(&table(arrow, calls, "far: 50 => true,"))?.predicate()?;
+    assert_eq!(state(&far.ripr.reach.state), "Yes", "{far:?}");
+    assert_ne!(far.class, ExposureClass::Exposed, "{far:?}");
+
+    // A generated test that never calls the owner reaches nothing.
+    let other = TempRepo::create(&table(
+        arrow,
+        "assert_eq!($input > 9, $want);",
+        "ten_is_open: 10 => true,",
+    ))?
+    .predicate()?;
+    assert_eq!(other.class, ExposureClass::NoStaticPath, "{other:?}");
+    Ok(())
+}
+
+#[test]
 fn a_fused_punct_token_is_one_tt_so_the_arrow_row_adds_no_test() -> Result<(), String> {
     // rustc binds `::` as one `$t:tt`, so the required `:` is absent and the
     // fallback arm emits nothing: no test exists to be credited.

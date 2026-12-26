@@ -85,8 +85,11 @@ mod refusal_miss;
 mod related_tests;
 mod reveal;
 mod self_copy_comparison;
+mod shared_owner_value;
 mod tolerance_macro;
+pub(in crate::analysis) use activation::MovedConstant;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
+pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;
 mod scanner_transfer;
 mod slice_boundary;
 mod slice_counter_boundary;
@@ -99,6 +102,7 @@ mod unary_tail;
 mod unpolled_future;
 mod value_transfer;
 mod variant_field_pattern;
+mod written_text;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 #[cfg(feature = "lang-python")]

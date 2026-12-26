@@ -164,8 +164,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
         &'a dyn Fn(&TestSummary, &str) -> bool,
     /// #17872: whether this assertion compares the owner's result only
     /// through arithmetic that folds to one value on the baseline and on the
-    /// change (`test_grip_evidence::asserted_operand_collapses_change`), so
-    /// relative to this probe it is masked like a discarded call.
+    /// change (`test_grip_evidence::asserted_operand_collapses_change`,
+    /// predicate probes only), so relative to this probe it is masked like a
+    /// discarded call. #20712: also whether both sides read one value the
+    /// owner built (`shared_owner_value::both_sides_read_one_owner_value`).
     pub(in crate::analysis) asserted_operand_collapses_change:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #18183: whether this assertion is a boolean integer sign test of the
@@ -5776,6 +5778,12 @@ fn analyze_related_assertions(
                 || collection_argument_read
                 || out_parameter.is_some()
                 || wrapper_pinned;
+            // #20707: the whole text of what the owner wrote.
+            let written_text = is_effect_family(&probe.family)
+                && assertion.kind == OracleKind::ExactValue
+                && (return_admission.effect_state_carried)(test, assertion)
+                    == EffectObservation::WrittenText;
+            let matched = matched || written_text;
             // A bounded assertion-local implicit witness is a matching
             // observer even beside another assertion. Keep refused kind rows
             // visible without borrowing the admitted assertion's confirmation.
@@ -6157,8 +6165,9 @@ fn analyze_related_assertions(
                     // arithmetic that collapses both versions to one.
                     // A boolean test of the value (`.is_positive()`) is
                     // capped the same way, by the fold and not by spelling.
-                    || (predicate_family
-                        && (return_admission.asserted_operand_collapses_change)(test, assertion));
+                    // #20712: any family, when both sides read one value
+                    // the owner built.
+                    || (return_admission.asserted_operand_collapses_change)(test, assertion);
                 // #19097: the whole-object effect observer must refuse what
                 // the field-collection read refuses: a compared side the
                 // owner may have written through a helper inside a struct
@@ -6266,7 +6275,8 @@ fn analyze_related_assertions(
                                             ))
                                         || (is_effect_family(&probe.family)
                                             && effect_kind_confirms
-                                            && effect_observer_confirms(assertion)
+                                            && (written_text
+                                                || effect_observer_confirms(assertion))
                                             && !effect_side_owner_dependent
                                             && !effect_operands_owner_independent
                                             && effect_observation == EffectObservation::Possible))))))

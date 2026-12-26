@@ -340,6 +340,25 @@ rather than credited. Rows come only from direct calls of the owner, so a
 separating input that reaches it through a wrapper function is not counted
 either.
 
+One diff can move the constant a comparison names and change the comparison
+with it (`CAP` from 10 to 20 beside `n > CAP` to `n >= CAP`, #20541). The
+source on hand holds only the new value, so reading both versions with it
+misreads the old side. When the owner's file declares the constant on one line
+that the diff changes to another integer, the old comparison is evaluated with
+the old value and the new one with the new value, at every owner call of the
+related tests. If every call is read as integers and none separates the two,
+infection is unknown. When the two comparisons agree for every integer (`CAP`
+from 10 to 11), the edit is an equivalent rewrite and keeps its reading
+(#17309), as `n > 10` to `n >= 11` does. A call that separates them, a call that is not read
+(also when one `#[case(..)]` row of its test is not), a
+test that names the constant (it may feed the moved value to the owner), a
+constant in another file, a second declaration of the name in the owner's file,
+a constant declared in another module of the file or on another type than the
+owner's `Self`, a `use` in the owner's body and a receiver field keep the reading they had. The
+rule only withholds credit; the same edit written with number literals is a
+separate reading and does not change. Proof:
+`crates/ripr/tests/moved_constant_boundary_20541.rs`.
+
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
 integration target relative to the owning manifest whose body has

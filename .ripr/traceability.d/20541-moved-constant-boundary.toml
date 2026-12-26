@@ -1,0 +1,13 @@
+# A comparison with a constant the same diff moves (#20541).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_boundary_input_that_passes_on_both_versions_is_not_exposed",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::an_input_that_separates_the_versions_keeps_its_credit",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_case_row_that_is_not_read_leaves_the_reading_alone",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_constant_of_another_module_is_not_the_moved_one",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_case_row_that_is_not_read_beside_a_loop_leaves_the_reading_alone",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::an_unread_call_beside_a_read_one_leaves_the_reading_alone",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::an_imported_constant_is_not_the_moved_one",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_constant_of_the_same_type_is_the_moved_one",
+]

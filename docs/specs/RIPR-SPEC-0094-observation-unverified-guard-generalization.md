@@ -358,6 +358,39 @@ counterexample `rust_unused_trait_effect_oracle`, and their independent
 honesty-corpus invariant. Native removal experiments are separate runtime
 evidence rather than a static mutation claim.
 
+#### A brace inside a string is text (#20707)
+
+An equality is a whole-object equality when a brace stands in its code (a
+struct literal operand, `Config { retries: 3 }`), when a `format!` operand
+renders with `Debug` (`format!("{:?}", inv)`, `format!("{inv:#?}")`), which a
+derive prints field by field, or when a string holds the text of such a
+rendering (`assert_eq!(text, "Config { retries: 3 }")`). Any other brace inside a string or character
+literal is text: `assert_eq!(s.name(), "{buf}")`, a `Display` rendering
+(`format!("{}", s)`) and a `{:?}` in the assertion's own message say nothing
+about the object's other fields, so none of them confirms an effect.
+
+One `Display` rendering does confirm an effect: a `format!` operand whose whole
+format string is one placeholder (`format!("{}", v)`, `format!("{v}")`)
+compares all of the text `v` prints. That text shows the write when `v` is a
+`String` the test passes as `&mut` to the owner or to a caller of it
+(`put(&mut s, 7)`), where a caller has to pass its own parameter on as it is,
+the call comes before the assertion and nothing in between empties or reassigns `v`,
+or when the `Display` of `v`'s type, an alias or a constant
+of it, is the owner or calls it. A rendering of any other value
+(`format!("{}", 7)`) confirms nothing. Neither does a buffer lent to another
+type's function of the owner's name (`Other::put(&mut s)`), a buffer the owner
+takes while the changed line writes only `self` (`self.log.push(1)`) or another
+parameter, a constant whose declared type is not the displayed one, or a value
+that is a part of the displayed one (`Version::parse("7").len()`). The other conditions of Part C still
+hold, so a value bound once to a literal of the type's bare name
+(`let v = Version { major: 7 };`) stays unconfirmed: the reading does not know
+whether that value runs the changed line.
+
+Proof: `a_brace_in_a_string_is_not_a_whole_object_comparison` and
+`the_whole_receiver_still_observes_the_write` in
+`crates/ripr/tests/unobserved_change.rs`, and
+`a_rendering_of_the_written_text_observes_the_write` there.
+
 ## Part D: a whole-object effect observer must be able to carry the effect
 
 Part C lets any whole-object equality confirm an effect-family probe. That is
@@ -509,6 +542,26 @@ Proof: `crates/ripr/src/analysis/classify/effect_carrier/tests.rs`
 `primitive_and_std_path_calls_do_not_count_as_fixture_helpers`) and the verdict-corpus row
 `ledger-receive-refresh-low-stock`, which moves from `false_exposed` to
 `ideal` (`weakly_exposed`, `observation_unverified`).
+
+### A write named in the changed statement (#20713)
+
+`self.log.push(value);` names the field it writes, so no callee is resolved:
+the written state is that one field. The changed expression must be exactly
+`self.<field>.<mutator>(args)` with a known collection mutator, and its
+arguments may use no receiver state and nothing opaque. A path call other than
+a constructor or `min`/`max` counts as opaque, because
+`push(std::mem::take(pending))` also empties `pending`. Every other gate
+above applies unchanged, including the declared std type of the field, the
+absence of a user `Drop`, and an owner that reads the field nowhere else.
+Until this section such a probe had no carrier, so a rendering of an
+unrelated object (`assert_eq!("Other(3)", format!("{:?}", o))`) confirmed it.
+A nested place (`self.a.b.push(..)`), an assignment and a write behind a
+handle keep the Part C reading.
+
+Proof: `a_debug_rendering_of_another_object_observes_no_write` and
+`the_whole_receiver_still_observes_the_write` in
+`crates/ripr/tests/unobserved_change.rs`, and
+`a_rendering_of_the_written_text_observes_the_write` there.
 
 ### A free function that takes the receiver (#6753)
 
@@ -918,6 +971,26 @@ and the `rust_float_neither_version_pin_not_credited` fixture,
 `self_computed_expected_helper` fixtures registered in the honesty corpus, and the
 `checkout-tax-self-computed-expected` and `ledger-sku-variant-unsafe`
 verdict-corpus rows.
+
+### One owner value on both sides (#20712)
+
+`assert_eq!(Size::mib(4).scaled(1_000_000), Size::mib(4).as_mb())` writes no
+expected value: both sides start from the same call of the changed owner, so
+a wrong value reaches both. The assertion is weak and unconfirmed when each
+side is a chain of fields and method calls on the same owner call with the
+same arguments, the owner is named once in each side, and the owner is an
+associated function without a receiver that returns its own type, declared
+once in the workspace with exactly one field of a primitive number type.
+
+A type with two fields keeps its reading: `Pair::even(4).left()` against
+`Pair::even(4).right()` pins one field against the other. So do different
+arguments, an operator beside the chain, and a value written on one side.
+The reading withholds credit only. Two methods that round differently could
+tell some wrong values apart, which this relation does not show.
+
+Proof: `one_owner_value_on_both_sides_pins_nothing` and
+`a_written_value_or_a_second_field_still_pins_the_owner` in
+`crates/ripr/tests/unobserved_change.rs`.
 
 ## File-backed snapshot with no committed expected file (#12189)
 

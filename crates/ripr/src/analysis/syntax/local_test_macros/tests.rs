@@ -846,6 +846,72 @@ fn a_trailing_comma_must_agree_between_matcher_and_invocation() {
 }
 
 #[test]
+fn an_optional_trailing_separator_ends_a_table_and_nothing_else_does() {
+    let table = |matcher: &str, rows: &str| {
+        format!(
+            "macro_rules! cases {{\n    ({matcher}) => {{\n        $( #[test] fn $name() {{ assert_eq!(gate($input), $want); }} )*\n    }};\n}}\ncases! {{ {rows} }}\n"
+        )
+    };
+    let arrow = "$($name:ident : $input:expr => $want:expr),*";
+    let comma = "$($name:ident, $input:expr, $want:expr);*";
+    for (matcher, rows) in [
+        (format!("{arrow} $(,)?"), "a: 1 => 2, b: 3 => 4"),
+        (format!("{arrow} $(,)?"), "a: 1 => 2, b: 3 => 4,"),
+        (format!("{comma} $(;)?"), "a, 1, 2; b, 3, 4"),
+        (format!("{comma} $(;)?"), "a, 1, 2; b, 3, 4;"),
+        // The other token than the row separator.
+        (format!("{comma} $(,)?"), "a, 1, 2; b, 3, 4,"),
+        // The row ends in the token itself, so the last one is the row's.
+        (
+            "$($name:ident : $input:expr => $want:expr,)* $(,)?".to_string(),
+            "a: 1 => 2, b: 3 => 4,",
+        ),
+        // One more token than the last row needs is the optional one.
+        (
+            "$($name:ident : $input:expr => $want:expr,)* $(,)?".to_string(),
+            "a: 1 => 2, b: 3 => 4,,",
+        ),
+    ] {
+        let expanded = expand_local_test_macros(&table(&matcher, rows));
+        assert_eq!(expanded.len(), 1, "{matcher} on {rows}: {expanded:?}");
+        for test in [
+            "fn a() { assert_eq!(gate(1), 2); }",
+            "fn b() { assert_eq!(gate(3), 4); }",
+        ] {
+            assert!(expanded[0].text.contains(test), "{matcher}: {expanded:?}");
+        }
+    }
+    // The last token may be the `$end` of the last row. A `,` there ends no
+    // statement, so the expansion is no function.
+    for (end, expected) in [(";", 1), (",", 0), ("; ;", 1), ("; ; ;", 0)] {
+        let source = format!(
+            "macro_rules! cases {{\n    ($($name:ident => ($input:expr, $want:expr) $end:tt)* $(;)?) => {{\n        $( #[test] fn $name() {{ assert_eq!(gate($input), $want) $end }} )*\n    }};\n}}\ncases! {{ edge => (10, true) {end} }}\n"
+        );
+        let expanded = expand_local_test_macros(&source);
+        assert_eq!(expanded.len(), expected, "{end}: {expanded:?}");
+    }
+    for (matcher, rows) in [
+        // Two trailing tokens, or one with no row at all.
+        (format!("{arrow} $(,)?"), "a: 1 => 2,,"),
+        (format!("{arrow} $(,)?"), ","),
+        (
+            "$($name:ident : $input:expr => $want:expr,)* $(,)?".to_string(),
+            "a: 1 => 2,,,",
+        ),
+        // No optional separator in the matcher.
+        (arrow.to_string(), "a: 1 => 2,"),
+        // Endings this reader does not take.
+        (format!("{arrow} $(,)*"), "a: 1 => 2,"),
+        (format!("{arrow} $(,,)?"), "a: 1 => 2"),
+        (format!("{arrow} $(, $rest:ident)?"), "a: 1 => 2"),
+        (format!("{arrow} $(+)?"), "a: 1 => 2"),
+    ] {
+        let expanded = expand_local_test_macros(&table(&matcher, rows));
+        assert!(expanded.is_empty(), "{matcher} on {rows}: {expanded:?}");
+    }
+}
+
+#[test]
 fn a_row_group_ending_in_a_comma_does_not_fit_a_group_without_one() {
     let table = |row: &str| {
         format!(
