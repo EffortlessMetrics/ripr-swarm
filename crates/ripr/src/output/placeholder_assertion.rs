@@ -7,7 +7,7 @@
 
 /// Instruction printed under a placeholder assertion so a newcomer does not
 /// paste the comments as if they were values.
-pub(crate) const FILL_IN_NOTE: &str = "replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now";
+pub(crate) const FILL_IN_NOTE: &str = "replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it";
 
 /// Note printed under a drafted concrete assertion: the values come from
 /// ripr's static model of the current behavior, not from a run, so the
