@@ -187,8 +187,11 @@ second stage vocabulary.
    projects no `failed` line (the path is input the user can fix, #9922), and
    never `completed`. An unresolvable base, unusable root, or invalid config
    or suppression policy behaves the same, as does a `ripr context` or
-   `ripr explain` selector miss (#9244, #13239); genuine internal failures
-   still project `ripr progress: failed`.
+   `ripr explain` selector miss (#9244, #13239), and a `ripr doctor` run
+   whose report carries failed checks (exit 3): the diagnosis completed and
+   its `!` rows are the answer, so no terminal line follows them, and a run
+   past the quiet window ends on its last stage line (#20301). Genuine
+   internal failures still project `ripr progress: failed`.
 5. A TTY run that finishes under 250ms emits no stage spray.
 5a. A non-TTY human-format run that finishes under 2s emits no progress; one past 2s prints its stage and `completed`; `RIPR_PROGRESS` forces immediate lines.
 6. A blocked analyzing stage keeps emitting heartbeats at most one per 8

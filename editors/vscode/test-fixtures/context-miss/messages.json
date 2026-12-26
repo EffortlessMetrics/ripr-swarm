@@ -1,0 +1,55 @@
+{
+  "about": "Clauses of the `ripr context` selector miss that editors/vscode/src/contextMiss.ts reads. crates/ripr/tests/selector_miss_editor_fixture.rs builds each repository (a `return a > b;` line when sharedLine, then uniqueFunctions functions with `if total > 100`, each `>` changed to `>=`) and asserts the binary still writes `clause`; context_miss.test.ts asserts the extension reads expectedLines and nearestOnly from it.",
+  "cases": [
+    {
+      "name": "only a line shared by several findings",
+      "sharedLine": true,
+      "uniqueFunctions": 0,
+      "selector": "src/lib.rs:1",
+      "clause": "No finding is at line 1, but this run has findings at another line of that file: src/lib.rs:3 holds several findings, so select one there by its probe id",
+      "expectedLines": [
+        3
+      ],
+      "nearestOnly": false
+    },
+    {
+      "name": "one uniquely selectable line",
+      "sharedLine": false,
+      "uniqueFunctions": 1,
+      "selector": "src/lib.rs:1",
+      "clause": "No finding is at line 1, but this run has a finding at another line of that file: it is at src/lib.rs:3. Retry with one of those locations",
+      "expectedLines": [
+        3
+      ],
+      "nearestOnly": false
+    },
+    {
+      "name": "a uniquely selectable line beside a shared one",
+      "sharedLine": true,
+      "uniqueFunctions": 1,
+      "selector": "src/lib.rs:1",
+      "clause": "No finding is at line 1, but this run has findings at other lines of that file: it is at src/lib.rs:6. Retry with one of those locations; src/lib.rs:3 holds several findings, so select one there by its probe id",
+      "expectedLines": [
+        3,
+        6
+      ],
+      "nearestOnly": false
+    },
+    {
+      "name": "more lines than the clause lists",
+      "sharedLine": true,
+      "uniqueFunctions": 7,
+      "selector": "src/lib.rs:1",
+      "clause": "No finding is at line 1, but this run has findings at other lines of that file: the 5 nearest of 7 are src/lib.rs:6, src/lib.rs:13, src/lib.rs:20, src/lib.rs:27, src/lib.rs:34. Retry with one of those locations; src/lib.rs:3 holds several findings, so select one there by its probe id",
+      "expectedLines": [
+        3,
+        6,
+        13,
+        20,
+        27,
+        34
+      ],
+      "nearestOnly": true
+    }
+  ]
+}

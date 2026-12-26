@@ -1,3 +1,5 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+
 //! #17644: a bare `.get(` on an instance of a test-module class is not a call
 //! of a same-named owner method.
 use super::super::owners_tests::{extract_owners, extract_tests};
@@ -161,13 +163,29 @@ fn a_test_double_that_may_delegate_to_the_owner_keeps_the_relation() -> Result<(
         )
     );
     assert_eq!(relation(&inert, "test_inline")?, None);
-    // A star import can bind the owner's class under any name.
+    // A star import can bind the owner's class under any name, so no method
+    // of the class is trusted; the class itself stays known, unless a later
+    // star import may rebind its name.
     let star = FAKE_CLIENT.replace(
         "from app.views import StatusView\n",
         "from app.views import *\n",
     );
+    let tests = extract_tests(Path::new("tests/test_api.py"), &star);
     assert!(
-        extract_tests(Path::new("tests/test_api.py"), &star)[0]
+        tests[0]
+            .module_classes
+            .iter()
+            .any(|class| class.name == "FakeClient")
+    );
+    assert!(
+        tests[0]
+            .module_classes
+            .iter()
+            .all(|class| class.methods.is_empty())
+    );
+    let rebound = "class Box:\n    pass\n\n\nfrom app.views import *\n\n\ndef test_box():\n    assert put(Box(), 3) == 3\n";
+    assert!(
+        extract_tests(Path::new("tests/test_api.py"), rebound)[0]
             .module_classes
             .is_empty()
     );
@@ -542,4 +560,50 @@ fn a_parenthesis_inside_a_string_argument_opens_no_call() -> Result<(), String> 
             "test_inline():\n    \"\"\"It's (inert.\"\"\"\n    # don't (\n"
         )
     ))
+}
+
+#[test]
+fn a_dispatch_hook_written_inside_a_method_keeps_the_relation() -> Result<(), String> {
+    let double = |constructor: &str| {
+        FAKE_CLIENT
+            .replace(
+                "class FakeClient:\n",
+                &format!("class FakeClient:\n    def __init__(self, given=None, other=None):\n{constructor}\n"),
+            )
+    };
+    for writing in [
+        "        self.__class__ = given\n",
+        "        self.__dict__ = given\n",
+        "        self.__dict__[\"get\"] = given\n",
+        "        self.__dict__ |= given\n",
+        "        members = self.__dict__\n        members[\"get\"] = given\n",
+        "        members = self.__dict__\n        members |= given\n",
+    ] {
+        assert_related(&double(writing))?;
+    }
+    // A read of the instance `__dict__`, an ordinary attribute or mapping
+    // write, and a write on another parameter leave `get` the double's own.
+    for inert in [
+        "        self.seen = self.__dict__\n",
+        "        self.status = given\n",
+        "        given[\"get\"] = 1\n",
+        "        other.__class__ = given\n",
+    ] {
+        assert_unrelated(&double(inert))?;
+    }
+    // The same writes from a test, on an instance it holds.
+    let from_test = |line: &str| {
+        FAKE_CLIENT.replace(
+            "    client = FakeClient()\n",
+            &format!("    client = FakeClient()\n    {line}\n"),
+        )
+    };
+    for writing in [
+        "client.__dict__[\"get\"] = view_get",
+        "client.__dict__.update(get=view_get)",
+        "vars(client)[\"get\"] = view_get",
+    ] {
+        assert_related(&from_test(writing))?;
+    }
+    assert_unrelated(&from_test("assert client.__dict__ == {}"))
 }

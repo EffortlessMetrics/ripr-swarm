@@ -1,7 +1,7 @@
 //! #7394: attributable sharing in the navigation-aware exhaustive CLI report.
 //! This is presentation only; the legacy library route never builds a catalogue.
 
-use super::evidence_lines::evidence_path_entries;
+use super::evidence_lines::{evidence_path_entries, shown_value_files};
 use super::sections::{name_finding_language, push_evidence_line, trim_field_period};
 use crate::domain::Finding;
 use crate::output::next_step::reconcile_next_step;
@@ -83,7 +83,9 @@ impl SharedReport {
             for entry in evidence_path_entries(
                 finding,
                 context.is_some(),
-                origins.and_then(|origins| origins.files(finding)),
+                origins
+                    .and_then(|origins| shown_value_files(origins, finding))
+                    .as_deref(),
             ) {
                 let shared = context.zip(entry.key).map(|(context, key)| {
                     report.intern(&mut keys, (context, false, key), ordinal, &entry.text)

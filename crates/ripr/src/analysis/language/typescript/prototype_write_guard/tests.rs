@@ -1,5 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
-use super::{prototype_writes, prototype_written_dynamically as written};
+use super::{
+    PrototypeWrites, WHOLE_SOURCE_NAME_READS, prototype_writes,
+    prototype_written_dynamically as written, source_prototype_member_writes,
+};
 
 #[test]
 fn prototype_shaped_writes_are_recognised() {
@@ -188,4 +191,109 @@ fn source_member_writes_follow_escapes_late_aliases_and_any_prototype_base() {
     }
     // A rebound intrinsic receiver is not the intrinsic.
     assert!(source("var Object = mine; Object.keys(N.prototype);").dynamic);
+}
+
+/// The whole-source name questions a scan computes, and its result.
+fn counted<T>(scan: impl FnOnce() -> T) -> (usize, T) {
+    let before = WHOLE_SOURCE_NAME_READS.with(std::cell::Cell::get);
+    let result = scan();
+    (
+        WHOLE_SOURCE_NAME_READS.with(std::cell::Cell::get) - before,
+        result,
+    )
+}
+
+/// A file of `calls` statements that each ask whether `Object`, `Reflect`
+/// and `assert` are rebound and whether `Cart` is declared.
+fn repeated_question_source(calls: usize, tail: &str) -> String {
+    let mut source = String::from("class Cart { total() { return 1; } }\n");
+    for index in 0..calls {
+        source.push_str(&format!(
+            "Object.create(Cart.prototype, d{index});\n\
+             Object.keys(Cart.prototype);\n\
+             Reflect.ownKeys(Cart.prototype);\n\
+             assert.equal(Cart.prototype, d{index});\n\
+             Object.prototype.hasOwnProperty.call(Cart.prototype, 'total');\n\
+             Cart.prototype.m{index} = f;\n"
+        ));
+    }
+    source.push_str(tail);
+    source
+}
+
+#[test]
+fn a_scan_reads_the_source_once_per_name_whatever_the_call_count() {
+    let (few_reads, few) =
+        counted(|| source_prototype_member_writes(&repeated_question_source(3, "")));
+    let (many_reads, many) =
+        counted(|| source_prototype_member_writes(&repeated_question_source(300, "")));
+    assert_eq!(few, PrototypeWrites::default());
+    assert_eq!(many, PrototypeWrites::default());
+    assert!(few_reads > 0, "the fixture asks no whole-source question");
+    assert_eq!(
+        few_reads, many_reads,
+        "whole-source reads grew with the number of calls"
+    );
+
+    let (few_reads, _) = counted(|| prototype_writes(&repeated_question_source(3, "")));
+    let (many_reads, _) = counted(|| prototype_writes(&repeated_question_source(300, "")));
+    assert!(few_reads > 0, "the fixture asks no whole-source question");
+    assert_eq!(few_reads, many_reads);
+}
+
+#[test]
+fn a_scan_asks_each_distinct_name_once_across_its_sub_scans() {
+    // `Object`, `Reflect` and `assert` rebound, `Cart` declared: four
+    // questions, although the call scan and the escape scan both ask about
+    // `Object` and `assert`.
+    let source = repeated_question_source(5, "");
+    let (reads, _) = counted(|| source_prototype_member_writes(&source));
+    assert_eq!(reads, 4);
+    // `prototype_writes` runs no declared-name scan and no escape scan, and
+    // its call scan asks only for the receivers it exempts.
+    let (reads, _) = counted(|| prototype_writes(&source));
+    assert_eq!(reads, 2);
+}
+
+#[test]
+fn a_remembered_answer_is_the_answer_of_the_source_it_was_read_from() {
+    // The same calls with the receiver rebound at the end of the file: the
+    // calls before the binding lose their exemption too.
+    let rebound = repeated_question_source(40, "const Object = fake;\n");
+    let writes = source_prototype_member_writes(&rebound);
+    assert!(writes.dynamic, "a rebound `Object.create` may write");
+
+    let kept = repeated_question_source(40, "");
+    assert!(!source_prototype_member_writes(&kept).dynamic);
+
+    // `Cart` not declared in the file: each member write is named, in order.
+    let undeclared = kept.replacen("class Cart", "class Basket", 1);
+    let named = source_prototype_member_writes(&undeclared).named;
+    let expected: Vec<String> = (0..40).map(|index| format!("m{index}")).collect();
+    assert_eq!(named, expected);
+
+    // One answer per name, not one answer for every name: `Cart` is declared
+    // and `Tray` is not, whichever is asked first.
+    for (first, second) in [("Cart", "Tray"), ("Tray", "Cart")] {
+        let mixed = format!(
+            "class Cart {{}}\n{first}.prototype.a = f;\n{second}.prototype.b = f;\n\
+             {first}.prototype.c = f;\n"
+        );
+        let named = source_prototype_member_writes(&mixed).named;
+        let expected: Vec<&str> = if first == "Tray" {
+            vec!["a", "c"]
+        } else {
+            vec!["b"]
+        };
+        assert_eq!(named, expected, "{first} asked first");
+    }
+    // The same for the rebound question: `Reflect` is rebound and asked
+    // first, `Object` is not, so `Object.keys` keeps its exemption and only a
+    // `Reflect.ownKeys` call on the prototype may write.
+    let one_rebound = "class Cart {}\nReflect.ownKeys(x);\nObject.keys(Cart.prototype);\n\
+                       const Reflect = fake;\n";
+    assert!(!source_prototype_member_writes(one_rebound).dynamic);
+    let other_rebound = "class Cart {}\nObject.keys(Cart.prototype);\n\
+                         Reflect.ownKeys(Cart.prototype);\nconst Reflect = fake;\n";
+    assert!(source_prototype_member_writes(other_rebound).dynamic);
 }

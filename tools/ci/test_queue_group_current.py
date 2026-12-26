@@ -308,6 +308,15 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row()])
         self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
 
+    def test_stale_queue_ref_on_a_74_group_chain(self):
+        f = Fixture()
+        for _ in range(72):
+            ahead = f.commit("pending")
+        f.sha = f.commit("last")
+        f.respond([f.row()])
+        result = f.run(updates={"QUEUE_BASE_SHA": ahead, "QUEUE_HEAD_SHA": f.sha, "QUEUE_NATIVE_SHA": f.sha})
+        self.assert_withheld(f, result, "stale_descendant:" + ahead)
+
     def test_duplicate_main_json_keys_are_unknown_before_stale_descendant_proof(self):
         for duplicate in ("nested_sha_first", "nested_sha_last", "root_ref_before_object", "root_ref_after_object"):
             with self.subTest(duplicate=duplicate):
@@ -1035,6 +1044,7 @@ class AheadFixture(Fixture):
     def run_row(self, sha, conclusion="failure", run=7001, **changes):
         row = {
             "id": run, "event": "merge_group", "status": "completed", "conclusion": conclusion,
+            "check_suite_id": 9001, "run_attempt": 1,
             "head_sha": sha, "head_branch": "gh-readonly-queue/main/pr-17-" + "b" * 40,
         }
         return row | changes
@@ -1042,7 +1052,8 @@ class AheadFixture(Fixture):
     def check_row(self, sha, conclusion="failure", run=7001, **changes):
         row = {
             "name": RESULT, "head_sha": sha, "status": "completed", "conclusion": conclusion,
-            "app": {"slug": "github-actions"},
+            "app": {"id": 15368, "slug": "github-actions"},
+            "check_suite": {"id": 9001},
             "details_url": "https://github.com/" + REPOSITORY + "/actions/runs/" + str(run) + "/job/1",
         }
         return row | changes
@@ -1116,7 +1127,7 @@ class QueuePredecessorResult(unittest.TestCase):
 
     def test_main_further_back_than_the_bound_is_not_judged(self):
         f = AheadFixture()
-        for _ in range(63):
+        for _ in range(255):
             f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "group")
         head = f.git("rev-parse", "HEAD").strip()
         updates = {"QUEUE_HEAD_SHA": head, "QUEUE_BASE_SHA": f.git("rev-parse", "HEAD^").strip()}
@@ -1125,11 +1136,14 @@ class QueuePredecessorResult(unittest.TestCase):
         self.assert_continues(f, f.run_ahead(updates), "unknown", "main_not_in_chain")
         f.set_main(f.groups[0])
         self.assert_continues(f, f.run_ahead(updates), "clear", "no_finished_failure_ahead")
+        f.set_runs([f.run_row(f.groups[1], conclusion="cancelled")])
+        f.set_checks([f.check_row(f.groups[1])])
+        self.assert_withheld(f, f.run_ahead(updates), f.groups[1])
 
     def test_groups_that_main_already_holds_are_not_ahead(self):
         f = AheadFixture()
         f.set_main(f.groups[0])
-        f.set_runs([f.run_row(f.groups[0]), f.run_row(f.base)])
+        f.set_runs([f.run_row(f.groups[0]), f.run_row(f.base, run=7002)])
         f.set_checks([f.check_row(f.groups[0])])
         self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
         f.set_main(f.groups[1])
@@ -1146,7 +1160,7 @@ class QueuePredecessorResult(unittest.TestCase):
             f.run_row(f.groups[0], event="pull_request"),
             f.run_row(f.groups[0], head_branch="main"),
         ]
-        f.set_runs(rows)
+        f.set_runs([dict(row, id=7001 + i) for i, row in enumerate(rows)])
         f.set_checks([f.check_row(f.groups[0])])
         self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
         self.assertEqual(f.call_count(), 2)
@@ -1192,6 +1206,94 @@ class QueuePredecessorResult(unittest.TestCase):
                 f.set_runs([f.run_row(f.groups[0])])
                 f.set_checks(rows)
                 self.assert_continues(f, f.run_ahead(), "clear", "no_failed_required_result_ahead")
+
+    def test_required_failure_needs_the_selected_suite_and_unambiguous_attempt(self):
+        f = AheadFixture()
+        head = f.groups[0]
+        run, check = f.run_row(head), f.check_row(head)
+        for name, candidate, result, reads in (
+            ("different suite", run, dict(check, check_suite={"id": 9002}), 3),
+            ("absent suite", run, {k: v for k, v in check.items() if k != "check_suite"}, 3),
+            ("invalid suite", run, dict(check, check_suite={"id": 9001.0}), 3),
+            ("missing run suite", {k: v for k, v in run.items() if k != "check_suite_id"}, check, 2),
+            ("invalid run suite", dict(run, check_suite_id=True), check, 2),
+            ("missing attempt", {k: v for k, v in run.items() if k != "run_attempt"}, check, 2),
+            ("invalid attempt", dict(run, run_attempt=True), check, 2),
+            ("rerun shares a URL", dict(run, run_attempt=2), check, 2),
+        ):
+            with self.subTest(name=name):
+                f.set_runs([candidate])
+                f.set_checks([result])
+                self.assert_continues(f, f.run_ahead(), "unknown")
+                self.assertEqual(f.call_count(), reads)
+        f.set_runs([dict(run, check_suite_id=9002)])
+        f.set_checks([dict(check, check_suite={"id": 9002})])
+        self.assert_withheld(f, f.run_ahead(), head)
+
+    def test_ambiguous_run_page_cannot_promote_an_old_failure(self):
+        f = AheadFixture()
+        old = f.run_row(f.groups[0])
+        live = dict(old, id=7002, status="in_progress", conclusion=None)
+        f.set_checks([f.check_row(f.groups[0])])
+        for reason, rows, total in (
+            ("partial", [old], 2), ("short first page", [old], 101),
+            ("missing count", [old], None), ("boolean count", [old], True),
+            ("bad id", [old, dict(live, id="7002")], 2),
+            ("ambiguous id", [live, dict(old, id=7002)], 2),
+            ("large id", [old, dict(live, id=2**53)], 2),
+            ("malformed branch", [dict(old, head_branch="gh-readonly-queue/main/pr-")], 1),
+            ("incomplete live run", [old, dict(live, head_sha=None)], 2),
+            ("bad status", [old, dict(live, status=None)], 2),
+        ):
+            with self.subTest(reason=reason):
+                page = {"workflow_runs": rows}
+                if total is not None:
+                    page["total_count"] = total
+                f.runs.write_text(json.dumps(page))
+                self.assert_continues(f, f.run_ahead(), "unknown", "invalid_run_collection")
+                self.assertEqual(f.call_count(), 2)
+
+    def test_complete_first_page_can_withhold_even_if_more_runs_exist(self):
+        f = AheadFixture()
+        rows = [f.run_row(f"{i:040x}", run=7100 + i, conclusion="success") for i in range(99)]
+        rows.append(f.run_row(f.groups[0]))
+        f.runs.write_text(json.dumps({"total_count": 3548, "workflow_runs": rows}))
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_ambiguous_json_never_withholds_the_next_phase(self):
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        for path, key, prior in (
+            (f.main, "sha", f.groups[1]), (f.runs, "id", 7002), (f.checks, "conclusion", "success"),
+        ):
+            original = path.read_text()
+            opening = json.dumps(key) + ":"
+            duplicate = original.replace(opening, opening + json.dumps(prior) + ", " + opening, 1)
+            self.assertNotEqual(duplicate, original)
+            for raw in (duplicate.encode(), (original + "\n{}").encode(), b'{"bad":"\xff",' + original[1:].encode()):
+                with self.subTest(file=path.name, raw=raw[:28]):
+                    path.write_bytes(raw)
+                    self.assert_continues(f, f.run_ahead(), "unknown")
+            path.write_text(original)
+
+    def test_malformed_check_cannot_establish_required_failure(self):
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0])])
+        check = f.check_row(f.groups[0])
+        prefix = check["details_url"].removesuffix("1")
+        for suffix in ("", "0", "1suffix", "1/2", "1\n", "1?other=2"):
+            with self.subTest(suffix=suffix):
+                f.set_checks([dict(check, details_url=prefix + suffix)])
+                self.assert_continues(f, f.run_ahead(), "unknown")
+        for app in ({"slug": "github-actions"}, {"id": 1, "slug": "github-actions"}):
+            f.set_checks([dict(check, app=app)])
+            self.assert_continues(f, f.run_ahead(), "unknown", "invalid_result_collection")
+        f.set_checks([check, dict(check, name=None)])
+        self.assert_continues(f, f.run_ahead(), "unknown")
+        f.set_checks([check], total=True)
+        self.assert_continues(f, f.run_ahead(), "unknown")
 
     def test_unreadable_metadata_retains_the_existing_proof(self):
         def broken_runs(f):
@@ -1279,6 +1381,48 @@ class QueuePredecessorResult(unittest.TestCase):
             for step in steps:
                 if "          predecessors: 'true'\n" in step:
                     self.assertNotRegex(step, r"(?m)^        (?:if|continue-on-error):")
+
+    def test_failed_prefix_withholds_qualification_before_product_allocation(self):
+        route = ".github/workflows/routed-rust.yml"
+        admission = (ROOT / route).read_text().split("  admission:\n", 1)[1].split("\n  admission-refusal-hygiene:", 1)[0]
+        step = named_step(route, "Check native queue group before qualification")
+        early = named_step(route, "Check native queue group before history fetch")
+        self.assertIn(early + "      - name: Resolve queued PR\n", admission)
+        self.assertNotIn("predecessors:", early)
+        self.assertIn('startswith("Check native queue group")', named_step(route, "Summarize routed result"))
+        for guard in (early, step):
+            self.assertIn("        if: github.event_name == 'merge_group'\n", guard)
+            self.assertIn("        uses: ./.admission-trusted/.github/actions/queue-group-current\n", guard)
+            self.assertNotIn("continue-on-error:", guard)
+        self.assertIn("          predecessors: 'true'\n", step)
+        checkout = named_step(route, "Check out trusted admission bundle")
+        self.assertIn("ref: ${{ steps.trusted.outputs.sha }}", checkout)
+        self.assertIn("path: .admission-trusted\n", checkout)
+        self.assertIn("sparse-checkout: .github/actions\n", checkout)
+        self.assertIn("persist-credentials: false", checkout)
+        self.assertLess(admission.index(checkout), admission.index(early))
+        self.assertLess(admission.index("Select native proof phase"), admission.index(step))
+        download = admission.index('--unshallow origin "$GROUP_HEAD_SHA"')
+        complete = admission.index("queue history remains shallow")
+        self.assertLess(admission.index(early), download)
+        self.assertLess(download, complete)
+        self.assertLess(complete, admission.index(step))
+        self.assertLess(admission.index(step), admission.index("Isolate formatting toolchain"))
+        for permission in ("checks", "actions"):
+            self.assertIn(f"      {permission}: read\n", admission)
+
+    def test_admission_failure_keeps_all_qualification_jobs_unallocated(self):
+        route = (ROOT / ".github/workflows/routed-rust.yml").read_text()
+
+        def job(name):
+            return re.split(r"(?m)^  [a-z0-9-]+:\s*$", route.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
+
+        for name in ("rust-github", "rust-github-tests", "docs-gate", "vscode-select"):
+            with self.subTest(name=name):
+                policy = job(name).split("    steps:", 1)[0].split("    uses:", 1)[0]
+                self.assertIn("needs.admission.result == 'success'", policy)
+        self.assertIn("needs.vscode-select.result == 'success'", job("vscode-e2e"))
+        self.assertIn("github.event_name == 'pull_request'", job("admission-refusal-hygiene").split("    runs-on:", 1)[0])
 
     def test_predecessor_guard_has_no_write_or_cancel_authority(self):
         source = predecessor_guard()

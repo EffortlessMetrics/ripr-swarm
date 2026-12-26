@@ -1,3 +1,7 @@
+#[path = "file_policy_native_receipt.rs"]
+mod native_receipt;
+pub(crate) use native_receipt::{native_compiler_probe, run_native_policy};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -115,6 +119,9 @@ fn capture_past_lock_wait(
 /// test-valued `covered_by` selectors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CoverageEnumeration {
+    /// Only the explicit hosted join. The ordinary CI and standalone paths
+    /// continue to enumerate all applicable selectors in this process.
+    HostedGate(native_receipt::PendingReceipt),
     /// Build and list every applicable selector. Hosted `ci-policy` and the
     /// standalone `cargo xtask check-file-policy` always use this.
     Enumerate,
@@ -138,14 +145,6 @@ pub(crate) enum CoverageEnumeration {
     /// listing can differ from the merge base. The selectors are still parsed;
     /// no Cargo build runs and no coverage is claimed (#13705).
     SkipUnaffectedChangeSet,
-    /// Hosted H admission (`ci-policy` with
-    /// `RIPR_CI_POLICY_COVERAGE=deferred-to-merge-queue`, #17438). Every path,
-    /// declaration and other policy check runs; the selectors are parsed, but
-    /// no Cargo build or listing runs and no coverage is claimed. G owns the
-    /// listing under the existing rule: the Rust route's `ci-policy`
-    /// enumerates in full; the docs-only route skips only an unaffected change
-    /// set, whose listings equal the already-landed base's (#13705).
-    DeferredToMergeQueue,
 }
 
 impl CoverageEnumeration {
@@ -170,8 +169,6 @@ impl CoverageEnumeration {
 
 /// Disclosure row published in place of coverage observations when the
 /// enumeration is skipped. It must never read as an enumerated selector.
-const COVERAGE_DEFERRED_TO_QUEUE_DISCLOSURE: &str = "not_enumerated; H admission defers the test-valued covered_by build and listing to the merge-queue run. Its Rust route enumerates every applicable selector; its docs-only route skips only a change set that touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path and deletes or renames no path and changes only valid UTF-8 text (Rust reads documents with `include_str!`), whose listings equal the already-landed base's. This run claims no coverage.";
-
 const COVERAGE_NOT_ENUMERATED_DISCLOSURE: &str = "not_enumerated; the unaffected change set contains only readable UTF-8 text, touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path, and deletes or renames no path. This run built and listed no test-valued selector and supplies no fresh listing.";
 
 pub(crate) fn check_file_policy() -> Result<(), String> {
@@ -179,11 +176,16 @@ pub(crate) fn check_file_policy() -> Result<(), String> {
 }
 
 pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result<(), String> {
+    let report_file = if matches!(enumeration, CoverageEnumeration::HostedGate(_)) {
+        "file-policy-native-gate.md"
+    } else {
+        "file-policy.md"
+    };
     let policy_path = "policy/non-rust-allowlist.toml";
     let mut diagnostics = Vec::new();
     let report_input_error = |phase: &str, error: &str| {
         file_policy_failure_report(phase, error, &[], |body| {
-            crate::write_report("file-policy.md", body)
+            crate::write_report(report_file, body)
         })
     };
     let allowlist = match read_file_policy_allowlist(policy_path) {
@@ -211,6 +213,10 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 enumeration
                     .resolves_library_selectors_in_source()
                     .then_some(&in_source),
+                match &enumeration {
+                    CoverageEnumeration::HostedGate(gate) => Some(&gate.deadline),
+                    _ => None,
+                },
             )?;
             observations.extend(unreached);
             observations.sort_by_key(|row| row.selector.line);
@@ -226,13 +232,13 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 "coverage enumeration",
                 &error,
                 &diagnostics,
-                |body| crate::write_report("file-policy.md", body),
+                |body| crate::write_report(report_file, body),
             );
         }
     };
     let result = finish_policy_report_with_disclosures(
         PolicyReportSpec {
-            report_file: "file-policy.md",
+            report_file,
             check: "check-file-policy",
             why_it_matters: "Rust and xtask are the default implementation surface so repo automation stays typed, tested, and reviewable.",
             fix_kind: FixKind::PolicyExceptionRequired,
@@ -251,7 +257,11 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             heading: "Test-valued coverage applicability".to_string(),
             intro: "Applicable selectors must enumerate nonzero tests. Enumeration is not test execution. Host-inapplicable selectors are not enumerated and confer no coverage on this host.".to_string(),
             items: if violations.is_empty() {
-                coverage_disclosure_items(coverage.as_deref(), enumeration)
+                let mut items = coverage_disclosure_items(coverage.as_deref());
+                if matches!(enumeration, CoverageEnumeration::HostedGate(_)) {
+                    items.insert(0, "full_proof_pending; packed RIPR selectors require the companion native inventory on this checkout and attempt.".to_string());
+                }
+                items
             } else {
                 vec!["not_enumerated; source paths violate file policy. No covered_by build or listing ran.".to_string()]
             },
@@ -261,7 +271,9 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             items: diagnostics.iter().map(CommandDiagnostic::render).collect(),
         }],
     );
-    if retains_coverage_subject(result.is_ok(), coverage.as_deref()) {
+    if !matches!(enumeration, CoverageEnumeration::HostedGate(_))
+        && retains_coverage_subject(result.is_ok(), coverage.as_deref())
+    {
         // The sidecar only serves the Windows advisory admission step, which
         // refuses a report without it. A passing policy run must not become a
         // failure where git HEAD is unavailable (source export, no commits), so
@@ -336,6 +348,8 @@ struct TestCoverageObservation {
     host: FilePolicyHost,
     // None is explicitly inapplicable, never a successful empty enumeration.
     selected: Option<Vec<String>>,
+    // Retain the original libtest output for the controller to parse independently.
+    listing: Option<String>,
     // The tests were read from source, not listed from a built test target.
     resolved_in_source: bool,
     // Not built or listed: the local change set cannot reach the selector's
@@ -368,13 +382,13 @@ fn coverage_for(
 ) -> Result<Option<Vec<TestCoverageObservation>>, String> {
     let commands = commands?;
     match enumeration {
+        CoverageEnumeration::HostedGate(gate) => gate.enumerate(&commands, enumerate).map(Some),
         CoverageEnumeration::Enumerate
         | CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
         | CoverageEnumeration::EnumerateReachedPackages { .. } => {
             accept_file_policy_coverage(|| enumerate(&commands)).map(Some)
         }
-        CoverageEnumeration::SkipUnaffectedChangeSet
-        | CoverageEnumeration::DeferredToMergeQueue => Ok(None),
+        CoverageEnumeration::SkipUnaffectedChangeSet => Ok(None),
     }
 }
 
@@ -393,18 +407,12 @@ fn retains_coverage_subject(passed: bool, coverage: Option<&[TestCoverageObserva
 
 /// Report rows for the coverage disclosure: one per observation, or the
 /// single not-enumerated row when the enumeration was skipped.
-fn coverage_disclosure_items(
-    coverage: Option<&[TestCoverageObservation]>,
-    enumeration: CoverageEnumeration,
-) -> Vec<String> {
+fn coverage_disclosure_items(coverage: Option<&[TestCoverageObservation]>) -> Vec<String> {
     match coverage {
         Some(coverage) => coverage
             .iter()
             .map(TestCoverageObservation::render)
             .collect(),
-        None if enumeration == CoverageEnumeration::DeferredToMergeQueue => {
-            vec![COVERAGE_DEFERRED_TO_QUEUE_DISCLOSURE.to_string()]
-        }
         None => vec![COVERAGE_NOT_ENUMERATED_DISCLOSURE.to_string()],
     }
 }
@@ -517,7 +525,7 @@ fn validate_test_covered_by(
     path: &str,
     commands: &[FilePolicyTestCommand],
 ) -> Result<Vec<TestCoverageObservation>, String> {
-    validate_test_covered_by_recorded(path, commands, &mut Vec::new(), None)
+    validate_test_covered_by_recorded(path, commands, &mut Vec::new(), None, None)
 }
 
 /// Announce a Cargo child on stderr before and after it runs. A caller that
@@ -606,6 +614,7 @@ fn partition_unreached_packages(
                 selector: selector.clone(),
                 host,
                 selected: None,
+                listing: None,
                 resolved_in_source: false,
                 package_unreached: true,
             });
@@ -645,6 +654,7 @@ fn partition_resolved_in_source(
                 selector: selector.clone(),
                 host,
                 selected: Some(tests),
+                listing: None,
                 resolved_in_source: true,
                 package_unreached: false,
             }),
@@ -654,11 +664,33 @@ fn partition_resolved_in_source(
     (to_list, resolved)
 }
 
+const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
+
+/// The override that makes a covered_by child build the ordinary `ripr` lib
+/// tests. A partial lib-test build (#17707) would list only some areas'
+/// tests, so a caller's non-empty selection is replaced by the empty value,
+/// which is the ordinary build.
+///
+/// A caller that selected nothing gets no override. `crates/ripr/build.rs`
+/// declares `rerun-if-env-changed` for the variable, and Cargo tells an unset
+/// variable from an empty one. Setting the empty value in a child of a caller
+/// that left it unset recompiled `ripr` in the child, and again in the next
+/// Cargo command that ran without it: about seven minutes of each hosted
+/// gates job.
+fn ordinary_lib_test_build_env(
+    exported: Option<&std::ffi::OsStr>,
+) -> Option<(&'static str, &'static str)> {
+    exported
+        .is_some_and(|value| !value.is_empty())
+        .then_some((LIB_TEST_AREAS_ENV, ""))
+}
+
 fn validate_test_covered_by_recorded(
     path: &str,
     commands: &[FilePolicyTestCommand],
     diagnostics: &mut Vec<CommandDiagnostic>,
     in_source: Option<SourceResolver<'_>>,
+    deadline: Option<&native_receipt::NativeDeadline>,
 ) -> Result<Vec<TestCoverageObservation>, String> {
     let host = FilePolicyHost::current()?;
     // Only local precommit supplies a resolver and a bounded build-job cap.
@@ -666,11 +698,14 @@ fn validate_test_covered_by_recorded(
         Some(_) => crate::cargo_job_cap::local_precommit_envs(),
         None => &[],
     };
-    // A partial lib-test build (#17707) would list only some areas' tests;
-    // an empty value is the ordinary build, whatever the caller exported.
     let mut envs = cap.to_vec();
-    envs.push(("RIPR_LIB_TEST_AREAS", ""));
+    envs.extend(ordinary_lib_test_build_env(
+        std::env::var_os(LIB_TEST_AREAS_ENV).as_deref(),
+    ));
     let envs = envs.as_slice();
+    // Main's opportunistic combined preparation may fall back after a
+    // failed status. A receipt capture/cleanup error must stop all spawns.
+    let mut fatal: Option<String> = None;
     validate_test_covered_by_resolved_with(
         path,
         commands,
@@ -678,15 +713,38 @@ fn validate_test_covered_by_recorded(
         diagnostics,
         in_source,
         |spawn| {
-            announce_cargo_child(&cargo_child_label(spawn.description, &spawn.args), || {
-                capture_output_with_timeout(
-                    "cargo",
-                    &spawn.args,
-                    envs,
-                    spawn.timeout,
-                    spawn.description,
-                )
-            })
+            let capture = |timeout| {
+                announce_cargo_child(&cargo_child_label(spawn.description, &spawn.args), || {
+                    if deadline.is_some() {
+                        return crate::run::capture_output_with_timeout_typed(
+                            "cargo",
+                            &spawn.args,
+                            envs,
+                            timeout,
+                            spawn.description,
+                        )
+                        .map_err(crate::run::TimedCaptureError::into_message);
+                    }
+                    capture_output_with_timeout(
+                        "cargo",
+                        &spawn.args,
+                        envs,
+                        timeout,
+                        spawn.description,
+                    )
+                })
+            };
+            let Some(deadline) = deadline else {
+                return capture(spawn.timeout);
+            };
+            if let Some(error) = &fatal {
+                return Err(error.clone());
+            }
+            let result = deadline.capture(spawn.timeout, capture);
+            if let Err(error) = &result {
+                fatal = Some(error.clone());
+            }
+            result
         },
         |args| {
             let mut key = preparation_key(args)?;
@@ -1162,6 +1220,65 @@ fn enumeration_result(output: TimedOutput, timeout: Duration) -> (bool, String, 
     )
 }
 
+fn covered_by_listing_args(
+    path: &str,
+    selector: &FilePolicyTestCommand,
+) -> Result<Vec<String>, String> {
+    let command = &selector.command;
+    if !is_cargo_test_command(command) {
+        return Err(format!(
+            "{path}:{} unsupported test-valued `covered_by`: {command}",
+            selector.line
+        ));
+    }
+    let words: Vec<_> = command.split_whitespace().skip(2).collect();
+    let mut args = vec!["test".to_string()];
+    args.extend(words.into_iter().map(ToString::to_string));
+    args.extend([
+        "--".to_string(),
+        "--list".to_string(),
+        "--format".to_string(),
+        "terse".to_string(),
+    ]);
+    Ok(args)
+}
+
+fn validate_source_selector(path: &str, selector: &FilePolicyTestCommand) -> Result<(), String> {
+    let command = &selector.command;
+    covered_by_listing_args(path, selector)?;
+    let words: Vec<_> = command.split_whitespace().skip(2).collect();
+    let takes_value = |flag: &str| {
+        matches!(
+            flag,
+            "--package"
+                | "--bin"
+                | "--test"
+                | "--example"
+                | "--features"
+                | "--target"
+                | "--profile"
+                | "--manifest-path"
+        )
+    };
+    for (index, word) in words.iter().enumerate() {
+        if *word == "--" {
+            break;
+        }
+        if word.strip_suffix('=').is_some_and(takes_value)
+            || ((*word == "-p" || takes_value(word))
+                && words
+                    .get(index + 1)
+                    .is_none_or(|value| value.starts_with('-')))
+        {
+            return Err(format!(
+                "{path}:{} missing operand for `{word}` in test-valued `covered_by`: {command}",
+                selector.line
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_test_covered_by_with(
     path: &str,
     commands: &[FilePolicyTestCommand],
@@ -1174,11 +1291,7 @@ fn validate_test_covered_by_with(
     let mut enumerated = BTreeMap::<Vec<String>, (bool, String, String)>::new();
     for selector in commands {
         let FilePolicyTestCommand { line, command, .. } = selector;
-        if !is_cargo_test_command(command) {
-            return Err(format!(
-                "{path}:{line} unsupported test-valued `covered_by`: {command}"
-            ));
-        }
+        let args = covered_by_listing_args(path, selector)?;
         if selector
             .host
             .is_some_and(|declared| !declared.applies_to(host))
@@ -1187,20 +1300,12 @@ fn validate_test_covered_by_with(
                 selector: selector.clone(),
                 host,
                 selected: None,
+                listing: None,
                 resolved_in_source: false,
                 package_unreached: false,
             });
             continue;
         }
-        let words = command.split_whitespace().skip(2);
-        let mut args = vec!["test".to_string()];
-        args.extend(words.map(ToString::to_string));
-        args.extend([
-            "--".to_string(),
-            "--list".to_string(),
-            "--format".to_string(),
-            "terse".to_string(),
-        ]);
         let (success, stdout, stderr) = match enumerated.get(&args) {
             Some(output) => output.clone(),
             None => enumerate(&args)
@@ -1227,11 +1332,12 @@ fn validate_test_covered_by_with(
                 "{path}:{line} test-valued `covered_by` selects zero tests: `{command}`"
             ));
         }
-        enumerated.entry(args).or_insert((success, stdout, stderr));
+        let raw = enumerated.entry(args).or_insert((success, stdout, stderr));
         observations.push(TestCoverageObservation {
             selector: selector.clone(),
             host,
             selected: Some(selected),
+            listing: Some(raw.1.clone()),
             resolved_in_source: false,
             package_unreached: false,
         });
@@ -1241,25 +1347,37 @@ fn validate_test_covered_by_with(
 
 #[cfg(test)]
 mod tests {
+    /// An unset or empty selection reaches the covered_by child unchanged, so
+    /// the child and the Cargo commands around it agree on the variable that
+    /// `crates/ripr/build.rs` tracks and none of them recompiles `ripr`. Only
+    /// a caller's partial selection is replaced, by the ordinary empty value.
+    #[test]
+    fn covered_by_child_overrides_only_a_partial_lib_test_selection() {
+        use std::ffi::OsStr;
+        assert_eq!(super::ordinary_lib_test_build_env(None), None);
+        assert_eq!(
+            super::ordinary_lib_test_build_env(Some(OsStr::new(""))),
+            None
+        );
+        assert_eq!(
+            super::ordinary_lib_test_build_env(Some(OsStr::new("lsp"))),
+            Some(("RIPR_LIB_TEST_AREAS", ""))
+        );
+        // The override exists only because the build script tracks this name.
+        let build_script = include_str!("../../../crates/ripr/build.rs");
+        assert!(build_script.contains("const LIB_TEST_AREAS_ENV: &str = \"RIPR_LIB_TEST_AREAS\";"));
+        assert!(build_script.contains("cargo:rerun-if-env-changed={LIB_TEST_AREAS_ENV}"));
+    }
+
     /// #13705: a skipped enumeration publishes one row that cannot be read as
     /// an enumerated selector, and an enumerated run publishes none of it.
     #[test]
     fn skipped_enumeration_is_disclosed_as_not_enumerated_never_as_coverage() {
-        use super::CoverageEnumeration::{
-            DeferredToMergeQueue, Enumerate, SkipUnaffectedChangeSet,
-        };
-        let skipped = super::coverage_disclosure_items(None, SkipUnaffectedChangeSet);
+        let skipped = super::coverage_disclosure_items(None);
         assert_eq!(skipped, [super::COVERAGE_NOT_ENUMERATED_DISCLOSURE]);
         assert!(skipped[0].starts_with("not_enumerated;"));
         assert!(!skipped[0].contains("applicable; selected="));
-        assert!(super::coverage_disclosure_items(Some(&[]), Enumerate).is_empty());
-        // #17438: the H deferral names its own reason and the queue run that
-        // enumerates, never the local unaffected-change-set reason.
-        let deferred = super::coverage_disclosure_items(None, DeferredToMergeQueue);
-        assert_eq!(deferred, [super::COVERAGE_DEFERRED_TO_QUEUE_DISCLOSURE]);
-        assert!(deferred[0].starts_with("not_enumerated;"));
-        assert!(deferred[0].contains("merge-queue"));
-        assert!(!deferred[0].contains("applicable; selected="));
+        assert!(super::coverage_disclosure_items(Some(&[])).is_empty());
     }
 
     /// #13705: the skipped mode never reaches the enumerator (the only place
@@ -1269,12 +1387,11 @@ mod tests {
     #[test]
     fn skipped_enumeration_never_calls_the_enumerator_and_retains_no_subject() -> Result<(), String>
     {
-        use super::CoverageEnumeration::{
-            DeferredToMergeQueue, Enumerate, SkipUnaffectedChangeSet,
-        };
+        use super::CoverageEnumeration::{Enumerate, SkipUnaffectedChangeSet};
         let commands = || Ok(packet_commands().to_vec());
 
-        for mode in [SkipUnaffectedChangeSet, DeferredToMergeQueue] {
+        {
+            let mode = SkipUnaffectedChangeSet;
             let mut calls = 0;
             let skipped = super::coverage_for(&mode, commands(), |_| {
                 calls += 1;
@@ -1288,7 +1405,7 @@ mod tests {
             }
         }
 
-        for mode in [Enumerate, SkipUnaffectedChangeSet, DeferredToMergeQueue] {
+        for mode in [Enumerate, SkipUnaffectedChangeSet] {
             let malformed =
                 super::coverage_for(&mode, Err("malformed selector".to_string()), |_| {
                     Err("the enumerator must not run".to_string())
@@ -2678,10 +2795,11 @@ mod tests {
                 FilePolicyHost::Unix,
                 |_| {
                     calls += 1;
-                    Ok((true, format!("{subject}: test\n"), String::new()))
+                    Ok((true, format!("log\n{subject}: test\n"), String::new()))
                 },
             )?;
             for observation in observations {
+                assert_eq!(observation.listing, Some(format!("log\n{subject}: test\n")));
                 assert_eq!(observation.selected, Some(vec![subject.to_string()]));
             }
         }

@@ -9,7 +9,9 @@
 //! instance attribute cannot replace that method. A dispatch hook the class
 //! body assigns (`__new__ = ...`) or a write of the method anywhere else in
 //! the module (`client.get = ...`, `monkeypatch.setattr(FakeClient, "get",
-//! ...)`) can, so the class then does not record that method.
+//! ...)`) can, so the class then does not record that method. A method body
+//! that stores `__class__` or writes into the instance `__dict__` can replace
+//! any of them, so the class then records none.
 //!
 //! A class that may delegate to the owner records no method: a test double
 //! whose `get` calls `StatusView(False).get(None)`, or calls `self._call(...)`
@@ -18,7 +20,8 @@
 //! of a module class that defines no method, and name nothing the module
 //! imports, defines as a function or assigns at module level, in its parameter
 //! defaults too. A name the method binds itself is not the builtin or the
-//! module class. A module with a star import records no class at all.
+//! module class. A module with a star import records no method, and only the
+//! classes written after it, whose names it cannot rebind.
 
 use super::module_callees::{own_scope_bindings, own_scope_binds};
 use super::module_constants::{
@@ -35,6 +38,10 @@ use std::collections::HashMap;
 pub(super) struct TestModuleClass {
     pub(super) name: String,
     pub(super) methods: Vec<String>,
+    /// Attributes whose store runs code of the class
+    /// ([`intercepted_attributes`]).
+    #[serde(default)]
+    pub(super) intercepted: Vec<String>,
 }
 
 impl TestModuleClass {
@@ -51,7 +58,10 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
     {
         return Vec::new();
     }
-    let Some(mut bindings) = binding_counts(statements) else {
+    // Whatever an earlier statement bound, a class after it takes the name.
+    let last_star = statements.iter().rposition(has_star_import);
+    let after_star = last_star.map_or(statements, |index| &statements[index + 1..]);
+    let Some(mut bindings) = binding_counts(after_star) else {
         return Vec::new();
     };
     let builtin_decorators = ["staticmethod", "classmethod"]
@@ -60,7 +70,7 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         .collect::<Vec<_>>();
     // A unique class definition is not an imported or assigned delegate
     // name. Calls to its constructor are checked separately below.
-    let plain: Vec<_> = statements
+    let plain: Vec<_> = after_star
         .iter()
         .filter_map(|statement| {
             let Stmt::ClassDef(class) = statement else {
@@ -135,7 +145,8 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
                 || members.get(*method) != Some(&1)
                 || may_delegate(body, args, &bindings, &inert, &methods)
         });
-        if hooked || delegating {
+        // A star import can bind the owner's class under any name.
+        if last_star.is_some() || hooked || delegating {
             methods.clear();
         }
         // The class's own methods are read above, where a write on another
@@ -146,9 +157,70 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         classes.push(TestModuleClass {
             name: class.name.to_string(),
             methods,
+            intercepted: intercepted_attributes(&class.body),
         });
     }
     classes
+}
+
+/// Whether `statement` is or holds `from x import *`.
+fn has_star_import(statement: &Stmt) -> bool {
+    let mut star = false;
+    visit_statements(std::slice::from_ref(statement), &mut |inner| {
+        star |= matches!(inner, Stmt::ImportFrom(import)
+            if import.names.iter().any(|alias| alias.name.as_str() == "*"));
+    });
+    star
+}
+
+/// The attributes whose store on an instance runs code of the class: a
+/// property (its setter may raise), a name the class body binds to a call
+/// (which may build a descriptor), or `*` when the class defines
+/// `__setattr__` or `__setitem__`.
+pub(super) fn intercepted_attributes(members: &[Stmt]) -> Vec<String> {
+    let mut names = Vec::new();
+    for member in members {
+        match member {
+            Stmt::FunctionDef(function) => {
+                if matches!(function.name.as_str(), "__setattr__" | "__setitem__") {
+                    names.push("*".to_string());
+                } else if !function.decorator_list.is_empty() {
+                    names.push(function.name.to_string());
+                }
+            }
+            Stmt::Assign(assign) if !matches!(*assign.value, Expr::Constant(_)) => {
+                for target in &assign.targets {
+                    assigned_names(target, &mut names);
+                }
+            }
+            Stmt::AnnAssign(assign)
+                if assign
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| !matches!(**value, Expr::Constant(_))) =>
+            {
+                assigned_names(&assign.target, &mut names);
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+fn assigned_names(target: &Expr, names: &mut Vec<String>) {
+    match target {
+        Expr::Name(name) => names.push(name.id.to_string()),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .for_each(|element| assigned_names(element, names)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .for_each(|element| assigned_names(element, names)),
+        Expr::Starred(starred) => assigned_names(&starred.value, names),
+        _ => {}
+    }
 }
 
 /// Names that change what a class builds or how its instances look up a
@@ -191,7 +263,32 @@ fn member_writes(statement: &Stmt) -> MemberWrites {
             written_by_call(call, &mut writes);
         }
     });
+    writes.unread |= may_write_instance_dict(statements);
     writes
+}
+
+/// Whether the statements read an instance `__dict__` and also write into
+/// some mapping: `self.__dict__["get"] = impl`, or the same through a local
+/// alias. The key and the mapping are not resolved.
+fn may_write_instance_dict(statements: &[Stmt]) -> bool {
+    let mut reads = false;
+    let mut writes = false;
+    visit_exprs_in_statements(statements, &mut |expr| match expr {
+        Expr::Attribute(attr) => reads |= attr.attr.as_str() == "__dict__",
+        Expr::Subscript(subscript) => writes |= subscript.ctx != ExprContext::Load,
+        Expr::Call(call) => match call.func.as_ref() {
+            Expr::Name(name) => reads |= name.id.as_str() == "vars",
+            Expr::Attribute(attr) => {
+                writes |= matches!(attr.attr.as_str(), "__setitem__" | "setdefault" | "update");
+            }
+            _ => {}
+        },
+        _ => {}
+    });
+    visit_statements(statements, &mut |statement| {
+        writes |= matches!(statement, Stmt::AugAssign(_));
+    });
+    reads && writes
 }
 
 /// `setattr(obj, "get", ...)`, `monkeypatch.setattr("pkg.Fake.get", ...)`,
@@ -329,8 +426,10 @@ fn may_delegate(
         }
         // An instance attribute can override a class method, for example
         // `self.get = impl` with an owner method injected into `__init__`.
+        // `self.__class__ = kind` replaces every method at once.
         Expr::Attribute(attr) if attr.ctx != ExprContext::Load => {
-            if methods.iter().any(|method| method == attr.attr.as_str()) {
+            let written = attr.attr.as_str();
+            if DISPATCH_HOOKS.contains(&written) || methods.iter().any(|method| method == written) {
                 // A distinct parameter is not the bound receiver. A local
                 // assignment could alias it back to `self`.
                 let other_parameter = matches!(attr.value.as_ref(), Expr::Name(base)
@@ -376,7 +475,7 @@ fn may_delegate(
             }
         }
     });
-    delegates
+    delegates || may_write_instance_dict(body)
 }
 
 #[cfg(test)]
