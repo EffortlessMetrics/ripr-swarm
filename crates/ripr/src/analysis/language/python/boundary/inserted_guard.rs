@@ -8,31 +8,35 @@
 //! and credits only a call that has one.
 //!
 //! The reading engages when the arm is all new: the header and its body are
-//! added with no old counterpart, nothing was removed in their place, and no
-//! line of a following `elif` / `else` was added (`inserted_guard_lines`). A
-//! guard wrapped around old code is not such an arm. The input at its
-//! boundary skips code that used to run.
+//! added with no old counterpart in a function that was there before, no old
+//! code was replaced by them, and a following `elif` is all old or all new
+//! (`inserted_guard_lines`). A guard wrapped around old code, or one that
+//! spells out an old conditional expression, is not such an arm. The input at
+//! its boundary may skip code that used to run.
 //!
 //! An inclusive comparison (`<=`, `>=`) keeps the equality rule: its boundary
 //! value enters the arm.
 //!
 //! A call is a witness when all of this is read:
 //! - the whole condition holds for its arguments;
-//! - every condition decided before the header lets the call get there;
+//! - every condition decided before the header lets the call get there. A
+//!   check that only raises is passed by a call whose result a test reads;
 //! - the body can show in what the test reads: it returns, raises, changes
-//!   something the function goes on to read, or stores an attribute the test
-//!   names. A body that only logs leaves the result alone;
+//!   something the function goes on to use, or stores an attribute the test
+//!   asserts on. A body that only logs leaves the result alone;
 //! - the new code does not return the value the old code returned, where both
 //!   can be computed (`if n < 1: return 0` above `return n * 2` for `n == 0`).
+//!   Two results that are not both computed are taken to differ.
 
 use super::guarded_rebinding::owner_function;
-use super::length_boundary::{condition_on_line, expects_an_exception};
+use super::length_boundary::{can_leave, expects_an_exception};
 use super::{
-    BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, PythonModuleConstant,
-    PythonOwner, PythonRelatedCandidate, ValueContext, ValueFact, is_python_identifier_char,
-    list_or_unresolved, resolve_gate_operand, static_operand,
+    Binding, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence,
+    PythonModuleConstant, PythonOwner, PythonRelatedCandidate, ValueContext, ValueFact,
+    is_python_identifier_char, list_or_unresolved, resolve_gate_operand, static_operand,
 };
 use crate::analysis::diff::{ChangedFile, ChangedLine};
+use crate::analysis::language::python::PythonTest;
 use crate::analysis::language::python::connective_swap::{compare, plain_string};
 use crate::analysis::language::python::constant_arithmetic;
 use crate::analysis::language::python::guard_atoms::guard_condition_holds;
@@ -58,7 +62,10 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
     let mut found = BTreeSet::new();
     let header = |text: &str| {
         let text = text.trim_start();
-        (text.starts_with("if ") || text.starts_with("elif ")) && text.contains(['<', '>'])
+        ["if ", "if(", "elif ", "elif("]
+            .iter()
+            .any(|word| text.starts_with(word))
+            && text.contains(['<', '>'])
     };
     let Some(source) = source.filter(|_| {
         changed
@@ -85,7 +92,27 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
     };
     let new = |line: usize| added_line(line) && !counterparts.contains_key(&line);
-    let paired: BTreeSet<usize> = counterparts.values().map(|line| line.line).collect();
+    // The code line each removed line became. A comment or a blank line is no
+    // successor of one.
+    let successor: BTreeMap<usize, &str> = counterparts
+        .iter()
+        .filter_map(|(line, removed)| Some((removed.line, code(*line)?)))
+        .collect();
+    // The functions that were there before, as (first line, last line).
+    let mut functions = Vec::new();
+    visit_statements(&module.body, &mut |stmt| {
+        let (body, end) = match stmt {
+            Stmt::FunctionDef(function) => (&function.body, function.range().end()),
+            Stmt::AsyncFunctionDef(function) => (&function.body, function.range().end()),
+            _ => return,
+        };
+        if let Some(first) = body.first() {
+            functions.push((
+                text.line_for_offset(usize::from(first.range().start())),
+                text.line_for_offset(usize::from(end)),
+            ));
+        }
+    });
     visit_statements(&module.body, &mut |stmt| {
         let Stmt::If(arm) = stmt else {
             return;
@@ -100,8 +127,25 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
         if start != test_end
             || !new(start)
             || !(start + 1..=end).all(|line| new(line) || code(line).is_none())
-            || (end + 1..=chain_end).any(added_line)
+            || ((end + 1..=chain_end).any(added_line)
+                && !(new_chain(&arm.orelse)
+                    && (end + 1..=chain_end).all(|line| new(line) || code(line).is_none())))
         {
+            return;
+        }
+        let Some((first, last)) = functions
+            .iter()
+            .filter(|(first, last)| (*first..=*last).contains(&start))
+            .max()
+            .copied()
+        else {
+            return;
+        };
+        // A function the change adds had no old code to run.
+        let def = (1..first)
+            .rev()
+            .find(|line| code(*line).is_some_and(|line| line.starts_with("def ")));
+        if def.is_some_and(new) {
             return;
         }
         // Old code that stood where the arm stands, or that moved into it,
@@ -110,20 +154,60 @@ pub(in crate::analysis::language::python) fn inserted_guard_lines(
         while run_start > 1 && added_line(run_start - 1) {
             run_start -= 1;
         }
+        let condition = code(start).unwrap_or_default();
+        let names: BTreeSet<&str> = words(condition)
+            .filter(|word| {
+                !word.starts_with(|ch: char| ch.is_ascii_digit())
+                    && !["if", "elif", "and", "or", "not", "is", "in", "None", "len"].contains(word)
+            })
+            .collect();
         let replaced = changed.removed_lines.iter().any(|removed| {
             let text = removed.text.trim();
+            if text.is_empty() || text.starts_with('#') {
+                return false;
+            }
+            let successor = successor.get(&removed.line);
             let stood_here = (run_start..=end + 1).contains(&removed.new_side_line)
-                && !paired.contains(&removed.line)
-                && !text.is_empty()
-                && !text.starts_with('#');
-            let moved = (start + 1..=end).any(|line| code(line) == Some(text));
-            stood_here || moved
+                && (successor.is_none() || chooses(text));
+            let here = (first..=last + 1).contains(&removed.new_side_line);
+            let moved = here && (start + 1..=end).any(|line| code(line) == Some(text));
+            // The old spelling of this comparison, elsewhere in the function.
+            let compared = here
+                && text.contains(['<', '>'])
+                && !successor.is_some_and(|line| line.contains(['<', '>']))
+                && words(text).any(|word| names.contains(word));
+            stood_here || moved || compared
         });
         if !replaced {
             found.insert(start);
         }
     });
     found
+}
+
+/// Whether the rest of a chain is `elif` arms with no closing `else`, so a
+/// call that enters none of them runs what it ran without the chain.
+fn new_chain(orelse: &[Stmt]) -> bool {
+    match orelse {
+        [Stmt::If(next)] => next.orelse.is_empty() || new_chain(&next.orelse),
+        _ => false,
+    }
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !is_python_identifier_char(ch))
+        .filter(|word| !word.is_empty())
+}
+
+/// Whether an old line picks a value or a path by comparing, as a guard does.
+fn chooses(text: &str) -> bool {
+    text.contains(['<', '>'])
+        || text.contains(" if ")
+        || text.starts_with("if ")
+        || text.starts_with("elif ")
+        || ["min(", "max(", "abs("]
+            .iter()
+            .any(|call| text.contains(call))
 }
 
 /// The test calls, as the boundary rule read them.
@@ -198,9 +282,18 @@ struct Arm<'a> {
     found: &'a ast::StmtIf,
     /// The statement a call that skips the arm runs next, in the same block.
     next: Option<&'a Stmt>,
-    /// The conditions decided before the header, and the result each must
-    /// have. None when an earlier statement may leave in a way not read.
-    path: Option<Vec<(&'a Expr, bool)>>,
+    /// The conditions decided before the header. None when an earlier
+    /// statement may leave in a way not read.
+    path: Option<Vec<Step<'a>>>,
+}
+
+/// A condition decided before the header.
+struct Step<'a> {
+    test: &'a Expr,
+    /// The result that lets a call go on to the header.
+    needed: bool,
+    /// The other result raises, so a call that returned went on.
+    raises: bool,
 }
 
 fn find_arm<'a>(
@@ -209,21 +302,77 @@ fn find_arm<'a>(
     text: &SourceText<'_>,
 ) -> Option<(&'a ast::StmtIf, Option<&'a Stmt>)> {
     for (index, stmt) in body.iter().enumerate() {
-        if let Stmt::If(found) = stmt {
-            if text.line_for_offset(usize::from(found.test.range().start())) == line {
-                let next = body.get(index + 1).filter(|_| found.orelse.is_empty());
-                return Some((found, next));
+        let inner = match stmt {
+            Stmt::If(found) => {
+                if text.line_for_offset(usize::from(found.test.range().start())) == line {
+                    let next = body.get(index + 1).filter(|_| found.orelse.is_empty());
+                    return Some((found, next));
+                }
+                find_arm(&found.body, line, text).or_else(|| find_arm(&found.orelse, line, text))
             }
-            if let Some(arm) = find_arm(&found.body, line, text) {
-                return Some(arm);
-            }
-            // What follows an `elif` arm stands after the whole chain.
-            if let Some((arm, next)) = find_arm(&found.orelse, line, text) {
-                return Some((arm, next));
-            }
+            Stmt::With(with) => find_arm(&with.body, line, text),
+            Stmt::Try(tried) => find_arm(&tried.body, line, text),
+            _ => None,
+        };
+        if inner.is_some() {
+            return inner;
         }
     }
     None
+}
+
+/// The conditions a call is put to before the arm at byte `start`, appended to
+/// `path`: the enclosing arms, the earlier arms of a chain, and earlier checks
+/// that leave. None when an earlier statement may leave in another way.
+fn steps_to<'a>(body: &'a [Stmt], start: usize, path: &mut Vec<Step<'a>>) -> Option<()> {
+    for stmt in body {
+        let range = usize::from(stmt.range().start())..usize::from(stmt.range().end());
+        let encloses = range.contains(&start);
+        match stmt {
+            Stmt::If(found) if usize::from(found.test.range().start()) == start => return Some(()),
+            Stmt::If(found) if encloses => {
+                let within = found.body.iter().any(|stmt| {
+                    (usize::from(stmt.range().start())..usize::from(stmt.range().end()))
+                        .contains(&start)
+                });
+                path.push(Step {
+                    test: &found.test,
+                    needed: within,
+                    raises: !within && only_raises(&found.body),
+                });
+                let inner = if within { &found.body } else { &found.orelse };
+                return steps_to(inner, start, path);
+            }
+            Stmt::With(with) if encloses => return steps_to(&with.body, start, path),
+            Stmt::Try(tried) if encloses => return steps_to(&tried.body, start, path),
+            _ if encloses => return None,
+            Stmt::If(found)
+                if found.orelse.is_empty()
+                    && matches!(found.body.last(), Some(Stmt::Return(_) | Stmt::Raise(_))) =>
+            {
+                path.push(Step {
+                    test: &found.test,
+                    needed: false,
+                    raises: only_raises(&found.body),
+                });
+            }
+            Stmt::Assert(check) => path.push(Step {
+                test: &check.test,
+                needed: true,
+                raises: true,
+            }),
+            _ if can_leave(std::slice::from_ref(stmt)) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether running `body` always ends in an exception.
+fn only_raises(body: &[Stmt]) -> bool {
+    let mut returns = false;
+    visit_statements(body, &mut |stmt| returns |= matches!(stmt, Stmt::Return(_)));
+    !returns && matches!(body.last(), Some(Stmt::Raise(_)))
 }
 
 impl<'a> Arm<'a> {
@@ -232,7 +381,8 @@ impl<'a> Arm<'a> {
         let text = SourceText::new(source);
         let (found, next) = find_arm(&function.body, line, &text)?;
         let mut path = Vec::new();
-        let reached = condition_on_line(&function.body, line, &text, &mut path).is_some();
+        let start = usize::from(found.test.range().start());
+        let reached = steps_to(&function.body, start, &mut path).is_some();
         Some(Self {
             source,
             function,
@@ -269,8 +419,13 @@ impl<'a> Arm<'a> {
 
     /// Whether the call gets to the header.
     fn reached(&self, owner: &PythonOwner, row: &CallRow, calls: &Calls<'_>) -> Option<bool> {
+        let raising = expects_an_exception(row, calls.related);
+        if raising && self.may_raise_first() && !self.raise_is_pinned(row, calls.related) {
+            return None;
+        }
         let mut read = Some(true);
-        for (test, needed) in self.path.as_ref()? {
+        for step in self.path.as_ref()? {
+            let test = step.test;
             let at = self.source[..usize::from(test.range().start())]
                 .matches('\n')
                 .count();
@@ -282,30 +437,78 @@ impl<'a> Arm<'a> {
                 calls.constants,
                 self.source,
             ) {
-                Some(holds) if holds == *needed => {}
+                Some(holds) if holds == step.needed => {}
                 Some(_) => return Some(false),
+                // The test reads what the call returned.
+                None if step.raises && !raising => {}
                 None => read = None,
             }
         }
         read
     }
 
+    /// Whether the test expects the message the inserted body raises, and no
+    /// code before the header spells it.
+    fn raise_is_pinned(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
+        let within = |start: usize, end: usize| self.source.get(start..end).unwrap_or_default();
+        let header = usize::from(self.found.test.range().start());
+        let before = within(usize::from(self.function.range().start()), header);
+        let body = self.found.body.first().zip(self.found.body.last());
+        let body = body.map_or("", |(first, last)| {
+            within(
+                usize::from(first.range().start()),
+                usize::from(last.range().end()),
+            )
+        });
+        calling_tests(row, related).any(|test| {
+            test.body_text
+                .lines()
+                .take((row.line + 1).saturating_sub(test.line))
+                .filter_map(|line| line.split_once("match=")?.1.trim_start_matches('r').get(..))
+                .last()
+                .and_then(|rest| {
+                    let quote = rest.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
+                    rest[1..].split_once(quote)
+                })
+                .is_some_and(|(message, _)| {
+                    !message.is_empty() && body.contains(message) && !before.contains(message)
+                })
+        })
+    }
+
     /// Whether a statement before the header may raise on its own.
     fn may_raise_first(&self) -> bool {
+        fn plain(expr: &Expr) -> bool {
+            match expr {
+                Expr::Constant(_) | Expr::Name(_) => true,
+                Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
+                Expr::List(items) => items.elts.iter().all(plain),
+                Expr::Tuple(items) => items.elts.iter().all(plain),
+                Expr::Dict(items) => {
+                    items
+                        .keys
+                        .iter()
+                        .flatten()
+                        .all(|key| matches!(key, Expr::Constant(_)))
+                        && items.keys.iter().all(Option::is_some)
+                        && items.values.iter().all(plain)
+                }
+                _ => false,
+            }
+        }
         fn steps(body: &[Stmt], start: usize) -> bool {
             body.iter()
                 .take_while(|stmt| usize::from(stmt.range().start()) < start)
                 .any(|stmt| match stmt {
                     Stmt::Expr(expr) => !matches!(expr.value.as_ref(), Expr::Constant(_)),
-                    Stmt::Assign(assign) => {
-                        !matches!(assign.value.as_ref(), Expr::Constant(_) | Expr::Name(_))
-                    }
+                    Stmt::Assign(assign) => !plain(&assign.value),
+                    // Its condition is a step of the path.
                     Stmt::If(found) => {
                         usize::from(found.range().end()) > start
                             && usize::from(found.test.range().start()) != start
                             && (steps(&found.body, start) || steps(&found.orelse, start))
                     }
-                    Stmt::Pass(_) => false,
+                    Stmt::Pass(_) | Stmt::Assert(_) => false,
                     _ => true,
                 })
         }
@@ -316,29 +519,64 @@ impl<'a> Arm<'a> {
     }
 
     /// What the caller can see of a run of the body: it leaves with a result
-    /// or an exception, or changes something the function reads after it.
+    /// or an exception, or changes something the function uses after it.
     fn shown(&self) -> Shown {
         let end = usize::from(self.found.range().end());
-        let mut later = BTreeSet::new();
-        visit_exprs_in_statements(&self.function.body, &mut |expr| match expr {
-            Expr::Name(name)
-                if matches!(name.ctx, ExprContext::Load)
-                    && usize::from(name.range().start()) >= end =>
-            {
-                later.insert(name.id.to_string());
-            }
-            Expr::Attribute(read)
-                if matches!(read.ctx, ExprContext::Load)
-                    && usize::from(read.range().start()) >= end =>
-            {
-                later.insert(format!(".{}", read.attr));
-            }
-            _ => {}
-        });
         let mut own = body_bound_names(&self.function.body).unwrap_or_default();
         own.extend(parameters(self.function).map(str::to_string));
+        let mut later = BTreeSet::new();
+        let mut replaced = BTreeSet::new();
+        for stmt in &self.function.body {
+            // `print(n)` and `log.info(n)` hand the value to nothing the
+            // function returns. `out.append(n)` does.
+            let mut aside = Vec::new();
+            visit_statements(std::slice::from_ref(stmt), &mut |stmt| {
+                if let Stmt::Expr(expr) = stmt
+                    && let Expr::Call(call) = expr.value.as_ref()
+                    && !changed_by_method(call)
+                        .is_some_and(|name| own.iter().any(|own| own == name))
+                {
+                    aside.push(usize::from(expr.range().start())..usize::from(expr.range().end()));
+                }
+            });
+            visit_exprs_in_statements(std::slice::from_ref(stmt), &mut |expr| {
+                let at = usize::from(expr.range().start());
+                if at < end || aside.iter().any(|call| call.contains(&at)) {
+                    return;
+                }
+                match expr {
+                    Expr::Name(name)
+                        if matches!(name.ctx, ExprContext::Load)
+                            && !replaced.contains(name.id.as_str()) =>
+                    {
+                        later.insert(name.id.to_string());
+                    }
+                    Expr::Attribute(read) if matches!(read.ctx, ExprContext::Load) => {
+                        later.insert(self.text(expr).to_string());
+                    }
+                    _ => {}
+                }
+            });
+            // Bound again before it is read: the arm's value is gone.
+            if let Stmt::Assign(assign) = stmt
+                && usize::from(assign.range().start()) >= end
+            {
+                for target in &assign.targets {
+                    if let Expr::Name(name) = target {
+                        replaced.insert(name.id.to_string());
+                    }
+                }
+            }
+        }
         let mut shown = Shown::default();
-        shown.read(&self.found.body, &later, &own);
+        shown.read(
+            &self.found.body,
+            &Later {
+                read: &later,
+                own: &own,
+                arm: self,
+            },
+        );
         shown
     }
 
@@ -376,17 +614,17 @@ impl<'a> Arm<'a> {
             })
             .collect();
         let next = next.value.as_deref()?;
-        let old = constant_arithmetic::run(next, &bindings)?;
+        let old = computed(next, &bindings)?;
         let new = match body {
-            Stmt::Return(new) => constant_arithmetic::run(new.value.as_deref()?, &bindings)?,
+            Stmt::Return(new) => computed(new.value.as_deref()?, &bindings)?,
             Stmt::Assign(assign) => {
                 let [Expr::Name(target)] = assign.targets.as_slice() else {
                     return None;
                 };
-                let value = constant_arithmetic::run(&assign.value, &bindings)?;
+                let value = computed(&assign.value, &bindings)?;
                 bindings.retain(|(name, _)| name != target.id.as_str());
                 bindings.push((target.id.to_string(), value));
-                constant_arithmetic::run(next, &bindings)?
+                computed(next, &bindings)?
             }
             _ => return None,
         };
@@ -421,11 +659,53 @@ struct Shown {
     attributes: Vec<String>,
 }
 
+/// The code after the arm, as far as it can carry what the body changes.
+struct Later<'a> {
+    /// Names and attributes it reads.
+    read: &'a BTreeSet<String>,
+    /// The function's own names.
+    own: &'a [String],
+    arm: &'a Arm<'a>,
+}
+
+/// The plain name on whose value, or on a part of whose value, an expression
+/// statement calls a method (`items` in `items.append(v)`).
+fn changed_by_method(call: &ast::ExprCall) -> Option<&str> {
+    let Expr::Attribute(method) = call.func.as_ref() else {
+        return None;
+    };
+    let mut holder = method.value.as_ref();
+    loop {
+        holder = match holder {
+            Expr::Subscript(item) => item.value.as_ref(),
+            Expr::Attribute(part) => part.value.as_ref(),
+            Expr::Name(name) if !matches!(name.id.as_str(), "self" | "cls") => {
+                return Some(name.id.as_str());
+            }
+            _ => return None,
+        };
+    }
+}
+
+/// The related tests whose body holds the call.
+fn calling_tests<'a>(
+    row: &'a CallRow,
+    related: &'a [PythonRelatedCandidate<'a>],
+) -> impl Iterator<Item = &'a PythonTest> {
+    related
+        .iter()
+        .map(|candidate| candidate.test)
+        .filter(move |test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        })
+}
+
 impl Shown {
-    fn read(&mut self, body: &[Stmt], later: &BTreeSet<String>, own: &[String]) {
+    fn read(&mut self, body: &[Stmt], later: &Later<'_>) {
         for stmt in body {
             match stmt {
-                Stmt::Return(_) | Stmt::Raise(_) => self.result = true,
+                Stmt::Return(_) | Stmt::Raise(_) | Stmt::Assert(_) => self.result = true,
                 Stmt::Assign(assign) => {
                     for target in &assign.targets {
                         self.store(target, later);
@@ -435,65 +715,78 @@ impl Shown {
                 Stmt::AnnAssign(assign) if assign.value.is_some() => {
                     self.store(&assign.target, later);
                 }
-                Stmt::With(with) => self.read(&with.body, later, own),
-                // `items.append(v)` on a value the function goes on to use.
-                Stmt::Expr(expr) => {
-                    if let Expr::Call(call) = expr.value.as_ref()
-                        && let Expr::Attribute(method) = call.func.as_ref()
-                        && let Expr::Name(name) = method.value.as_ref()
-                        && !matches!(name.id.as_str(), "self" | "cls")
-                        && later.contains(name.id.as_str())
-                        && own.iter().any(|local| local == name.id.as_str())
-                    {
-                        self.result = true;
+                Stmt::Delete(delete) => {
+                    for target in &delete.targets {
+                        self.store(target, later);
                     }
                 }
+                Stmt::With(with) => self.read(&with.body, later),
+                Stmt::Try(tried) => self.read(&tried.body, later),
+                // Whichever way the inner condition goes.
+                Stmt::If(inner) => {
+                    let mut arms = [Self::default(), Self::default()];
+                    arms[0].read(&inner.body, later);
+                    arms[1].read(&inner.orelse, later);
+                    self.result |= arms.iter().all(|arm| arm.result);
+                }
+                Stmt::Expr(expr) => match expr.value.as_ref() {
+                    Expr::Yield(_) | Expr::YieldFrom(_) => self.result = true,
+                    // `items.append(v)` on a value the function goes on to use.
+                    Expr::Call(call) => {
+                        self.result |= changed_by_method(call).is_some_and(|name| {
+                            later.read.contains(name) && later.own.iter().any(|own| own == name)
+                        });
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
     }
 
-    fn store(&mut self, target: &Expr, later: &BTreeSet<String>) {
+    fn store(&mut self, target: &Expr, later: &Later<'_>) {
         match target {
-            Expr::Name(name) => self.result |= later.contains(name.id.as_str()),
-            Expr::Tuple(targets) => {
-                for target in &targets.elts {
+            Expr::Name(name) => self.result |= later.read.contains(name.id.as_str()),
+            Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
+                for target in elts {
                     self.store(target, later);
                 }
             }
             Expr::Attribute(attribute) => {
-                self.result |= later.contains(&format!(".{}", attribute.attr));
+                self.result |= later.read.contains(later.arm.text(target));
                 self.attributes.push(attribute.attr.to_string());
             }
             // `d["n"] = 0` shows where `d` is read afterwards.
             Expr::Subscript(item) => {
                 if let Expr::Name(name) = item.value.as_ref() {
-                    self.result |= later.contains(name.id.as_str());
+                    self.result |= later.read.contains(name.id.as_str());
                 }
             }
             _ => {}
         }
     }
 
-    /// Whether the test that makes the call can see the body run.
+    /// Whether the test that makes the call can see the body run: the result
+    /// shows it, or the test asserts on a stored attribute from the call on.
     fn to(&self, row: &CallRow, related: &[PythonRelatedCandidate<'_>]) -> bool {
         self.result
-            || related
-                .iter()
-                .map(|candidate| candidate.test)
-                .filter(|test| {
-                    test.file == row.file
-                        && (test.line..test.line + test.body_text.lines().count())
-                            .contains(&row.line)
-                })
-                .any(|test| {
-                    self.attributes.iter().any(|attribute| {
-                        test.body_text.split('.').skip(1).any(|rest| {
-                            rest.strip_prefix(attribute.as_str())
-                                .is_some_and(|rest| !rest.starts_with(is_python_identifier_char))
+            || calling_tests(row, related).any(|test| {
+                test.body_text
+                    .lines()
+                    .skip(row.line.saturating_sub(test.line))
+                    .filter(|line| {
+                        line.trim_start().starts_with("assert") || line.contains(".assert")
+                    })
+                    .any(|line| {
+                        self.attributes.iter().any(|attribute| {
+                            line.split('.').skip(1).any(|rest| {
+                                rest.strip_prefix(attribute.as_str()).is_some_and(|rest| {
+                                    !rest.starts_with(is_python_identifier_char)
+                                })
+                            })
                         })
                     })
-                })
+            })
     }
 }
 
@@ -509,14 +802,50 @@ pub(super) fn entering_is_enough(line: usize, source: &str, owner: &PythonOwner)
     })
 }
 
-/// Python's `==` on two scalars. None for a pair this does not compare.
-fn equal_values(left: &Value, right: &Value) -> Option<bool> {
-    let number = |value: &Value| match value {
+/// The value of `expr`, with `min` and `max` of plain arguments read too: the
+/// usual spelling of the clamp a redundant guard repeats.
+fn computed(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
+    if let Expr::Call(call) = expr
+        && let Expr::Name(function) = call.func.as_ref()
+        && let Some(largest) = match function.id.as_str() {
+            "max" => Some(true),
+            "min" => Some(false),
+            _ => None,
+        }
+        && call.keywords.is_empty()
+        && call.args.len() > 1
+    {
+        let mut picked: Option<(f64, Value)> = None;
+        for argument in &call.args {
+            let value = computed(argument, bindings)?;
+            let number = number(&value)?;
+            let better = picked.as_ref().is_none_or(|(best, _)| {
+                if largest {
+                    number > *best
+                } else {
+                    number < *best
+                }
+            });
+            if better {
+                picked = Some((number, value));
+            }
+        }
+        return picked.map(|(_, value)| value);
+    }
+    constant_arithmetic::run(expr, bindings)
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
         Value::Int(value) => (value.unsigned_abs() <= 1 << 53).then_some(*value as f64),
         Value::Bool(value) => Some(f64::from(u8::from(*value))),
         Value::Float(value) => Some(*value),
         _ => None,
-    };
+    }
+}
+
+/// Python's `==` on two scalars. None for a pair this does not compare.
+fn equal_values(left: &Value, right: &Value) -> Option<bool> {
     match (left, right) {
         (Value::Str(left), Value::Str(right)) => Some(left == right),
         (Value::Str(_), Value::Int(_) | Value::Bool(_) | Value::Float(_))
@@ -547,6 +876,80 @@ fn plain_comparisons<'a>(test: &'a Expr, found: &mut Vec<&'a ast::ExprCompare>) 
     }
 }
 
+/// Whether the whole condition of `arm` holds for the call.
+fn holds(
+    arm: &Arm<'_>,
+    strict: &Strict<'_>,
+    owner: &PythonOwner,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+) -> Option<bool> {
+    let test = arm.found.test.as_ref();
+    if !matches!(test, Expr::Compare(_)) {
+        let at = arm.source[..usize::from(test.range().start())]
+            .matches('\n')
+            .count();
+        return guard_condition_holds(owner, arm.text(test), at, row, constants, arm.source);
+    }
+    let left = resolve_gate_operand(strict.left, row, constants)?;
+    let right = resolve_gate_operand(strict.right, row, constants)?;
+    // Python orders strings by code point, as Rust does.
+    match (plain_string(&left), plain_string(&right)) {
+        (Some(left), Some(right)) if strict.operator == "<" => Some(left < right),
+        (Some(left), Some(right)) => Some(left > right),
+        _ => compare(&left, strict.operator, &right),
+    }
+}
+
+/// The value to ask for.
+#[derive(Default)]
+struct Nearest {
+    value: Option<i128>,
+    /// Whether the whole condition is read to hold for it.
+    holds: bool,
+    /// Values were found that enter the arm, and each gets the old result.
+    all_same: bool,
+}
+
+/// The nearest value past the bound for which nothing read says that the call
+/// misses the arm or gets the old result. `like` is the call to vary.
+fn nearest(
+    arm: &Arm<'_>,
+    strict: &Strict<'_>,
+    entering: &Entering<'_>,
+    owner: &PythonOwner,
+    like: &CallRow,
+    calls: &Calls<'_>,
+) -> Nearest {
+    let mut found = Nearest::default();
+    for value in entering.values() {
+        let mut tried = like.clone();
+        let Some(binding) = tried.bindings.get_mut(entering.variable) else {
+            found.value = Some(value);
+            found.holds = matches!(arm.found.test.as_ref(), Expr::Compare(_));
+            break;
+        };
+        binding.value = value.to_string();
+        let held = holds(arm, strict, owner, &tried, calls.constants);
+        if held == Some(false) || arm.reached(owner, &tried, calls) == Some(false) {
+            continue;
+        }
+        if arm.tells(owner, &tried) == Some(false) {
+            found.all_same = true;
+            continue;
+        }
+        // The rest of the condition is not read: only the whole of it says what
+        // to pass.
+        if held.is_some() {
+            found.value = Some(value);
+            found.holds = true;
+        }
+        break;
+    }
+    found.all_same &= found.value.is_none();
+    found
+}
+
 /// The input to ask for when no test call was read: the condition of the
 /// inserted arm on `line` with its nearest entering value (`v == -1`), or the
 /// condition itself. None when the arm is not read or not strict.
@@ -563,17 +966,41 @@ pub(in crate::analysis::language::python) fn asked_input(
     let arm = Arm::of(&module.body, source, owner, line)?;
     let strict = arm.strict()?;
     let constants = super::unrebound_constants(owner, related);
-    let entering = strict.entering(&constants);
-    Some(
-        entering
-            .as_ref()
-            .and_then(|entering| entering.values().next())
-            .zip(entering.as_ref())
-            .map_or_else(
-                || arm.text(&arm.found.test).to_string(),
-                |(value, entering)| format!("{} == {value}", entering.variable),
-            ),
-    )
+    let condition = arm.text(&arm.found.test).to_string();
+    let Some(entering) = strict.entering(&constants) else {
+        return Some(condition);
+    };
+    // A call that passes the compared parameter and nothing else.
+    let mut like = CallRow {
+        expansion: None,
+        file: owner.file.clone(),
+        line,
+        text: String::new(),
+        bindings: BTreeMap::new(),
+        elements: BTreeMap::new(),
+        dict_keys: BTreeMap::new(),
+        lengths: BTreeMap::new(),
+    };
+    if parameters(arm.function).any(|name| name == entering.variable) {
+        like.bindings.insert(
+            entering.variable.to_string(),
+            Binding {
+                value: String::new(),
+                from_default: false,
+            },
+        );
+    }
+    let calls = Calls {
+        rows: &[],
+        gaps: false,
+        setup_side: None,
+        constants: &constants,
+        related: &[],
+    };
+    let found = nearest(&arm, &strict, &entering, owner, &like, &calls);
+    Some(found.value.map_or(condition, |value| {
+        format!("{} == {value}", entering.variable)
+    }))
 }
 
 /// Boundary evidence for the strict comparison of an inserted guard on the
@@ -597,25 +1024,11 @@ pub(super) fn evidence(
     let whole = matches!(test, Expr::Compare(_));
     let entering = strict.entering(calls.constants);
     let shown = arm.shown();
-    let may_raise_first = arm.may_raise_first();
-    let holds = |row: &CallRow| {
-        if whole {
-            let left = resolve_gate_operand(strict.left, row, calls.constants)?;
-            let right = resolve_gate_operand(strict.right, row, calls.constants)?;
-            // Python orders strings by code point, as Rust does.
-            match (plain_string(&left), plain_string(&right)) {
-                (Some(left), Some(right)) if strict.operator == "<" => Some(left < right),
-                (Some(left), Some(right)) => Some(left > right),
-                _ => compare(&left, strict.operator, &right),
-            }
-        } else {
-            guard_condition_holds(owner, condition, line - 1, row, calls.constants, source)
-        }
-    };
 
     let mut observed = false;
     let mut unread = calls.gaps;
-    let mut hidden = false;
+    // Asking for an input would not help a test that cannot see the body.
+    let mut hidden = !shown.result && shown.attributes.is_empty();
     let mut same = false;
     let mut values = Vec::new();
     for row in calls.rows {
@@ -623,12 +1036,8 @@ pub(super) fn evidence(
             .as_ref()
             .and_then(|entering| resolve_gate_operand(entering.variable, row, calls.constants));
         values.extend(value.clone());
-        let reached = if may_raise_first && expects_an_exception(row, calls.related) {
-            None
-        } else {
-            arm.reached(owner, row, calls)
-        };
-        match (holds(row), reached) {
+        let held = holds(&arm, &strict, owner, row, calls.constants);
+        match (held, arm.reached(owner, row, calls)) {
             (Some(false), _) | (_, Some(false)) => continue,
             (Some(true), Some(true)) => {}
             _ => {
@@ -671,37 +1080,20 @@ pub(super) fn evidence(
 
     // The value to ask for: the nearest one that gets to the arm and whose
     // two results are not known to be the same.
-    let mut all_same = false;
-    let named = match (&entering, calls.rows.first()) {
-        (Some(entering), Some(row)) => {
-            let mut nearest = None;
-            for value in entering.values() {
-                let mut tried = (*row).clone();
-                let Some(binding) = tried.bindings.get_mut(entering.variable) else {
-                    nearest = Some(value);
-                    break;
-                };
-                binding.value = value.to_string();
-                if arm.reached(owner, &tried, calls) == Some(false) {
-                    continue;
-                }
-                if arm.tells(owner, &tried) == Some(false) {
-                    all_same = true;
-                    continue;
-                }
-                nearest = Some(value);
-                break;
-            }
-            all_same &= nearest.is_none();
-            nearest
-                .map(|value| value.to_string())
-                // A call that already passes the value is turned away by the
-                // rest of the condition or by an earlier branch.
-                .filter(|value| !values.iter().any(|seen| seen == value))
-                .map(|value| format!("{} == {value}", entering.variable))
-        }
-        _ => None,
+    let found = match (&entering, calls.rows.first()) {
+        (Some(entering), Some(row)) => nearest(&arm, &strict, entering, owner, row, calls),
+        _ => Nearest::default(),
     };
+    let all_same = found.all_same;
+    let named = entering
+        .as_ref()
+        .zip(found.value)
+        .and_then(|(entering, value)| {
+            let value = value.to_string();
+            // A call that already passes the value is turned away by the rest of
+            // the condition or by an earlier branch.
+            (!values.contains(&value)).then(|| format!("{} == {value}", entering.variable))
+        });
     let unplaced = calls.rows.iter().all(|row| {
         [strict.left, strict.right]
             .into_iter()
@@ -723,8 +1115,7 @@ pub(super) fn evidence(
         )
     } else if hidden {
         format!(
-            "A strong related test call makes the added condition `{condition}` true, but the added body changes nothing `{}` returns or goes on to read, so static evidence cannot tell that the test checks it",
-            owner.name
+            "static evidence cannot tell that the added body changes what a test that makes `{condition}` true checks"
         )
     } else if all_same {
         format!(
@@ -744,7 +1135,7 @@ pub(super) fn evidence(
             format!(
                 "Every strong related test call that makes the added condition `{condition}` true gets the value it got before the change; `{asked}` gives a different one{observed}"
             )
-        } else if asked == condition {
+        } else if asked == condition || !found.holds {
             format!(
                 "No strong related test call makes the added condition `{condition}` true, so each runs the code it ran before the change{observed}"
             )

@@ -2101,24 +2101,48 @@ pass unread inputs as above, which fail closed.
 An `if` or `elif` the change inserts with its whole body, whose one comparison
 is `<` or `>`, is not witnessed at its boundary (#21929): with
 `if v < 0: return 0` inserted, `v == 0` runs the code it ran before. The arm is
-inserted whole when the header and every body line are added without an old
-counterpart, no unpaired line was removed where the arm stands, no body line
-repeats a removed one, and no line of a following `elif` or `else` was added.
+inserted whole when all of this holds:
+
+- the header is one line, and it and every body line are added without an old
+  counterpart, in a function that was there before;
+- no line of a following `elif` or `else` was added, or the rest of the chain
+  is all new and has no `else`;
+- the change removed no code where the arm stands, other than a line that
+  became another code line and that picks nothing by comparing (no `<`, `>`,
+  conditional expression, `min`, `max` or `abs`);
+- in that function, no removed line is repeated in the body, and no removed
+  `<` or `>` comparison over a name of the condition is gone.
+
 The comparison is the whole condition or an operand of its `and` / `or`. There
-`exposed` needs a strong call for which the whole condition holds, that every
-condition decided before the header lets through, and whose result shows the
-body: the body returns, raises, or changes a name, attribute or item the owner
-reads later, or it stores an attribute that the calling test names
-(`self.total = 0` read as `cart.total`). A call for which the new and the old
-result are computed to be equal, with the body one `return` or one assignment
-right above a `return`, is no witness. Otherwise the finding is `weakly_exposed`
-and names the nearest integer past the bound that gets to the arm and is not
+`exposed` needs a strong call for which all of this holds:
+
+- the whole condition is true;
+- every condition decided before the header lets the call through. A check that
+  only raises (`if not isinstance(v, int): raise ...`, `assert`) is passed by a
+  call in a test that expects no exception. In a test that expects one, a
+  statement above the header that may raise leaves the call unread, unless
+  `match=` names text that the inserted body has and the code above it lacks;
+- the result shows the body: the body returns, raises, asserts, yields, or
+  changes a name, attribute or item the function goes on to use, or it stores
+  an attribute the test asserts on from the call on (`self.total = 0` and
+  `assert cart.total == 0`). A value that is only printed or logged, or bound
+  again first, is not used;
+- the new and the old result are not computed to be equal. They are computed
+  when the body is one `return` or one assignment and a `return` stands right
+  below the arm. Results that are not computed (`return sum(items)`, a later
+  `if` that returns the same) are taken to differ, so a guard that repeats what
+  the old code did in such a way still earns `exposed`.
+
+Otherwise the finding is `weakly_exposed` and names the nearest integer past
+the bound for which the whole condition holds, that gets to the arm and is not
 computed to return the old value (`v == -1`), or the condition itself when
-neither operand is a number (`a < b`) or a call already passes that value. A
-call that enters an arm whose body the result does not show (a log line, a
-nested `if`) names no input. An inclusive comparison (`v <= 0`), a comparison
-under `not`, a guard wrapped around old code and an `async def` owner keep the
-equality rule.
+neither operand is a number (`a < b`), when a part of it is not read, or when a
+call already passes that value. An arm whose body the result does not show (a
+log line, a nested `if` that may do nothing), or a call that is not read, names
+no input. These keep the equality rule: an inclusive comparison (`v <= 0`), a
+comparison under `not`, a condition over several lines, a guard wrapped around
+old code, a guard in a loop body, an `async def` owner, and an operand the
+owner rebinds above the guard or a call that passes no argument for it.
 
 A rebinding that no read call can run does not count (#18203): when every
 store of the operand in the parsed owner sits in the body of a top-level `if`

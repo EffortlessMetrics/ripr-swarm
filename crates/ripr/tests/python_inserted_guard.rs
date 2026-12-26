@@ -421,3 +421,182 @@ fn only_the_call_an_assertion_reads_can_enter_the_arm() -> Result<(), String> {
     assert_eq!(read(&loose).0, "weakly_exposed", "{}", loose["missing"]);
     Ok(())
 }
+
+/// Old code that already chose by the value is not a new guard: its boundary
+/// tells `>=` from `>`, and a value past it does not.
+#[test]
+fn a_guard_that_replaces_old_code_keeps_the_boundary() -> Result<(), String> {
+    let rows = [
+        (
+            "a conditional expression",
+            "def pick(count):\n    rate = 5 if count >= 100 else 0\n    return count + rate\n",
+            "def pick(count):\n    rate = 0\n    if count > 100:\n        rate = 5\n    return count + rate\n",
+            "assert pick(101) == 106",
+            "assert pick(100) == 100",
+        ),
+        (
+            "below a new comment",
+            "def pick(count):\n    return count * 2 if count >= 10 else 0\n",
+            "def pick(count):\n    # Large orders only.\n    if count > 10:\n        return count * 2\n    return 0\n",
+            "assert pick(11) == 22",
+            "assert pick(10) == 0",
+        ),
+        (
+            "a moved guard",
+            "def pick(count):\n    size = 1\n    if count <= 0:\n        return 7\n    return size\n",
+            "def pick(count):\n    if count < 0:\n        return 3 + 4\n    size = 1\n    return size\n",
+            "assert pick(-1) == 7",
+            "assert pick(0) == 1",
+        ),
+    ];
+    for (name, before, after, past, boundary) in rows {
+        let past = finding(before, after, past)?;
+        assert_eq!(
+            read(&past).0,
+            "weakly_exposed",
+            "{name}: {}",
+            past["missing"]
+        );
+        let boundary = finding(before, after, boundary)?;
+        assert_eq!(
+            read(&boundary).0,
+            "exposed",
+            "{name}: {}",
+            boundary["missing"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_guard_in_a_with_or_try_block_or_a_new_chain_is_read() -> Result<(), String> {
+    let rows = [
+        (
+            "with",
+            "def pick(count):\n    with LOCK:\n        return count * 2\n",
+            "def pick(count):\n    with LOCK:\n        if count < 0:\n            return 7\n        return count * 2\n",
+        ),
+        (
+            "try",
+            "def pick(count):\n    try:\n        return count * 2\n    except TypeError:\n        return 1\n",
+            "def pick(count):\n    try:\n        if count < 0:\n            return 7\n        return count * 2\n    except TypeError:\n        return 1\n",
+        ),
+        (
+            "chain",
+            "def pick(count):\n    return count * 2\n",
+            "def pick(count):\n    if count < 0:\n        return 7\n    elif count > 100:\n        return 8\n    return count * 2\n",
+        ),
+    ];
+    for (name, before, after) in rows {
+        let bound = finding(before, after, "assert pick(0) == 0")?;
+        assert_eq!(
+            read(&bound),
+            weak("count == -1"),
+            "{name}: {}",
+            bound["missing"]
+        );
+        let past = finding(before, after, "assert pick(-1) == 7")?;
+        assert_eq!(read(&past), EXPOSED, "{name}: {}", past["missing"]);
+    }
+    Ok(())
+}
+
+/// There was no old code for the boundary to run.
+#[test]
+fn a_guard_in_a_new_function_keeps_the_boundary() -> Result<(), String> {
+    let after = "SIZE = 1\n\n\ndef pick(count):\n    if count < 0:\n        return 7\n    return count * 2\n";
+    let found = finding("SIZE = 1\n", after, "assert pick(3) == 6")?;
+    assert_eq!(read(&found), weak("count == 0"), "{}", found["missing"]);
+    Ok(())
+}
+
+#[test]
+fn a_check_that_only_raises_is_passed_by_a_call_that_returns() -> Result<(), String> {
+    for setup in [
+        "if not isinstance(count, int):\n    raise TypeError(\"type\")",
+        "assert isinstance(count, int)",
+    ] {
+        let edit = Edit { setup, ..PLAIN };
+        edit.reads(setup, "assert pick(-1) == 0", EXPOSED)?;
+    }
+    let leaves = Edit {
+        setup: "if count in SEEN:\n    return 0",
+        ..PLAIN
+    };
+    leaves.reads("an unread return", "assert pick(-1) == 0", weak(""))?;
+    // The message the test expects is the inserted one, so nothing earlier
+    // raised.
+    for (name, setup, wanted) in [
+        ("the inserted message", "size = int(count)", EXPOSED),
+        ("an earlier message", "check(count, \"negative\")", weak("")),
+    ] {
+        let edit = Edit {
+            setup,
+            guard: "if count < 0:\n    raise ValueError(\"negative\")",
+            ..PLAIN
+        };
+        edit.reads(
+            name,
+            "with pytest.raises(ValueError, match=\"negative\"):\n    pick(-1)",
+            wanted,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_asked_value_satisfies_the_whole_condition() -> Result<(), String> {
+    let excluded = Edit {
+        guard: "if count < 0 and count != -1:\n    return 0",
+        ..PLAIN
+    };
+    excluded.reads("not -1", "assert pick(3) == 6", weak("count == -2"))?;
+    let unread = Edit {
+        guard: "if count > 10 and count % 2 == 0:\n    return 0",
+        ..PLAIN
+    };
+    unread.reads(
+        "a part not read",
+        "assert pick(3) == 6",
+        weak("count > 10 and count % 2 == 0"),
+    )?;
+    // Without a strong assertion the ask comes from the guard alone, and
+    // `pick(0)` is 0 with and without it.
+    let alike = Edit {
+        guard: "if count < 1:\n    return 0",
+        ..PLAIN
+    };
+    alike.reads("no strong assertion", "assert pick(3)", weak("count == -1"))
+}
+
+#[test]
+fn a_value_the_result_never_uses_earns_no_credit() -> Result<(), String> {
+    for (name, setup, guard, rest) in [
+        (
+            "printed",
+            "level = 1",
+            "if count < 0:\n    level = 2",
+            "print(level)\nreturn count * 2",
+        ),
+        (
+            "bound again",
+            "level = 1",
+            "if count < 0:\n    level = 2",
+            "level = count * 2\nreturn level",
+        ),
+    ] {
+        let edit = Edit {
+            setup,
+            guard,
+            rest,
+            ..PLAIN
+        };
+        edit.reads(name, "assert pick(-1) == -2", weak(""))?;
+    }
+    // `max` gives what the guard gives.
+    let clamp = Edit {
+        rest: "return max(count, 0)",
+        ..PLAIN
+    };
+    clamp.reads("the same clamp", "assert pick(-1) == 0", weak(""))
+}

@@ -436,7 +436,7 @@ enum Reading {
 /// earlier statement can leave the owner in any other way (an `else` or
 /// nested arm, an `assert`, a loop), because no result then tells whether a
 /// call gets past it.
-pub(super) fn condition_on_line<'a>(
+fn condition_on_line<'a>(
     body: &'a [Stmt],
     line: usize,
     text: &SourceText<'_>,
@@ -561,7 +561,7 @@ pub(super) fn expects_an_exception(
 }
 
 /// Whether a statement at any depth can end the call.
-fn can_leave(body: &[Stmt]) -> bool {
+pub(super) fn can_leave(body: &[Stmt]) -> bool {
     let mut leaves = false;
     visit_statements(body, &mut |stmt| {
         leaves |= matches!(stmt, Stmt::Return(_) | Stmt::Raise(_) | Stmt::Assert(_));
