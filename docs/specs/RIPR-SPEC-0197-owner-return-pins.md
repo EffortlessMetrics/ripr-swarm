@@ -6166,9 +6166,11 @@ expects gives no answer. An enum of the owner's file is read like a struct, in
 a pattern and in `matches!` too, and `Box`, `Rc` and `Arc` as the value they
 hold (#21660). `println!` and the macros of `log` and `tracing` count for the
 values they take, `panic!` gives no answer where it is reached, and a cut
-`[a..b]` and `std::time::Duration` are read (#21662). `format!` is read with
-`{}`, `{name}`, `{0}`, `{:?}`, a width, an alignment and zeros for numbers,
-characters, `bool` and text, and a precision for text (#21786). So are the `from` of a `From`, unless
+`[a..b]` and `std::time::Duration` are read (#21662). `format!` is read for
+numbers, characters, `bool` and text (#21786), with every operand spelling
+and, except for `{:#?}`, `{:e}` and a `{:?}` with a width, every style of the
+standard library (#21789); `{:?}` also shows an `Option`, a `Result`, a tuple
+and a list. So are the `from` of a `From`, unless
 a test uses `into` on the type, a type with lifetimes, a constant of the body,
 `let .. else` and a `Cow` text (#21671), and `mut self`, a constant of the
 type's own `impl`, an `into()` inside `Ok`, `Err` or `Some`, and an

@@ -1865,33 +1865,47 @@ impl Reader<'_, '_> {
         Some(Expression::Assert(Box::new(compared)))
     }
 
-    /// `format!("{a}-{}", b)`. An operand with a name of its own (`x = 1`),
-    /// which parses as an assignment, is not read.
+    /// `format!("{a}-{}-{c}", b, c = 1)`. An operand with a name of its own
+    /// parses as an assignment.
     fn written(
         &mut self,
         operands: impl Iterator<Item = ast::Expr>,
         depth: usize,
     ) -> Option<Expression> {
-        let mut operands: Vec<_> = operands.collect();
-        let named = |operand: &ast::Expr| {
-            let ast::Expr::BinExpr(operand) = operand else {
-                return false;
-            };
-            matches!(operand.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
-        };
-        if operands.is_empty() || operands.iter().any(named) {
+        // `x = value` names an operand; no operand is an assignment.
+        let mut named: Vec<(String, ast::Expr)> = Vec::new();
+        let mut given = Vec::new();
+        for operand in operands {
+            match &operand {
+                ast::Expr::BinExpr(assigned)
+                    if matches!(
+                        assigned.op_kind(),
+                        Some(ast::BinaryOp::Assignment { op: None })
+                    ) =>
+                {
+                    named.push((assigned.lhs()?.syntax().text().to_string(), assigned.rhs()?));
+                }
+                _ if named.is_empty() => given.push(operand),
+                _ => return None,
+            }
+        }
+        if given.is_empty() {
             return None;
         }
-        let ast::Expr::Literal(format) = operands.remove(0) else {
+        let ast::Expr::Literal(format) = given.remove(0) else {
             return None;
         };
         let Data::Text(format) = constant(&format)? else {
             return None;
         };
-        let (parts, names) = written::parts(&format, operands.len())?;
-        let mut values = self.all(operands.into_iter(), depth)?;
+        let (parts, names) = written::parts(&format, given.len())?;
+        let mut values = self.all(given.into_iter(), depth)?;
         for name in names {
-            values.push(self.expression(&parse_clean_expression(&name)?, depth)?);
+            let held = named.iter().find(|(held, _)| *held == name);
+            values.push(match held {
+                Some((_, operand)) => self.expression(operand, depth)?,
+                None => self.expression(&parse_clean_expression(&name)?, depth)?,
+            });
         }
         Some(Expression::Written(parts, values))
     }

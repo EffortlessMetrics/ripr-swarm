@@ -1556,3 +1556,47 @@ fn a_float_function_that_agrees_is_not_credited() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21789: the styles of `format!`.
+#[test]
+fn a_formatted_text_that_agrees_is_not_credited() -> Result<(), String> {
+    for (ty, shown, agrees, differs) in [
+        (
+            "f64",
+            "\"{:.2}\", a + 2.0",
+            "2.0), \"4.00\"",
+            "3.0), \"5.00\"",
+        ),
+        ("f64", "\"{}\", a + 2.0", "2.0), \"4\"", "3.0), \"5\""),
+        ("f64", "\"{:?}\", a + 2.0", "2.0), \"4.0\"", "3.0), \"5.0\""),
+        ("u32", "\"{:x}\", a + 2", "2), \"4\"", "8), \"a\""),
+        (
+            "u32",
+            "\"{:08b}\", a + 2",
+            "2), \"00000100\"",
+            "1), \"00000011\"",
+        ),
+        ("u32", "\"{:+}\", a + 2", "2), \"+4\"", "3), \"+5\""),
+        ("u32", "\"{:*>4}\", a + 2", "2), \"***4\"", "3), \"***5\""),
+        ("u32", "\"{v}\", v = a + 2", "2), \"4\"", "3), \"5\""),
+        ("u32", "\"{:1$}\", a + 2, 3", "2), \"  4\"", "3), \"  5\""),
+        (
+            "u32",
+            "\"{:?}\", Some(a + 2)",
+            "2), \"Some(4)\"",
+            "3), \"Some(5)\"",
+        ),
+    ] {
+        let lib = format!("pub fn f(a: {ty}) -> String {{\n    format!({shown})\n}}\n");
+        let change = ("a * 2", "a + 2");
+        assert!(
+            !exposed(&lib, change, &format!("assert_eq!(f({agrees});"))?,
+            "{lib}"
+        );
+        assert!(
+            exposed(&lib, change, &format!("assert_eq!(f({differs});"))?,
+            "{lib}"
+        );
+    }
+    Ok(())
+}

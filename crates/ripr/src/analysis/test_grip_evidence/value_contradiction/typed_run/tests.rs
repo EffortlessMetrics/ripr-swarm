@@ -338,6 +338,8 @@ fn a_format_gives_what_the_macro_gives() {
         "{:04}|{:.2}|{}", n, s, c;
         "{:^5}|{:>5.3}|{:>2}", n, s, c;
         "{:>05}|{:<5.1}|{:<2}", n, s, c;
+        "{:+}|{:*^7}|{:<<3}", n, s, c;
+        "{:+05}|{:é>7}|{:->3}", n, s, c;
     };
     let run = |call: &str| {
         let owner = format!("fn f(n: i32, s: &str, c: char) -> String {{ {call} }}");
@@ -355,16 +357,70 @@ fn a_format_gives_what_the_macro_gives() {
     }
     let named = Some(Data::Text(format!("{n}{s}{c}{n:>3}")));
     assert_eq!(run("format!(\"{n}{s}{c}{n:>3}\")"), named);
+    let (w, p, a, k) = (5usize, 2usize, 2.0f64 / 3.0, 200u8);
+    let body =
+        |call: &str| format!("fn f(a: f64, w: usize, p: usize, k: u8) -> String {{ {call} }}");
+    let shown = |call: &str| {
+        let owner = body(call);
+        let program = Program::read(&owner, &Context::alone(), &[])?;
+        let double = Data::Float(a, FloatType::named("f64"));
+        let number = |value: i128, ty| Data::Int(value, IntType::named(ty));
+        let operands = vec![
+            double,
+            number(5, "usize"),
+            number(2, "usize"),
+            number(200, "u8"),
+        ];
+        Machine::owner_at(&program, operands)
+    };
+    for (call, expected) in [
+        ("{a}", format!("{a}")),
+        ("{a:?}|{:.1?}|{w:?}", format!("{a:?}|{a:.1?}|{w:?}")),
+        (
+            "{a:w$.p$}|{a:<8.1}|{a:08.3}",
+            format!("{a:w$.p$}|{a:<8.1}|{a:08.3}"),
+        ),
+        ("{a:+.3}|{k:0w$}|{k:w$}", format!("{a:+.3}|{k:0w$}|{k:w$}")),
+        (
+            "{k:x}|{k:#X}|{k:#06x}|{k:06x}",
+            format!("{k:x}|{k:#X}|{k:#06x}|{k:06x}"),
+        ),
+        (
+            "{k:o}|{k:#o}|{k:010b}|{k:#b}|{k:>9b}",
+            format!("{k:o}|{k:#o}|{k:010b}|{k:#b}|{k:>9b}"),
+        ),
+    ] {
+        let operand = if call.contains("{:") { ", a" } else { "" };
+        let call = format!("format!(\"{call}\"{operand})");
+        assert_eq!(shown(&call), Some(Data::Text(expected)), "{call}");
+    }
+    for (call, expected) in [
+        (
+            "format!(\"{:1$}|{v}\", k, w, v = w + 1)",
+            format!("{:1$}|{v}", k, w, v = w + 1),
+        ),
+        ("format!(\"{:x}\", -1i8)", format!("{:x}", -1i8)),
+        (
+            "format!(\"{:?}\", (Some(k), \"a\", 'b'))",
+            format!("{:?}", (Some(k), "a", 'b')),
+        ),
+        (
+            "format!(\"{:?}\", vec![Some(a), None])",
+            format!("{:?}", vec![Some(a), None]),
+        ),
+        ("format!(\"{:.1?}\", (a,))", format!("{:.1?}", (a,))),
+    ] {
+        assert_eq!(shown(call), Some(Data::Text(expected)), "{call}");
+    }
     // Styles, operands and spellings that are not read.
     for call in [
-        "format!(\"{:+4}\", n)",
-        "format!(\"{:x}\", n)",
         "format!(\"{:#?}\", n)",
-        "format!(\"{:*>4}\", n)",
-        "format!(\"{:1$}\", n, 4)",
-        "format!(\"{:04}\", s)",
-        "format!(\"{k}\", k = n)",
         "format!(\"{:5?}\", n)",
+        "format!(\"{:e}\", n)",
+        "format!(\"{:04}\", s)",
+        "format!(\"{:.2}\", n)",
+        "format!(\"{:99}\", n)",
+        "format!(\"{:.*}\", 1, s)",
     ] {
         assert_eq!(run(call), None, "{call}");
     }
