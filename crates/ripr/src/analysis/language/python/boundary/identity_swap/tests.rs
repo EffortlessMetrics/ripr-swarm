@@ -69,6 +69,11 @@ fn one_shared_object_does_not_tell_identity_from_equality() -> Result<(), String
             branch("level is int"),
             "assert f(level=int) == 1\n    assert f(str) == 2",
         ),
+        // Several tests pass builtin types.
+        (
+            branch("level is int"),
+            "assert f(int) == 1\n\n\ndef test_other():\n    assert f(str) == 2\n    assert f(int) == 1",
+        ),
         (branch("type(level) is int"), "assert f(3) == 1"),
         (branch("int is type(level)"), "assert f(3) == 1"),
         (branch("level[0] is \"#\""), "assert f(\"#x\") == 1"),
@@ -122,6 +127,11 @@ fn an_equal_value_that_may_be_another_object_keeps_the_credit() -> Result<(), St
         (
             branch("level is float"),
             "kind = np.dtype(\"float64\")\n    assert f(kind) == 1",
+        ),
+        // One of several tests has another `int`.
+        (
+            branch("level is int"),
+            "assert f(int) == 1\n\n\ndef test_other():\n    from kinds import int\n    assert f(int) == 1",
         ),
         (branch("kind(level) is int"), "assert f(3) == 1"),
         (branch("level is 1000"), "assert f(1000) == 1"),
