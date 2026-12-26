@@ -463,6 +463,24 @@ armed without that event, a requirement
 was not met: disarm it with `-X DELETE` on the same path, verify the readback,
 and reconcile before trying again.
 
+Withdrawing a queued PR is not free. Queue groups are cumulative: each group
+is built on top of every entry ahead of it, so removing an entry that is
+already building cancels and rebuilds every group behind it. Between
+08:00Z on December 25, 2026 and 00:36Z on December 26, 2026 the queue recorded
+127 successful merge-group runs and 436 cancelled ones (#20587), and restarts,
+not runners, limited merge speed. So:
+
+- Withdraw a PR whose group is already building (it is among the first
+  `max_entries_to_build` entries of the queue, 15 when this was written) only
+  when it is certain to fail its queue run or to break `main`. A wrong result,
+  a missed case, a wording fault or a review finding that leaves `main` green
+  is repaired in a follow-up PR after it lands.
+- A PR further back than that can be withdrawn at the cost of its own place.
+- A PR the queue removed for a failure it did not cause, such as a runner that
+  ran out of disk or lost its connection, or a failure in a group ahead of it,
+  needs no repair. Read the failing job first, say what failed in a PR comment,
+  and enqueue it again under the conditions above.
+
 To withdraw a PR that is already in the queue, for example when a material
 finding arrives after enqueue, a REST-only session has no dequeue mutation. Use
 two calls in this order:
