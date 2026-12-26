@@ -6121,7 +6121,8 @@ neither its lines nor the ones beside them.
 
 A constant that the test imports from the owner's file is read too (#21596).
 It gives no answer for another imported constant or function,
-any other call, method or macro, `&mut`, a closure that assigns, an
+any other call, method or macro, a `&mut` that is kept in a local or returned,
+a closure that assigns, an
 attribute in a body, a valued or labelled `break`, a panic, a failing
 assertion, more than 1,024 steps, or a test with parameters or with an
 attribute other than `#[test]`. No answer keeps the reading the change had. An
@@ -6132,6 +6133,12 @@ This run and the statement run above give no answer when an item outside the
 functions uses the owner or renames it (a `static` table, a `const` value, an
 attribute, `use f as g`), or a file of the package names a module file or an
 `include!` that is not indexed: a test may reach the owner there unseen.
+
+What a function leaves in `&mut self` or a `&mut` argument goes back to the
+test and is compared with the returned value (#21653), so a changed call that
+writes an object is run too. Where a call is still made with other arguments
+and another finding asks what it writes, the finding that asks whether the call
+is made keeps its reading (RIPR-SPEC-0351).
 
 A changed condition is run the same way as a returned value (#21597). Another
 type's method of the owner's name counts as no caller of the owner.

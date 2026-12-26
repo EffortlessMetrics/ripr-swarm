@@ -354,11 +354,11 @@ fn a_constructor_the_file_declares_is_evaluated() -> Result<(), String> {
         // The owner takes the record.
         (measure, "assert_eq!(measure(Set::empty(), 0), 0);", false),
         (measure, "assert_eq!(measure(Set::one(), 5), 6);", true),
-        // What `clear` leaves behind is not read.
+        // `clear` leaves a length on which both versions agree.
         (
             empty,
             "let mut subject = Set::one();\n    subject.clear();\n    assert_eq!(subject.is_empty(), true);",
-            true,
+            false,
         ),
     ] {
         assert_eq!(exposed(SET, change, test)?, credited, "{test}");
@@ -721,6 +721,79 @@ fn a_list_that_is_not_evaluated_keeps_its_reading() -> Result<(), String> {
         );
         let test = format!("assert_eq!(pick(&[3]), {expected});");
         assert!(exposed(&lib, change, &test)?, "{lib}{test}");
+    }
+    Ok(())
+}
+
+// #21653: functions that write their object or a `&mut` argument.
+
+const STORE: &str = "#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Store { pub items: Vec<i32>, pub name: String, pub n: i32, pub on: bool, pub spare: u8 }
+
+impl Store {
+    pub fn change(&mut selfSIGNATURE {
+        BODY
+    }
+}
+";
+
+#[test]
+fn a_write_that_both_versions_make_alike_is_not_exposed() -> Result<(), String> {
+    for (signature, change, agrees, separates) in [
+        (
+            ", x: i32)",
+            ("self.items.push(x);", "self.items.insert(0, x);"),
+            "s.change(5);\n    assert_eq!(s.items, vec![5]);",
+            "s.items = vec![1];\n    s.change(5);\n    assert_eq!(s.items, vec![5, 1]);",
+        ),
+        (
+            ")",
+            ("self.items.sort();", "self.items.reverse();"),
+            "s.items = vec![2, 1];\n    s.change();\n    assert_eq!(s.items, vec![1, 2]);",
+            "s.items = vec![1, 3, 2];\n    s.change();\n    assert_eq!(s.items, vec![2, 3, 1]);",
+        ),
+        (
+            ", x: &str)",
+            ("self.name.push_str(x);", "self.name.push_str(x.trim());"),
+            "s.change(\"a\");\n    assert_eq!(s.name, \"a\");",
+            "s.change(\" a\");\n    assert_eq!(s.name, \"a\");",
+        ),
+    ] {
+        let lib = STORE
+            .replace("SIGNATURE", signature)
+            .replace("BODY", change.1);
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            let test = format!("let mut s = Store::default();\n    {test}");
+            assert_eq!(exposed(&lib, change, &test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mutable_argument_is_written_back() -> Result<(), String> {
+    let lib = "pub fn add(list: &mut Vec<i32>, x: i32) {
+    list.insert(0, x);
+    let mut spare = Vec::new();
+    twice(&mut spare);
+    twice(list);
+}
+
+fn twice(list: &mut Vec<i32>) {
+    for at in 0..list.len() {
+        list[at] *= 2;
+    }
+}
+";
+    let change = ("list.push(x)", "list.insert(0, x)");
+    for (start, after, credited) in [
+        ("vec![]", "vec![2]", false),
+        ("vec![3]", "vec![2, 6]", true),
+    ] {
+        let test = format!(
+            "let mut list = {start};\n    add(&mut list, 1);\n    assert_eq!(list, {after});"
+        );
+        assert_eq!(exposed(lib, change, &test)?, credited, "{test}");
     }
     Ok(())
 }
