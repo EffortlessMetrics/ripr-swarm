@@ -52,6 +52,12 @@ before evaluating, because an errored run never feeds the gate. A guidance docum
 incomplete, partial, bounded or refused producer run is a config_error through
 the gate's existing checks.
 
+A run that ends before it decides, on a usage error or because an output could
+not be cleared, leaves no older decision behind (#21223): the gate command
+removes the `gate-decision.json` and `.md` of an earlier run at the
+destinations its arguments name and says so on stderr. It removes only files
+that are gate reports, and only when this run did not write them.
+
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct
 files (a guidance path ending in `.md` is refused). `--pr-guidance`,
