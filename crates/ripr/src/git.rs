@@ -531,12 +531,13 @@ fn subcommand_index(args: &[&str]) -> usize {
     index
 }
 
-/// Repository-scope keys that name a program git may run during a read-only
-/// ripr call: filter drivers (#14242), and the programs a partial clone's lazy
-/// fetch of a missing object runs (#17489): `core.sshCommand`, `core.askPass`
-/// and credential helpers. Git lowercases section and variable names in the
-/// listing, so the pattern is lowercase.
-const FILTER_CONFIG_PATTERN: &str = r"^(filter\..*\.(clean|smudge|process|required)|core\.(sshcommand|askpass)|credential\.(.*\.)?helper)$";
+/// Keys that name a program git may run during a read-only ripr call: filter
+/// drivers (#14242), the programs a partial clone's lazy fetch of a missing
+/// object runs (#17489): `core.sshCommand`, `core.askPass` and credential
+/// helpers, and hooks defined in configuration (`hook.<name>.*`, Git 2.54),
+/// which `core.hooksPath` does not cover. Git lowercases section and variable
+/// names in the listing, so the pattern is lowercase.
+const FILTER_CONFIG_PATTERN: &str = r"^(filter\..*\.(clean|smudge|process|required)|core\.(sshcommand|askpass)|credential\.(.*\.)?helper|hook\..*\.(command|event|enabled))$";
 
 /// Transports ripr's git calls may use when a partial clone fetches a missing
 /// object on demand (#17489). `file`, `ext` and `git` are left out: a
@@ -695,6 +696,9 @@ fn filter_pins_from_listing_with(
     // entries are kept in listing order to be added back after a reset.
     let mut trusted_credential_helpers: Vec<(String, String)> = Vec::new();
     let mut repository_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Named hooks from every scope: `core.hooksPath` already turns off the
+    // user's own hook files, so their configured hooks do not run either.
+    let mut hook_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut fields = stdout.split(|byte| *byte == 0);
     loop {
         let scope = if with_scope {
@@ -731,6 +735,15 @@ fn filter_pins_from_listing_with(
             Some(Err(_)) => return RepositoryFilterPins::Refused,
             None => None,
         };
+        if let Some(name) = configured_hook_name(key) {
+            // `git -c <key>=<value>` splits at the first `=`, so a hook name
+            // containing one cannot be turned off.
+            if name.contains('=') {
+                return RepositoryFilterPins::Refused;
+            }
+            hook_names.insert(name.to_string());
+            continue;
+        }
         if matches!(scope, b"system" | b"global" | b"command") {
             if let Some(value) = value.as_ref().filter(|_| is_credential_helper_key(key)) {
                 trusted_credential_helpers.push((key.to_string(), value.clone()));
@@ -781,7 +794,20 @@ fn filter_pins_from_listing_with(
             overrides.push(format!("{key}={value}"));
         }
     }
+    overrides.extend(
+        hook_names
+            .into_iter()
+            .map(|name| format!("hook.{name}.enabled=false")),
+    );
     RepositoryFilterPins::Overrides(overrides)
+}
+
+/// The `<name>` of a `hook.<name>.<variable>` key. The name keeps its own
+/// dots and letter case.
+fn configured_hook_name(key: &str) -> Option<&str> {
+    key.strip_prefix("hook.")?
+        .rsplit_once('.')
+        .map(|(name, _)| name)
 }
 
 /// `credential.helper` or `credential.<url>.helper`, as git lists them.

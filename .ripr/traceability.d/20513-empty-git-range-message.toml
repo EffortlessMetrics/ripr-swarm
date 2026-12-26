@@ -1,0 +1,7 @@
+# `ripr diff` / `pr-evidence` on an empty Git range name the range, not a
+# `--diff` path (#20513), under RIPR-SPEC-0083.
+[[extend]]
+id = "RIPR-SPEC-0083"
+tests = [
+  "crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_git_range_names_the_range_not_a_diff_path",
+]

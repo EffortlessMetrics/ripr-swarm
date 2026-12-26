@@ -60,8 +60,13 @@ fn class_in(files: &[(&str, &str)], diff: &str) -> Result<ExposureClass, String>
 }
 
 fn class_through(wrapper: &str, body: &str) -> Result<ExposureClass, String> {
+    class_with("use shop::*;\n\n", wrapper, body)
+}
+
+/// [`class_through`] for a test file that starts with `imports`.
+fn class_with(imports: &str, wrapper: &str, body: &str) -> Result<ExposureClass, String> {
     let library = format!("{OWNER}{wrapper}");
-    let test = format!("use shop::*;\n\n#[test]\nfn pays() {{\n    {body}\n}}\n");
+    let test = format!("{imports}#[test]\nfn pays() {{\n    {body}\n}}\n");
     class_in(
         &[
             (
@@ -202,6 +207,41 @@ fn a_direct_call_reads_a_local_a_cast_and_a_rendered_value() -> Result<(), Strin
         ),
     ] {
         assert_eq!(class_through("", body)?, expected, "{body}");
+    }
+    Ok(())
+}
+
+/// #20208: the path a test writes before the call does not change what the
+/// assertion shows.
+#[test]
+fn a_masked_path_call_reads_like_the_imported_call() -> Result<(), String> {
+    for (body, expected) in [
+        ("assert_eq!(CALL.min(1), 1);", ExposureClass::WeaklyExposed),
+        ("assert_eq!(CALL / 1000, 0);", ExposureClass::WeaklyExposed),
+        (
+            "let got = CALL; assert_eq!(got.min(1), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("assert_eq!(CALL, 90);", ExposureClass::Exposed),
+        ("assert_eq!(CALL.min(95), 90);", ExposureClass::Exposed),
+        ("assert_eq!(CALL / 2, 45);", ExposureClass::Exposed),
+        // One masked assertion takes nothing from the one after it.
+        (
+            "assert_eq!(CALL.min(1), 1); assert_eq!(CALL, 90);",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        for name in ["discount", "checkout"] {
+            for (imports, path) in [
+                (format!("use shop::{name};\n\n"), ""),
+                (String::new(), "shop::"),
+            ] {
+                let body = body
+                    .replace("CALL", &format!("{path}{name}(100)"))
+                    .replace("; ", ";\n    ");
+                assert_eq!(class_with(&imports, WRAPPER, &body)?, expected, "{body}");
+            }
+        }
     }
     Ok(())
 }

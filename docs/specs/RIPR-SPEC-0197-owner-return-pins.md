@@ -3552,11 +3552,14 @@ pub fn normalized(a: &str, b: &str) -> f64 {
 
 The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
 - every parameter is spelled `ident: &str`, and `T` is `f64`, `bool`, an integer
-  type or `&str`; generics, `where` clauses, `impl` returns, `String`, `&String`,
-  `&[T]`, `Option<&str>`, `&mut str` and any other parameter type refuse;
+  type, `&str` or `String` (#20724); generics, `where` clauses, `impl` returns,
+  and a `String`, `&String`, `&[T]`, `Option<&str>`, `&mut str` or any other
+  parameter type refuse;
 - a guard is `if COND { return LIT; }` where `COND` joins `<parameter>.is_empty()`
   with `!`, `&&`, `||` and parentheses, and `LIT` is an integer, a float
-  `digits.digits`, `true`, `false` or a plain string literal, optionally signed.
+  `digits.digits`, `true`, `false` or a plain string literal, optionally signed,
+  or for a `String` return the owned-text spellings listed under the
+  integer-guard reading below.
   A float needs the `f64` return type, and two float spellings are one value
   when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`). Two
   float literals count as different values for a pin only when they also
@@ -3582,7 +3585,8 @@ An argument is read only as a plain string literal (`""`, `"abc"`) with no
 escape, no raw, byte or C prefix; its length is compared with zero and nothing
 else is read of it. A variable, a const, `String::new()`, `&..`, `concat!` or
 an escaped literal refuses. The pinned value is read with the same literal
-rules. Both versions are the one `&str` reading, the diff must change only that
+rules, and a pinned text may also be spelled `"a".to_string()` or
+`"a".to_owned()`. Both versions are the one `&str` reading, the diff must change only that
 one `return` line (the #14387 rule above), and the propagation witness
 `closed_guard_return_owner_exit` completes for the float, bool and string
 payloads as it does for integers, only for an owner the pin's declaration
@@ -3650,7 +3654,7 @@ The reading is `fn name(n: T, ..) -> R { guards; <tail> }`:
   integer evaluator knows; `usize` and `isize` take its 32-bit range). Mixed
   integer types, `&str` parameters beside integers, floats, `char`, references,
   generics, `mut` bindings and receivers refuse, because one range checks every
-  value; `R` is a bare `f64`, `bool` or integer type;
+  value; `R` is a bare `f64`, `bool`, `String` or integer type, or `&'static str`;
 - a guard is `if COND { return LIT; }`. `COND` is the integer rule's own
   comparison (`== != < <= > >=` over decimal literals and parameters joined by
   `+ - * / %`, unary `-` and parentheses) joined by `&&`, `||`, parentheses and
@@ -3658,8 +3662,16 @@ The reading is `fn name(n: T, ..) -> R { guards; <tail> }`:
   not of the integer and refuses). A cast, method call, const, path, call,
   suffixed or non-decimal literal, shift or bit operator refuses;
 - `LIT` is a float (`R` is `f64`), `true`/`false` (`R` is `bool`) or an integer
-  that fits `R` (and the parameters' type, the one range the evaluator checks).
-  A string payload, `&str`, `String`, `Option` and `Result` returns refuse;
+  that fits `R` (and the parameters' type, the one range the evaluator checks),
+  or text (#20724): a plain string literal for `&'static str`; for `String`
+  exactly `"a".to_string()`, `"a".to_owned()`, `"a".into()`, `String::from("a")`
+  or `String::new()`. The `&str` reading above takes a `String` return and these
+  payloads too. A `String` owner's file must bind neither `String`, `str` nor a
+  built-in integer type name, and glob-import nothing foreign; a `String` type
+  that a macro expansion declares is not seen (recorded limit). The pin spells the text as the literal,
+  `"a".to_string()` or `"a".to_owned()`. For a `String` payload only that pin
+  confirms: the text's words in another assertion do not. `Option` and `Result`
+  returns, `format!`, and any other call refuse;
 - the guards end at the first statement that is not one (a `let`, a macro, a
   call); the rest is the never-evaluated tail, so reaching it is "no evidence".
 
@@ -6415,15 +6427,20 @@ versions (`checkout(100).min(95)`, `u32::max(checkout(100), 95)`,
 `[checkout(100), 1][0]`), including where the owner-value reading cannot
 follow the owner's own call through the same shape.
 
+A call written with its path (`shop::discount(100).min(1)`,
+`shop::checkout(100).min(1)`) reads like the imported call (#20208). Every
+segment has to be a plain name: a generic argument or `<Shop as Deal>::` is
+not read. The path is not resolved. A test of another function with the same
+name earns no credit for this owner, so reading it as masked takes none away.
+
 The wrapper reading applies only to a chain whose every hop returns the inner
 call's result, and only to an assertion that does not name the owner. It only
 withholds credit.
 
 These shapes still read `exposed` although the assertion passes on both
 versions, through a wrapper and on the owner alike: a call whose argument is a
-loop variable (`for p in [100] { assert_eq!(checkout(p).min(1), 1) }`), a
-path-qualified call of the owner (`shop::discount(100).min(1)`), and a method
-from a trait the test declares. Five shapes are not read for a wrapper's
+loop variable (`for p in [100] { assert_eq!(checkout(p).min(1), 1) }`), and a
+method from a trait the test declares. Five shapes are not read for a wrapper's
 result and keep its credit: an element of a `vec!`, the length of an array, a
 range's `contains`, a closure passed to `Some(..).map`, and a helper with
 several parameters.
@@ -6434,6 +6451,35 @@ since one that is not may panic on one version only:
 evaluation reads but finds no value for, such as an owner that underflows.
 
 The tests are `crates/ripr/tests/masked_wrapper_operand.rs`.
+
+### The operand reads a string, vector, `Option` or `Result` (#20307)
+
+`if n >= 10 { vec!["bulk", "free-ship"] } else { vec!["std", "paid-ship"] }`
+returns two elements either way, so `assert_eq!(tiers(10).len(), 2)` passes
+whichever branch the changed comparison picks. The finding reads
+`weakly_exposed`. `tiers(10)[0]` and the whole vector differ between the
+branches and keep `exposed`.
+
+When the owner does not return one integer or `bool`, the evaluation above runs
+its body on the call's arguments, once per version. It reads immutable `let`s,
+`if` statements that return, and a tail expression. The parameters have to be
+integers, `bool`, `&str` or `String`. The values it holds are string and
+character literals, `vec![..]`, `Some`, `None`, `Ok`, `Err`, and a constant or
+unit variant spelled with a path.
+
+It reads `len`, `is_empty`, `chars`, `count`, `contains`, `starts_with`,
+`ends_with`, ASCII case mapping, `first`, `last`, an index, `is_some`,
+`is_none`, `is_ok`, `is_err`, `ok`, `or`, `unwrap`, `expect`, `unwrap_or`,
+`unwrap_or_default`, and `unwrap_or_else` with a closure that is one literal.
+A file that declares or imports its own `None`, `Ok`, `Err`, `String`, `Vec`
+or `vec!` gets no answer; an import from the standard library is not its own.
+
+A body or an operand that is not read keeps its credit. These still read
+`exposed` although the assertion passes on both versions: a comparison with a
+named constant (`n >= LIMIT`), a `match` or `format!` tail, a method owner,
+`map_or`, and `u8::try_from(..).is_ok()`.
+
+The tests are `crates/ripr/tests/equal_branch_projection_20307.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 

@@ -182,6 +182,10 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// The changed line lies inside a multi-line `def` header, so any
     /// parameter default on it is the owner's own default.
     pub(super) multi_line_def_header_line: bool,
+    /// The changed line sits directly in a multi-line `def` header's
+    /// parameter list and its paired old line differs only in a type
+    /// annotation (#20545).
+    pub(super) annotation_only_def_header_line: bool,
     /// The file's whole diff is this one added line replacing one removed
     /// line, so the old module is the new source with that line put back
     /// (`module_value.rs`, #9423). A diff with any other changed line cannot
@@ -384,6 +388,14 @@ fn classify_change_full<'a>(
     if no_behavior.structural_def_header_line
         && old_line_text.is_none_or(is_structural_def_header_text)
     {
+        return None;
+    }
+    // The same annotation-only reading for one line of a multi-line header
+    // (#20545): `value: float | str,` -> `value: float | int,` or
+    // `) -> str:` -> `) -> str | None:` leaves the runtime signature as it
+    // was, so a test that reaches the owner has nothing on that line to tell
+    // apart.
+    if no_behavior.annotation_only_def_header_line && !no_behavior.new_line_in_multiline_string {
         return None;
     }
     // Annotation-only `def`-header guard (#1289): Python does not enforce type
@@ -2382,14 +2394,27 @@ fn classify_change_for_owner_inner<'a>(
     let class_attr_gap = static_limit
         .is_none()
         .then(|| {
-            class_attr_pin::python_class_attr_pin_gap(
+            // #20389: a changed field default whose only assertions read
+            // another field, or a value the test passed for that field.
+            super::class_field_default::python_class_field_default_gap(
                 line_text,
                 old_line_text,
                 owner,
                 owner_source,
                 line,
                 &related_candidates,
+                all_tests,
             )
+            .or_else(|| {
+                class_attr_pin::python_class_attr_pin_gap(
+                    line_text,
+                    old_line_text,
+                    owner,
+                    owner_source,
+                    line,
+                    &related_candidates,
+                )
+            })
             .or_else(|| {
                 // #16009: the same reading for a non-string class attribute
                 // value, through the class methods that read the name.

@@ -312,7 +312,11 @@ Test discovery:
   `ripr doctor` checks PATH `python -m pytest` instead when there is no
   project venv; with a venv, doctor reads the same static venv facts
   (RIPR-SPEC-0007). The
-  unittest route keeps PATH `python`. JSON (`evidence`, `repair_placement`,
+  unittest route names the same venv interpreter (#20823): the test imports
+  the project's dependencies there, and in a uv workspace PATH `python` has
+  none of them. `unittest` ships with every interpreter, so this changes no
+  confidence and adds no fact. `python manage.py test` keeps PATH `python`.
+  JSON (`evidence`, `repair_placement`,
   `python_repair_card`), SARIF, GitHub, human, pilot and MCP gap evidence all
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
@@ -543,6 +547,13 @@ mock expectations, and custom `assert_*` helpers.
     autouse fixtures that patch the callee, a collaborator patched out of
     sight, and a direct `rules.f = fake` assignment (caught by the binding
     scan, not by patch reading).
+- For repair placement only, an uncredited truthiness assertion such as
+  `self.assertFalse(mi.exactly_n([], -1))` can already exercise the changed
+  comparison boundary (#17344). Accept a dotted call only when the imported
+  module or a package re-export identifies the owner and the assertion is
+  the only owner call on its line. When the boundary reader places that
+  call on the boundary, keep the weak verdict and direct the user to run
+  the existing test before suggesting another assertion.
 - `assert a == b` â†’ exact-value oracle; `assert a != b` and other
   non-equality comparisons â†’ relational check, weak
 - `assert isinstance(value, SomeType)` â†’ relational check, weak
@@ -1395,7 +1406,8 @@ builds the class from literals, leaves the field unset and reads it through an
 undecorated one-`return` method or an attribute is the oracle when it holds with
 the old default and fails with the new one. For this read the evaluator adds floats
 (`+`, `-`, `*`, `/`, comparisons and unary signs, declining integers beyond 2^53)
-and the unshadowed one-argument builtin `round`.
+and the unshadowed builtin `round` in its one-argument form or with a
+non-negative integer digit count of at most 20.
 An explicit value for the field, a field default that is `field(...)` or
 computed, a method outside the evaluator, a rebound class or field, or a test
 that shadows, writes or may skip the construction keeps `decorator_indirection`.
