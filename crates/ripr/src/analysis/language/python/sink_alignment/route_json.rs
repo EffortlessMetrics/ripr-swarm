@@ -450,45 +450,126 @@ fn literal_expected(side: &str) -> bool {
             .all(|ch| ch.is_ascii_digit() || ch.is_whitespace() || "-+.[](),".contains(ch))
 }
 
-/// Whether an exact assertion compares one changed quoted key of `name.json()`
-/// with `==` or `self.assertEqual`: `response.json()["total"] == 195`. Any other
-/// comparison, the whole body, or a read of another attribute of the response
-/// (`status_code`, `text`) is not it.
-pub(super) fn reads_response_json(text: &str, name: &str, changed_keys: &[String]) -> bool {
+/// Whether an exact assertion compares the JSON body of a route response
+/// with `==` or `self.assertEqual`. `is_response` decides whether the text
+/// before `.json()` is the route's own response: a bound name
+/// (`response.json()`) or an inline call (`client.get("/x").json()`, #14149).
+///
+/// Two reads count. One changed quoted key against a literal:
+/// `response.json()["total"] == 195`. Or the whole body against a dict
+/// literal that pins every changed key at its old value (#14149):
+/// `client.get("/x").json() == {"total": 190}`, see [`pins_changed_keys`].
+/// Any other comparison, or a read of another attribute of the response
+/// (`status_code`, `text`), is not it.
+pub(super) fn reads_response_json(
+    text: &str,
+    is_response: &dyn Fn(&str) -> bool,
+    changed_keys: &[String],
+    old_line: Option<&str>,
+) -> Option<ResponseRead> {
     let text = text.trim();
     let (left, right) = if let Some(arguments) = text
         .strip_prefix("self.assertEqual(")
         .and_then(|rest| rest.strip_suffix(')'))
     {
-        let Some(pair) = two_plain_arguments(arguments) else {
-            return false;
-        };
-        pair
+        two_plain_arguments(arguments)?
     } else {
         let text = text.strip_prefix("assert ").unwrap_or(text).trim();
-        let Some((left, right)) = text.split_once("==") else {
-            return false;
-        };
+        let (left, right) = text.split_once("==")?;
         if right.contains("==") || left.ends_with(['!', '<', '>', '=']) || right.starts_with('=') {
-            return false;
+            return None;
         }
         (left, right)
     };
-    let target = format!("{name}.json()");
-    let reads = |side: &str| {
+    // The text after the response's `.json()`, when `side` reads one.
+    let after_json = |side: &str| -> Option<String> {
         let side = side.trim();
-        // Only a read of one key: a whole-body comparison can match an error
-        // body (a validation failure, a raised HTTP error) that never reaches
-        // the changed `return`, and the changed-key gate accepts any whole
-        // comparison.
-        side.strip_prefix(target.as_str())
-            .and_then(|rest| plain_key_subscript(rest.trim_start()))
-            .is_some_and(|key| changed_keys.iter().any(|changed| changed == key))
+        side.match_indices(".json()").find_map(|(at, matched)| {
+            is_response(&side[..at]).then(|| side[at + matched.len()..].trim_start().to_string())
+        })
     };
-    // The expected side must be a literal: another response, an inline
-    // request, the same read, or a name bound to a request compares the
-    // handler with itself and passes on both versions.
-    (reads(left) && literal_expected(right)) || (reads(right) && literal_expected(left))
+    let reads = |side: &str, expected: &str| {
+        let rest = after_json(side)?;
+        // The expected side must be a literal: another response, an inline
+        // request, the same read, or a name bound to a request compares the
+        // handler with itself and passes on both versions.
+        if rest.is_empty() {
+            return pins_changed_keys(expected, changed_keys, old_line)
+                .then_some(ResponseRead::WholeBody);
+        }
+        (plain_key_subscript(&rest)
+            .is_some_and(|key| changed_keys.iter().any(|changed| changed == key))
+            && literal_expected(expected))
+        .then_some(ResponseRead::ChangedKey)
+    };
+    reads(left, right).or_else(|| reads(right, left))
+}
+
+/// Which read of a route response body [`reads_response_json`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResponseRead {
+    /// One changed key against a literal: `response.json()["total"] == 190`.
+    ChangedKey,
+    /// The whole body against a dict literal that pins each changed key at
+    /// its old value (#14149).
+    WholeBody,
+}
+
+/// Whether `expected`, compared with a whole response body, is a dict literal
+/// that pins every changed key at the value the old `return` gave it
+/// (#14149). A whole-body comparison can match an error body (a validation
+/// failure, a raised HTTP error) that never reaches the changed `return`;
+/// requiring the changed keys with their old values rules that out, because
+/// such a body would have to carry the handler's own field and value. Every
+/// segment must be a plain `"key": literal` with distinct keys (no `**`
+/// unpack), and each value pair must have an established JSON form; a
+/// missing old line, a changed key absent from the literal or a different
+/// value refuses.
+fn pins_changed_keys(expected: &str, changed_keys: &[String], old_line: Option<&str>) -> bool {
+    let expected = expected.trim();
+    let unquote = |key: &str| key.trim_matches(|c| c == '"' || c == '\'').to_string();
+    let (Some(fields), Some(old)) = (
+        parse_dict_literal_fields(expected),
+        old_line.and_then(parse_dict_literal_fields),
+    ) else {
+        return false;
+    };
+    let Some(body) = expected
+        .strip_prefix('{')
+        .and_then(|body| body.strip_suffix('}'))
+    else {
+        return false;
+    };
+    let segments: Vec<&str> = top_level_python_segments(body)
+        .into_iter()
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let mut keys: Vec<String> = fields.iter().map(|(key, _)| unquote(key)).collect();
+    keys.sort();
+    keys.dedup();
+    if changed_keys.is_empty()
+        || segments.len() != fields.len()
+        || keys.len() != fields.len()
+        // Each key is a string literal, not a name that holds one.
+        || segments
+            .iter()
+            .any(|segment| !segment.starts_with(['"', '\'']))
+        || fields.iter().any(|(_, value)| !literal_expected(value))
+    {
+        return false;
+    }
+    changed_keys.iter().all(|changed| {
+        let pinned = fields.iter().find(|(key, _)| &unquote(key) == changed);
+        // Python keeps the last of a duplicate key.
+        let was = old.iter().rev().find(|(key, _)| &unquote(key) == changed);
+        match (pinned, was) {
+            (Some((_, pinned)), Some((_, was))) => {
+                json_normal_form(pinned).is_some_and(|form| Some(form) == json_normal_form(was))
+            }
+            _ => false,
+        }
+    })
 }
 
 /// The two arguments of `self.assertEqual(first, second)`, split at the one
@@ -554,3 +635,6 @@ fn plain_key_subscript(text: &str) -> Option<&str> {
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
     })
 }
+
+#[cfg(test)]
+mod tests;

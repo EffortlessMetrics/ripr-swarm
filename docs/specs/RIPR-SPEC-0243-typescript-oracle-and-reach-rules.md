@@ -55,6 +55,7 @@ Linked issues:
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
+- #20960 (a function attached to a top-level function is a node of the entry graph; rule 2)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
@@ -498,6 +499,34 @@ focused suite keeps its reading, also beside a focused sibling, where the
 runners disagree. A file that imports `node:test` keeps its reading: that
 runner honours `only` just under `--test-only`. A member named `only` on
 any other object is not a focus.
+
+Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
+the files its `test.include` patterns match (by default
+`**/*.{test,spec}.?(c|m)[jt]s?(x)`) minus those its `test.exclude` patterns
+match, relative to the config's directory. A test file that imports `vitest`
+and that the one readable config above it leaves out is read under this rule
+with that selection as its guard: indexed for reach, no assertion kept, and
+the limitation says the file is outside what the config runs. The config is
+read only when it is the single `vitest.config.*` (or, without one, the
+single `vite.config.*`) of the nearest directory that has one, no directory
+above holds another, no workspace file is named like a second Vitest setup,
+its default export is an object literal or one `defineConfig` call around
+one, and its `include` and `exclude` are arrays of string literals in a glob
+dialect read exactly (`*`, `?`, whole-segment `**`; `include` also brace and
+`?(..)` / `@(..)` groups). A spread, `extends`, `mergeConfig`, a moved
+`root` or `dir`, `projects`, `workspace`, `includeSource`, `typecheck`, a
+negated or non-literal pattern, a `package.json` script that runs `vitest`
+with a file filter, `--config`, `--root`, `--dir` or `--project` or after a
+`cd`, a path
+segment that starts with `.`, or another workspace file that loads the test
+file keeps the earlier reading. So does a project where the `package.json`
+beside the config does not run `vitest` in a plain form, or where another
+`package.json` between the file and the root runs it: Vitest's root is the
+directory it is started in, and it looks for its config from there upward,
+so only a script beside the config is known to read it with these patterns.
+Title filters (`testNamePattern`), files
+that use Vitest globals without importing it, and Jest configs are not read
+by this rule.
 
 **Rule 21. A test registered in a loop over data static analysis cannot enumerate is reached, never credited (#10501).**
 A `test` / `it` call (or a `describe` holding them) inside a `for...of`,
@@ -967,7 +996,10 @@ Each assertion expression is tried in this order; the first match wins:
 3. execution-context receiver `<first param>.<method>(...)`, only when
    the callback has a first parameter that does not shadow an imported
    assertion binding;
-4. `node:assert` or chai `assert` through an imported binding.
+4. `node:assert` or chai `assert` through an imported binding. A value
+   import of the `assert` export of `vitest` is chai's `assert` (Vitest
+   re-exports it, #20504); a type-only import, a re-export and another
+   export under that name are not.
 
    An un-awaited, un-returned statement `expect(..).resolves|rejects..`
    collects nothing and reads `static_unknown` (#11535): the promise settles
@@ -1430,7 +1462,10 @@ parameter or declaration named `Error`) is unread (amended 2026-12-13,
 #18868). The changed throw is left out of the owner's other sites by
 the changed file line when the owner source line is known; when several
 throws share that line, the owner is unread for this guard (amended
-2026-12-20, #19522). An anchored regex credits only when ripr can match it as a plain literal
+2026-12-20, #19522). A parameter named `reject`, as in
+`new Promise((resolve, reject) => ...)`, throws nothing and is not a site.
+A `reject` handed on (`.catch(reject)`, `fail = reject`) is one, because it
+forwards an error ripr cannot read (amended 2026-12-24, #19416). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as
@@ -1459,9 +1494,11 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
 - The class reads the strongest assertion, over every oracle-eligible
   related test that observes an owner call, whose kind matches the seam
   family under RIPR-SPEC-0104. Ties keep the first one seen.
-- `related_tests[].oracle_kind` and `oracle_strength` report each test's
-  own strongest assertion, not family-filtered. They describe the test,
-  not the class decision.
+- Under RIPR-SPEC-0224, `related_tests[].oracle_kind` and
+  `oracle_strength` describe the strongest assertion in the relevant
+  family. Ties prefer the later source line. If none matches, the row
+  reports an unknown oracle. A literal expectation can still fail the
+  discrimination check below while the assertion itself remains strong.
 - `oracle_confidence` is high for a strong oracle with a literal expected
   value, medium for any other strong or medium oracle, low for weak or
   smoke, and unknown otherwise. A single string message stored as an error
@@ -1893,6 +1930,18 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Functions attached to a function (#20960).** `fn.member = (...) => ...`
+   (or a function expression) at the top level, on a function this module
+   declares, is a node of the same graph, and `fn.member(...)` is an edge to
+   it, so `export const match = (glob) => match.makeRe(glob)` with
+   `match.makeRe = (glob) => parse(glob)` reaches `parse` in two edges. The
+   property must be written exactly once in the module and never deleted; the
+   module may use `fn` only by calling it, naming its properties and exporting
+   it (`Object.assign(fn, x)`, `patch(fn)` and `fn[key] = x` could replace the
+   property), and never assigns it again; the calling function must not bind
+   the name itself. A mention that names a property of a function
+   (`parse.fast(input)`) no longer hides a bare call of it in the same scope.
+   The hop bounds and the ceiling of an entry relation are unchanged.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
    on its first row (`const reserved = new Set([`) and only closed on its
@@ -2116,6 +2165,21 @@ not parse, `automock` and automatic `__mocks__` are not modelled. A nearer
 config of another project is not told apart from the one that governs:
 applying both can only withhold a relation.
 
+Runner alias stubs (#20821): a runner config that sends an imported
+specifier to another workspace file replaces the module for every test file
+under the config's directory, exactly like a setup-file mock of that
+specifier. Read, at any depth of the same configs: `alias` as an object or as
+`{ find, replacement }` entries, and `moduleNameMapper`. The first entry that
+matches the specifier decides. A key is literal text, or a regular expression
+of literal text around at most one `(.*)` or `(.+)` group; a target is a
+literal path, `resolve(__dirname, ...)`, `new URL(..., import.meta.url)` or a
+`${__dirname}/...` template. The relation is withheld only when the target
+names an existing workspace file that is not the module the specifier
+resolves to, does not load that module through a relative import, and lies
+outside the package the specifier names. An alias onto the package's own
+source keeps its credit, and an unreadable key or target proves nothing. Only
+specifiers the test file itself imports are read.
+
 Replaced methods (#15950, #6980): an instance method (not a getter, which
 has the wider #13726 rule, and not a constructor) or a static method has no
 tier-1 relation when the test file may replace the member. That is: the
@@ -2307,6 +2371,12 @@ namespace import, `import { default as u2 }`, a `require()`, or a dynamic `impor
 the relation, since it could reach the sibling outside `local.member(` calls
 (`u2.extend()`, `ns.default.extend()`, `extend()`); this is a blanket
 fail-closed rule, not a check of which names the second binding uses (#13750).
+A discarded method call such as `logger.require(message);` is not by
+itself evidence of a dynamic module load (#18679). This exception requires
+an ambient receiver and one identifier argument, with no other mention of
+the receiver or `require` in the file. A bare `require(message)`,
+a module receiver, signs of a loader alias, a literal specifier or a call
+whose result is used keeps the previous load check.
 A second binding that names a barrel counts too (#14083 A4): a named import
 whose name the barrel's re-exports resolve to the owner's module
 (`import { extend } from '../src/index'` where the index has
@@ -3022,7 +3092,8 @@ the rule only withdraws credit and never adds any. The changed return must
 be at the owner's own function level (no earlier arrow, `function` or
 method head, since a nested parameter can shadow the owner's), the observed
 value may call nothing but the owner directly, and `0` versus `-0` counts
-as different values.
+as different values. An additional mixed-case probe can distinguish case conversions
+when the asserted printable ASCII inputs contain no letters (#18256).
 
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
@@ -3046,9 +3117,31 @@ the multiplier's spelling alone reads `infection_unknown` (#11034).
 The adapter makes no assumption about the binding of `Math`. Rounding can
 leave a tested result unchanged. For example, multiplying 2 by either
 0.9 or 0.8 and rounding down gives 1. This rule requires the same bare
-identifier and one unsigned decimal multiplier. It leaves exact assertions
-and arithmetic outside the call, such as `amount - 10`, on their existing
-paths. A proven unentered branch still takes precedence.
+identifier and one unsigned decimal multiplier. A proven unentered branch
+still takes precedence. Arithmetic outside the call, such as `amount - 10`,
+keeps its existing reading.
+
+An exact assertion can also miss the edit. At 2 the usual nearby inputs
+all yield the same rounded result in both versions. For this one change,
+try the ceiling of the reciprocal of the absolute
+difference between the factors, capped at `Number.MAX_SAFE_INTEGER`.
+For example, multiplying 2 by either 0.9 or 0.9000000000000001 and
+rounding down gives 1. At the cap, the two rounded results differ by 1.
+If the estimate exceeds the cap and the results still agree there, try
+`2^52`, the largest safe power of two. For 0.3 and 0.30000000000000004,
+the products round down alike at the cap but differ at `2^52`.
+Use a probe only if the evaluator confirms different results. A probe
+establishes that some input separates the versions. Only the actual
+asserted inputs determine whether the tests do. When all such results
+agree, the finding reads `infection_unknown` without an assertion repair.
+An exact check at 20 still distinguishes 18 from 16.
+
+This check requires a single-line replacement in a module containing
+only one exported function, its one parameter and the returned expression.
+It requires a direct owner call and declines a shadowed `Math`, parameter
+writes and references in the oracle files that could replace the global.
+It does not inspect external runtime setup. The existing literal grid
+remains available outside this case.
 
 The `String` / `JSON.stringify` fold holds only for the built-in globals. It
 is refused, and the existing verdict kept, when an owner parameter is named
@@ -3117,6 +3210,21 @@ reassigned in the owner, an operand the evaluator cannot read (a loop variable,
 a field, another call) or a different operator keeps the existing verdict. The
 rule only withdraws credit: a separating input such as `add(5)` pinned to `10`
 stays `exposed`.
+
+A strict numeric expectation can also fail on **both** versions (#6594).
+For `return amount - 10` changed to `return amount - 20`, a call
+`price(150)` returns 140 before and 130 after. A test expecting 131
+fails twice. The finding reads `weakly_exposed` if every strong assertion
+on an oracle-eligible test is a direct `toBe`, `toEqual` or `toStrictEqual`
+check of this kind. A pin of either 140 or 130 keeps its credit.
+
+This check requires one changed line, a module containing only the exported
+synchronous function, and one ordinary parameter. Each return adds or
+subtracts a constant from that parameter. The input, constant and expected
+value must each be an unsigned decimal integer within the 32-bit range.
+A named import must identify the owner file unambiguously. A wrapped
+result, an unknown value, an ambiguous import or another strong observation
+outside this shape keeps the previous verdict.
 
 The converse grants credit in one narrow case (#16325). A changed
 conditional that gains a comparison clause (`years >= 5 ? 20 : 0` to
@@ -3282,8 +3390,10 @@ operator (`a + true ? ...`) and an `&&` / `||` operand in a value position
 (`return name || fallback.label`, which returns the operand's value rather
 than its truth, so `name || true` changes the result for any input where the
 operand is not exactly `true`) are not read (#18632 review). Nor is a
-condition that may have a side effect: an increment or decrement, `new`,
-`await`, `yield`, `delete`, a call or a tagged template (`++count ? ...` or
+condition that may have a side effect. This includes ordinary and compound
+assignments at any depth, optional calls such as `next?.()` (#18679),
+increments and decrements, `new`, `await`, `yield`, `delete`, calls and tagged
+templates (`++count ? ...` or
 `if (it.next().done)` becoming `true` also drops the effect, so every input
 can tell the versions apart); `typeof (x)` and `void (x)` are not calls.
 A getter owner is not read: its inputs are receiver state, and a getter call
@@ -3419,12 +3529,21 @@ The condition's truthiness is read from a literal argument (a non-empty string,
 a non-zero number or `true`); a condition, argument, return position behind a
 guard, or enclosing expression the evaluator cannot decide is no witness, so
 the rule fails closed. It only withdraws credit; it never adds any. The
-missing evidence names the removed arm only when the change is shown to be that
-one line: the file's whole diff is the one replacement, or the owner holds one
-aligned replacement and every other edit in the file is an aligned replacement
-outside it. Otherwise the arm may have moved to another changed line (a guard
+missing evidence names the input that selected the removed arm only when the
+owner's change is shown to be that one line: the file's whole diff is the one
+replacement, or the owner holds one aligned replacement and every other edit in
+the file is an aligned replacement outside it. It speaks about the changed line
+only and does not say the arm is gone from the program: the arm may live on in
+a changed callee, a sibling method or another file, or an earlier guard or a
+default may already handle that input, and it says that the asked-for case is
+then no use. Otherwise the arm may have moved to another changed line (a guard
 above the `return`), so the line keeps its withheld credit and says that other
-lines changed, without naming a removed arm or an input (#20257).
+lines changed, without naming a removed arm or an input. In both cases no
+missing discriminator is named, so no repair packet is offered: the only call
+ripr could borrow for its target shape is one the related test already makes,
+and it is not shown to tell the versions apart. The next step asks for an input
+on which the versions differ and says the edit may be behavior-preserving when
+there is none (#20257).
 
 ### Static limits
 
@@ -3516,6 +3635,14 @@ another way are refused on purpose: `require.main === module`, UMD
 `process.mainModule` all make `module.exports` unknowable, as do
 `arguments`, a `require` that is not called directly (`const r = require`,
 `require['main']`), bracket access on `process` and the string `'module'`.
+Two reads are not routes to the module object and are read as blank by the
+gate, by their parsed spans (#20506). An `arguments` reference inside a
+non-arrow function is that function's own object, not the CommonJS wrapper's,
+so only module-level `arguments` (and arrows there) refuses; a file that names
+`callee` or `caller` keeps the refusal for every `arguments`, since sloppy
+`arguments.callee.caller.arguments` walks back to the wrapper. `module.exports`
+passed whole as a call argument (`populate(module.exports, codes)`) hands the
+callee the exported value, which it can decorate but not replace.
 The gate must hold on two masks, the regex-aware one and a division-only one,
 so a `/` the regex heuristic misreads (`t! / 2`, `a = {} / 2`) cannot hide a
 write. A named import or member of a function export (`const { triple } =
@@ -4434,6 +4561,20 @@ the masker.
     `delete` or `Reflect.deleteProperty` (including an owner-side
     `delete (Cached as any).prototype.value`), and rebinds spelled through
     `eval`.
+    A leading pass-through also qualifies (2026-12-25, #20623): a top-level
+    `if (p instanceof Class) return p;`, braced or not and with no `else`,
+    ahead of the `new Class(...)` returns, where `p` is a plain parameter with
+    no default value that the function never assigns. Both paths then yield an
+    instance of the class. The class name may also appear inside a parameter's
+    type annotation (`input: number | Colord`), which is erased; a parameter,
+    destructured name or default value spelled like the class still refuses. A
+    negated or compound guard, a guard on anything but a parameter, a guard
+    that names another class or returns another value, and a guard body with
+    anything beside the `return` refuse as before. The value passed through
+    may be an instance of a subclass that overrides the member, so a factory
+    with a guard refuses when its file writes `extends Class` anywhere, or
+    mentions `hasInstance`. Known limit: a subclass declared in another file
+    (the test file included) and passed to the factory is not detected.
     A bodiless class method (a TypeScript overload signature, an `abstract`
     method, or a `declare class` member) defines nothing at runtime and is
     not an owner (#18442). The overloaded implementation is then the only
@@ -5526,8 +5667,7 @@ keys); do not take the next number.
   one character. An array, object or function literal argument is
   truthy, is never strictly equal to a primitive literal, and is never loosely
   equal to `null` or `undefined`; other loose comparisons coerce and stay
-  unread. A non-literal argument, a rewritten parameter and every other member
-  read keep the verdict.
+  unread. A non-literal argument or a rewritten parameter keeps the verdict.
   `crates/ripr/tests/typescript_argument_shape_guard.rs` holds the
   production-path positives and negatives, with the fixture pairs
   `typescript_text_length_guard_skipped_input` /
@@ -5612,6 +5752,15 @@ keys); do not take the next number.
   `typescript_each_row_enters_guard` and
   `typescript_inlined_helper_leaves_guard_unmet` /
   `typescript_inlined_helper_enters_guard`.
+- #18593: for a stable parameter bound to a plain string literal, `p[n]`
+  reads one UTF-16 code unit at a nonnegative decimal index with no leading
+  zeroes. The reader leaves an out-of-range index, a surrogate code unit,
+  a computed index or an escaped string unknown. This reading requires a
+  plain argument list of literals, parameters without defaults or destructuring,
+  and no `arguments`, `eval`, `with` or escapes in the owner. Otherwise the
+  original binding or its position can be uncertain. The CLI tests in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` cover both arms of
+  the decision and a test containing calls on both sides.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
@@ -6144,7 +6293,9 @@ keys); do not take the next number.
   that keeps `exposed`, the true-arm collapse, a guarded return and a
   conditional inside a larger expression (both withheld), a changed false
   arm only, and arms that differ only by whitespace inside a string, a nested
-  template or a regex literal (still a collapse, withheld when not entered). Fixtures `typescript_vitest_collapsed_ternary_unentered` and
+  template or a regex literal (still a collapse, withheld when not entered),
+  and, for #20257, an arm that moved into a guard or a changed callee and the
+  absence of a repair packet. Fixtures `typescript_vitest_collapsed_ternary_unentered` and
   `typescript_vitest_collapsed_ternary_entered_control` pin the production
   `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
 

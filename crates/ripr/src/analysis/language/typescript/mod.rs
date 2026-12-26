@@ -138,6 +138,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
@@ -250,6 +251,7 @@ mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
+mod vitest_config_selection;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
@@ -290,6 +292,7 @@ mod row_evidence;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
 #[cfg(test)]
@@ -866,6 +869,8 @@ impl TypeScriptAdapter {
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
+        // Test files whose source names `node:test` (#20823).
+        let mut files_naming_node_test = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
         let mut extraction_gaps: Vec<TypeScriptTestExtractionGap> = Vec::new();
@@ -877,6 +882,7 @@ impl TypeScriptAdapter {
         // reach, never credited; one gap per test file.
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
         let mut node_test_selection = node_test_selection::NodeTestSelection::default();
+        let mut vitest_config_selection = vitest_config_selection::VitestConfigSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -1311,10 +1317,21 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|import| import.source == "node:test")
                 });
-                if loads_node_test
-                    && let Some(condition) =
-                        node_test_selection.unselected(&options.root, relative, &source_cache)
-                {
+                // #17986: the same for a Vitest file the project's Vitest
+                // config leaves out.
+                let loads_vitest = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "vitest")
+                });
+                let unselected = if loads_node_test {
+                    node_test_selection.unselected(&options.root, relative, &source_cache)
+                } else if loads_vitest {
+                    vitest_config_selection.unselected(&options.root, relative, &source_cache)
+                } else {
+                    None
+                };
+                if let Some(condition) = unselected {
                     for test in &mut tests {
                         if test.conditional_registration.is_none() {
                             test.conditional_registration = Some(condition.to_string());
@@ -1340,6 +1357,9 @@ impl TypeScriptAdapter {
                 }
                 if let Some(local) = &facts.export_facts.plain_require_local {
                     plain_require_locals.insert(relative.clone(), local.clone());
+                }
+                if source.contains("node:test") {
+                    files_naming_node_test.insert(relative.clone());
                 }
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
@@ -1398,11 +1418,20 @@ impl TypeScriptAdapter {
 
         // Setup mocks affect module resolution for every test under their config.
         // Track local registrations separately for finding-level guidance.
-        let local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
+        let mut local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
             &mut all_tests,
+        );
+        // A runner alias onto a stub replaces the module the same way (#20821).
+        runner_alias_stubs::apply_runner_alias_stubs(
+            &options.root,
+            &workspace_files,
+            &source_cache,
+            alias_map_ref,
+            &mut all_tests,
+            &mut local_mock_counts,
         );
         reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
 
@@ -2065,11 +2094,21 @@ impl TypeScriptAdapter {
                         }
                         _ => VerifyRoute::ChangedPackage,
                     };
+                    // #20823: `@types/node` alone does not make `node:test`
+                    // the runner of a test file that never names it.
+                    let names_node_test = best_test
+                        .as_ref()
+                        .is_none_or(|(file, _)| files_naming_node_test.contains(file));
+                    let test_package =
+                        test_package.map(|discovery| discovery.for_test_file(names_node_test));
                     let verify_discovery = match route {
-                        VerifyRoute::ChangedPackage => Some(&pkg_discovery),
-                        VerifyRoute::TestPackage => test_package.as_ref(),
+                        VerifyRoute::ChangedPackage => {
+                            Some(pkg_discovery.clone().for_test_file(names_node_test))
+                        }
+                        VerifyRoute::TestPackage => test_package.clone(),
                         VerifyRoute::NoRoute => None,
                     };
+                    let verify_discovery = verify_discovery.as_ref();
                     match verify_discovery {
                         Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
                         // No package names a runnable route: the related test's

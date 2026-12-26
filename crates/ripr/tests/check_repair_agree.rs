@@ -1250,6 +1250,75 @@ fn pilot_adds_no_check_clause_when_check_leads_with_the_same_gap() -> Result<(),
     Ok(())
 }
 
+const PRICING_ONE_TEST: &str = "use ar::discount;\n\n#[test]\nfn small_rate_is_kept() {\n    assert_eq!(discount(0.2), 0.2);\n}\n";
+
+/// #16230: the same commit with only the small-rate test. No test enters the
+/// `if`, so pilot withholds the capped return as unclear and never ranks it,
+/// while `ripr check` still reads the changed return as weak and leads with
+/// it. Pilot leads with the unreached `label`, so it must say that check
+/// reads the spot it holds back as a gap.
+#[test]
+fn pilot_names_checks_reading_of_a_changed_spot_it_withholds() -> Result<(), String> {
+    let new = PRICING_OLD
+        .replace("        0.5\n", "        0.6\n")
+        .replace("\"total: ", "\"Total: ");
+    let repo = Repo::create(PRICING_OLD, &new, PRICING_ONE_TEST)?;
+    let check = repo.ripr(&["check"])?;
+    let (_, start) = check
+        .split_once("Start here:")
+        .ok_or_else(|| format!("check named no starting point:\n{check}"))?;
+    assert!(
+        start.contains("File: ./src/lib.rs:3") && start.contains("Static exposure: weak"),
+        "precondition, check leads with the weak changed return:\n{check}"
+    );
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("src/lib.rs:10 label") && pilot.contains("withheld: 1 spot"),
+        "precondition, pilot leads with the unreached label and withholds one spot:\n{pilot}"
+    );
+    let clause = "`ripr check` reads 1 other changed spot as a gap, which pilot holds back because its whole-spot reading cannot tell";
+    let line = pilot_change_line(&pilot)?;
+    assert!(
+        line.contains("part of it (this gap is on a line changed since HEAD~1)")
+            && line.contains(clause)
+            && line
+                .contains("so check's Start here can name a different gap: run ripr check --root "),
+        "pilot must name check's reading of the changed spot it withholds:\n{pilot}"
+    );
+    assert_eq!(
+        line.matches("run ripr check --root ").count(),
+        1,
+        "the line names the check command once:\n{pilot}"
+    );
+    let md = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.md"))
+        .map_err(|e| e.to_string())?;
+    assert!(
+        md.contains(clause),
+        "the Markdown summary carries the same clause:\n{md}"
+    );
+    Ok(())
+}
+
+/// #16230 control: the withheld capped return is off the change when only
+/// `label` changed, so check has no reading of it and pilot adds no clause.
+#[test]
+fn pilot_adds_no_check_clause_for_a_withheld_spot_off_the_change() -> Result<(), String> {
+    let new = PRICING_OLD.replace("\"total: ", "\"Total: ");
+    let repo = Repo::create(PRICING_OLD, &new, PRICING_ONE_TEST)?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("src/lib.rs:10 label") && pilot.contains("withheld: 1 spot"),
+        "precondition, pilot leads with the unreached label and withholds one spot:\n{pilot}"
+    );
+    let line = pilot_change_line(&pilot)?;
+    assert_eq!(
+        line.trim(),
+        "current change: part of it (this gap is on a line changed since HEAD~1)",
+        "{pilot}"
+    );
+    Ok(())
+}
+
 /// #16082: on a clean checkout of the comparison base, bare human `ripr
 /// check` analyzes the last commit. Repair, stub and pilot scope to that same
 /// range, so the committed weak change keeps the agreement the uncommitted
