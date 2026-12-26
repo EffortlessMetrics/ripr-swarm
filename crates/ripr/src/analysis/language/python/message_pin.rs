@@ -599,8 +599,8 @@ fn owner_body<'a>(
     None
 }
 
-/// Whether every owner call of the candidate's strong assertions is proven to
-/// reach the `raise` that starts at `raise_line` (#17016).
+/// Whether every owner call of the candidate's strong assertions is established
+/// to reach the `raise` that starts at `raise_line` (#17016).
 fn every_call_reaches(
     owner: &PythonOwner,
     source: &str,

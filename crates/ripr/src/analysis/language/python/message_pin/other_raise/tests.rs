@@ -83,7 +83,7 @@ fn a_pattern_that_may_reach_the_raise_keeps_its_credit() {
 }
 
 #[test]
-fn a_test_proven_to_reach_the_raise_keeps_its_credit() {
+fn a_test_established_to_reach_the_raise_keeps_its_credit() {
     // Every raise holds the pattern before the edit; `check(-1)` can only hit
     // the first one, so its new message fails the test (#17016).
     let reached =
@@ -91,7 +91,7 @@ fn a_test_proven_to_reach_the_raise_keeps_its_credit() {
     let old = Some("            \" and too large\"");
     assert!(reads(SPREAD, 5, old, reached).is_none());
     assert!(reads(ONE_LINE, 3, None, reached).is_none());
-    // Without that proof the other raise may answer.
+    // Without that the other raise may answer.
     let unread = "    with pytest.raises(ValueError, match=\"too large\"):\n        check(int(\"10\"), \"a\")\n";
     assert!(reads(SPREAD, 5, old, unread).is_some());
     assert!(reads(SPREAD, 5, old, LARGE).is_some());

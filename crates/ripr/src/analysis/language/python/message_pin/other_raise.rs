@@ -19,8 +19,8 @@
 //! that reach it, and a test that reached it would see its message and fail.
 //! So when no `match=` pattern of the related tests can match that message,
 //! and each can match another `raise` of the function, or neither the old nor
-//! the new message, the edit earns no credit. A test whose every call is proven
-//! to reach the changed `raise` keeps its credit: the new message fails it.
+//! the new message, the edit earns no credit. A test whose every call is
+//! established to reach the changed `raise` keeps its credit: the new message fails it.
 //!
 //! The whole statement is read from the owner's source. Its class has to keep
 //! its message, no `try` or `with` of the owner may enclose it, and the tests
@@ -85,7 +85,7 @@ pub(in crate::analysis::language::python) fn python_other_raise_gap(
             if !misses(&message.text) || !(elsewhere || never) {
                 return None;
             }
-            // A test proven to reach the changed `raise` reads its message, so
+            // A test established to reach the changed `raise` reads its message, so
             // the new one fails it, whatever another raise says (#17016).
             if !never
                 && *reaches.get_or_insert_with(|| {
