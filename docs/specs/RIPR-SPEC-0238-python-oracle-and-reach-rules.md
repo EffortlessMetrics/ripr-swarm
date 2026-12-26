@@ -3464,32 +3464,6 @@ the first matching row wins (reach / observe / discriminate):
 | 7 | strong otherwise (orthogonal or error-path gate) | `weakly_exposed` | yes / weak / weak |
 | 8 | weaker than strong | `weakly_exposed` | yes / weak / weak |
 
-Row 5 applies to a free function whose edit only changes default values.
-Every strong related test must call the function and pass every changed
-parameter in each call it makes (#20448). The calls read are bare calls, calls
-through an import alias or a module receiver (`lib.clip(text, 3)`), and the
-same calls in the test-file helpers and fixtures the test uses. Row 5 does
-not apply, and the credit stays, when a test can use the default another way:
-
-- the test names the function anywhere but in such a call (`f = lib.clip`,
-  `partial(lib.clip)`, `getattr(lib, "clip")`), or a call holds `*args` or
-  `**kwargs`;
-- the function calls itself, directly or through its own module, without the
-  parameter;
-- the test, a helper or a fixture names something of the same file that holds
-  a use of the function other than a call passing every changed parameter: a
-  function or method (with its decorators and parameter defaults), a class for
-  its constructor, other protocol methods and class body, or a name a module
-  statement binds or changes (`short = clip`, `FNS = {"c": clip}`,
-  `ROWS.append(clip(X))`). Whatever names one of those counts in turn. A use
-  inside an f-string counts, and so does the quoted name in a file that looks
-  names up (`globals()["clip"]`);
-- the test names something of another file that can run the function. Only the
-  calls and references of that file's functions are known, so each of them
-  counts; every function of a file that imports the function's module as an
-  object counts; and so does a name that is no function, class or import of a
-  file that imports the function, since it may hold a result.
-
 A changed signature default can be a fallback for an indexed lookup
 (#5573). For a single return of `items[i] if i < len(items) else default`
 or `next(islice(items, i, None), default)`, a strong check on an in-range
