@@ -5655,7 +5655,7 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
 /// #21677: a constructor call is reused for the receiver only from a test
 /// module that imports the owner's module, and only from a `#[test]`
 /// function that is an item of that module. Each refusal has a twin that
-/// differs in that one element and does reuse the call.
+/// keeps the element under test and does reuse the call.
 #[test]
 fn receiver_reuse_needs_an_import_and_a_module_level_test() -> Result<(), String> {
     let owner = "pub struct Vec { cap: usize }
@@ -5759,10 +5759,19 @@ fn free_function_copy_refuses_a_leading_double_colon_call() -> Result<(), String
     let nested = format!(
         "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    fn outer() {{\n        #[test]\n        fn computes() {{\n            assert_eq!(tax(77, 5), 77);\n        }}\n    }}\n}}\n"
     );
+    // Nor does one in a module declared inside a `const` block; the same
+    // module as an item of the test module is collected.
+    let in_module = |open: &str, close: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n{open}    mod hidden {{\n        #[test]\n        fn computes() {{\n            assert_eq!(tax(77, 5), 77);\n        }}\n    }}\n{close}}}\n"
+        )
+    };
     let sources = [
         (module("tax(77, 5)"), true),
         (module("::tax(77, 5)"), false),
         (nested, false),
+        (in_module("", ""), true),
+        (in_module("    const _: () = {\n", "    };\n"), false),
     ];
     for (source, expected) in sources {
         let call = source.as_str();

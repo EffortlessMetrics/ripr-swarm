@@ -736,7 +736,8 @@ In order:
    another function, a `const` block or an impl), and
    the module imports the owner's module or type as a plain unattributed
    item (`use super::*;`, `use super::Type;` or `use super::Type::{self};`),
-   or the calling test does so in a plain `use` statement of its own body,
+   or the calling test's own body holds exactly `use super::*;`,
+   `use super::Type;` or `use super::Type::{self};` as a plain statement,
    since without it the call may name a prelude type such as `Vec` (#21677);
    the call is copied with its arguments;
 2. a no-argument constructor named `new`, `empty` or `default`, in that order;
