@@ -23,16 +23,20 @@
 //!   diff with a text no removed line carries. A body of moved old code stops
 //!   running for the observed inputs, which a test can notice;
 //! - every strong related call binds readable inputs and `X` is provably false
-//!   for each of them;
-//! - the owner does not call itself, so no other input arrives from inside.
+//!   for each of them, with every operand of an `and` / `or` read: an operand
+//!   that cannot be read may raise, which a test notices;
+//! - the owner does not call itself, so no other input arrives from inside;
+//! - the owner is named nowhere but in those calls and in import lines. A
+//!   helper, a fixture, another function, an alias, `partial`, `getattr` or a
+//!   test with a weaker assertion may pass an input no row holds.
 //!
 //! Anything else keeps the existing verdict.
 
-use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{strong_owner_call_rows_expanding_loops, unrebound_constants};
 use super::guard_activation::GuardedArmGap;
 use super::related_tests::PythonRelatedCandidate;
+use super::{PythonOwner, PythonTest};
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
 
 /// The condition of a one-line `if X:` header.
@@ -87,7 +91,9 @@ pub(super) fn added_if_arm_is_all_new(
                 && !(indent == header_indent
                     && (trimmed.starts_with("elif ")
                         || trimmed.starts_with("elif(")
-                        || trimmed.starts_with("else")));
+                        || trimmed
+                            .strip_prefix("else")
+                            .is_some_and(|rest| rest.trim_start().starts_with(':'))));
         }
         if !is_added(index + 1) || removed_has(trimmed) {
             return false;
@@ -96,6 +102,98 @@ pub(super) fn added_if_arm_is_all_new(
     }
     body_lines > 0
 }
+
+/// How often `name` stands in `text` as a whole identifier.
+fn mentions(text: &str, name: &str) -> usize {
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    text.match_indices(name)
+        .filter(|(start, _)| {
+            let end = start + name.len();
+            (*start == 0 || !is_ident(text.as_bytes()[start - 1]))
+                && !text.as_bytes().get(end).is_some_and(|byte| is_ident(*byte))
+        })
+        .count()
+}
+
+/// Whether the workspace names the owner only on its own `def` line, on
+/// import lines and inside test functions. Any other mention (a helper, a
+/// fixture, another production function) may call it with an input no test
+/// call row holds.
+pub(super) fn owner_named_only_in_tests<'s>(
+    owner: &PythonOwner,
+    sources: impl Iterator<Item = (&'s std::path::Path, &'s str)>,
+    tests: &[PythonTest],
+) -> bool {
+    let name = owner.name.as_str();
+    if name.is_empty() {
+        return false;
+    }
+    for (file, source) in sources {
+        if !source.contains(name) {
+            continue;
+        }
+        let own_file = file == std::path::Path::new(&owner.file);
+        for (index, line) in source.lines().enumerate() {
+            if mentions(line, name) == 0 {
+                continue;
+            }
+            let number = index + 1;
+            let trimmed = line.trim_start();
+            let own_def = own_file
+                && (owner.start_line..=owner.end_line).contains(&number)
+                && trimmed
+                    .strip_prefix("async ")
+                    .unwrap_or(trimmed)
+                    .strip_prefix("def ")
+                    .is_some_and(|rest| rest.trim_start().starts_with(name));
+            let import = trimmed.starts_with("from ") || trimmed.starts_with("import ");
+            if own_def || import {
+                continue;
+            }
+            let in_test = tests.iter().any(|test| {
+                test.file == file
+                    && (test.line..test.line + test.body_text.lines().count()).contains(&number)
+            });
+            if !in_test {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether every mention of the owner in a test is one of the calls `rows`
+/// read. A test without a strong row, an alias, `partial`, `getattr` or a
+/// second call on the line may run the owner with an input no row holds.
+fn every_test_mention_is_a_row(
+    owner: &PythonOwner,
+    tests: &[PythonTest],
+    rows: &[super::boundary::CallRow],
+) -> bool {
+    tests.iter().all(|test| {
+        let mut spellings = vec![owner.name.as_str()];
+        spellings.extend(
+            test.imports
+                .iter()
+                .filter(|import| import.imported == owner.name)
+                .map(|import| import.alias.as_str()),
+        );
+        test.body_text.lines().enumerate().all(|(offset, line)| {
+            let named: usize = spellings.iter().map(|name| mentions(line, name)).sum();
+            named == 0
+                || named
+                    <= rows
+                        .iter()
+                        .filter(|row| row.file == test.file && row.line == test.line + offset)
+                        .count()
+        })
+    })
+}
+
+/// How the reason of an added-condition gap starts; the classifier words the
+/// finding by it.
+pub(super) const ADDED_CONDITION_REASON: &str =
+    "no strong related test input satisfies the added condition";
 
 /// Evidence that the added `if` header at the 1-based `header_line` holds for
 /// no strong related call. The caller establishes that the arm is all new
@@ -106,6 +204,7 @@ pub(super) fn python_added_condition_gap(
     header_line: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    tests: &[PythonTest],
 ) -> Option<GuardedArmGap> {
     if owner.term_facts.calls_own_name() {
         return None;
@@ -116,18 +215,30 @@ pub(super) fn python_added_condition_gap(
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
-    if rows.is_empty() || gaps {
+    if rows.is_empty() || gaps || !every_test_mention_is_a_row(owner, tests, &rows) {
         return None;
     }
-    let never_holds = rows.iter().all(|row| {
+    let holds = |text: &str, row: &super::boundary::CallRow| {
         super::guard_atoms::guard_condition_holds(
             owner,
-            &condition,
+            text,
             header_index,
             row,
             &constants,
             owner_source,
-        ) == Some(false)
+        )
+    };
+    // Python stops at the first operand that decides the condition, and an
+    // operand it does evaluate may raise. Only a condition whose every
+    // operand is read is shown to leave the call on its old path.
+    let operands: Vec<&str> = super::guard_atoms::split_top_level(&condition, " or ")
+        .into_iter()
+        .flat_map(|disjunct| super::guard_atoms::split_top_level(disjunct, " and "))
+        .map(str::trim)
+        .collect();
+    let never_holds = rows.iter().all(|row| {
+        holds(&condition, row) == Some(false)
+            && (operands.len() < 2 || operands.iter().all(|operand| holds(operand, row).is_some()))
     });
     if !never_holds {
         return None;
@@ -150,7 +261,7 @@ pub(super) fn python_added_condition_gap(
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     Some(GuardedArmGap {
         reason: format!(
-            "no strong related test input satisfies the added condition `{condition}`, so each observed input runs the code it ran before the change"
+            "{ADDED_CONDITION_REASON} `{condition}`, so each observed input runs the code it ran before the change"
         ),
         discriminator: condition,
         observed_values,

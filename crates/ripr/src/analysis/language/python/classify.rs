@@ -2174,6 +2174,7 @@ fn classify_change_for_owner_inner<'a>(
                                 statement_line,
                                 related_candidates,
                                 &focus,
+                                all_tests,
                             )
                         })
                         .flatten()
@@ -3097,6 +3098,15 @@ fn classify_change_for_owner_inner<'a>(
                 "A strong Python oracle reaches `{}`, but {}; no test input can run the changed line (observation_unverified).",
                 owner.name, gap.reason,
             )
+        } else if gap
+            .reason
+            .starts_with(super::added_condition::ADDED_CONDITION_REASON)
+        {
+            // The added header runs; what no input does is make it true.
+            format!(
+                "A strong Python oracle reaches `{}`, but {} (observation_unverified). Add a test input that satisfies the added condition.",
+                owner.name, gap.reason,
+            )
         } else {
             format!(
                 "A strong Python oracle reaches `{}`, but static evidence does not place a related test input inside the guarding arm `{}`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition.",
@@ -3545,6 +3555,13 @@ fn classify_change_for_owner_inner<'a>(
                 .is_some_and(|gap| gap.no_input_runs)
         {
             "Related tests reach the changed owner, but the changed line sits in a clause that runs under no input.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap.as_ref().is_some_and(|gap| {
+                gap.reason
+                    .starts_with(super::added_condition::ADDED_CONDITION_REASON)
+            })
+        {
+            "Related tests reach the added condition, but no strong related test call makes it true, so only one of its outcomes is observed.".to_string()
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {

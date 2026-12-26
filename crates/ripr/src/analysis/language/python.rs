@@ -2963,6 +2963,17 @@ impl PythonAdapter {
                                             .any(|removed| removed.text.trim() == text)
                                     },
                                 )
+                            })
+                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                            .is_some_and(|owner| {
+                                added_condition::owner_named_only_in_tests(
+                                    owner,
+                                    workspace_read
+                                        .sources
+                                        .iter()
+                                        .map(|(file, source)| (file.as_path(), source.as_str())),
+                                    &all_tests,
+                                )
                             }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,

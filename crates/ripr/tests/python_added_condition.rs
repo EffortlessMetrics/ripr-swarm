@@ -194,3 +194,80 @@ fn an_added_condition_in_a_recursive_owner_keeps_the_verdict() -> Result<(), Str
     let new = "def f(values, limit=0):\n    if limit > 2:\n        return 99\n    if not values:\n        return 0\n    return values[0] + f(values[1:], 3)\n";
     credited(old, new, &["assert f([1, 2]) == 100"])
 }
+
+fn header_class(old: &str, new: &str, test: &str) -> Result<String, String> {
+    let finding = finding(old, new, "if ", test)?;
+    Ok(finding["classification"].as_str().unwrap_or("").to_string())
+}
+
+const DIRECT: &str = "from size import f\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n";
+
+/// An input can arrive by a way no call row holds: the reading stands down.
+#[test]
+fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> {
+    let cases = [
+        // A helper and a fixture in the test file.
+        "\n\ndef helper(n):\n    return f([1], n)\n\n\ndef test_helper():\n    assert helper(3) == -1\n",
+        "\n\n@pytest.fixture\ndef made():\n    return f([1], 3)\n\n\ndef test_made(made):\n    assert made == -1\n",
+        // An alias, `partial`, `map` and `getattr` inside a test.
+        "\n\ndef test_alias():\n    h = f\n    assert h([1], 3) == -1\n",
+        "\n\ndef test_partial():\n    import functools\n    g = functools.partial(f, limit=3)\n    assert g([1]) == -1\n",
+        "\n\ndef test_map():\n    assert list(map(f, [[1]], [3])) == [-1]\n",
+        "\n\ndef test_getattr():\n    import size\n    assert getattr(size, \"f\")([1], 3) == -1\n",
+        // A second test whose check is not an exact one.
+        "\n\ndef test_weak():\n    assert f([1], 3) < 0\n",
+        "\n\ndef test_local():\n    r = f([1], 3)\n    assert r < 0\n",
+    ];
+    for case in cases {
+        let class = header_class(OLD, NEW, &format!("{DIRECT}{case}"))?;
+        if class != "exposed" {
+            return Err(format!("expected the old verdict with {case:?}: {class}"));
+        }
+    }
+    // Another function of the module that calls the owner.
+    let caller = "\n\ndef g(values):\n    return f(values, 3)\n";
+    let class = header_class(
+        &format!("{OLD}{caller}"),
+        &format!("{NEW}{caller}"),
+        "from size import f, g\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n\n\ndef test_g():\n    assert g([1]) == -1\n",
+    )?;
+    if class != "exposed" {
+        return Err(format!(
+            "a caller in the module passes its own input: {class}"
+        ));
+    }
+    Ok(())
+}
+
+/// An operand that cannot be read may raise, which the tests notice.
+#[test]
+fn an_added_condition_with_an_unread_operand_keeps_the_verdict() -> Result<(), String> {
+    for condition in [
+        "values[0] and limit > 2",
+        "1 / limit and values is None",
+        "len(limit) > 0 and values is None",
+    ] {
+        let new = NEW.replace("limit > 2", condition);
+        credited(OLD, &new, &["assert f([1, 2, 3]) == 6"])?;
+    }
+    Ok(())
+}
+
+/// A statement whose name starts with `else` is no `else` arm.
+#[test]
+fn a_following_name_that_starts_with_else_is_no_arm() -> Result<(), String> {
+    let old = "def f(values, limit=0):\n    elsewhere = sum(values)\n    return elsewhere\n";
+    let new = "def f(values, limit=0):\n    if limit > 2:\n        return -1\n    elsewhere = sum(values)\n    return elsewhere\n";
+    refused(old, new, &["assert f([1, 2, 3]) == 6"], "limit > 2")
+}
+
+/// The header runs for every call; what is missing is an input that makes it true.
+#[test]
+fn the_header_message_does_not_say_the_line_is_unexecuted() -> Result<(), String> {
+    let finding = class_of(OLD, NEW, "if ", &["assert f([1, 2, 3]) == 6"])?;
+    let missing = finding["missing"].to_string();
+    if missing.contains("unexecuted") || !missing.contains("satisfies the added condition") {
+        return Err(format!("the header line runs: {finding}"));
+    }
+    Ok(())
+}
