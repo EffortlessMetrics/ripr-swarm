@@ -1411,6 +1411,16 @@ impl ClassifiedProbeEvidence {
                     context.owner_suffix_unchanged,
                 )
             })
+            // #18826: a Display rendering reads the same swapped-back owner.
+            .map(|pin| {
+                pin.confirm_display_sole_change(
+                    context.owner_sole_change.is_some(),
+                    context
+                        .owner_fn
+                        .map_or(std::path::Path::new(""), |owner| owner.file.as_path()),
+                    context.changed_line_counts,
+                )
+            })
             .and_then(|pin| {
                 // #17305: the old text and position of the owner's only changed line.
                 let sole_change = context

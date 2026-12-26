@@ -1001,11 +1001,22 @@ Relations, first match wins (rank, oracle-eligible):
   or `raise` (a raised error answers with its own body). A
   changed `detail` key never earns this credit, because `detail` is the key
   of FastAPI's `HTTPException` and validation (422) error bodies. A
-  whole-body comparison (which can match an error body the
-  changed `return` never produced), another key, a rebound or inline
-  response, an expression around the read, another route or verb, an
-  unidentified or rival application, or an inequality grants no credit
-  (`strong_oracle_observes_route_response`, #13869).
+  whole-body comparison (`response.json() == {...}`) earns the credit only
+  when the expected side is a dict literal of plain `"key": literal`
+  entries with distinct keys and no `**` unpack that holds every changed
+  key at the value the old `return` gave it (`{"total": 190, "count": 3}`
+  before `200 - 10` became `200 - 5`); an error body the changed `return`
+  never produced does not carry the handler's own changed field and value.
+  Such a read skips only the textual changed-element gate (#1290), which
+  would read `client.get("/x")` as a sibling-key `.get`; every other gate
+  still applies. The response may also be the owner's route called inline,
+  `client.get("/price").json()`: one string-literal path argument, no
+  keywords, a known test client receiver of the owner's own application
+  and a verb and path the route accepts (#14149). Another key, a whole body
+  without a changed key or with another value, a rebound response, an
+  inline call with other arguments, an expression around the read, another
+  route or verb, an unidentified or rival application, or an inequality
+  grants no credit (`strong_oracle_observes_route_response`, #13869).
   A handler annotated `-> dict` keeps the credit only while no read
   source may rebind `dict`, which the annotation would then name as a
   response model; this withdraws only those handlers' credit, never an
@@ -1529,7 +1540,24 @@ string; no bracket is open across lines at the changed line or the rebinding
 first later line that mentions the name (a `#` inside a string is not a
 comment) rebinds it at the same depth, on one line, without reading it. Its
 missing-check text says the changed value is replaced before it is read,
-instead of asking for another assertion on the same output. A free-function owner's identity, delta-token and
+instead of asking for another assertion on the same output. A changed store
+into an item or attribute of a parameter (`d["a"] = n` to `d["a"] = n + 1`), a
+module-level object built by a literal, a name declared `global`, or a local
+nothing later mentions reaches no result either when the owner does not read
+the stored slot back, so it earns no result credit (#17962). The proof fails
+open to the existing credit: the store is one one-line statement of the owner's
+own body, both versions store to the same slot (or to two string keys of one
+dict), neither value calls code, and an operator only one version applies has
+number operands in every related call. An augmented store (`d["a"] += n`)
+also needs the value it adds to to be a number, written by the owner or in the
+object the test hands over, because `+=` on any other object may change it in
+place under its other names. Every related test that runs the owner
+must also be unable to see the store: it hands over an object it builds in
+place and reads no more than other keys of it, or nothing after the call runs
+code or names it. A test naming a same-module caller of the owner, a same-file
+test helper that calls the owner, an object whose class intercepts the store or
+is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
+call. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch

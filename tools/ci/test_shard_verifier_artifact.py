@@ -452,6 +452,41 @@ class PackedLink(unittest.TestCase):
             self.assertEqual(flags(TARGET="aarch64-apple-darwin"), [])
             self.assertEqual(flags(PROFILE="release"), [])
 
+    def test_shard_link_setting_yields_to_the_test_profile_and_debug_overrides(self):
+        import textwrap
+        source = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        before, marker, rest = source.partition("      - name: Select link settings for the integration tests\n")
+        self.assertTrue(marker)
+        self.assertIn("      - uses: actions/checkout@", before)
+        self.assertIn("      - name: Restore landed dependency seed", rest)
+        self.assertEqual(source.count("RIPR_PACKED_TESTS_ROOT"), 1)
+        start = "        run: |\n          python3 -I - <<'PY'\n"
+        self.assertTrue(rest.startswith(start))
+        script = textwrap.dedent(rest[len(start):].split("\n          PY\n", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            out = root / "env"
+
+            def setting(profile="debug=0", **overrides):
+                (root / "Cargo.toml").write_text("[profile.test]\n" + profile + "\n")
+                out.write_text("existing=1\n")
+                env = {k: v for k, v in os.environ.items() if not k.startswith("CARGO_PROFILE_") and k != "RIPR_PACKED_TESTS_ROOT"}
+                subprocess.run([sys.executable, "-I", "-"], input=script, cwd=root, text=True, check=True,
+                               env={**env, **overrides, "GITHUB_ENV": str(out)}, timeout=10)
+                return out.read_text().splitlines()
+
+            self.assertEqual(setting(), ["existing=1", f"RIPR_PACKED_TESTS_ROOT={root / 'crates/ripr'}"])
+            for profile in ("", 'debug="line-tables-only"', 'debug=0\nstrip="symbols"', 'debug=0\nstrip="none"'):
+                self.assertEqual(setting(profile), ["existing=1"])
+            self.assertEqual(setting(CARGO_PROFILE_TEST_DEBUG="line-tables-only"), ["existing=1"])
+            self.assertEqual(setting(CARGO_PROFILE_TEST_STRIP="none"), ["existing=1"])
+            inherited = str(root / "crates/ripr")
+            for key in ("CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_TEST_STRIP"):
+                lines = setting(RIPR_PACKED_TESTS_ROOT=inherited, **{key: ""})
+                effective = {"RIPR_PACKED_TESTS_ROOT": inherited}
+                effective.update(line.split("=", 1) for line in lines)
+                self.assertEqual(effective, {"existing": "1", "RIPR_PACKED_TESTS_ROOT": ""})
+
 
 class PackedProductFixture(unittest.TestCase):
     """Drive the actual adapter. Only the native tools and their output are fixtures."""
@@ -481,7 +516,7 @@ class PackedProductFixture(unittest.TestCase):
                         GITHUB_RUN_ID="17", GITHUB_RUN_ATTEMPT="2", RIPR_PLAN_DIGEST="a" * 64,
                         GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(root / "event"),
                         CARGO_TERM_COLOR="always", RIPR_LIB_TEST_AREAS="",
-                        RIPR_PACKED_TESTS_ROOT=str(self.cwd / "crates/ripr"))
+                        RIPR_PACKED_CRATE_ROOT=str(self.cwd / "crates/ripr"))
         for name in ("tools/ci/run-packed-partitions.sh", "tools/ci/packed-nextest.py",
                      ".github/workflows/rust-gates.yml", ".github/workflows/rust-test-shards.yml"):
             (self.cwd / name).parent.mkdir(parents=True, exist_ok=True)
@@ -584,11 +619,13 @@ esac
         self.invoke(*args, ok=False)
         write(data)
 
-    def prepare_pair(self, join=True):
+    def prepare_pair(self, join=True, enable_links=False):
         root = self.calls.parent
         self.invoke("package", GITHUB_JOB="rust-gates", GITHUB_OUTPUT=str(root / "issued"))
         package = root / "ripr-package"
         (package / "ripr").chmod(0o644)  # Artifact downloads do not preserve execute bits.
+        if enable_links:
+            self.env["RIPR_PACKED_TESTS_ROOT"] = self.env["RIPR_PACKED_CRATE_ROOT"]
         self.invoke("produce", GITHUB_OUTPUT=str(root / "staged"))
         self.env.update(PACKED_WORKSPACE=(root / "staged").read_text().strip().removeprefix("workspace="),
                         PACKAGE_ID="24")
@@ -611,9 +648,7 @@ esac
 
 class PackedNextest(PackedProductFixture):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.checkout(Path(temporary.name).resolve())
+        self.checkout(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
 
     def test_gate_cli_is_required_without_a_second_build(self):
         self.prepare_pair(join=False)
@@ -627,6 +662,11 @@ class PackedNextest(PackedProductFixture):
             with self.subTest(name=name):
                 receipt.write_text(json.dumps(dict(doc, subject={**doc["subject"], name: value})))
                 self.invoke("join-package", ok=False)
+        unexpected = json.loads(original)
+        unexpected["subject"]["build_settings"]["RIPR_PACKED_TESTS_ROOT"] = ""
+        receipt.write_text(json.dumps(unexpected))
+        self.invoke("join-package", ok=False)
+        self.assertFalse((self.prepared / "ripr").exists())
         for field, value in (("cargo_exit", False), ("cargo_exit", 0.0), ("test", 0)):
             with self.subTest(field=field, value=value):
                 changed = json.loads(original)
@@ -651,6 +691,27 @@ class PackedNextest(PackedProductFixture):
         self.invoke("join-package", ok=False)
         self.assertFalse((self.prepared / "producer.json").exists())
         self.assertEqual(self.calls.read_bytes(), calls)
+
+    def test_crate_identity_and_optional_test_link_setting_are_distinct(self):
+        self.env.update(RIPR_PACKED_TESTS_ROOT=self.env["RIPR_PACKED_CRATE_ROOT"])
+        self.invoke("package", ok=False, GITHUB_JOB="rust-gates")
+        self.invoke("check-source", ok=False, RIPR_PACKED_TESTS_ROOT=str(self.cwd / "foreign"))
+        self.invoke("check-source", ok=False, RIPR_PACKED_CRATE_ROOT="")
+        self.env.pop("RIPR_PACKED_TESTS_ROOT")
+        self.prepare_pair(join=False)
+        # The gate CLI does not build test harnesses and has no shard opt-in.
+        self.invoke("join-package", ok=False, RIPR_PACKED_TESTS_ROOT="")
+        self.invoke("join-package")
+        self.prepare_readers()
+        self.invoke("verify-product")
+        for value in ("", self.env["RIPR_PACKED_CRATE_ROOT"]):
+            self.invoke("verify-product", ok=False, RIPR_PACKED_TESTS_ROOT=value)
+
+    def test_gate_transfer_to_a_worker_with_smaller_links(self):
+        self.prepare_pair(enable_links=True)
+        self.invoke("verify-product")
+        self.env.pop("RIPR_PACKED_TESTS_ROOT")
+        self.invoke("verify-product", ok=False)
 
     def test_lookup_requires_one_current_gate_upload(self):
         root = self.calls.parent
@@ -749,10 +810,10 @@ esac
         self.invoke("produce", ok=False)
         self.assertFalse((self.prepared / "producer.json").exists())
 
-    def test_foreign_integration_root_refused_before_package_build(self):
+    def test_foreign_crate_root_refused_before_package_build(self):
         for root in ("", "crates/ripr", str(self.cwd / "foreign/ripr")):
             with self.subTest(root=root):
-                self.invoke("produce", ok=False, RIPR_PACKED_TESTS_ROOT=root)
+                self.invoke("produce", ok=False, RIPR_PACKED_CRATE_ROOT=root)
                 self.assertFalse(self.prepared.exists())
 
     def test_package_build_failure_cannot_fall_back_to_workspace_cli(self):
@@ -798,7 +859,7 @@ esac
         self.assertEqual((self.cwd / "target/debug/ripr").read_bytes(), b"workspace")
         for key, value in [("GITHUB_RUN_ATTEMPT", "3"), ("PACKED_PRODUCER", "f"*64),
                            ("RIPR_PLAN_DIGEST", "b"*64), ("CARGO_PROFILE_DEV_DEBUG", "2"),
-                           ("RIPR_PACKED_TESTS_ROOT", str(self.cwd / "elsewhere")),
+                           ("RIPR_PACKED_CRATE_ROOT", str(self.cwd / "elsewhere")),
                            ("RIPR_LIB_TEST_AREAS", "none"), ("RUSTFLAGS", "--cfg ripr_lib_tests")]:
             with self.subTest(key=key):
                 self.invoke("read", "2", "run", ok=False, **{key:value})
@@ -839,7 +900,9 @@ class PackedPartitionReceipts(PackedProductFixture):
                 env = dict(self.env, STAGE_CASE=case, GITHUB_OUTPUT=str(output))
                 script = "tools/ci/run-packed-partitions.sh"
                 subprocess.run(["bash", script, "prepare"], cwd=repo, env=env, check=True)
-                env["PACKED_EVIDENCE"] = output.read_text().strip().removeprefix("path=")
+                stage = Path(output.read_text().strip().removeprefix("path="))
+                self.assertEqual(stage.parent, runner)
+                env["PACKED_EVIDENCE"] = str(stage)
                 identity_failure = case in {"broken-index", "mutated-index"}
                 for partition, code in [(1, expected), (2, 1 if identity_failure else 0)]:
                     result = subprocess.run(["bash", script, str(partition)], cwd=repo,
@@ -850,8 +913,6 @@ class PackedPartitionReceipts(PackedProductFixture):
                                          ["list", "all", "run"] if partition == 1 else ["list", "run"])
                     self.assertEqual(list(sibling.parent.glob("ripr-partition-*")), [sibling])
                     self.assertTrue((sibling / "keep").is_file())
-                stage = Path(output.read_text().strip().removeprefix("path="))
-                self.assertEqual(stage.parent, runner)
                 if identity_failure:
                     self.assertFalse((stage / "shard-2").exists())
                 for shard, status in [(1, first_status), (2, 0)]:

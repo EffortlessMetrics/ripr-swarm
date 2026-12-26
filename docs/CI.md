@@ -136,6 +136,18 @@ formatting and product-independent workflow and agent-skill checks, #17709). Wit
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
+On a merge group, admission runs the protected queue check before fetching
+history and again after choosing the proof phase (#8198). The second check
+also reads required results from earlier groups. A confirmed stale ref or
+failed predecessor stops admission before formatting or allocating Rust,
+documentation or extension jobs. Admission refuses a checkout that remains
+shallow after fetching history, even when the download reports success.
+A single eight-minute deadline starts before the initial checkout. Resolution
+shares the remaining seconds across history, pull refs, retries and API calls
+for every constituent. An invalid or exhausted deadline fails admission. The
+ten-minute job keeps about two minutes for the remaining checks. The timer
+does not apply to the separate product jobs or to ordinary PR requests.
+
 Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action
 binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
@@ -184,16 +196,34 @@ housekeeping outside the required checks.
 
 #### Queue API bounds for merge groups
 
-The gates job checks the queue ref before setup, package CLI preparation,
-repository policy, goldens, Clippy, verdict corpora and PR evidence. The
-packed worker checks before build, the two readers, Perl and Rust-only
-Clippy. An ordinary test failure still reaches that lint. A later unknown
-read cannot clear an earlier supersession.
+Use the row for the PR evidence layout in `rust-gates.yml`. The totals
+include both admission checks, goldens and Perl. They bound aggregate
+runner time waiting for the API. Local validation takes extra time.
 
-Each of the 11 checks makes at most two GETs, each limited to five seconds
-plus one second of termination grace, with no retries. Together they can
-take 22 reads and 132 runner-seconds, plus local validation time. Logs and
-step summaries record the decision, reason, call count and API seconds.
+| Packed layout | Ref checks | Predecessor checks |
+| --- | ---: | ---: |
+| PR evidence in the gates job | 26 reads in 156 s | 28 reads in 252 s |
+| PR evidence in a separate job with its own setup guard | 28 reads in 168 s | 32 reads in 288 s |
+
+**Product subtotal excluding admission, goldens and Perl**
+
+The checks precede gate setup, repository policy, Clippy, verdict corpora and
+PR evidence, as well as package CLI preparation. The packed worker checks
+before the build, the two readers and the post-test Rust-only
+Clippy. Ordinary test failure still reaches that lint. An earlier guard's
+supersession cannot be cleared by a later unknown read. Each invocation makes
+at most two GETs, each limited to five seconds plus one second of termination
+grace, with no retries. These steps allow up to 18 reads and 108 runner-seconds
+for inline evidence, or 20 and 120 for a separate job. Local validation is
+additional. Logs and step summaries report the decision, reason, call count
+and measured API seconds.
+
+Four other ref checks run on this route. Two run in admission, one before
+goldens and one on the packed worker before Perl. These add at
+most eight reads and 48 runner-seconds. A depth-one checkout has no parent
+to inspect, so its first admission check only reads the queue namespace.
+The docs route uses the two admission checks and a check before precommit.
+Measure actual savings on the native queue.
 
 Result separately distinguishes supersession from genuine exact-tree failure
 (#17183). It reads this run's job/step metadata on merge-group events, counts
@@ -206,9 +236,12 @@ same narrow evidence to skip artifact download/cover verification only when
 a guard withheld the packed test step. A malformed or incomplete jobs
 frame still requires full verification.
 
-Six of those checks also inspect predecessors. The gates job does this
-before package CLI preparation, repository policy, goldens and Clippy.
-The packed worker does it before the build and before the readers.
+For the predecessor subtotal below, count each product stage once by name.
+One packed job checks before build and tests. Admission has its own
+predecessor check after history resolution.
+
+The gates job checks before package CLI preparation, repository policy,
+goldens and Clippy. A separate PR evidence job checks before its producers.
 Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
@@ -218,22 +251,31 @@ group head, each of which is the head of one group ahead, and reads one page of
 the newest `merge_group` runs. `merge_group.base_sha` is only the parent of the
 group (the head of the group directly ahead), so the first version, which
 walked from that base, always reported `no_group_ahead` and stopped nothing
-(read on 60 gate and shard jobs on December 13, 2026). It keeps the newest run of each of those commits,
-and for at most two of them that finished failed or cancelled it reads the
-commit's check runs. It withholds the next phase only
-when the one `Ripr Rust Small Result` check run of that exact commit, produced
-by that exact run, completed with `failure`. A failed or cancelled run whose
+(read on 60 gate and shard jobs on December 13, 2026).
+
+The check requires a complete first page of up to 100 runs with distinct
+numeric IDs. It picks the newest run of each commit and reads the check runs
+of at most two failed or canceled candidates. It stops only for one failed
+`Ripr Rust Small Result` from GitHub Actions (App 15368) on the exact commit
+with a job URL and check suite matching that run. Reruns share the run URL,
+so only a first attempt can withhold proof. A short page, repeated JSON key,
+malformed job URL or ambiguous identity keeps normal qualification in place.
+A failed or cancelled run whose
 required result is green, cancelled, absent, still running, duplicated or from
 another run does not count, because such a group can still land. A base
-that is not the parent, a `main` that is not among the 65 commits behind the
+that is not the parent, a `main` that is not among the 257 commits behind the
 head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
 eight seconds plus one second of termination grace, so a packed
-qualification adds up to 24 reads and 216 runner-seconds for predecessors.
-The first group of a window adds one per
+qualification adds up to 24 reads for inline evidence, or 28 with a
+separate evidence job. The first group of a window adds one per
 checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
-fails its own job and cancels nothing. The stop rests on two facts about the
+can fail its own job without cancelling other work.
+
+The product budget above excludes the predecessor read in admission.
+Add up to four reads and 36 runner-seconds there. The first admission
+check only verifies the ref. The stop rests on two facts about the
 queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
 failed group behind a green one, remove the `predecessors` inputs first. And a
 failed `merge_group` run is re-queued, never re-run: "Re-run failed jobs"
@@ -893,7 +935,7 @@ and single-platform CI was the root cause enabling both.
   the path with `if-no-files-found: ignore` is not admission.
 - **`Rust Test Shards`** (`rust-test-shards.yml`) runs beside `rust-gates.yml` when
   [the plan](ci/PRODUCT_GATE_PLAN.md#hosted-qualification-plan) selects `test-shards: 2`.
-  One worker builds test targets outside xtask, then the full workspace. Two isolated readers run three threads each.
+  One worker builds library tests first, then all targets outside xtask, then the full workspace. Two isolated readers run three threads each.
   Reader one lists the full suite. [Both readers](../tools/ci/README.md#required-linux-test-partitions) require the gate CLI.
   Result checks both native policy inventories and the RIPR binary and producer manifests. A separate runner uses stripped producer xtask
   to verify both partitions, native commands, compiler outputs, the graph and Git blobs for `Cargo.lock`, `.config/nextest.toml`, `rust-gates.yml` and `rust-test-shards.yml`.
@@ -901,8 +943,7 @@ and single-platform CI was the root cause enabling both.
   Either reader or verifier failure blocks `Ripr Rust Small Result`. Perl and Rust-only Clippy run separately.
   Build, shared test and job limits are 45, 40 and 90 minutes (#19632). Self-hosted gates retain one command.
   The worker sets `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. Only selected manual main runs save `ripr-swarm-rust-shards`.
-  On x86-64 GNU/Linux the manifest and native listings bind `RIPR_PACKED_TESTS_ROOT`. It strips symbols only in RIPR integration tests,
-  preserving panic text and source locations. Rerun without the opt-in for named backtrace frames.
+  Both producers require `RIPR_PACKED_CRATE_ROOT`. Readers must also match the worker's exact integration link setting, including absence.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
@@ -1532,6 +1573,15 @@ manual callers. The [self-hosted proof runbook](swarm-development.md#self-hosted
 applies to that separate diagnostic work; it does not select required execution.
 
 In the qualification phase, the protected `Ripr Rust Small Result` job also requires applicable VS Code extension e2e on admitted bootstrap `merge-ready` and native merge-group requests (#12122, #12252, #8082). Ordinary H admission allocates neither extension job and defers that product proof to G. The e2e is a job of `routed-rust.yml`'s own run: `vscode surface` classifies the admitted PR diff or, for merge groups, the diff from G's unique common ancestor with a freshly fetched destination tip, and `vscode extension e2e` calls the reusable `vscode-e2e.yml` when it selects. A queue request tests `github.sha`, the admitted composition G, so an earlier constituent's extension change is included even when the tip PR is Rust-only. Admission supplies the union of constituent labels. The Result lists both jobs in `needs`, so it reads this run's results by construction and no other request's run can be mistaken for it. `vscode surface` selects on the `full-ci` or `vscode` label, on any change under `editors/vscode/` or to `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml`, and on every doubt (missing or malformed identities, unavailable history, several merge bases, a failed or empty diff). The planner retains Rust and editor proof when G repeats any pending entry's base tree, since that prefix can land before detection. A broader plan is honored. If detection requires proof that the plan omitted, confirmation fails. Missing merge-group identities never fall back to the tip PR's diff. The Result fails closed unless the selection succeeded and either it selected and the e2e succeeded, or it did not select and the e2e was skipped; a selected e2e that failed, was cancelled or skipped, an unselected e2e that ran, or an unreadable selection all fail. Manual-dispatch results do not require it. The extension qualification contract remains unchanged; the retained label interface is a separate retirement. The `CI` workflow retains manual dispatch and its frozen `subject_sha` callable path; its ordinary PR and main-push triggers are retired.
+
+On the hosted test shards the existing #19021 link option is scoped to
+RIPR integration tests in this checkout. When the test profile disables
+debug information and leaves stripping unspecified, the shard sets
+`RIPR_PACKED_TESTS_ROOT` before Cargo runs. The linker drops symbol tables
+from those executables. Panics retain their location, though backtraces
+can lose frame names. A profile strip setting or an explicit
+`CARGO_PROFILE_TEST_DEBUG` or `CARGO_PROFILE_TEST_STRIP` takes precedence.
+The option leaves the CLI, library tests and coverage workflow alone.
 
 Hosted gates set `CARGO_PROFILE_DEV_DEBUG=0` before cache restore and Cargo,
 matching the test profile. Dev artifacts lose file/line debug metadata; assertions,

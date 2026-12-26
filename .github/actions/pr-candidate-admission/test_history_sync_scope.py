@@ -627,16 +627,14 @@ TRANSFERS = {
 
 
 class IssuedPlanTests(WorkflowFixture):
-    def qualification(self, docs=False, *, fresh=True):
+    def qualification(self, docs=False, **options):
         fixture = runpy.run_path(str(Path(__file__).with_name("test_qualification_result.py")))
         plan, jobs, env = fixture["packet"](docs)
         if not docs:
             for role, steps in TRANSFERS.items():
                 job = next(j for j in jobs["jobs"] if j["name"] == fixture[role])
                 job["steps"].extend(dict(name=s, status="completed", conclusion="success") for s in steps)
-        tmp = tempfile.TemporaryDirectory(prefix="ripr-qualified-")
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ripr-qualified-")))
         controller = root / ".admission-trusted"
         path = controller / ".github/actions/pr-candidate-admission"
         path.mkdir(parents=True)
@@ -659,8 +657,7 @@ class IssuedPlanTests(WorkflowFixture):
         (root / "issued").mkdir()
         (root / "issued/qualification.json").write_bytes(fixture["encoded"](plan, env))
         (root / "jobs.json").write_bytes(json.dumps(jobs).encode())
-        sha = env["PLAN_SHA"]
-        repo = env["GITHUB_REPOSITORY"]
+        sha, repo = env["PLAN_SHA"], env["GITHUB_REPOSITORY"]
         env.update(PROTECTED_MAIN=base, GROUP_BASE=base, RUNNER_TEMP=root.as_posix(),
                    GITHUB_WORKSPACE=root.as_posix(), ARTIFACT_ID="10", DOWNLOAD="success",
                    PLAN_TREE=plan["tree"], NATIVE_FRAME="success", MEMBERS="[]", PR_HEAD=HEAD,
@@ -671,10 +668,9 @@ class IssuedPlanTests(WorkflowFixture):
                    TESTS="skipped" if docs else "success", PRODUCER="", ONE="", TWO="", VERIFIED="", EVIDENCE="")
         env.update(CLI_BINDING="", GATE_RECEIPT="", RIPR_RECEIPT="", GATE_UPLOAD="", RIPR_UPLOAD="", NATIVE_DOWNLOAD="skipped")
         if not docs:
-            fixture["inventories"](root, env, fresh=fresh)
-            producer = env["PRODUCER"]
-            env.update(PRODUCER=producer, ONE="11", TWO="12", EVIDENCE="produced",
-                       VERIFIED=f"verified-v1:{repo}:{HEAD}:123:1:{sha}:{producer}:11:12:13")
+            fixture["inventories"](root, env, **options)
+            env.update(ONE="11", TWO="12", EVIDENCE="produced",
+                       VERIFIED=f"verified-v1:{repo}:{HEAD}:123:1:{sha}:{env['PRODUCER']}:11:12:13")
         return step_block(self.source, "Match qualified jobs to the issued plan"), env
 
     def test_qualified_rust_requires_exact_attempt_and_disjoint_native_outputs(self):
@@ -685,14 +681,15 @@ class IssuedPlanTests(WorkflowFixture):
         status, summary, log = execute(script, env)
         self.assertEqual(status, 0, log)
         self.assertIn("Verified qualification plan", summary)
+        _, receipt, image = env["CLI_BINDING"].split(":")
         for key, value in (("GITHUB_RUN_ATTEMPT", "2"), ("GROUP_BASE", HEAD), ("VERIFIED", ""),
                            ("PRODUCER", "e" * 64), ("ONE", "12"), ("TWO", "10"),
                            ("ARTIFACT_ID", "13"), ("NATIVE_FRAME", "failure"),
                            ("DOWNLOAD", "skipped"), ("EVIDENCE", "skipped"),
                            ("CLI_BINDING", ""), ("CLI_BINDING", env["CLI_BINDING"].replace("16:", "11:")),
-                           ("CLI_BINDING", env["CLI_BINDING"].replace("c", "e")),
+                           ("CLI_BINDING", f"16:{receipt}:{int(image, 16) ^ 1:064x}"),
                            ("CLI_BINDING", env["CLI_BINDING"].replace("16:", "17:")),
-                           ("CLI_BINDING", env["CLI_BINDING"].replace("b", "a")),
+                           ("CLI_BINDING", f"16:{int(receipt, 16) ^ 1:064x}:{image}"),
                            ("GATE_RECEIPT", ""), ("RIPR_RECEIPT", "{}"), ("NATIVE_DOWNLOAD", "failure"),
                            ("LOCK_SHA", "1" * 64), ("GATE_UPLOAD", "13"), ("RIPR_UPLOAD", "14"),
                            ("GATES", "cancelled"), ("EDITOR", "success"), ("TESTS", "skipped")):
@@ -702,9 +699,15 @@ class IssuedPlanTests(WorkflowFixture):
         (path / "qualification_result.py").write_bytes(b"raise SystemExit(0)\n")
         self.assertNotEqual(execute(script, env)[0], 0)
 
-    def test_rehashed_worker_cannot_change_package_freshness(self):
-        script, env = self.qualification(fresh=False)
-        self.assertNotEqual(execute(script, env)[0], 0)
+    def test_gate_receipt_omits_only_the_valid_worker_link_setting(self):
+        for options, ok in ((dict(RIPR_PACKED_TESTS_ROOT="/ws/crates/ripr"), True),
+                            (dict(RIPR_PACKED_TESTS_ROOT=""), True),
+                            (dict(RIPR_PACKED_TESTS_ROOT="/foreign"), False),
+                            (dict(RIPR_PACKED_CRATE_ROOT="/other"), False),
+                            (dict(RIPR_LIB_TEST_AREAS="partial"), False), (dict(fresh=False), False)):
+            with self.subTest(options=options):
+                status, _, log = execute(*self.qualification(**options))
+                self.assertEqual(status == 0, ok, log)
 
     def test_qualified_rust_requires_all_observed_transfer_steps(self):
         script, env = self.qualification()

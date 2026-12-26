@@ -37,8 +37,10 @@ def output(*args):
 
 
 def checkout_id():
-    require(os.environ.get("RIPR_PACKED_TESTS_ROOT") == str(Path.cwd() / "crates/ripr"),
-            "missing or foreign packed integration test root")
+    require(os.environ.get("RIPR_PACKED_CRATE_ROOT") == str(Path.cwd() / "crates/ripr"),
+            "missing or foreign packed crate root")
+    require(os.environ.get("RIPR_PACKED_TESTS_ROOT") in (None, "", os.environ["RIPR_PACKED_CRATE_ROOT"]),
+            "foreign integration test link setting")
     require(os.environ.get("RIPR_LIB_TEST_AREAS") == "", "packed workspace requires all ripr library test areas")
     require(re.fullmatch("[0-9a-f]{64}", os.environ["RIPR_PLAN_DIGEST"]), "invalid qualification plan digest")
     checkout = output("git", "rev-parse", "--verify", "HEAD")
@@ -50,7 +52,7 @@ def checkout_id():
 
 
 def subject():
-    keys = {"RIPR_PACKED_TESTS_ROOT", "RIPR_LIB_TEST_AREAS", "CARGO_HOME", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTFLAGS",
+    keys = {"RIPR_PACKED_CRATE_ROOT", "RIPR_PACKED_TESTS_ROOT", "RIPR_LIB_TEST_AREAS", "CARGO_HOME", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTFLAGS",
             "RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"}
     settings = {k: v for k, v in os.environ.items()
                 if k in keys or k.startswith(("CARGO_PROFILE_", "CARGO_TARGET_"))}
@@ -341,7 +343,8 @@ def package_dir():
 
 def package():
     issuer = subject()
-    require(issuer["job"] == "rust-gates", "package must come from the native gate")
+    require(issuer["job"] == "rust-gates" and "RIPR_PACKED_TESTS_ROOT" not in issuer["build_settings"],
+            "package must come from the native gate without shard link settings")
     clean_source()
     dest = package_dir()
     dest.mkdir(mode=0o700)
@@ -404,7 +407,10 @@ def join_package():
             "invalid package payload")
     raw = receipt.read_bytes()
     doc = json.loads(raw)
-    require(doc["subject"] == dict(worker, job="rust-gates"), "foreign package build")
+    # The CLI issuer never compiles workspace tests. Its other settings must match.
+    settings = worker["build_settings"].copy()
+    settings.pop("RIPR_PACKED_TESTS_ROOT", None)
+    require(doc["subject"] == dict(worker, job="rust-gates", build_settings=settings), "foreign package build")
     artifact = os.environ["PACKAGE_ID"]
     require(re.fullmatch(r"[1-9][0-9]{0,15}", artifact) and int(artifact) < 2**53, "invalid package ID")
     frozen = ROOT / "ripr"

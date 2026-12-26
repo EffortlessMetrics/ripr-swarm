@@ -131,7 +131,7 @@ covered_by = ["cargo test -p ripr --lib", "cargo test -p ripr --test portable_co
 """
 
 
-def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None, *, fresh=True):
+def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None, *, fresh=True, **worker_settings):
     digest = inventory["digest"]
     policy = root / "policy"
     policy.mkdir()
@@ -154,12 +154,15 @@ def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None
     files["target/nextest/ci/prepared/binaries.json"] = {"sha256":digest(binaries)}
     files.update({"/lib.so": {"sha256": "d" * 64}, "/extra.so": {"sha256": "e" * 64}})
     package = dict(sha256="c" * 64, units=[dict(fresh=True)])
-    gate_cli = dict(subject=dict(job="rust-gates"), product=package, libraries={"/lib.so": files["/lib.so"]})
+    settings = dict(RIPR_PACKED_CRATE_ROOT="/ws/crates/ripr", RIPR_LIB_TEST_AREAS="")
+    gate_subject = dict(job="rust-gates", workspace="/ws", build_settings=settings)
+    gate_cli = dict(subject=gate_subject, product=package, libraries={"/lib.so": files["/lib.so"]})
     raw = json.dumps(gate_cli, sort_keys=True, separators=(",", ":")).encode()
     package.update(transfer="16:" + digest(raw), library_paths=["/lib.so"], units=[dict(fresh=fresh)])
     env["CLI_BINDING"] = package["transfer"] + ":" + package["sha256"]
+    worker = dict(gate_subject, job="rust-test-shard", build_settings={**settings, **worker_settings})
     producer = json.dumps(dict(files=files, ripr_library_cfgs=[], package_cli=package,
-                               subject=dict(job="rust-test-shard"), native_libraries=["/lib.so", "/extra.so"])).encode()
+                               subject=worker, native_libraries=["/lib.so", "/extra.so"])).encode()
     (policy / "binaries.json").write_bytes(binaries)
     (policy / "producer.json").write_bytes(producer)
     env["PRODUCER"] = digest(producer)

@@ -478,24 +478,44 @@ fn python_qualification_requires_record_integrity_negative_control() {
 }
 #[test]
 fn npm_launcher_version_and_dependency_drift_are_rejected() -> Result<(), String> {
-    let stale = NPM_MANIFEST_TEXT.replacen("\"version\": \"0.11.0\"", "\"version\": \"0.10.0\"", 1);
-    let violations = evaluated(CONTRACT_TEXT, WORKSPACE_TEXT, CRATE_TEXT, &stale)?;
-    assert!(
-        violations
-            .iter()
-            .any(|violation| violation.contains("version must be `0.11.0`"))
-    );
+    let version = contract::parse_workspace_version(WORKSPACE_MANIFEST_PATH, WORKSPACE_TEXT)?;
+    let mut launcher: serde_json::Value =
+        serde_json::from_str(NPM_MANIFEST_TEXT).map_err(|error| error.to_string())?;
+    assert_eq!(launcher["version"], version);
+    let mut stale = launcher.clone();
+    // Keep the release channel so a missing or unexpected tag cannot
+    // contribute to the refusal.
+    let (_, rest) = version
+        .split_once('.')
+        .ok_or("expected a release triplet")?;
+    let other_major = if version.starts_with("0.") { 1 } else { 0 };
+    stale["version"] = format!("{other_major}.{rest}").into();
+    let violations = evaluated(
+        CONTRACT_TEXT,
+        WORKSPACE_TEXT,
+        CRATE_TEXT,
+        &stale.to_string(),
+    )?;
+    assert_eq!(violations.len(), 1, "{violations:#?}");
+    assert!(has_violation(
+        &violations,
+        &format!("version must be `{version}`")
+    ));
 
-    let ranged = NPM_MANIFEST_TEXT.replace(
-        "\"@effortlessmetrics/ripr-linux-x64-gnu\": \"0.11.0\"",
-        "\"@effortlessmetrics/ripr-linux-x64-gnu\": \"^0.11.0\"",
-    );
-    let violations = evaluated(CONTRACT_TEXT, WORKSPACE_TEXT, CRATE_TEXT, &ranged)?;
-    assert!(
-        violations
-            .iter()
-            .any(|violation| violation.contains("optionalDependencies"))
-    );
+    let pin = &mut launcher["optionalDependencies"]["@effortlessmetrics/ripr-linux-x64-gnu"];
+    assert_eq!(pin.as_str(), Some(version.as_str()));
+    *pin = format!("^{version}").into();
+    let violations = evaluated(
+        CONTRACT_TEXT,
+        WORKSPACE_TEXT,
+        CRATE_TEXT,
+        &launcher.to_string(),
+    )?;
+    assert_eq!(violations.len(), 1, "{violations:#?}");
+    assert!(has_violation(
+        &violations,
+        "optionalDependencies must equal"
+    ));
     Ok(())
 }
 
@@ -693,20 +713,6 @@ fn python_source_gate_selects_complete_distribution_inventory() -> Result<(), St
     Ok(())
 }
 
-fn npm_with_version_and_tag(version: &str, tag: Option<&str>) -> String {
-    let mut text = NPM_MANIFEST_TEXT.replace(
-        "\"version\": \"0.11.0\"",
-        &format!("\"version\": \"{version}\""),
-    );
-    if let Some(tag) = tag {
-        text = text.replace(
-            "\"access\": \"public\"",
-            &format!("\"access\": \"public\", \"tag\": \"{tag}\""),
-        );
-    }
-    text
-}
-
 fn publish_tag_violations(version: &str, tag: Option<&str>) -> Vec<String> {
     let mut violations = Vec::new();
     npm_launcher::validate_publish_tag(npm_launcher::MANIFEST_PATH, version, tag, &mut violations);
@@ -733,20 +739,24 @@ fn npm_prerelease_without_explicit_tag_or_with_latest_is_rejected() {
 #[test]
 fn npm_manifest_prerelease_to_latest_fails_through_launcher_validator() -> Result<(), String> {
     let contract = parsed_contract(CONTRACT_TEXT)?;
-    let run = |tag: Option<&str>| {
+    let version = "0.11.0-alpha.2";
+    for tag in [None, Some("latest"), Some("next")] {
+        let launcher = crate::version::npm_launcher_fixture(version, tag)?;
         let mut violations = Vec::new();
         npm_launcher::validate_launcher(
             npm_launcher::MANIFEST_PATH,
-            &npm_with_version_and_tag("0.11.0-alpha.2", tag),
-            "0.11.0-alpha.2",
+            &launcher.to_string(),
+            version,
             &contract,
             &mut violations,
         );
-        violations
-    };
-    assert!(has_violation(&run(None), "publishConfig.tag"));
-    assert!(has_violation(&run(Some("latest")), "publishConfig.tag"));
-    assert!(!has_violation(&run(Some("next")), "publishConfig.tag"));
+        if tag == Some("next") {
+            assert!(violations.is_empty(), "{violations:#?}");
+        } else {
+            assert_eq!(violations.len(), 1, "{violations:#?}");
+            assert!(has_violation(&violations, "publishConfig.tag"));
+        }
+    }
     Ok(())
 }
 

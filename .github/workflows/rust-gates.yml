@@ -183,7 +183,7 @@ jobs:
       CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
       # Preserve empty vs unset across inventory and later Cargo builds (#20328).
       RIPR_LIB_TEST_AREAS: ''
-      RIPR_PACKED_TESTS_ROOT: ${{ inputs.test-shards == 2 && format('{0}/crates/ripr', github.workspace) || '' }}
+      RIPR_PACKED_CRATE_ROOT: ${{ inputs.test-shards == 2 && format('{0}/crates/ripr', github.workspace) || '' }}
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

@@ -80,7 +80,7 @@ jobs:
     env:
       RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}
       RIPR_LIB_TEST_AREAS: ''
-      RIPR_PACKED_TESTS_ROOT: ${{ github.workspace }}/crates/ripr
+      RIPR_PACKED_CRATE_ROOT: ${{ github.workspace }}/crates/ripr
       CARGO_PROFILE_DEV_DEBUG: "0"
       RIPR_GUIDE_PREPARED_HELP: "1"
     steps:
@@ -97,6 +97,27 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # Use the integration-only link option staged by #19021 until a test
+      # profile owns stripping. Keep one setting from the first Cargo call
+      # through native enumeration, execution and the separate feature checks.
+      - name: Select link settings for the integration tests
+        run: |
+          python3 -I - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          with open("Cargo.toml", "rb") as manifest:
+              profile = tomllib.load(manifest).get("profile", {}).get("test", {})
+          overrides = ("CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_TEST_STRIP")
+          key = "RIPR_PACKED_TESTS_ROOT"
+          enabled = profile.get("debug") == 0 and "strip" not in profile and not any(k in os.environ for k in overrides)
+          if enabled or key in os.environ:
+              root = Path.cwd() / "crates/ripr" if enabled else ""
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
+                  print(f"{key}={root}", file=out)
+          PY
 
       - name: Bind the test build to the checked-out group
         run: python3 -I tools/ci/packed-nextest.py check-source
@@ -269,6 +290,13 @@ jobs:
             } > "$metrics/$phase.txt"; then echo "::warning::build phase metrics unavailable: $phase"; printf 'native_exit=%s\nmeasurement=unavailable\n' "$native_exit" > "$metrics/$phase.txt" || true; fi
             return "$native_exit"
           }
+          # The `ripr` lib test is one rustc that needs most of the runner's memory.
+          # Beside the 664 integration targets it took 21 to 28 minutes in swap;
+          # alone it takes 9 to 10. Compiled first, the whole build took 20:47 to
+          # 23:30 in three trials against 22:42 to 29:26 in five trials without
+          # this phase (#20418). The next command reuses this phase's units and
+          # still builds everything else, so the test selection is unchanged.
+          build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
           build_phase workspace python3 -I tools/ci/packed-nextest.py produce
 
@@ -326,10 +354,11 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
+          CAPTURE_LIBRARY_TESTS: ${{ steps.dependency-build.outputs.capture_library_tests }}
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
@@ -426,13 +455,8 @@ jobs:
           NEXTEST_LIST_CONFIG
           bash tools/ci/run-packed-partitions.sh prepare
 
-      # Queue runs stop the sibling shard as soon as one shard fails. A failed
-      # shard already makes the group's Result red, and the hosted stop job in
-      # routed-rust.yml can cancel the gates only once this whole workflow has
-      # failed. Without fail-fast that waited a median 8.3 and up to 24.6
-      # minutes after the first failed test step (33 merge-group runs on
-      # 2026-12-07/08), holding every queue entry behind the doomed one.
-      # PR and manual runs keep both shards for complete diagnostics.
+      # A failed reader stops its peer in a merge group. Other runs keep
+      # both readers for diagnostics. Either failure still fails this job.
       - name: Required Rust tests (concurrent native partitions)
         id: rust-test-shard
         env:

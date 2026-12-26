@@ -7,9 +7,7 @@ meaning and applicability without selecting a runner, invoking a provider, or
 changing required-check routing.
 
 For the implementation sequence, source owners and acceptance boundaries, see
-[Implement the CI replacement](CI_REPLACEMENT.md). The routed workflow uses the
-qualification command below for allocation and Result. The native queue
-retains landing authority.
+[Implement the CI replacement](CI_REPLACEMENT.md).
 
 The shared authority can be compiled independently of the RIPR product.
 `xtask/src/product_gate_plan.rs` re-exports it for the existing parity and
@@ -64,11 +62,9 @@ cannot hide a pending Rust or editor change, even if another pending
 commit reverts it. A history import always selects Rust proof. A verified
 mechanical relocation requires an isolated composition. An unreadable
 history, missing build configuration or contradictory membership refuses
-allocation.
-
-Result binds the landed controller's plan to the upload ID, bytes and admission inputs.
-`qualification_result.py` checks all selected steps against current-attempt jobs and checkout,
-including preparation and both uploads. Independent publisher enforcement remains open in #4834.
+allocation. Result binds the issued plan to the upload ID, bytes and admission inputs.
+`qualification_result.py` checks this attempt's steps and checkout, including preparation
+and both uploads. Independent publisher enforcement remains open in #4834.
 
 ## Current producer inventory
 

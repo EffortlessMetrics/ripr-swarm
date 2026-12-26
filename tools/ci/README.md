@@ -26,10 +26,9 @@ highest canonical positive attempt at or below its current attempt, then
 re-reads that artifact by exact ID. Ambiguous, future, expired or malformed
 candidates refuse; a bad newest candidate never falls back to an older one.
 
-For packed runs the launcher checks both distinct partition IDs against
-the repository, run, checkout, attempt and names. After verification of
-all four combined files and a successful upload, `verified-v1` binds this
-identity, plan and producer digests and all three report IDs.
+The launcher checks distinct partition IDs, repository, run, checkout, attempt and names.
+After verification and upload of all four combined files, `verified-v1` binds that identity,
+the plan and producer digests, and all three report IDs.
 
 The ZIP is downloaded by that ID and checked against GitHub's SHA-256 digest.
 Its only members must be regular `xtask` and `identity.json` files. The producer
@@ -52,10 +51,9 @@ source binding and authoritative producer job/attempt supersession remain
 that a newer producer never failed or was cancelled. Current attempt is
 reobserved before launch, but this is not an atomic finalization transaction.
 
-Packed verification requires the current producer attempt for the executable
-and both result artifacts. Rerun the complete producer and verifier together.
-Only legacy callers support a previous attempt with the identity format above.
-Old-format or expired artifacts fail closed.
+Only legacy callers may reuse an earlier attempt. Packed verification needs the
+executable and both partitions from this attempt. Rerun producer and verifier
+together if any artifact has expired or uses the old format.
 The changed workflow is itself an existing shard evidence input, so mixed old
 and new producer generations do not silently qualify.
 
@@ -82,14 +80,14 @@ the required hosted test job. The hosted gate job also reads the same
 qualified dependency domain before its first target-producing Cargo build;
 `cargo fmt` runs earlier. It never supplies workspace binaries,
 test executables, source trees, incremental state, credentials or test receipts.
-Both serialized Cargo preparation commands, both full nextest partitions, their
+All three Cargo preparation phases, both full Nextest partitions, their
 complete/disjoint verifier and every other required gate still run.
 
 The reader leaves any existing target directory untouched. An exact compatibility
 key includes Rust and Cargo versions, the hosted image, canonical workspace and
 Cargo-home paths, build environment, tracked Cargo manifests/locks/configuration,
 and the reader/workflow/native-qualification generations. This first version
-supports Cargo 1.95 on Linux's existing `target/debug` layout. There is no prefix
+supports Cargo 1.100.0 on Linux's existing `target/debug` layout. There is no prefix
 or cross-platform fallback. Product source alone may change without changing the
 key; Cargo must still rebuild changed workspace units. Effective ancestor and
 Cargo-home configuration is also hashed. Custom compiler and wrapper indirection
@@ -176,7 +174,7 @@ has read-only contents/actions/checks permissions; Cargo children lose token
 environment variables. No schedule, warmer, settings change or extra job is
 introduced. A cache observation is never qualification authority.
 
-The hosted gate caller and both preparation commands use three Cargo build jobs.
+The hosted gate caller and the worker use three Cargo build jobs.
 The gate reader inherits that real job environment; it does not override its
 compatibility key independently of compilation. Scratch execution retains its
 configured capacity. `rust-gates.yml` participates in the same generation hash
