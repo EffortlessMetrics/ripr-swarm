@@ -1,0 +1,20 @@
+# Registers the exported object property entry controls (#18333) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::fixture_parses_the_intended_owners",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::each_function_property_is_an_entry_of_what_it_calls",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::reach_is_bounded_by_the_module_entry_hops",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::object_shapes_that_can_replace_a_property_record_no_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::test_calling_the_reaching_property_relates_the_helper",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::method_shorthand_property_relates_its_helper",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::helper_reads_no_stronger_than_the_object_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::test_side_replacements_withhold_the_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::other_call_spellings_withhold_the_entry",
+  "crates/ripr/src/analysis/language/typescript/tests/object_property_entry_tests.rs::a_prefix_named_property_does_not_relate_the_longer_one",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/module_entries.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+]

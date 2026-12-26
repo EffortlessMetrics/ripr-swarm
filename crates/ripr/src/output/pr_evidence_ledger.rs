@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use super::first_pr::{ProofPathLabels, REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP};
+use super::markdown::code_span;
 use super::receipt_lifecycle::{
     RECEIPT_MISSING, receipt_lifecycle_state, receipt_lifecycle_state_from_movement,
     receipt_lifecycle_state_from_receipt_value,
@@ -407,7 +408,7 @@ pub(crate) fn render_pr_evidence_ledger_markdown(report: &PrEvidenceLedgerReport
         // and writes the receipt, so verify and receipt are the manual
         // alternative. Without one they run after the test edit.
         if let Some(repair) = route.repair_command.as_deref() {
-            out.push_str(&format!("- Repair start: `{repair}`\n"));
+            out.push_str(&format!("- Repair start: {}\n", code_span(repair)));
             out.push_str(&format!(
                 "- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n"
             ));
@@ -415,14 +416,15 @@ pub(crate) fn render_pr_evidence_ledger_markdown(report: &PrEvidenceLedgerReport
         let labels = ProofPathLabels::for_repair_start(route.repair_command.is_some());
         if let Some(outcome) = route.analysis_outcome_command.as_deref() {
             out.push_str(&format!(
-                "- Analysis outcome for the receipt: `{outcome}`\n"
+                "- Analysis outcome for the receipt: {}\n",
+                code_span(outcome)
             ));
         }
         if let Some(verify) = route.verify_command.as_deref() {
-            out.push_str(&format!("- {}: `{verify}`\n", labels.verify));
+            out.push_str(&format!("- {}: {}\n", labels.verify, code_span(verify)));
         }
         if let Some(receipt) = route.receipt_command.as_deref() {
-            out.push_str(&format!("- {}: `{receipt}`\n", labels.receipt));
+            out.push_str(&format!("- {}: {}\n", labels.receipt, code_span(receipt)));
         }
         out.push_str(&format!(
             "- Receipt state: {}\n",
@@ -441,7 +443,7 @@ pub(crate) fn render_pr_evidence_ledger_markdown(report: &PrEvidenceLedgerReport
         if let Some(agent) = route.agent_command.as_deref()
             && route.repair_command.as_deref() != Some(agent)
         {
-            out.push_str(&format!("- Agent handoff: `{agent}`\n"));
+            out.push_str(&format!("- Agent handoff: {}\n", code_span(agent)));
         }
         out.push_str("- Boundary: advisory static evidence only; raw counts below are supporting evidence and gate authority remains separate.\n");
     } else {

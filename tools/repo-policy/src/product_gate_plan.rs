@@ -14,12 +14,12 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+pub mod qualification;
+
 /// The selected #3825 runner contract. Nextest owns compiled lib, bin,
 /// integration, and example test binaries; Cargo and rustdoc own doctests,
 /// which nextest cannot execute. Both rows are required, both run with default
-/// features, and neither stands in for the other. Non-default features are
-/// owned outside the required lane (Test Analytics all-features telemetry, the
-/// `lang-perl` job, and the Windows advisory feature matrix).
+/// features, and neither stands in for the separate Perl library tests.
 pub const TEST_RUNNER_CONTRACT: &str = "canonical_nextest_plus_cargo_doc";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -37,6 +37,36 @@ pub enum ProductGateId {
     NetworkPolicy,
     Goldens,
     Fixtures,
+    // Additional hosted producers. The command parity view below deliberately
+    // remains the focused rerun catalog, not the complete hosted portfolio.
+    BasePreparation,
+    BaseCompilerRecovery,
+    BaseFormatRecovery,
+    BaseUserText,
+    CapabilityProducers,
+    CapabilityDocs,
+    VerdictCorpora,
+    PrEvidence,
+    SchemaSweep,
+    WildcardRetention,
+    WorkspacePreparation,
+    RustOnlyClippy,
+    PartitionOne,
+    PartitionTwo,
+    CoveredBy,
+    PerlTests,
+    BaseMerge,
+    PrException,
+    DocsPreflight,
+    DocsInventory,
+    DocsContracts,
+    DocsPrecommit,
+    DocsGuides,
+    DocsCapabilities,
+    EditorSetup,
+    EditorCompile,
+    EditorPackage,
+    EditorE2e,
 }
 
 impl ProductGateId {
@@ -55,6 +85,34 @@ impl ProductGateId {
             Self::NetworkPolicy => "product.repository.network_policy",
             Self::Goldens => "product.evidence.goldens",
             Self::Fixtures => "product.evidence.fixtures",
+            Self::BasePreparation => "product.policy.base_preparation",
+            Self::BaseCompilerRecovery => "product.policy.base_compiler_recovery",
+            Self::BaseFormatRecovery => "product.policy.base_format_recovery",
+            Self::BaseUserText => "product.policy.base_user_text",
+            Self::CapabilityProducers => "product.contract.capability_producers",
+            Self::CapabilityDocs => "product.contract.capability_docs",
+            Self::VerdictCorpora => "product.evidence.verdict_corpora",
+            Self::PrEvidence => "product.evidence.pr",
+            Self::SchemaSweep => "product.contract.schema_sweep",
+            Self::WildcardRetention => "product.evidence.wildcard_retention",
+            Self::WorkspacePreparation => "product.rust.workspace_preparation",
+            Self::RustOnlyClippy => "product.rust.rust_only_clippy",
+            Self::PartitionOne => "product.rust.partition_1",
+            Self::PartitionTwo => "product.rust.partition_2",
+            Self::CoveredBy => "product.repository.covered_by",
+            Self::PerlTests => "product.rust.lang_perl",
+            Self::BaseMerge => "product.repository.base_merge",
+            Self::PrException => "product.evidence.pr_exception",
+            Self::DocsPreflight => "product.docs.preflight",
+            Self::DocsInventory => "product.docs.inventory",
+            Self::DocsContracts => "product.docs.markdown_contracts",
+            Self::DocsPrecommit => "product.docs.precommit",
+            Self::DocsGuides => "product.docs.guide_contracts",
+            Self::DocsCapabilities => "product.docs.capabilities",
+            Self::EditorSetup => "product.editor.setup",
+            Self::EditorCompile => "product.editor.compile",
+            Self::EditorPackage => "product.editor.package",
+            Self::EditorE2e => "product.editor.e2e",
         }
     }
 }

@@ -314,10 +314,19 @@ fn suggested_assertion_shape(
     static_limits: &[String],
     jest_matcher_form: bool,
 ) -> String {
-    if evidence_value(finding, "actionability_category: ") == Some("private_member_reach_unknown") {
-        return evidence_value(finding, "repair_route: ")
-            .unwrap_or("Establish private-member reach before choosing an assertion shape.")
-            .to_string();
+    match evidence_value(finding, "actionability_category: ") {
+        Some("private_member_reach_unknown") => {
+            return evidence_value(finding, "repair_route: ")
+                .unwrap_or("Establish private-member reach before choosing an assertion shape.")
+                .to_string();
+        }
+        // #16962: no test was read, so no assertion shape is chosen either.
+        Some("unrecognized_test_runner") => {
+            return evidence_value(finding, "repair_route: ")
+                .unwrap_or("Inspect the suite's tests by hand before choosing an assertion shape.")
+                .to_string();
+        }
+        _ => {}
     }
     if !static_limits.is_empty() {
         return "Resolve the named static limitation before selecting an assertion shape."
@@ -328,9 +337,15 @@ fn suggested_assertion_shape(
         return format!("{reason} Add a test input that exercises the changed behavior.");
     }
 
-    if finding.recommended_next_step.as_deref() == Some(crate::domain::TERNARY_COMPARISON_NEXT_STEP)
-    {
-        return crate::domain::TERNARY_COMPARISON_NEXT_STEP.to_string();
+    if let Some(step) = finding.recommended_next_step.as_deref().filter(|step| {
+        matches!(
+            *step,
+            crate::domain::TERNARY_COMPARISON_NEXT_STEP
+                | crate::domain::RETURNED_LITERAL_NEXT_STEP
+                | crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP
+        )
+    }) {
+        return step.to_string();
     }
 
     // A strong snapshot or exact-value check already exists, so asking for
@@ -435,12 +450,10 @@ fn suggested_assertion_shape(
 /// (`typescript_package_root`, #5439), reused as-is. `None` for a root-level
 /// package (`.`), so root-level output stays unchanged. A root that is not a
 /// plain relative path is never rooted: it yields `None`, not a `cd` outside
-/// the selected root. The rooted `(cd -- <dir> && ...)` form is POSIX shell
-/// syntax, so Windows keeps the root-relative route, as nested Python does.
+/// the selected root. The directory is the same on every host: the producer's
+/// command is package-relative on Windows too, so dropping it there left a
+/// command that names a missing file from the selected root (#20838).
 pub(crate) fn typescript_nested_verify_cwd(finding: &Finding) -> Option<String> {
-    if cfg!(windows) {
-        return None;
-    }
     let dir = evidence_value(finding, "typescript_package_root: ")?;
     let path = std::path::Path::new(dir);
     let plain = path

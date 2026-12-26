@@ -222,6 +222,14 @@ tool ran to completion, so this is a notification, not a refusal
 alert with no source location). A healthy run emits no `invocations` and is
 byte-identical to before.
 
+A file the pass read that changes before the pass finishes is the same
+incomplete result (#20747). Every seam's evidence is withdrawn, and the same
+`producer_failure` entry says so in its `detail` and names the first changed
+file. The repo badge refuses it as it refuses a failed warm. Creating, renaming
+or deleting a file the pass did not read withdraws nothing: when only directory
+metadata moved, each source is compared again by content, resolved location and
+package.
+
 A seam cut alone is disclosed the same way in standard SARIF fields (#17411):
 `tool.driver.notifications[]` declares `repo_seam_limit_applied`, and
 `runs[0].invocations[0]` (`executionSuccessful: true`) carries one

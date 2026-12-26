@@ -1,0 +1,103 @@
+{
+  "artifact_currentness": "historical_before_current_after",
+  "bound_gap": {
+    "after_classification": "exposed",
+    "before_classification": "weakly_exposed",
+    "closed": true,
+    "file": "src/pricing.ts",
+    "gap_id": "gap:typescript:typescript_preview:e1a31a24",
+    "line": 5
+  },
+  "changed_seams": [
+    {
+      "activate_delta": null,
+      "after": "strongly_gripped",
+      "after_discriminate_state": "yes",
+      "after_missing_discriminators": [],
+      "after_open_legs": [
+        "activate (unknown)",
+        "propagate (unknown)"
+      ],
+      "before": "weakly_gripped",
+      "change": "improved",
+      "discriminate_delta": {
+        "after_confidence": "low",
+        "after_state": "yes",
+        "after_summary": "Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.",
+        "before_confidence": "low",
+        "before_state": "weak",
+        "before_summary": "TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `subtotal == DISCOUNT_THRESHOLD`."
+      },
+      "evidence_delta": [
+        "grip class moved from weakly_gripped to strongly_gripped",
+        "reach evidence stayed yes; only its summary changed",
+        "observe evidence moved from weak to yes",
+        "discriminate evidence moved from weak to yes",
+        "missing discriminator no longer reported: subtotal == DISCOUNT_THRESHOLD (changed TypeScript equality-boundary at line 5 lacks a concrete preview discriminator)",
+        "related test count increased by 1"
+      ],
+      "evidence_source": "check_output_finding",
+      "file": "src/pricing.ts",
+      "gap_movement": "closed",
+      "line": 5,
+      "missing_discriminators_reopened": [],
+      "missing_discriminators_resolved": [
+        "subtotal == DISCOUNT_THRESHOLD (changed TypeScript equality-boundary at line 5 lacks a concrete preview discriminator)"
+      ],
+      "no_movement_reason": null,
+      "observe_delta": {
+        "after_confidence": "low",
+        "after_state": "yes",
+        "after_summary": "Strongest extracted oracle kind: `exact_value` (rank 5)",
+        "before_confidence": "low",
+        "before_state": "weak",
+        "before_summary": "Strongest extracted oracle kind: `exact_value` (rank 5)"
+      },
+      "observed_values_added": [],
+      "observed_values_removed": [],
+      "oracle_strength_delta": null,
+      "propagate_delta": null,
+      "reach_delta": {
+        "after_confidence": "low",
+        "after_state": "yes",
+        "after_summary": "3 related test(s) found for owner `discountedTotal`",
+        "before_confidence": "low",
+        "before_state": "yes",
+        "before_summary": "2 related test(s) found for owner `discountedTotal`"
+      },
+      "related_test_delta": 1,
+      "seam_id": "gap:typescript:typescript_preview:e1a31a24",
+      "seam_kind": "predicate"
+    }
+  ],
+  "inputs": {
+    "after": "snaps/after.json",
+    "after_content_sha256": "sha256:11cf9e1dad61edf87e1ded1e753b2b89dc69ebaee979f8f386da74cb5406022e",
+    "before": "snaps/before.json",
+    "before_content_sha256": "sha256:1f7cde92b324cb58c2c85533804420dde725d2873795fd7d3531b422fad27cfc"
+  },
+  "new_gaps": [],
+  "resolved_gaps": [],
+  "schema_version": "0.3",
+  "status": "advisory",
+  "summary": {
+    "changed": 0,
+    "gap_movement": {
+      "changed": 0,
+      "closed": 1,
+      "new": 0,
+      "opened": 0,
+      "removed": 0,
+      "strengthened": 0,
+      "unchanged": 0,
+      "weakened": 0
+    },
+    "improved": 1,
+    "new": 0,
+    "regressed": 0,
+    "resolved": 0,
+    "unchanged": 0
+  },
+  "tool": "ripr",
+  "unchanged_seams": []
+}

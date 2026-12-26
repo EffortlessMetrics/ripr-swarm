@@ -165,13 +165,9 @@ fn render_body(
         body.push_str("RIPR found no weak-evidence spots on the changed lines of this revision (static, advisory; not a statement that the tests are sufficient).\n");
     }
     if !rows.is_empty() {
-        let spots = if total == 1 {
-            "1 changed-behavior spot".to_string()
-        } else {
-            format!("{total} changed-behavior spots")
-        };
         body.push_str(&format!(
-            "{spots} where the tests may not notice a wrong result.\n\n"
+            "{} where the tests may not notice a wrong result.\n\n",
+            digest.changed_spots()
         ));
         body.push_str("| Where | Changed code | What the tests may miss |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
@@ -197,6 +193,18 @@ fn render_body(
         {
             body.push_str(&format!("\nStart the top repair: `{command}`\n"));
         }
+    }
+    // Cards with no test to suggest are counted apart from the weak spots
+    // and never given a "what the tests may miss" cell (#20318).
+    if let (Some(count), Some(row)) = (digest.no_suggestion_line(), digest.no_suggestion.first()) {
+        let (file, line) = crate::output::review_comments::digest::row_location(row);
+        let place = format!("{}:{line}", clean(&file));
+        let lead = if rows.is_empty() { "" } else { "\n" };
+        body.push_str(&format!(
+            "{lead}{count}. First: {} — {}. Review the change and its tests by hand; the reason is in the full report.\n",
+            code(&place),
+            changed_code(row)
+        ));
     }
     if let Some(context) = digest.context_note() {
         body.push_str(&format!("\n{context}\n"));
@@ -273,23 +281,49 @@ fn text(value: &Value) -> String {
 /// One line, no markup or mention can survive: the text comes from the
 /// analyzed pull request.
 fn clean(raw: &str) -> String {
-    clean_for(raw, false)
+    clean_for(raw, Angles::Parenthesize)
 }
 
-/// `clean`, except that with `in_code_span` the `<` and `>` are kept: GitHub
+/// What `clean_for` does with `<` and `>`.
+#[derive(Clone, Copy)]
+enum Angles {
+    Parenthesize,
+    /// Keep only those that read as an operator (#17926): the text is plain
+    /// Markdown, so a `<` before a tag name, `/`, `!` or `?` must not survive.
+    KeepComparisons,
+    Keep,
+}
+
+/// `clean`, except that with `Angles::Keep` the `<` and `>` are kept: GitHub
 /// renders a code span literally, so no HTML can start there, and a changed
 /// comparison such as `a >= b` must not read as `a )= b` (#18748). The
 /// backtick (which would end the span) and `|` (which would end the table
 /// cell) are still replaced.
-fn clean_for(raw: &str, in_code_span: bool) -> String {
+fn clean_for(raw: &str, angles: Angles) -> String {
     let mut out = String::new();
-    for ch in raw.chars().take(MAX_CELL_CHARS) {
+    let mut chars = raw.chars().take(MAX_CELL_CHARS).peekable();
+    while let Some(ch) = chars.next() {
         match ch {
             '`' => out.push('\''),
             '|' => out.push('/'),
-            '<' | '>' if in_code_span => out.push(ch),
-            '<' => out.push('('),
-            '>' => out.push(')'),
+            '<' | '>' => {
+                // One decision for the whole run, so a shift such as `>>`
+                // is never half replaced.
+                let mut run = String::from(ch);
+                while let Some(next) = chars.next_if(|next| matches!(next, '<' | '>')) {
+                    run.push(next);
+                }
+                let keep = match angles {
+                    Angles::Keep => true,
+                    Angles::Parenthesize => false,
+                    Angles::KeepComparisons => reads_as_operator(&out, &run, chars.clone()),
+                };
+                if keep {
+                    out.push_str(&run);
+                } else {
+                    out.extend(run.chars().map(|c| if c == '<' { '(' } else { ')' }));
+                }
+            }
             '@' => out.push_str("@\u{200b}"),
             '\r' | '\n' | '\t' => out.push(' '),
             // Controls and bidi/format marks that reorder or hide text.
@@ -302,6 +336,33 @@ fn clean_for(raw: &str, in_code_span: bool) -> String {
     out
 }
 
+/// Whether a run of `<`/`>` in a quoted expression is a comparison, shift or
+/// arrow. A run holding `<` is kept only before `=`, whitespace or a number,
+/// so a kept `<` can never start a tag, comment or autolink.
+fn reads_as_operator(before: &str, run: &str, after: impl Iterator<Item = char> + Clone) -> bool {
+    let next = after.clone().next();
+    next == Some('=')
+        // Not form feed: it is dropped from the output, which would join the
+        // `<` to whatever follows it.
+        || (before.ends_with(' ') && matches!(next, Some(' ' | '\t' | '\r' | '\n')))
+        // `=>`: a closing angle alone opens nothing.
+        || (before.ends_with('=') && run.chars().all(|c| c == '>'))
+        || starts_numeric_operand(after)
+}
+
+// Look only within the cell's length limit. A sign or decimal point
+// alone is insufficient, so text such as `<-tag>` still gets cleaned.
+fn starts_numeric_operand(mut chars: impl Iterator<Item = char>) -> bool {
+    let mut first = chars.find(|ch| !ch.is_ascii_whitespace());
+    if matches!(first, Some('+' | '-')) {
+        first = chars.find(|ch| !ch.is_ascii_whitespace());
+    }
+    if first == Some('.') {
+        first = chars.next();
+    }
+    matches!(first, Some('0'..='9'))
+}
+
 fn code(raw: &str) -> String {
     format!("`{}`", clean(raw))
 }
@@ -310,14 +371,15 @@ fn code(raw: &str) -> String {
 /// the expression is the code under review, and a comparison must read as
 /// written (#18748). Other code spans (paths, gate text) keep `clean`.
 fn expression_code(raw: &str) -> String {
-    format!("`{}`", clean_for(raw, true))
+    format!("`{}`", clean_for(raw, Angles::Keep))
 }
 
 /// Cleaned plain text for a table cell outside a code span: the emphasis,
-/// link and entity markup `clean` leaves alone is escaped as well.
+/// link and entity markup `clean` leaves alone is escaped as well. Comparison,
+/// shift and arrow operators keep their `<` and `>` (#17926).
 fn prose(raw: &str) -> String {
     let mut out = String::new();
-    for ch in clean(raw).chars() {
+    for ch in clean_for(raw, Angles::KeepComparisons).chars() {
         match ch {
             '&' => out.push_str("&amp;"),
             '\\' | '*' | '_' | '[' | ']' | '~' | '!' | '#' => {
