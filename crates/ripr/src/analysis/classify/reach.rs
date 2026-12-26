@@ -246,6 +246,13 @@ pub(super) fn owner_attribute_is_inert(path: &str) -> bool {
     INERT_OWNER_ATTRS.contains(&path)
 }
 
+/// Whether `file` is a build script or sits under a `bin` directory: a build
+/// or a subprocess runs such code without any source naming it.
+pub(in crate::analysis) fn file_is_a_program_entry(file: &std::path::Path) -> bool {
+    file.file_name().is_some_and(|name| name == "build.rs")
+        || file.components().any(|part| part.as_os_str() == "bin")
+}
+
 /// RIPR-SPEC-0219: whether a ruled-out owner may be reported as
 /// `(unreferenced in workspace)`. Stricter than
 /// [`owner_may_be_reached_unseen`], and fail closed: the owner's file was
@@ -280,6 +287,8 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
     if !owner.attrs.iter().all(inert) || !owner.impl_attrs.iter().all(inert) {
         return false;
     }
+    // `fn r#name` is called as `name(..)` too (#20755).
+    let name = owner.name.strip_prefix("r#").unwrap_or(&owner.name);
     let mut own_file_seen = false;
     for file in index.files().values() {
         let own_file = file.path == owner.file;
@@ -289,7 +298,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 return false;
             }
         }
-        if !file.source.contains(owner.name.as_str()) {
+        if !file.source.contains(name) {
             continue;
         }
         let mut signature_open = true;
@@ -307,12 +316,85 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 }
                 continue;
             }
-            if contains_word(line, &owner.name) {
+            if contains_word(line, name) {
                 return false;
             }
         }
     }
-    own_file_seen
+    own_file_seen && !skipped_source_names(index, name)
+}
+
+/// Whether a Rust file on disk that the index does not hold names `name`
+/// (#20863). Discovery skips some paths a `mod` still mounts
+/// (`src/generated.rs`, `src/fixtures/mod.rs`, a `// @generated` file, a
+/// linked source file), and the code there is compiled. The files are read as
+/// text, so one that names the function counts whether or not it is mounted,
+/// and an unreadable or oversized tree counts as naming it. An index with no
+/// recorded root (hand-built) has no disk to read, and a few-file view
+/// defers to its `uncalled_owner_vouch`.
+fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
+    if index.uncalled_owner_vouch.is_some() {
+        return false;
+    }
+    let Some(root) = index.workspace_root.as_deref() else {
+        return false;
+    };
+    let skipped = index.skipped_rust_sources.get_or_init(|| {
+        crate::analysis::facts::skipped_sources::skipped_rust_sources(index, root)
+            .map(std::sync::Arc::from)
+    });
+    match skipped {
+        Some(sources) => any_source_names(sources, name),
+        None => true,
+    }
+}
+
+/// Whether a Rust file that discovery skips below `root` now names one of
+/// `owners`, functions a stored result calls uncalled, each given with the
+/// file that defines it (#20863). Such files are in no cache key, so a stored
+/// claim is read against the disk again before it is served.
+///
+/// No index is at hand here. The claim was true when stored, so no indexed
+/// file named an owner outside its own definition; the defining files are
+/// therefore the only indexed files a link could repeat with the name in
+/// them, and they stand in for the index. Without them a link to the
+/// defining file would reject the stored result on every load.
+pub(in crate::analysis) fn skipped_source_names_any(
+    owners: &[(&str, &std::path::Path)],
+    root: &std::path::Path,
+) -> bool {
+    if owners.is_empty() {
+        return false;
+    }
+    let mut index = RustIndex::default();
+    let files: std::collections::BTreeSet<&std::path::Path> = owners
+        .iter()
+        .map(|(_, file)| file.strip_prefix(root).unwrap_or(file))
+        .collect();
+    for file in files {
+        index.insert_file(file.to_path_buf(), Default::default(), false);
+    }
+    let Some(sources) = crate::analysis::facts::skipped_sources::skipped_rust_sources(&index, root)
+    else {
+        return true;
+    };
+    // One pass over the text, whatever the number of owners: a whole-word
+    // match is a maximal identifier run equal to the name.
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let words: std::collections::BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|source| source.split(|c: char| !is_ident(c)))
+        .collect();
+    owners.iter().any(|(owner, _)| {
+        let name = owner.rsplit("::").next().unwrap_or(owner);
+        words.contains(name.strip_prefix("r#").unwrap_or(name))
+    })
+}
+
+fn any_source_names(sources: &[String], name: &str) -> bool {
+    sources
+        .iter()
+        .any(|source| source.contains(name) && source.lines().any(|line| contains_word(line, name)))
 }
 
 fn contains_word(line: &str, word: &str) -> bool {

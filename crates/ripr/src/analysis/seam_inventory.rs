@@ -356,6 +356,40 @@ fn reject_stand_in_entry(
     }
 }
 
+/// #20863: the claim that nothing calls a function also rests on files that
+/// discovery skips, and no cache key covers those. An entry whose claim such a
+/// file now contradicts is a miss, and the walk recomputes it.
+fn reject_outdated_uncalled_claim(
+    root: &Path,
+    load: CacheLoad<(
+        Vec<ClassifiedSeam>,
+        Option<CachedSeamLimitInfo>,
+        Vec<PathBuf>,
+    )>,
+) -> CacheLoad<(
+    Vec<ClassifiedSeam>,
+    Option<CachedSeamLimitInfo>,
+    Vec<PathBuf>,
+)> {
+    match load {
+        CacheLoad::Hit((seams, ..)) if uncalled_claim_is_outdated(root, &seams) => CacheLoad::Miss,
+        other => other,
+    }
+}
+
+/// Whether a stored seam says that nothing calls its function while a file
+/// discovery skips names that function. The files are read only when a seam
+/// makes the claim.
+fn uncalled_claim_is_outdated(root: &Path, seams: &[ClassifiedSeam]) -> bool {
+    let owners: std::collections::BTreeSet<(&str, &Path)> = seams
+        .iter()
+        .filter(|seam| seam.evidence.owner_is_uncalled_value())
+        .map(|seam| (seam.seam.owner(), seam.seam.file()))
+        .collect();
+    let owners: Vec<(&str, &Path)> = owners.into_iter().collect();
+    super::classify::skipped_source_names_any(&owners, root)
+}
+
 /// Walk production Rust files at `root` and emit per-seam evidence and
 /// classification. This is the input to `output/repo-exposure-report-v1`.
 /// The discard hook in `inventory_seams_at` from #237 is replaced by
@@ -630,7 +664,10 @@ fn inventory_classified_seams_report_collect(
     };
     let load = |key: &RepoSeamCacheKey| -> Result<_, String> {
         let started = Instant::now();
-        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?);
+        let ordinary = reject_outdated_uncalled_claim(
+            root,
+            reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?),
+        );
         if let Some(ceiling) = repair_ceiling {
             match &ordinary {
                 CacheLoad::Miss => {}
@@ -648,8 +685,10 @@ fn inventory_classified_seams_report_collect(
                 _ => return Ok((None, ordinary)),
             }
             let widened = repair_key(key, ceiling);
-            let loaded =
-                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?);
+            let loaded = reject_outdated_uncalled_claim(
+                root,
+                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?),
+            );
             return Ok((Some(widened), loaded));
         }
         Ok((None, ordinary))
@@ -3688,6 +3727,7 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     };
     if let (Some(identity), Some(key)) = (reuse_identity, workspace_cache_key.as_ref())
         && let Some(mut reused) = bound_inventory_reuse::lookup(key, identity)
+        && !uncalled_claim_is_outdated(root, &reused.classified)
     {
         trace_latency_phase(
             "diff_scoped_inventory",
@@ -3714,6 +3754,7 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
     if let (Some(identity), Some(key)) = (reuse_identity, workspace_cache_key.as_ref())
         && let Some(cache) = persisted_cache.as_ref()
         && let Some(mut persisted) = persisted_bound_inventory::lookup(cache, key, identity)
+        && !uncalled_claim_is_outdated(root, &persisted.classified)
     {
         trace_latency_phase(
             "diff_scoped_inventory",
@@ -4859,6 +4900,9 @@ impl FileSeamIndex {
         )?;
         let mut index = cached.index;
         rust_index::apply_oracle_policy(&mut index, config.oracles());
+        // A few files cannot show that nothing in the workspace calls a
+        // function; a caller that knows says so per lookup (#20755).
+        index.uncalled_owner_vouch = Some(false);
         Ok(Self {
             index,
             files: files.iter().cloned().collect(),
@@ -5050,6 +5094,7 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
         file,
         evidence_files,
         seam_index,
+        false,
         &|seams| vec![true; seams.len()],
     )
     .map(|(classified, _)| classified)
@@ -5062,12 +5107,16 @@ pub(crate) type SeamSelection<'a> = dyn Fn(&[RepoSeam]) -> Vec<bool> + 'a;
 /// [`classify_seams_in_file_with_shared_index`] that classifies only the
 /// seams `select` keeps (see [`FileSeamIndex::classify_in_file_where`])
 /// and also returns the number of seams in the file.
+/// `owner_unreferenced_in_workspace` is the caller's workspace-wide reading
+/// for the finding it asks about: this index holds a few files and cannot
+/// show that nothing calls a function (#20755).
 pub(crate) fn classify_seams_in_file_with_shared_index_where(
     root: &Path,
     config: &RiprConfig,
     file: &Path,
     evidence_files: &[PathBuf],
     seam_index: &mut Option<FileSeamIndex>,
+    owner_unreferenced_in_workspace: bool,
     select: &SeamSelection<'_>,
 ) -> Result<(Vec<ClassifiedSeam>, usize), String> {
     let context = production_role_context(root, config, std::iter::once(file));
@@ -5080,10 +5129,12 @@ pub(crate) fn classify_seams_in_file_with_shared_index_where(
             files.push(evidence_file.clone());
         }
     }
-    if let Some(index) = seam_index.as_ref().filter(|index| index.covers(&files)) {
+    if let Some(index) = seam_index.as_mut().filter(|index| index.covers(&files)) {
+        index.index.uncalled_owner_vouch = Some(owner_unreferenced_in_workspace);
         return index.classify_in_file_where(file, select);
     }
-    let built = FileSeamIndex::build(root, config, &files)?;
+    let mut built = FileSeamIndex::build(root, config, &files)?;
+    built.index.uncalled_owner_vouch = Some(owner_unreferenced_in_workspace);
     let classified = built.classify_in_file_where(file, select)?;
     *seam_index = Some(built);
     Ok(classified)

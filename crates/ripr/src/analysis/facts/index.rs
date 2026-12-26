@@ -209,6 +209,21 @@ pub struct RustIndex {
     /// indexed sources (unseen-reach) must read this text too. Transient:
     /// rebuilt by role composition, never serialized.
     pub(crate) unindexed_fragment_sources: BTreeMap<PathBuf, String>,
+    /// `None` for an index that spans the workspace, which may decide from
+    /// its own sources that nothing names a function. `Some(..)` for an
+    /// index built from a few files (`FileSeamIndex`): its sources cannot
+    /// rule out a caller in another file, so the value is what the caller's
+    /// workspace-wide reading says about the one owner it asks about
+    /// (#20755). Transient, never serialized.
+    pub(crate) uncalled_owner_vouch: Option<bool>,
+    /// The root the composition pass ran against, for readers that must
+    /// look at files the index does not hold (#20863). `None` for an index
+    /// assembled without that pass.
+    pub(crate) workspace_root: Option<PathBuf>,
+    /// The text of the Rust files on disk that this index does not hold
+    /// ([`super::skipped_sources::skipped_rust_sources`]), read on first
+    /// use. `None` inside is doubt. Cleared on any membership change.
+    pub(crate) skipped_rust_sources: std::sync::OnceLock<Option<std::sync::Arc<[String]>>>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,
@@ -733,6 +748,7 @@ impl RustIndex {
     pub fn insert_file(&mut self, path: PathBuf, facts: FileFacts, flat: bool) {
         self.execution_module_parents = None;
         self.unresolved_module_declaration = false;
+        self.skipped_rust_sources = std::sync::OnceLock::new();
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         self.clear_function_derived_memos();
@@ -838,6 +854,7 @@ impl RustIndex {
         self.clear_function_derived_memos();
         self.execution_module_parents = None;
         self.unresolved_module_declaration = false;
+        self.skipped_rust_sources = std::sync::OnceLock::new();
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
         // Purge the flat memberships too: `finalize` keeps every record a

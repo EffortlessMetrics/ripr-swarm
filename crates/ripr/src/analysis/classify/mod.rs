@@ -285,6 +285,7 @@ pub(in crate::analysis) use propagation_witness::{
     early_return_literal_witness, fallible_literal_witness, format_tail_witness,
     result_map_witness,
 };
+pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
 pub(in crate::analysis) use reach::{
@@ -293,7 +294,7 @@ pub(in crate::analysis) use reach::{
     names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
     owner_tested_through_production_caller, owner_unreferenced_in_workspace, reach_evidence,
-    reach_evidence_with_diff, relation_establishes_reach,
+    reach_evidence_with_diff, relation_establishes_reach, skipped_source_names_any,
 };
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,

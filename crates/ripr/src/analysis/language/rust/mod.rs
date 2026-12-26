@@ -3140,6 +3140,16 @@ impl<'a> GeneratedRustSources<'a> {
         self.is_convention_excluded(path) || self.has_stronger_exclusion(path)
     }
 
+    /// Whether discovery leaves this path out as generated code: by naming
+    /// convention, a configured pattern or a generator header. Unlike
+    /// [`Self::contains`] a vendored crate does not count: it is third-party
+    /// code, not a module of this workspace (#20863).
+    pub(crate) fn is_generated_source(&self, path: &Path) -> bool {
+        self.is_convention_excluded(path)
+            || self.is_configured_pattern_exclusion(path)
+            || (route(path) == Some(LanguageId::Rust) && self.has_generated_header(path))
+    }
+
     /// Whether the repository's own `[languages.rust] generated_file_patterns`
     /// excludes this path (#13894). That is scope the operator configured, as
     /// opposed to the built-in naming conventions, generator headers and
