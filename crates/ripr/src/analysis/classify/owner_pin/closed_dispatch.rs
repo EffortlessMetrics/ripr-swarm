@@ -102,7 +102,8 @@ fn every_member_indexed(index: &RustIndex) -> bool {
 /// cannot be read. A proc macro's output is never indexed.
 fn any_member_is_proc_macro(index: &RustIndex) -> bool {
     index.workspace_member_dirs.iter().any(|directory| {
-        let Ok(text) = crate::bounded_input::read_metadata_toml(directory.join("Cargo.toml"))
+        let Ok(text) =
+            crate::analysis::committed_source::read_metadata_toml_at(directory.join("Cargo.toml"))
         else {
             return true;
         };

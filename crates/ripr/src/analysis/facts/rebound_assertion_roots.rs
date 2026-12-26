@@ -104,13 +104,13 @@ pub(crate) fn manifest_rebinds_root(root: &Path, file: &Path, krate: &str) -> bo
         // Only a missing manifest passes the search upward: an unreadable,
         // oversized or non-regular nearest manifest decides nothing, rather
         // than letting a parent's dependency table speak for this package.
-        .find_map(
-            |dir| match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")) {
+        .find_map(|dir| {
+            match crate::analysis::committed_source::read_metadata_toml_at(dir.join("Cargo.toml")) {
                 Ok(text) => Some(Some(text)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(_) => Some(None),
-            },
-        )
+            }
+        })
         .flatten()
     else {
         return false;

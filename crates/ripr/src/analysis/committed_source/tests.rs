@@ -1303,3 +1303,69 @@ fn head_presence_of_unchanged_paths_reads_the_committed_listing() -> Result<(), 
     }
     Ok(())
 }
+
+/// #21936: configuration readers hold a path already joined onto the root.
+#[test]
+fn a_joined_configuration_path_reads_the_analysed_commit() -> Result<(), String> {
+    let repo = fixture_root("joined-config")?;
+    let root = &repo.0;
+    for (path, text) in [
+        ("Cargo.toml", "worktree"),
+        ("pytest.ini", "worktree"),
+        ("clean.toml", "worktree"),
+    ] {
+        std::fs::write(root.join(path), text).map_err(|error| error.to_string())?;
+    }
+    let overlay = Arc::new(CommittedSourceOverlay::from_entries(
+        root,
+        [
+            ("Cargo.toml", Some(&b"committed"[..])),
+            ("deleted.toml", Some(&b"committed"[..])),
+            ("pytest.ini", None),
+        ],
+    ));
+    with_overlay(Some(overlay), || {
+        let read = |path: &str| read_metadata_toml_at(root.join(path)).map_err(|e| e.kind());
+        assert_eq!(read("Cargo.toml").as_deref(), Ok("committed"));
+        assert_eq!(read("deleted.toml").as_deref(), Ok("committed"));
+        assert_eq!(read("clean.toml").as_deref(), Ok("worktree"));
+        assert_eq!(read("pytest.ini"), Err(std::io::ErrorKind::NotFound));
+        assert!(is_file_at(&root.join("deleted.toml")));
+        assert!(!is_file_at(&root.join("pytest.ini")));
+        assert!(!exists_at(&root.join("pytest.ini")));
+        assert!(exists_at(root));
+    });
+    assert_eq!(
+        read_text_at(&root.join("Cargo.toml")).map_err(|error| error.kind()),
+        Ok("worktree".to_string()),
+        "without an overlay the working tree answers"
+    );
+    Ok(())
+}
+
+/// #21936: `--root .` paths lose their `./` once a reader normalizes them.
+#[test]
+fn a_relative_root_matches_paths_with_and_without_its_prefix() {
+    let overlay = Arc::new(CommittedSourceOverlay::from_entries(
+        Path::new("."),
+        [("no-such-dir/Cargo.toml", Some(&b"committed"[..]))],
+    ));
+    with_overlay(Some(overlay), || {
+        for path in ["./no-such-dir/Cargo.toml", "no-such-dir/Cargo.toml"] {
+            assert!(is_file_at(Path::new(path)), "{path}");
+        }
+        assert!(!is_file_at(Path::new("../no-such-dir/Cargo.toml")));
+    });
+}
+
+/// #21936: pytest configuration reads at `HEAD`, but it is not a source file,
+/// so an untracked one does not raise the untracked-source note.
+#[test]
+fn pytest_configuration_is_an_overlay_input_and_not_an_untracked_source() -> Result<(), String> {
+    let records =
+        parse_porcelain_z(b" M pyproject.toml\0?? svc/pytest.ini\0!! tox.ini\0 M a.in\0")?;
+    assert_eq!(records.dirty, ["pyproject.toml", "svc/pytest.ini"]);
+    assert_eq!(records.ignored_files, ["tox.ini"]);
+    assert!(records.untracked.is_empty());
+    Ok(())
+}

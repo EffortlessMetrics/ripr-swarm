@@ -117,7 +117,7 @@ pub(in crate::analysis) fn reversed_integer_guard(
     // source inventory to match this index, and refuse opaque mounts (including
     // macro bodies and aliases) without interpreting their expansions.
     if crate::analysis::committed_source::current_overlay()
-        .is_some_and(|overlay| overlay.dirty_paths().next().is_some())
+        .is_some_and(|overlay| overlay.dirty_rust_inputs().next().is_some())
         || !compute_sources_closed(index)
     {
         return None;

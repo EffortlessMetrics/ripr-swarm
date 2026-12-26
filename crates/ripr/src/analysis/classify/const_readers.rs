@@ -182,6 +182,12 @@ const SCAN_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// ([`symlink_carries_no_rust`]; `file_type` does not follow links), on an
 /// unreadable or non-UTF-8 Rust file, or past the bounds.
 pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
+    // The walk reads the disk, so it cannot list a committed file missing there.
+    if !crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(root)
+        .is_empty()
+    {
+        return None;
+    }
     let mut pending = vec![PathBuf::new()];
     let mut files = Vec::new();
     let mut manifests = Vec::new();
@@ -217,7 +223,13 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
                     {
                         return None;
                     }
-                    let text = std::fs::read_to_string(root.join(&child)).ok()?;
+                    let text =
+                        match crate::analysis::committed_source::read_text_at(&root.join(&child)) {
+                            Ok(text) => text,
+                            // A file the analysed commit does not hold.
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(_) => return None,
+                        };
                     files.push((child, text));
                 }
             } else if !(kind.is_symlink() && symlink_carries_no_rust(root, &child)) {
@@ -227,7 +239,11 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
     }
     let scanned = files.iter().map(|(path, _)| root.join(path)).collect();
     for manifest in manifests {
-        let text = crate::bounded_input::read_metadata_toml(&manifest).ok()?;
+        let text = match crate::analysis::committed_source::read_metadata_toml_at(&manifest) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
         if !crate::analysis::workspace::manifest_targets_scanned(
             &text,
             manifest.parent()?,

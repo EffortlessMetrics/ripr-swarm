@@ -901,6 +901,12 @@ impl WorkspaceMountScan {
         if let Some(overlay) = crate::analysis::committed_source::current_overlay() {
             for dirty in overlay.dirty_paths() {
                 let dirty = PathBuf::from(dirty);
+                // The overlay also holds configuration no mount can name.
+                if !dirty.ends_with("Cargo.toml")
+                    && dirty.extension().is_none_or(|extension| extension != "rs")
+                {
+                    continue;
+                }
                 if let Ok(Some(bytes)) =
                     crate::analysis::committed_source::read_source_bytes(workspace_root, &dirty)
                 {
@@ -999,7 +1005,7 @@ struct SkipPremise {
 /// skip a crate root's unit tests, so no `cargo metadata` subprocess is
 /// spent. An unreadable or unparsable manifest is no premise.
 fn manifest_skip_premise(workspace_root: &Path, package_dir: &Path) -> SkipPremise {
-    let Some(value) = crate::bounded_input::read_metadata_toml(
+    let Some(value) = crate::analysis::committed_source::read_metadata_toml_at(
         workspace_root.join(package_dir).join("Cargo.toml"),
     )
     .ok()
@@ -1030,7 +1036,7 @@ fn manifest_skip_premise(workspace_root: &Path, package_dir: &Path) -> SkipPremi
                     package_dir,
                     package,
                     |dir| {
-                        crate::bounded_input::read_metadata_toml(
+                        crate::analysis::committed_source::read_metadata_toml_at(
                             workspace_root.join(dir).join("Cargo.toml"),
                         )
                         .ok()?
@@ -1216,7 +1222,7 @@ fn module_may_be_declared_invisibly(
     sources.push(package_dir.join("build.rs"));
     sources.iter().any(|source| {
         let full = workspace_root.join(source);
-        match std::fs::read_to_string(&full) {
+        match crate::analysis::committed_source::read_text_at(&full) {
             Ok(text) => {
                 text.contains("macro_rules!")
                     || text.contains("cfg_if")
@@ -2129,7 +2135,9 @@ impl CrateRoots {
                 if let Some(found) = self.manifest_dirs.get(&cursor) {
                     break 'walk found.clone();
                 }
-                if workspace_root.join(&cursor).join("Cargo.toml").is_file() {
+                if crate::analysis::committed_source::is_file_at(
+                    &workspace_root.join(&cursor).join("Cargo.toml"),
+                ) {
                     self.manifest_dirs
                         .insert(cursor.clone(), Some(cursor.clone()));
                     break 'walk Some(cursor);
@@ -2159,7 +2167,7 @@ impl CrateRoots {
         if let Some(declared) = self.declared_roots.get(package_dir) {
             return declared.clone();
         }
-        let declared = crate::bounded_input::read_metadata_toml(
+        let declared = crate::analysis::committed_source::read_metadata_toml_at(
             workspace_root.join(package_dir).join("Cargo.toml"),
         )
         .map(|text| {

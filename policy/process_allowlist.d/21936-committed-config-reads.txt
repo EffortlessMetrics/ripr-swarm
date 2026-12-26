@@ -1,0 +1,1 @@
+crates/ripr/tests/committed_config_reads.rs|Command::new|1|cli-tests|#21936: runs the built ripr binary (`check --committed` and `check --worktree`) in a disposable two-commit repository to compare the findings before and after an uncommitted configuration edit. No shell, network, or user-repository mutation.

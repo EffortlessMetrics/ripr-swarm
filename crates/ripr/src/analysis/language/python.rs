@@ -2119,7 +2119,8 @@ impl PythonAdapter {
         // A chain conftest that exists but was never read (capped, excluded or
         // unreadable) cannot be ruled out.
         let unreadable_conftest = |conftest: &Path| {
-            !workspace_read.sources.contains_key(conftest) && options.root.join(conftest).is_file()
+            !workspace_read.sources.contains_key(conftest)
+                && crate::analysis::committed_source::is_file_at(&options.root.join(conftest))
         };
         fixture_substitution::apply_fixture_substitution(
             &mut all_tests,

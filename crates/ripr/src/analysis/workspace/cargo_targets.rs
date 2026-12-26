@@ -123,7 +123,7 @@ fn build_script_from_manifest(value: &toml::Value, manifest_dir: &Path) -> Optio
         Some(toml::Value::String(path)) => manifest_dir.join(path.trim()),
         Some(toml::Value::Boolean(true)) | None => {
             let default = manifest_dir.join("build.rs");
-            if !default.is_file() {
+            if !crate::analysis::committed_source::is_file_at(&default) {
                 return None;
             }
             default
@@ -750,22 +750,23 @@ impl ManifestInventory {
     }
 
     fn manifest_at(&mut self, dir: &Path) -> OwnedManifest {
-        if !dir.join("Cargo.toml").is_file() {
+        if !crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml")) {
             return OwnedManifest::Absent;
         }
         if let Some(cached) = self.manifests.get(dir) {
             return cached.clone();
         }
-        let parsed = match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml"))
-            .ok()
-            .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
-        {
-            Some(value) => OwnedManifest::Parsed {
-                root: dir.to_path_buf(),
-                value,
-            },
-            None => OwnedManifest::Unresolvable,
-        };
+        let parsed =
+            match crate::analysis::committed_source::read_metadata_toml_at(dir.join("Cargo.toml"))
+                .ok()
+                .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+            {
+                Some(value) => OwnedManifest::Parsed {
+                    root: dir.to_path_buf(),
+                    value,
+                },
+                None => OwnedManifest::Unresolvable,
+            };
         self.manifests.insert(dir.to_path_buf(), parsed.clone());
         parsed
     }
@@ -1690,14 +1691,18 @@ where
             // does is the nearest one above.
             let anchored = workspace_root.join(file);
             owning_package_dir(workspace_root, &anchored)
-                .filter(|dir| dir.join("Cargo.toml").is_file())
+                .filter(|dir| {
+                    crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml"))
+                })
                 .or_else(|| nearest_manifest_dir(workspace_root, &anchored))
         });
     }
     let packages: BTreeSet<PathBuf> = owners.into_values().flatten().collect();
     let mut roots = BTreeSet::new();
     for package in packages {
-        let Ok(text) = crate::bounded_input::read_metadata_toml(package.join("Cargo.toml")) else {
+        let Ok(text) =
+            crate::analysis::committed_source::read_metadata_toml_at(package.join("Cargo.toml"))
+        else {
             continue;
         };
         let anchored = declared_crate_root_paths_from_manifest(&text, &package)
@@ -1764,7 +1769,9 @@ where
             continue;
         };
         if !manifests.contains_key(&root) {
-            let text = crate::bounded_input::read_metadata_toml(root.join("Cargo.toml")).ok();
+            let text =
+                crate::analysis::committed_source::read_metadata_toml_at(root.join("Cargo.toml"))
+                    .ok();
             let targets = text
                 .as_deref()
                 .map(|text| declared_targets_from_manifest(text, &root))
@@ -1998,7 +2005,7 @@ pub(super) fn nearest_manifest_dir(workspace_root: &Path, file: &Path) -> Option
     file.ancestors()
         .skip(1)
         .take_while(|dir| dir.starts_with(workspace_root))
-        .find(|dir| dir.join("Cargo.toml").is_file())
+        .find(|dir| crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml")))
         .map(Path::to_path_buf)
 }
 
@@ -2030,9 +2037,9 @@ fn package_root_of(floor: &Path, file: &Path) -> Option<PathBuf> {
             let owner = parent.parent().map(Path::to_path_buf);
             let target_dir = name != "src";
             if !target_dir
-                || owner
-                    .as_ref()
-                    .is_some_and(|dir| dir.join("Cargo.toml").is_file())
+                || owner.as_ref().is_some_and(|dir| {
+                    crate::analysis::committed_source::is_file_at(&dir.join("Cargo.toml"))
+                })
             {
                 return owner;
             }

@@ -442,9 +442,9 @@ where
 fn escaping_scan_skips(dir: &Path) -> bool {
     match dir.file_name().and_then(|name| name.to_str()) {
         Some(".git") => true,
-        Some("target") => dir
-            .parent()
-            .is_some_and(|parent| parent.join("Cargo.toml").is_file()),
+        Some("target") => dir.parent().is_some_and(|parent| {
+            crate::analysis::committed_source::is_file_at(&parent.join("Cargo.toml"))
+        }),
         _ => false,
     }
 }

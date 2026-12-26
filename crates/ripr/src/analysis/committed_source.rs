@@ -110,6 +110,13 @@ impl CommittedSourceOverlay {
         self.entries.keys().map(String::as_str)
     }
 
+    /// The dirty paths a Rust reading can depend on: Rust sources and the
+    /// files that configure Cargo.
+    pub(crate) fn dirty_rust_inputs(&self) -> impl Iterator<Item = &str> {
+        self.dirty_paths()
+            .filter(|path| path.ends_with(".rs") || cargo_authority_input(path.as_bytes()))
+    }
+
     /// Dirty routed paths that are untracked (neither committed nor staged,
     /// `git status --porcelain` `??` records), root-relative and
     /// `/`-separated, in order. #5258: these are exactly the paths neither
@@ -559,6 +566,109 @@ pub(crate) fn tracked_files_matching(
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
     read_selected_bytes(root, relative, |path| {
         crate::bounded_input::read_repository_file_bytes(path)
+    })
+}
+
+/// What a read of `path`, already joined onto the analysis root, should
+/// observe under the installed overlay. A path outside the root, or a run
+/// without an overlay, reads the working tree.
+///
+/// Configuration readers hold joined paths rather than the root and a
+/// relative path, so the overlay finds its own root in them (#21936).
+fn lookup_joined<T>(
+    path: &Path,
+    observe: impl FnOnce(Option<(&CommittedSourceOverlay, &str)>) -> T,
+) -> T {
+    CURRENT_OVERLAY.with(|slot| {
+        let borrowed = slot.borrow();
+        let Some(overlay) = borrowed.as_deref() else {
+            return observe(None);
+        };
+        // `--root .` joined and then normalized leaves no prefix to strip.
+        let bare = (overlay.root == Path::new(".")).then_some(Path::new(""));
+        let key = std::iter::once(overlay.root.as_path())
+            .chain(overlay.canonical_root.as_deref())
+            .chain(bare)
+            .find_map(|root| normalized_key(path.strip_prefix(root).ok()?));
+        observe(key.as_deref().map(|key| (overlay, key)))
+    })
+}
+
+/// The committed bytes of a joined `path`: `None` reads the working tree. A
+/// path `HEAD` does not hold is a `NotFound` error, the same answer a missing
+/// file gives, and one `HEAD` holds as something other than a regular file is
+/// an error of another kind.
+pub(crate) fn committed_bytes_at(path: &Path) -> Option<std::io::Result<Vec<u8>>> {
+    lookup_joined(path, |found| {
+        let (overlay, key) = found?;
+        if overlay.unsupported_head.contains(key) {
+            return Some(Err(std::io::Error::other(
+                "unsupported committed configuration object",
+            )));
+        }
+        match overlay.entries.get(key) {
+            Some(Some(bytes)) => Some(Ok(bytes.clone())),
+            None if !overlay.ignored.contains(key) => None,
+            _ => Some(Err(std::io::ErrorKind::NotFound.into())),
+        }
+    })
+}
+
+/// [`std::fs::read`] of a joined path at the analysed snapshot.
+pub(crate) fn read_bytes_at(path: &Path) -> std::io::Result<Vec<u8>> {
+    committed_bytes_at(path).unwrap_or_else(|| std::fs::read(path))
+}
+
+/// [`std::fs::read_to_string`] of a joined path at the analysed snapshot.
+pub(crate) fn read_text_at(path: &Path) -> std::io::Result<String> {
+    match committed_bytes_at(path) {
+        Some(bytes) => utf8_text(bytes?),
+        None => std::fs::read_to_string(path),
+    }
+}
+
+/// [`crate::bounded_input::read_metadata_toml`] of a joined path at the
+/// analysed snapshot, under the same size cap.
+pub(crate) fn read_metadata_toml_at(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let path = path.as_ref();
+    let Some(bytes) = committed_bytes_at(path) else {
+        return crate::bounded_input::read_metadata_toml(path);
+    };
+    let bytes = bytes?;
+    if bytes.len() as u64 > crate::bounded_input::MAX_METADATA_TOML_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "committed metadata TOML exceeds the size limit",
+        ));
+    }
+    utf8_text(bytes)
+}
+
+fn utf8_text(bytes: Vec<u8>) -> std::io::Result<String> {
+    String::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+/// [`Path::is_file`] of a joined path at the analysed snapshot.
+pub(crate) fn is_file_at(path: &Path) -> bool {
+    file_presence_at(path).unwrap_or_else(|| path.is_file())
+}
+
+/// [`Path::exists`] of a joined path at the analysed snapshot. Only files are
+/// tracked, so a directory answers as it does on disk.
+pub(crate) fn exists_at(path: &Path) -> bool {
+    file_presence_at(path).unwrap_or_else(|| path.exists())
+}
+
+/// Whether `HEAD` holds a file at a joined `path`, or `None` when the working
+/// tree answers for it.
+fn file_presence_at(path: &Path) -> Option<bool> {
+    lookup_joined(path, |found| {
+        let (overlay, key) = found?;
+        match overlay.entries.get(key) {
+            Some(content) => Some(content.is_some()),
+            None => overlay.ignored.contains(key).then_some(false),
+        }
     })
 }
 
@@ -1223,7 +1333,7 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
 }
 
 /// Repo-relative paths from `git status --porcelain -z`, limited to routed
-/// source and Cargo authority inputs read through the overlay.
+/// source and the Cargo and pytest configuration read through the overlay.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct StatusRecords {
     /// Tracked paths that differ from `HEAD`, and untracked routed files.
@@ -1264,6 +1374,23 @@ fn cargo_authority_input(path: &[u8]) -> bool {
         && path
             .file_name()
             .is_some_and(|name| name == "config" || name == "config.toml"))
+}
+
+/// A file pytest may take its configuration from, below any directory. It
+/// decides which tests are collected, so a committed-history run reads it at
+/// `HEAD` (#21936). `conftest.py` and `setup.py` are routed.
+fn pytest_config_input(path: &[u8]) -> bool {
+    std::str::from_utf8(path).is_ok_and(|path| {
+        Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name))
+    })
+}
+
+/// A path whose `HEAD` content the overlay holds when it is dirty.
+fn overlay_input(path: &[u8]) -> bool {
+    routed(path) || cargo_authority_input(path) || pytest_config_input(path)
 }
 
 /// A file the TypeScript committed-snapshot reading reads (a `.ts` or `.js`
@@ -1329,7 +1456,7 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
                     out.ignored_directories.push(directory);
                 }
             } else {
-                if routed(path) || cargo_authority_input(path) {
+                if overlay_input(path) {
                     out.ignored_files.push(utf8_path(path)?);
                 }
                 if snapshot_input(path) {
@@ -1341,7 +1468,7 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
         if snapshot_input(path) {
             out.snapshot_inputs.push(utf8_path(path)?);
         }
-        if routed(path) || cargo_authority_input(path) {
+        if overlay_input(path) {
             let named = utf8_path(path)?;
             // #5258: `??` marks an untracked path — no adapter-routed read
             // of it can be covered by either diff mode.
@@ -1351,7 +1478,7 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
             out.dirty.push(named);
         }
         if let Some(original) = original {
-            if routed(original) || cargo_authority_input(original) {
+            if overlay_input(original) {
                 out.dirty.push(utf8_path(original)?);
             }
             if snapshot_input(original) {

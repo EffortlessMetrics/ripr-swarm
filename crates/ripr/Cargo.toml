@@ -100,6 +100,7 @@ test = [
   { name = "collapsed_owner_operand", path = "tests/collapsed_owner_operand.rs", test = false },
   { name = "collection_out_parameter_repair", path = "tests/collection_out_parameter_repair.rs", test = false },
   { name = "collection_read_non_discriminating", path = "tests/collection_read_non_discriminating.rs", test = false },
+  { name = "committed_config_reads", path = "tests/committed_config_reads.rs", test = false },
   { name = "committed_name_only_test_target", path = "tests/committed_name_only_test_target.rs", test = false },
   { name = "compile_error_probe_family", path = "tests/compile_error_probe_family.rs", test = false },
   { name = "completions_command", path = "tests/completions_command.rs", test = false },
