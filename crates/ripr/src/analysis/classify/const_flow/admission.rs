@@ -79,7 +79,8 @@ fn declared_function(node: &SyntaxNode) -> Option<Declared> {
 }
 
 /// Whether a build may leave out a module around `item`, or the whole file.
-/// A `cfg_attr` on the file mostly adds `no_std` or a feature.
+/// A `cfg_attr` on the file mostly adds `no_std` or a feature, so it counts
+/// only when it adds a `cfg`.
 fn stands_in_a_conditional_module(item: &SyntaxNode) -> bool {
     item.ancestors().skip(1).any(|around| {
         around
@@ -87,7 +88,12 @@ fn stands_in_a_conditional_module(item: &SyntaxNode) -> bool {
             .filter_map(ast::Attr::cast)
             .any(|attribute| match attribute.meta() {
                 Some(ast::Meta::CfgMeta(_)) => true,
-                Some(ast::Meta::CfgAttrMeta(_)) => !ast::SourceFile::can_cast(around.kind()),
+                Some(ast::Meta::CfgAttrMeta(adds)) => {
+                    !ast::SourceFile::can_cast(around.kind())
+                        || adds
+                            .metas()
+                            .any(|meta| matches!(meta, ast::Meta::CfgMeta(_)))
+                }
                 _ => false,
             })
     })
@@ -102,9 +108,10 @@ fn is_inert(attribute: &ast::Attr) -> bool {
 /// Whether the file before the diff had the same `readers` of the same
 /// `constant`. The old value is evaluated through the new text of each reader,
 /// so with `n <= 12` rewritten to `n <= LIMIT` beside `LIMIT` 10 to 12 it
-/// answers for a function no version has. Comments and whitespace may differ. The
-/// constant and the readers stand in the modules they stood in, so an unedited
-/// `LIMIT` in a reader is not one that the diff stops importing.
+/// answers for a function no version has. Comments, whitespace
+/// and inert attributes may differ. The constant and the readers stand in the
+/// modules they stood in, so an unedited `LIMIT` in a reader is not one that
+/// the diff stops importing.
 ///
 /// `changed` is the diff of the file that holds the constant and its readers.
 pub(in crate::analysis) fn readers_are_unedited(
@@ -141,7 +148,7 @@ pub(in crate::analysis) fn readers_are_unedited(
         .syntax()
         .descendants()
         .filter_map(ast::MacroRules::cast)
-        .filter_map(|rules| Some(rules.name()?.text().to_string()))
+        .filter_map(|rules| Some(rules.name()?.text().trim_start_matches("r#").to_string()))
         .collect();
     versions(constant, declared_constant).is_some()
         && readers.iter().all(|reader| {
@@ -150,8 +157,12 @@ pub(in crate::analysis) fn readers_are_unedited(
                     && !before
                         .descendants()
                         .filter_map(ast::MacroCall::cast)
-                        .filter_map(|call| Some(call.path()?.segment()?.name_ref()?))
-                        .any(|called| own_macros.iter().any(|own| called.text() == own.as_str()))
+                        .filter_map(|call| call.path()?.segment()?.name_ref())
+                        .any(|called| {
+                            own_macros
+                                .iter()
+                                .any(|own| called.text().trim_start_matches("r#") == own)
+                        })
             })
         })
 }
@@ -164,11 +175,17 @@ fn enclosing(item: &SyntaxNode) -> Vec<String> {
         .collect()
 }
 
-/// What `item` spells apart from comments and whitespace.
+/// What `item` spells apart from comments, whitespace and inert attributes.
 fn tokens(item: &SyntaxNode) -> Vec<String> {
     item.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
+        .filter(|token| {
+            !token
+                .parent_ancestors()
+                .filter_map(ast::Attr::cast)
+                .any(|attribute| is_inert(&attribute))
+        })
         .map(|token| token.text().to_string())
         .collect()
 }

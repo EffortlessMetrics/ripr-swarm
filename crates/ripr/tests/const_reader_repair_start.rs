@@ -1038,6 +1038,12 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
             source(5, "    n * FACTOR\n", ""),
             false,
         ),
+        // An attribute that leaves the body as written is no edit.
+        (
+            source(3, read, "").replace("pub fn", "#[allow(clippy::all)]\npub fn"),
+            source(5, read, "").replace("pub fn", "#[must_use]\npub fn"),
+            true,
+        ),
         // A removed twin of the reader.
         (
             format!(
@@ -1088,6 +1094,16 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
             format!("#![cfg(windows)]\n{}", source(3, read, "")),
             source(5, read, ""),
             false,
+        ),
+        (
+            format!("#![cfg_attr(unix, cfg(windows))]\n{}", source(3, read, "")),
+            source(5, read, ""),
+            false,
+        ),
+        (
+            format!("#![cfg_attr(windows, no_std)]\n{}", source(3, read, "")),
+            format!("#![cfg_attr(windows, no_std)]\n{}", source(5, read, "")),
+            true,
         ),
         // The same name removed elsewhere is no edit of the reader.
         (
@@ -1163,6 +1179,10 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
         (source(10), true),
         (format!("{other}{}", source(10)), true),
         (format!("{shadow}{}", source(10)), false),
+        (
+            format!("{}{}", shadow.replace("format", "r#format"), source(10)),
+            false,
+        ),
     ] {
         let repo = Repo::create(&old, &source(12), test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);

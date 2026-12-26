@@ -237,12 +237,12 @@ evaluates the test's assertion on each result.
 - A test written for the new value (one that holds only with the new
   initializer) may decide only when, in addition:
   - the file before the diff had the same readers of the same constant: each
-    reader spells the same apart from comments and whitespace, the constant and
-    the readers stand in the same modules, no reader calls a macro that file
-    defined under that name, and the rules on single declarations and attributes
-    hold there too. The old initializer is read through the new reader, which no
-    version had when both change (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to
-    12);
+    reader spells the same apart from comments, whitespace and the attributes
+    listed below, the constant and the readers stand in the same modules, no
+    reader calls a macro that file defined under that name, and the rules on
+    single declarations and attributes hold there too. The old initializer is
+    read through the new reader, which no version had when both change
+    (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to 12);
   - each such call reaches that reader rather than another item of its name,
     under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
     re-export (`pub use m::f`) or a call through a module path (`m::f(2)`), so
