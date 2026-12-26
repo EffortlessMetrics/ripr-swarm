@@ -23,7 +23,7 @@ const INERT: [&str; 6] = ["allow", "deny", "doc", "expect", "inline", "must_use"
 type Declared = (ast::Name, Vec<ast::Attr>);
 
 /// Whether `source` declares `constant` and each of `readers` in items that
-/// carry only inert attributes. A `cfg` may compile another declaration in
+/// carry only inert attributes, in modules without a `cfg`. A `cfg` may compile another declaration in
 /// their place, and an attribute macro may rewrite them. An item a macro
 /// writes is not found and refuses.
 pub(in crate::analysis) fn const_items_are_plain(
@@ -51,11 +51,12 @@ pub(in crate::analysis) fn const_items_are_plain(
         let mut named = root
             .syntax()
             .descendants()
-            .filter_map(|node| of(&node))
-            .filter(|(item, _)| item.text().trim_start_matches("r#") == name);
+            .filter_map(|node| Some((of(&node)?, node)))
+            .filter(|((item, _), _)| item.text().trim_start_matches("r#") == name);
         matches!(
             (named.next(), named.next()),
-            (Some((_, attributes)), None) if attributes.iter().all(is_inert)
+            (Some(((_, attributes), node)), None)
+                if attributes.iter().all(is_inert) && !stands_in_a_conditional_module(&node)
         )
     };
     plain(constant, declared_constant)
@@ -77,6 +78,21 @@ fn declared_function(node: &SyntaxNode) -> Option<Declared> {
     Some((function.name()?, function.attrs().collect()))
 }
 
+/// Whether a build may leave out a module around `item`, or the whole file.
+/// A `cfg_attr` on the file mostly adds `no_std` or a feature.
+fn stands_in_a_conditional_module(item: &SyntaxNode) -> bool {
+    item.ancestors().skip(1).any(|around| {
+        around
+            .children()
+            .filter_map(ast::Attr::cast)
+            .any(|attribute| match attribute.meta() {
+                Some(ast::Meta::CfgMeta(_)) => true,
+                Some(ast::Meta::CfgAttrMeta(_)) => !ast::SourceFile::can_cast(around.kind()),
+                _ => false,
+            })
+    })
+}
+
 fn is_inert(attribute: &ast::Attr) -> bool {
     attribute
         .simple_name()
@@ -86,7 +102,7 @@ fn is_inert(attribute: &ast::Attr) -> bool {
 /// Whether the file before the diff had the same `readers` of the same
 /// `constant`. The old value is evaluated through the new text of each reader,
 /// so with `n <= 12` rewritten to `n <= LIMIT` beside `LIMIT` 10 to 12 it
-/// answers for a function no version has. Comments and layout may differ. The
+/// answers for a function no version has. Comments and whitespace may differ. The
 /// constant and the readers stand in the modules they stood in, so an unedited
 /// `LIMIT` in a reader is not one that the diff stops importing.
 ///
@@ -130,32 +146,25 @@ pub(in crate::analysis) fn readers_are_unedited(
     versions(constant, declared_constant).is_some()
         && readers.iter().all(|reader| {
             versions(&reader.name, declared_function).is_some_and(|(before, after)| {
-                let spelled = tokens(&before);
-                spelled == tokens(&after) && !spelled.iter().any(|token| own_macros.contains(token))
+                tokens(&before) == tokens(&after)
+                    && !before
+                        .descendants()
+                        .filter_map(ast::MacroCall::cast)
+                        .filter_map(|call| Some(call.path()?.segment()?.name_ref()?))
+                        .any(|called| own_macros.iter().any(|own| called.text() == own.as_str()))
             })
         })
 }
 
-/// The names of the items around `item`, and the head of an `impl`.
+/// The names of the items around `item`.
 fn enclosing(item: &SyntaxNode) -> Vec<String> {
     item.ancestors()
         .skip(1)
-        .filter_map(|node| {
-            if let Some(block) = ast::Impl::cast(node.clone()) {
-                let of = |ty: Option<ast::Type>| ty.map(|ty| ty.syntax().text().to_string());
-                return Some(format!(
-                    "{:?} {:?}",
-                    of(block.trait_()),
-                    of(block.self_ty())
-                ));
-            }
-            let name = ast::AnyHasName::cast(node)?.name()?;
-            Some(name.text().to_string())
-        })
+        .filter_map(|node| Some(ast::AnyHasName::cast(node)?.name()?.text().to_string()))
         .collect()
 }
 
-/// What `item` spells outside comments and layout.
+/// What `item` spells apart from comments and whitespace.
 fn tokens(item: &SyntaxNode) -> Vec<String> {
     item.descendants_with_tokens()
         .filter_map(|element| element.into_token())

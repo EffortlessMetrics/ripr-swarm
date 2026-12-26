@@ -1083,6 +1083,12 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
             format!("mod two {{}}\nmod five;\n{}", source(5, read, "")),
             false,
         ),
+        // The whole file may have been left out for a twin of it.
+        (
+            format!("#![cfg(windows)]\n{}", source(3, read, "")),
+            source(5, read, ""),
+            false,
+        ),
         // The same name removed elsewhere is no edit of the reader.
         (
             source(3, read, "\npub const TWICE: u32 = FACTOR * 2;\n"),
@@ -1101,6 +1107,45 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
     Ok(())
 }
 
+/// #21255: the module of the constant and its reader may have been left out
+/// for a twin that already gave the new result.
+#[test]
+fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), String> {
+    let module = |factor: u32| {
+        format!(
+            "pub mod m {{\n    pub const FACTOR: u32 = {factor};\n    pub fn scale(n: u32) -> u32 {{\n        n * FACTOR\n    }}\n}}\n"
+        )
+    };
+    let twin = "#[cfg(not(windows))]\npub mod m {\n    pub fn scale(n: u32) -> u32 {\n        n * 5\n    }\n}\n";
+    let twin_by_import = "mod alt {\n    pub fn times(n: u32) -> u32 {\n        n * 5\n    }\n}\n#[cfg(not(windows))]\npub mod m {\n    pub use crate::alt::times as scale;\n}\n";
+    let test = "use fx::m::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    for (old, cleared) in [
+        (module(3), true),
+        (format!("#[allow(dead_code)]\n{}", module(3)), true),
+        (format!("{twin}#[cfg(windows)]\n{}", module(3)), false),
+        (
+            format!("{twin_by_import}#[cfg(windows)]\n{}", module(3)),
+            false,
+        ),
+        (
+            format!(
+                "{twin_by_import}{}",
+                module(3).replace("mod m {\n", "mod m {\n    #![cfg(windows)]\n")
+            ),
+            false,
+        ),
+    ] {
+        let repo = Repo::create(&old, &module(5), test)?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{old}\n{check}"
+        );
+    }
+    Ok(())
+}
+
 /// #21255: an unedited `format!` in the reader may have been the file's own
 /// macro, which gave the same text for the old value.
 #[test]
@@ -1109,14 +1154,17 @@ fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> 
         "use fx::greet;\n\n#[test]\nfn greets() {\n    assert_eq!(greet(\"Al\"), \"hi, Al\");\n}\n";
     let new = GREET_OLD.replace("hello", "hi");
     let shadow = "macro_rules! format {\n    ($t:tt) => { String::from(\"hi, Al\") };\n}\n";
+    // A macro the reader does not call takes nothing away.
+    let name = "macro_rules! name {\n    () => { 3 };\n}\n";
     for (old, cleared) in [
         (GREET_OLD.to_string(), true),
+        (format!("{name}{GREET_OLD}"), true),
         (format!("{shadow}{GREET_OLD}"), false),
     ] {
         let repo = Repo::create(&old, &new, test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
         assert_eq!(
-            check.contains("1 changed behavior(s) checked: 1 exposed"),
+            check.contains("changed behavior(s) checked: 1 exposed"),
             cleared,
             "{old}\n{check}"
         );

@@ -237,19 +237,19 @@ evaluates the test's assertion on each result.
 - A test written for the new value (one that holds only with the new
   initializer) may decide only when, in addition:
   - the file before the diff had the same readers of the same constant: each
-    reader spells the same outside comments and layout, the constant and the
-    readers stand in the same modules, no reader names a macro that file
-    defined, and the rules on single declarations and attributes hold there
-    too. The old initializer is read
-    through the new reader, which no version had when both change (`n <= 12` to
-    `n <= LIMIT` beside `LIMIT` 10 to 12);
+    reader spells the same apart from comments and whitespace, the constant and
+    the readers stand in the same modules, no reader calls a macro that file
+    defined under that name, and the rules on single declarations and attributes
+    hold there too. The old initializer is read through the new reader, which no
+    version had when both change (`n <= 12` to `n <= LIMIT` beside `LIMIT` 10 to
+    12);
   - each such call reaches that reader rather than another item of its name,
     under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
     re-export (`pub use m::f`) or a call through a module path (`m::f(2)`), so
     such a test stays unread;
   - the constant and its readers carry no attribute but `allow`, `deny`, `doc`,
-    `expect`, `inline` and `must_use`, and no `const _` item of the file names
-    the constant;
+    `expect`, `inline` and `must_use`, no module around them and no file carries
+    a `cfg`, and no `const _` item of the file names the constant;
   - nothing else in the test names the constant, inline format arguments
     included, or a reader. A plain `use` does not count.
 - A test refused by these rules is left out: another test may still decide, but
@@ -283,7 +283,8 @@ Limits of the reading:
 - A test written for the old value is not asked whether its call reaches the
   reader.
 - A `process::exit` in a module the test calls, an attribute macro on a module,
-  an `include!` in the test file and a crate's own `format!` macro are not seen.
+  an `include!` in the test file and a crate's own `format!` macro (unless the
+  changed file defined it under that name) are not seen.
 - An associated constant is credited only by a test written for the old value,
   and its type is known by name only.
 
