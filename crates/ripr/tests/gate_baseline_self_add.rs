@@ -60,17 +60,28 @@ fn ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
 
 /// `gate check` in `baseline-check` mode, with its exit code and decision.
 fn check(root: &Path, base: &str) -> Result<(Option<i32>, Value, String), String> {
+    check_as(root, base, ".", BASELINE)
+}
+
+fn check_as(
+    root: &Path,
+    base: &str,
+    named_root: &str,
+    baseline: &str,
+) -> Result<(Option<i32>, Value, String), String> {
     let output = ripr(
         root,
         &[
             "gate",
             "check",
+            "--root",
+            named_root,
             "--base",
             base,
             "--mode",
             "baseline-check",
             "--baseline",
-            BASELINE,
+            baseline,
         ],
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -385,9 +396,23 @@ fn a_moved_base_branch_is_compared_at_its_tip_and_merge_base() -> Result<(), Str
         ),
     )?;
     commit(root, "touch baselined line")?;
-    let (code, decision, _) = check(root, &tip)?;
+    let (code, decision, stderr) = check(root, &tip)?;
     assert_eq!(code, Some(0), "{decision}");
-    assert_eq!(decision.get("baseline_change"), None, "{decision}");
+    assert_eq!(
+        decision["baseline_change"]["status"], "entries_removed_on_base",
+        "{decision}"
+    );
+    assert_eq!(
+        decision["baseline_change"]["entries_removed_on_base"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "{decision}"
+    );
+    assert_eq!(decision["warnings"], serde_json::json!([]), "{decision}");
+    assert!(stderr.contains("removed or rewrote"), "{stderr}");
+    let markdown = read(root, "target/ripr/reports/gate-decision.md")?;
+    assert!(markdown.contains("removed or rewrote"), "{markdown}");
 
     // The merge base's copy is broken and the tip repaired it: the readable
     // copy is compared instead of giving up.
@@ -416,7 +441,7 @@ fn a_moved_base_branch_is_compared_at_its_tip_and_merge_base() -> Result<(), Str
 #[cfg(unix)]
 #[test]
 fn a_redirected_baseline_directory_is_compared_under_its_configured_name() -> Result<(), String> {
-    let (fixture, _debt, baseline) = repo_with_debt("redirect")?;
+    let (fixture, debt, baseline) = repo_with_debt("redirect")?;
     let root = &fixture.0;
     let base = commit(root, "baseline")?;
     add_new_gap(root)?;
@@ -443,28 +468,91 @@ fn a_redirected_baseline_directory_is_compared_under_its_configured_name() -> Re
     std::os::unix::fs::symlink("store", root.join(".ripr")).map_err(|error| error.to_string())?;
     commit(root, "redirect the baseline directory")?;
 
-    let (code, decision, _) = check(root, &base)?;
-    assert_eq!(code, Some(3), "{decision}");
-    assert_eq!(
-        decision["baseline_change"]["status"], "entries_not_honored",
-        "{decision}"
-    );
+    // Naming the repository through a link must not lose the configured name.
+    let link = Fixture(root.with_extension("link"));
+    std::os::unix::fs::symlink(root, &link.0).map_err(|error| error.to_string())?;
+    let linked = link.0.display().to_string();
+    let through_link = format!("{linked}/{BASELINE}");
+    for (base, named_root, named_baseline) in [
+        (&base, ".", BASELINE),
+        (&base, linked.as_str(), BASELINE),
+        (&base, ".", through_link.as_str()),
+        // With no baseline at the base, the submodule is the change's own.
+        (&debt, ".", BASELINE),
+    ] {
+        let (code, decision, _) = check_as(root, base, named_root, named_baseline)?;
+        assert_eq!(code, Some(3), "{named_root} {named_baseline}: {decision}");
+        assert_eq!(
+            decision["baseline_change"]["status"], "entries_not_honored",
+            "{named_root} {named_baseline}: {decision}"
+        );
+    }
     Ok(())
 }
 
-/// A base that committed the baseline path as a symlink has no file content to
-/// compare, and the decision says so.
+/// The base already reaches its baseline through a link; the change points the
+/// link somewhere the base tree knows nothing about.
 #[cfg(unix)]
 #[test]
-fn a_symlinked_base_baseline_is_reported_as_not_checked() -> Result<(), String> {
-    let (fixture, debt, baseline) = repo_with_debt("symlink")?;
+fn a_retargeted_base_link_is_compared_with_the_base_baseline() -> Result<(), String> {
+    for link in [".ripr", BASELINE] {
+        let (fixture, _debt, baseline) = repo_with_debt("retarget")?;
+        let root = &fixture.0;
+        std::fs::remove_dir_all(root.join(".ripr")).map_err(|error| error.to_string())?;
+        write(root, "cfg/gate-baseline.json", &baseline)?;
+        let target = if link == ".ripr" {
+            "cfg"
+        } else {
+            std::fs::create_dir(root.join(".ripr")).map_err(|error| error.to_string())?;
+            "../cfg/gate-baseline.json"
+        };
+        std::os::unix::fs::symlink(target, root.join(link)).map_err(|error| error.to_string())?;
+        let base = commit(root, "linked baseline")?;
+        add_new_gap(root)?;
+        commit(root, "new gap")?;
+        let (code, decision, _) = check(root, &base)?;
+        assert_eq!(code, Some(3), "{link}: {decision}");
+        assert_eq!(decision.get("baseline_change"), None, "{link}: {decision}");
+        let gap = blocking_gap(&decision)?;
+
+        // An ignored directory: nothing about it is committed.
+        write(
+            root,
+            "target/own/gate-baseline.json",
+            &with_entry(&baseline, &gap)?,
+        )?;
+        std::fs::remove_file(root.join(link)).map_err(|error| error.to_string())?;
+        let target = if link == ".ripr" {
+            "target/own"
+        } else {
+            "../target/own/gate-baseline.json"
+        };
+        std::os::unix::fs::symlink(target, root.join(link)).map_err(|error| error.to_string())?;
+        commit(root, "retarget the baseline link")?;
+        let (code, decision, _) = check(root, &base)?;
+        assert_eq!(code, Some(3), "{link}: {decision}");
+        assert_eq!(
+            decision["baseline_change"]["entries_not_honored"],
+            serde_json::json!([gap]),
+            "{link}: {decision}"
+        );
+    }
+    Ok(())
+}
+
+/// A base link that leaves the repository has no content to compare, and the
+/// decision says so.
+#[cfg(unix)]
+#[test]
+fn a_base_link_out_of_the_repository_is_reported_as_not_checked() -> Result<(), String> {
+    let (fixture, _debt, baseline) = repo_with_debt("outward")?;
     let root = &fixture.0;
-    write(root, ".ripr/real.json", &baseline)?;
+    let outside = Fixture(root.with_extension("outside"));
+    write(&outside.0, "gate-baseline.json", &baseline)?;
     std::fs::remove_file(root.join(BASELINE)).map_err(|error| error.to_string())?;
-    std::os::unix::fs::symlink("real.json", root.join(BASELINE))
+    std::os::unix::fs::symlink(outside.0.join("gate-baseline.json"), root.join(BASELINE))
         .map_err(|error| error.to_string())?;
-    let base = commit(root, "symlinked baseline")?;
-    assert_ne!(base, debt);
+    let base = commit(root, "outward baseline")?;
     write(
         root,
         "src/lib.rs",
@@ -478,7 +566,7 @@ fn a_symlinked_base_baseline_is_reported_as_not_checked() -> Result<(), String> 
     assert!(
         decision["baseline_change"]["detail"]
             .as_str()
-            .is_some_and(|detail| detail.contains("not a regular file")),
+            .is_some_and(|detail| detail.contains("not a file inside the repository")),
         "{decision}"
     );
     Ok(())
