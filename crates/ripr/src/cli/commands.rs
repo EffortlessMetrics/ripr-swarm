@@ -1492,7 +1492,7 @@ pub(super) use ripr_plus_command::ripr_plus;
 pub(crate) use pr::{
     PR_LEDGER_REQUIRES_PR_NUMBER, PR_REVIEW_FRONT_PANEL_REQUIRES_INPUT,
     parse_pr_comments_plan_options, parse_pr_evidence_ledger_options,
-    parse_pr_review_front_panel_options, refuse_pr_ledger_output_naming_input,
+    refuse_pr_ledger_output_naming_input,
 };
 
 #[cfg(test)]

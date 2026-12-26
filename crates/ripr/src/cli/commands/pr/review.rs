@@ -167,7 +167,7 @@ fn front_panel(args: &[String]) -> Result<(), String> {
     );
     Ok(())
 }
-pub(crate) fn parse_pr_review_front_panel_options(
+fn parse_pr_review_front_panel_options(
     args: &[String],
 ) -> Result<PrReviewFrontPanelOptions, String> {
     let mut root = ".".to_string();

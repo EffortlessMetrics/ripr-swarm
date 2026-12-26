@@ -24,6 +24,4 @@ pub(crate) use ledger::{
     refuse_pr_ledger_output_naming_input,
 };
 #[cfg(test)]
-pub(crate) use review::{
-    PR_REVIEW_FRONT_PANEL_REQUIRES_INPUT, parse_pr_review_front_panel_options,
-};
+pub(crate) use review::PR_REVIEW_FRONT_PANEL_REQUIRES_INPUT;
