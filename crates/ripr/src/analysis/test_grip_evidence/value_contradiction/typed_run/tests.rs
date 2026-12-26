@@ -1520,7 +1520,7 @@ fn a_generic_function_is_spelled_with_types() {
     ] {
         assert_eq!(one(text), expected);
     }
-    assert_eq!(spelled("fn f<T>(a: T) {}").len(), 8);
+    assert_eq!(spelled("fn f<T>(a: T) {}").len(), 9);
     assert_eq!(spelled("fn f<const N: usize>(v: [u8; N]) {}").len(), 1);
     for text in [
         "fn f<F: Fn(u8) -> u8>(g: F) -> u8 { g(1) }",
