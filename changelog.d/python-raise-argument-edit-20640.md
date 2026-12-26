@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit inside the arguments of a `raise` that keeps its exception class (`raise TypeError("bad %s" % type(v))` to `% repr(v)`) no longer reads `exposed` only because a test spells that class in `pytest.raises(TypeError)` or has a local named like one of the function's parameters. A test whose own call makes the function raise keeps its credit, and a changed guard or a changed exception class reads as before (#20640).
