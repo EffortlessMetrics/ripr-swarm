@@ -41,6 +41,11 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
+The Linux 0.10.0 archives require glibc 2.39 or newer; `ldd --version` prints
+the host's glibc version. Ubuntu 22.04 ships glibc 2.35, so its loader rejects
+the archive with `GLIBC_2.39 not found`; on Linux hosts with older glibc,
+use `cargo install ripr` instead.
+
 Windows (PowerShell):
 
 <!-- prebuilt-snippet:powershell -->
