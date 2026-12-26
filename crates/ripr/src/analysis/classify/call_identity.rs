@@ -87,7 +87,7 @@ type TestKey = (PathBuf, usize, String);
 
 /// Macro-rebound answers by module-edge reading and requested name set.
 type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
-    BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
+    BTreeMap<(bool, Vec<String>), Arc<std::sync::OnceLock<Arc<super::activation::ReboundSites>>>>,
 >;
 
 /// One identity per owner and purpose per run, built on first ask. Keyed by
@@ -685,33 +685,41 @@ impl CallIdentityMemos {
     }
 
     /// The memoized rebound answer for requested macro set `key`
-    /// (sorted), computed by `compute` outside the lock on first use.
+    /// (sorted), computed by `compute` outside the map lock on first use.
     /// The scan is a pure function of the index sources, which never
     /// change after the build except through producers that
-    /// [`clear`](Self::clear) these memos. Two workers that miss together
-    /// may each scan; the first insert wins and both get the same answer.
+    /// [`clear`](Self::clear) these memos. Workers that miss one key
+    /// together wait for the first to finish its scan rather than each
+    /// walking the corpus (#21592); other keys stay free. The scan runs in
+    /// line and never asks for a rebound answer, so the wait cannot cycle.
     pub(in crate::analysis) fn macro_rebound(
         &self,
         key: (bool, Vec<String>),
         compute: impl FnOnce() -> super::activation::ReboundSites,
     ) -> Arc<super::activation::ReboundSites> {
-        if let Some(found) = self.macro_rebound.borrow().get(&key) {
-            return found.clone();
-        }
-        let computed = Arc::new(compute());
-        #[cfg(test)]
-        self.rebound_scans
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.macro_rebound
-            .borrow_mut()
-            .entry(key)
-            .or_insert(computed)
-            .clone()
+        let known = self.macro_rebound.borrow().get(&key).cloned();
+        let cell = match known {
+            Some(cell) => cell,
+            None => self
+                .macro_rebound
+                .borrow_mut()
+                .entry(key)
+                .or_default()
+                .clone(),
+        };
+        cell.get_or_init(|| {
+            #[cfg(test)]
+            self.rebound_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Arc::new(compute())
+        })
+        .clone()
     }
 
-    /// How many unmemoized rebound scans ran on this index (#10977
-    /// scaling probe). Every repeated probe of one analysis must reuse
-    /// the first scan, so a repeated fixed-set query keeps this at one.
+    /// How many rebound memo entries were filled on this index, by an
+    /// in-line scan or by the priming pass (#10977 scaling probe). Every
+    /// repeated probe of one analysis must reuse the first scan, so a
+    /// repeated fixed-set query keeps this at one.
     #[cfg(test)]
     pub(in crate::analysis) fn rebound_scan_count(&self) -> usize {
         self.rebound_scans
