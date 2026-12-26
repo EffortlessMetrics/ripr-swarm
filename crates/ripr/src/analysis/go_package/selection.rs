@@ -281,8 +281,15 @@ fn usable_module<'a>(facts: &PackageFacts<'a>, path: &str) -> Option<&'a str> {
         .then_some(module.path)
 }
 
-pub(crate) fn is_project_file(name: &str) -> bool {
-    matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum")
+/// The files whose movement changes the project graph (RIPR-SPEC-0414). A diff
+/// touching one is disclosed; checksum files move no dependency version.
+pub(crate) fn declares_project_graph(name: &str) -> bool {
+    matches!(name, "go.mod" | "go.work")
+}
+
+/// Every non-source input the selector reads and digests.
+fn is_project_file(name: &str) -> bool {
+    declares_project_graph(name) || matches!(name, "go.sum" | "go.work.sum")
 }
 
 #[cfg(test)]

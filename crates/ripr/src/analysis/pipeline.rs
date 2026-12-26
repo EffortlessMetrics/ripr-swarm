@@ -1752,7 +1752,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         .filter(|p| {
             p.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(super::go_package::selection::is_project_file)
+                .is_some_and(super::go_package::selection::declares_project_graph)
         })
         .filter(|p| diff_scope.admits(p) && !diff::is_ripr_artifact_path_under(p, &artifact_roots))
         .collect::<BTreeSet<_>>();

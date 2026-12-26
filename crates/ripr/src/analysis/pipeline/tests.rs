@@ -8054,23 +8054,40 @@ fn go_project_input_movement_is_partial_including_removed_names_but_not_a_lookal
             "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+after\n"
         )
     };
-    for (diff, inputs) in [
-        (edit("go.mod"), 1),
-        (edit("go.sum"), 1),
-        (edit("go.work"), 1),
-        (edit("go.work.sum"), 1),
-        (
-            "diff --git a/lib/go.mod b/lib/readme\nsimilarity index 100%\nrename from lib/go.mod\nrename to lib/readme\n"
-                .to_owned(),
-            1,
-        ),
-        (
-            "diff --git a/lib/go.mod b/lib/go.mod\ndeleted file mode 100644\n--- a/lib/go.mod\n+++ /dev/null\n@@ -1 +0,0 @@\n-module old\n"
-                .to_owned(),
-            1,
-        ),
-        (edit("go.work.txt"), 0),
-    ] {
+    let add = |path: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+after\n"
+        )
+    };
+    let delete = |path: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\ndeleted file mode 100644\n--- a/{path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-before\n"
+        )
+    };
+    let rename = |from: &str, to: &str| {
+        format!(
+            "diff --git a/{from} b/{to}\nsimilarity index 100%\nrename from {from}\nrename to {to}\n"
+        )
+    };
+    let mut cases = Vec::new();
+    for path in ["go.mod", "go.work"] {
+        cases.extend([
+            (add(path), 1),
+            (edit(path), 1),
+            (delete(path), 1),
+            (rename(&format!("lib/{path}"), "lib/readme"), 1),
+        ]);
+    }
+    // Checksum files move no dependency version, and a lookalike is not an input.
+    for path in ["go.sum", "go.work.sum", "go.work.txt"] {
+        cases.extend([
+            (add(path), 0),
+            (edit(path), 0),
+            (delete(path), 0),
+            (rename(&format!("lib/{path}"), "lib/readme"), 0),
+        ]);
+    }
+    for (diff, inputs) in cases {
         let root = temp_root("go-project-inputs")?;
         let result = run_pipeline_for_diff_text(
             &sample_rust_diff_options(root),
@@ -8082,7 +8099,11 @@ fn go_project_input_movement_is_partial_including_removed_names_but_not_a_lookal
         let outcome = result
             .analysis_outcome
             .ok_or_else(|| "outcome must be projected".to_string())?;
-        assert_eq!(outcome.kind.is_complete(), inputs == 0, "{diff} {outcome:?}");
+        assert_eq!(
+            outcome.kind.is_complete(),
+            inputs == 0,
+            "{diff} {outcome:?}"
+        );
         let rows = go_project_limitations(&outcome);
         assert_eq!(rows.len(), usize::from(inputs > 0), "{diff} {outcome:?}");
         // Nothing failed, so the recovery names another check (#17623).
@@ -8134,6 +8155,7 @@ fn go_files_beside_a_rust_change_do_not_disclose_project_movement() -> Result<()
             .collect::<Vec<_>>()
     };
     assert_eq!(ids(&moved), ids(&alone));
+    let unchanged_ids = ids(&alone);
     let alone = alone
         .analysis_outcome
         .ok_or_else(|| "outcome must be projected".to_string())?;
@@ -8144,5 +8166,15 @@ fn go_files_beside_a_rust_change_do_not_disclose_project_movement() -> Result<()
     assert!(alone.kind.is_complete(), "{alone:?}");
     assert_eq!(go_project_limitations(&moved).len(), 1, "{moved:?}");
     assert!(!moved.kind.is_complete(), "{moved:?}");
+
+    let summed = run(&format!(
+        "{rust}diff --git a/go.sum b/go.sum\n--- a/go.sum\n+++ b/go.sum\n@@ -1 +1 @@\n-before\n+after\n"
+    ))?;
+    assert_eq!(ids(&summed), unchanged_ids);
+    let summed = summed
+        .analysis_outcome
+        .ok_or_else(|| "outcome must be projected".to_string())?;
+    assert!(go_project_limitations(&summed).is_empty(), "{summed:?}");
+    assert!(summed.kind.is_complete(), "{summed:?}");
     Ok(())
 }

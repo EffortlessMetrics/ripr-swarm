@@ -8,7 +8,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "staged internal contract; only selection::is_project_file has a production caller, #6540 and #6352/#6358 supply the rest"
+        reason = "staged internal contract; only selection::declares_project_graph has a production caller, #6540 and #6352/#6358 supply the rest"
     )
 )]
 
