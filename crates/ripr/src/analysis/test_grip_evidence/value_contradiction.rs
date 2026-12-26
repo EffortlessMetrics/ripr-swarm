@@ -1544,7 +1544,7 @@ pub(in crate::analysis) fn asserted_operand_collapses_change(
     after: &str,
     test: &TestSummary,
     oracle_text: &str,
-    rebind_a_read_name: &dyn Fn() -> bool,
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
 ) -> bool {
     // #20202: the text fold reads one integer-typed operand that spells the
     // call; the evaluated reading also reads a `let` the operand names, a cast

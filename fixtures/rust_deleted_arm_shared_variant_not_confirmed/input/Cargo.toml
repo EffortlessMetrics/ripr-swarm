@@ -1,0 +1,6 @@
+[package]
+name = "rust_deleted_arm_shared_variant_not_confirmed_fixture"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
