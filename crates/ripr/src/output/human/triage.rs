@@ -24,9 +24,10 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
-mod hidden_row;
 mod removal_action;
 mod top_gap_action;
+
+mod hidden_row;
 
 /// A changed Python predicate that holds several relational comparisons, as
 /// the boundary analysis names it in the Missing check (`The changed predicate
