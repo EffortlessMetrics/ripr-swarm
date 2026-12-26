@@ -1,0 +1,2 @@
+crates/ripr/tests/init_template_examples_parse.rs|Command::new|2|doctor-census-tests|#20832: two helpers run `git init` and the built CLI `ripr init` / `ripr config validate` inside an isolated temporary repository to prove each commented example in the generated ripr.toml parses when uncommented. No shell, network, descendants, or user-repository mutation.
+crates/ripr/tests/init_template_examples_parse.rs|use std::process::Command|1|doctor-census-tests|#20832: the import for those spawn sites, kept beside the row above.
