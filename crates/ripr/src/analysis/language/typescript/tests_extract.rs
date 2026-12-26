@@ -5563,17 +5563,23 @@ fn declaration_options_are_active_with_undefined(
     call.arguments
         .iter()
         .take(3)
-        .all(|argument| match argument {
-            oxc_ast::ast::Argument::ObjectExpression(options) => {
-                options.properties.iter().all(|property| {
-                    declaration_option_property_is_active(property, unshadowed_undefined)
-                })
+        .all(|argument| {
+            match argument
+                .as_expression()
+                .map(Expression::get_inner_expression)
+            {
+                Some(Expression::ObjectExpression(options)) => {
+                    options.properties.iter().all(|property| {
+                        declaration_option_property_is_active(property, unshadowed_undefined)
+                    })
+                }
+                _ => true,
             }
-            _ => true,
         })
 }
 
-fn declaration_option_property_is_active(
+/// Also the reader of an assertion's own `{ skip, todo }` options (#21841).
+pub(super) fn declaration_option_property_is_active(
     property: &ObjectPropertyKind<'_>,
     unshadowed_undefined: bool,
 ) -> bool {
@@ -5589,6 +5595,10 @@ fn declaration_option_property_is_active(
         PropertyKey::StringLiteral(literal) => literal.value.as_str(),
         _ => return false,
     };
+    // `{ __proto__: { skip: true } }` inherits the option.
+    if key == "__proto__" {
+        return false;
+    }
     if !matches!(key, "skip" | "todo" | "fails" | "expectFailure") {
         return true;
     }

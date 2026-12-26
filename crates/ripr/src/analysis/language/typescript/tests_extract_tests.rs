@@ -2306,7 +2306,6 @@ fn tap_options_aliases_do_not_credit_skipped_callbacks() {
     let prefix = "const { test } = require('tap'); ";
     for registration in [
         "test('x', async t => { t.equal(value(), 1); }, async t => {});",
-        "test('x', {__proto__: {skip: true}}, async t => { t.equal(value(), 1); });",
         "let name = 'x'; test(name, async t => { t.equal(value(), 1); });",
         "test(name, async t => { t.equal(value(), 1); }); const name = 'x';",
         "const name = {name: 'x', skip: true}; test(name, async t => { t.equal(value(), 1); });",
@@ -2321,6 +2320,11 @@ fn tap_options_aliases_do_not_credit_skipped_callbacks() {
             "{source}: {tests:?}"
         );
     }
+    // An inherited `skip: true` switches the registration off like its own.
+    let inherited = format!(
+        "{prefix}test('x', {{__proto__: {{skip: true}}}}, async t => {{ t.equal(value(), 1); }});"
+    );
+    assert!(extract_tests(Path::new("test.js"), &inherited).is_empty());
     // Lexical blocks are outside the extraction walk: this is an empty
     // registration preservation control, not proof that the tap guard ran.
     let shadow = format!(

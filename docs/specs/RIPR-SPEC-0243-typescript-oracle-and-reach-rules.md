@@ -3096,6 +3096,22 @@ withdraws the test) but ignores comments, string literals and calls inside
 a nested callback that rebinds the same name (a subtest's own context); `skip` / `todo` on any other receiver, or a callback
 without a context parameter, is unaffected.
 
+Amended 2026-12-26 (#21841): tape and tap also take `{ skip, todo }` on one
+assertion, after its message (`t.equal(f(), 1, 'm', { skip: true })`). A
+skipped check is not evaluated and a todo check may fail while the run passes,
+so that assertion is no oracle; the rest of the test reads as before. The
+options are found by the method's count of checked values: none for `pass` and
+`fail`, one for `ok`, `notOk`, `true`, `false`, `truthy`, `falsy`, `assert` and
+`snapshot`, two for the others. An object among the checked values
+(`t.deepEqual(f(), { skip: true })`) is data. An object literal in the message
+place is read as options too, as tap does (tape 5 ignores options there, so
+this withholds more than tape needs); a name or call there is taken for the
+message. After the message, only literals, `undefined` and an object
+literal whose `skip` and `todo` are absent, `false` or `undefined` keep the
+credit. A name, a call, a spread, a computed key, an accessor or `__proto__`
+gives none. The same property reader decides a registration's options, which
+may also be written with a cast (`{ skip: true } as any`).
+
 **Rule 18. A returned expression that agrees on every asserted input is
 unexercised (#9497, #12380).** For a changed complete one-line `return <expr>;`
 (or the reduction of a multi-line `return` described below) in a

@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod assertion_options;
 mod unused_callback;
 
 pub(crate) fn oracle_for_matcher(matcher: &str) -> (OracleKind, OracleStrength) {
@@ -1914,6 +1915,9 @@ pub(crate) fn ava_assertion_from_expression(
     let (oracle_kind, oracle_strength) = oracle_for_ava_assertion(method);
     if matches!(oracle_kind, OracleKind::Unknown) {
         // Fail closed: only an explicitly recognized AVA assertion counts.
+        return None;
+    }
+    if assertion_options::switch_off(method, &call.arguments) {
         return None;
     }
     // `t.snapshot` is AVA's own: tape and uvu contexts have no such method,
