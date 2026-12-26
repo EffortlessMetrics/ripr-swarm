@@ -1230,6 +1230,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -12146,6 +12147,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -18104,6 +18106,7 @@ fn sample_analysis_snapshot(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     }
@@ -26188,6 +26191,7 @@ fn quarantine_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -27232,6 +27236,7 @@ fn partition_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -27599,6 +27604,7 @@ fn disabled_language_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter,
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
     };
@@ -28013,6 +28019,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
             },
         ]),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
     };
