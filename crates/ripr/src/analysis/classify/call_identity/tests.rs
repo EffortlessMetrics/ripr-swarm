@@ -4028,33 +4028,35 @@ fn an_item_macro_in_an_inline_module_keeps_the_root_split() {
     );
 }
 
-/// `cfg` twins share a module path, so neither is the other's rival; a
-/// same-named function elsewhere still is, and a bare call rules it out.
+/// `cfg` twins share a module path and no call spelling tells them apart.
+/// Unless the package's features provably compile the other arm out, a call
+/// may bind either one, so it never settles on the owner (#20729).
 #[test]
-fn cfg_twins_are_one_definition_beside_a_rival_elsewhere() {
-    let twins = "#[cfg(unix)]\npub fn shout() -> u32 { 1 }\n\
-        #[cfg(not(unix))]\npub fn shout() -> u32 { 2 }\n";
+fn cfg_twins_no_feature_rules_out_stay_unsettled_rivals() {
+    let twins = "#[cfg(not(test))]\npub fn shout() -> u32 { 1 }\n\
+        #[cfg(test)]\npub fn shout() -> u32 { 2 }\n";
     let tests = "#[cfg(test)]\nmod tests {\n    use super::*;\n    \
-        #[test]\n    fn calls_root() { assert_eq!(shout(), 1); }\n}\n";
+        #[test]\n    fn calls_root() { assert_eq!(shout(), 2); }\n}\n";
     let alone = format!("{twins}{tests}");
+    let alone = index(&[("src/lib.rs", alone.as_str())]);
     assert_eq!(
-        settle(
-            &index(&[("src/lib.rs", alone.as_str())]),
-            "src/lib.rs::shout#1",
-            "calls_root"
-        ),
-        None,
-        "twins alone switch no rule on"
+        settle(&alone, "src/lib.rs::shout#1", "calls_root"),
+        Some(CallTarget::Unsettled),
+        "the arm the test build drops is not settled as the owner"
+    );
+    assert_eq!(
+        settle(&alone, "src/lib.rs::shout#2", "calls_root"),
+        Some(CallTarget::Unsettled)
     );
     let wrapped =
         format!("{twins}pub mod wrapper {{\n    pub fn shout() -> u32 {{ 3 }}\n}}\n{tests}");
-    let index = index(&[("src/lib.rs", wrapped.as_str())]);
+    let wrapped = index(&[("src/lib.rs", wrapped.as_str())]);
     assert_eq!(
-        settle(&index, "src/lib.rs::shout#1", "calls_root"),
-        Some(CallTarget::Owner)
+        settle(&wrapped, "src/lib.rs::shout#1", "calls_root"),
+        Some(CallTarget::Unsettled)
     );
     assert_eq!(
-        settle(&index, "::wrapper::shout", "calls_root"),
+        settle(&wrapped, "::wrapper::shout", "calls_root"),
         Some(CallTarget::Other)
     );
 }

@@ -1398,10 +1398,14 @@ impl OwnerCallIdentity {
                 continue;
             }
             // A free function at the owner's own module path is its `cfg`
-            // twin: one build binds one of them, so no call spelling can tell
-            // them apart and the twin is not a rival.
+            // twin. Only a twin the package's features provably compile out
+            // is no rival: any other twin may be the arm a test's build binds
+            // (`cfg(test)`, a target or an enabled feature), and no call
+            // spelling can tell the two apart, so it stays a rival and the
+            // call reads unsettled.
             if function.item.container == FunctionContainer::Free
                 && without_duplicate_suffix(&function.id.0) == without_duplicate_suffix(&owner.id.0)
+                && super::owner_pin::compiled_out_by_features(index, function)
             {
                 continue;
             }
