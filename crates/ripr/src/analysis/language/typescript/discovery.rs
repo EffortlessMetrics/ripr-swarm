@@ -186,13 +186,30 @@ pub(crate) fn ts_workspace_file_limit() -> usize {
 /// link-hidden tests are not silently invisible). `unlisted_entries` counts
 /// directories the walk could not list and entries it could not read or
 /// type (#18940): the walk passes over them, so a claim that no source
-/// holds something must stay off when any exist.
+/// holds something must stay off when any exist. `skipped_test_places` is true
+/// when the walk passed over a place that may hold the project's own tests by
+/// rule: a folder named like build output or vendored code, a file
+/// `excluded_file_patterns` names, or a test file with a generated name.
 pub(crate) struct WorkspaceScan {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) truncated: bool,
     pub(crate) skipped_links: usize,
     pub(crate) unlisted_entries: usize,
+    pub(crate) skipped_test_places: bool,
 }
+
+/// Excluded folders a tool writes and names; none holds the project's tests.
+/// `target` is among them because ripr writes its own output there.
+const TOOL_OWNED_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    ".ripr",
+    ".direnv",
+    ".next",
+    ".cache",
+    "__snapshots__",
+];
 
 /// The workspace scan with the `[languages.typescript] handwritten_files`
 /// declarations (#7386): directories are still pruned at the excluded-name
@@ -323,6 +340,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
     let mut truncated = false;
     let mut skipped_links = 0usize;
     let mut unlisted_entries = 0usize;
+    let mut skipped_test_places = false;
     let mut alias_links: Vec<PathBuf> = Vec::new();
     let mut preferred = std::collections::BinaryHeap::from([(true, root.to_path_buf())]);
     let mut ordinary = Vec::new();
@@ -382,6 +400,8 @@ pub(crate) fn visit_workspace_with_changed_paths(
             if is_typescript_dir_pruned_from_discovery(name)
                 && !crate::config::declared_typescript_handwritten_under(handwritten, relative)
             {
+                // A file under such a name (`build`) is a script, not a folder.
+                skipped_test_places |= !TOOL_OWNED_DIRS.contains(&name) && path.is_dir();
                 continue;
             }
             let file_type = match entry.file_type() {
@@ -422,6 +442,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 if crate::config::is_detectable_excluded_typescript_path(relative)
                     && !crate::config::declared_typescript_handwritten_under(handwritten, relative)
                 {
+                    skipped_test_places = true;
                     continue;
                 }
                 let is_changed_ancestor = !ordinary_order_restored && ancestors.contains(relative);
@@ -442,6 +463,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
                     excluded_file_patterns,
                     &relative,
                 ) {
+                    skipped_test_places = true;
                     continue;
                 }
                 if !crate::config::is_detectable_excluded_typescript_path(&relative)
@@ -451,12 +473,16 @@ pub(crate) fn visit_workspace_with_changed_paths(
                     )
                 {
                     out.push(relative);
+                } else {
+                    // Beside a declared hand-written file in an excluded folder.
+                    skipped_test_places = true;
                 }
             } else if file_type.is_file() {
                 // A regular file the filters above refused (a `*.generated.*`
                 // source, a minified bundle, or a non-source asset): excluded
                 // by policy, not a link-hidden entry, so it must not inflate
                 // the skipped-link disclosure or the candidate-source cap.
+                skipped_test_places |= is_test_file(relative);
             } else if is_special_non_link_file(&file_type) {
                 // FIFOs, sockets and devices (Unix) are neither directories,
                 // regular files, nor links and cannot carry TypeScript
@@ -491,6 +517,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
         truncated,
         skipped_links,
         unlisted_entries,
+        skipped_test_places,
     }
 }
 

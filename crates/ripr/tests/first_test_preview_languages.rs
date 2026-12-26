@@ -37,6 +37,10 @@ const TYPESCRIPT: &[(&str, &str)] = &[
     ),
 ];
 
+const PYTHON_TEST: &str =
+    "from app.fee import fee\n\n\ndef test_fee():\n    assert fee(100) == 5\n";
+const TYPESCRIPT_TEST: &str = "import { expect, test } from 'vitest';\nimport { fee } from '../src/fee';\ntest('fee', () => { expect(fee(100)).toBe(5); });\n";
+
 struct Repo(PathBuf);
 
 impl Drop for Repo {
@@ -124,6 +128,7 @@ fn a_python_project_without_tests_is_asked_for_a_first_test() -> Result<(), Stri
             "State: ripr found no Python tests in the analyzed workspace",
             "Safe next action: write a first Python test for `fee`",
             "so none calls `fee(`; add a test that calls the changed owner",
+            "Case to include: `amount == 100`; there `>` and `>=` can differ",
         ],
         &["existing test", "A test may already exercise"],
     )
@@ -138,6 +143,7 @@ fn a_typescript_project_without_tests_is_asked_for_a_first_test() -> Result<(), 
             "State: ripr found no TypeScript or JavaScript tests in the analyzed workspace",
             "Safe next action: write a first TypeScript or JavaScript test for `fee`",
             "so none calls `fee(`; add a test that calls the changed owner",
+            "Case to include: `amount == 100`; there `>` and `>=` can differ",
         ],
         &["existing test", "A test may already exercise"],
     )
@@ -166,6 +172,12 @@ fn a_project_that_may_hold_tests_keeps_the_ordinary_wording() -> Result<(), Stri
             "checks/fee_spec.py",
             "from nose.tools import eq_\n\n\ndef should_add():\n    eq_(1 + 1, 2)\n",
         ),
+        ("app/build/test_fee.py", PYTHON_TEST),
+        ("env/test_fee.py", PYTHON_TEST),
+        (
+            "app/other.py",
+            "def other():\n    \"\"\"\n    >>> other()\n    1\n    \"\"\"\n    return 1\n",
+        ),
     ];
     for extra in python {
         let report = Repo::create(PYTHON, std::slice::from_ref(extra), "app/fee.py")?.report()?;
@@ -186,6 +198,16 @@ fn a_project_that_may_hold_tests_keeps_the_ordinary_wording() -> Result<(), Stri
             "checks/fee.ts",
             "import assert from 'node:assert';\nassert.ok(true);\n",
         ),
+        (
+            "checks/strict.ts",
+            "import assert from 'assert/strict';\nassert.equal(1 + 1, 2);\n",
+        ),
+        (
+            "checks/japa.ts",
+            "import { test } from '@japa/runner';\ntest('other', ({ assert }) => { assert.equal(1 + 1, 2); });\n",
+        ),
+        ("src/build/fee.test.ts", TYPESCRIPT_TEST),
+        ("vendor/fee.test.ts", TYPESCRIPT_TEST),
         (
             "checks/chai.ts",
             "import { expect } from \"chai\";\nexpect(1 + 1).to.equal(2);\n",
@@ -222,4 +244,70 @@ fn a_project_that_may_hold_tests_keeps_the_ordinary_wording() -> Result<(), Stri
         .map_err(|error| format!("{}: {error}", extra.0))?;
     }
     Ok(())
+}
+
+/// A test that `excluded_file_patterns` leaves out was passed over, not absent.
+#[test]
+fn a_test_the_configuration_excludes_keeps_the_ordinary_wording() -> Result<(), String> {
+    let python = Repo::create(
+        PYTHON,
+        &[
+            ("app/test_fee.py", PYTHON_TEST),
+            (
+                "ripr.toml",
+                "[languages]\nenabled = [\"python\"]\n\n[languages.python]\nexcluded_file_patterns = [\"**/test_*.py\"]\n",
+            ),
+        ],
+        "app/fee.py",
+    )?;
+    holds(
+        &python.report()?,
+        &["check the existing tests"],
+        &["found no Python tests", "Case to include"],
+    )?;
+    let typescript = Repo::create(
+        TYPESCRIPT,
+        &[
+            ("src/fee.test.ts", TYPESCRIPT_TEST),
+            (
+                "ripr.toml",
+                "[languages]\nenabled = [\"typescript\"]\n\n[languages.typescript]\nexcluded_file_patterns = [\"**/*.test.ts\"]\n",
+            ),
+        ],
+        "src/fee.ts",
+    )?;
+    holds(
+        &typescript.report()?,
+        &["inspect existing test calls"],
+        &["found no TypeScript or JavaScript tests", "Case to include"],
+    )
+}
+
+/// Folders a tool writes hold no test of the project, so they change nothing.
+#[test]
+fn folders_a_tool_writes_do_not_hide_the_first_test() -> Result<(), String> {
+    let python = Repo::create(
+        PYTHON,
+        &[
+            ("venv/pyvenv.cfg", "home = /usr/bin\n"),
+            ("venv/lib/test_other.py", PYTHON_TEST),
+            ("app/__pycache__/test_other.py", PYTHON_TEST),
+        ],
+        "app/fee.py",
+    )?;
+    holds(
+        &python.report()?,
+        &["Case to include: `amount == 100`"],
+        &[],
+    )?;
+    let typescript = Repo::create(
+        TYPESCRIPT,
+        &[("node_modules/other/other.test.ts", TYPESCRIPT_TEST)],
+        "src/fee.ts",
+    )?;
+    holds(
+        &typescript.report()?,
+        &["Case to include: `amount == 100`"],
+        &[],
+    )
 }

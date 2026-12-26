@@ -3,7 +3,9 @@
 //! In a Python or TypeScript project without tests, the Next step asks for a
 //! first test of the changed function and leaves its input to the reader. For a
 //! changed ordering comparison one input matters most: `a > b` and `a >= b`
-//! differ only where `a == b`. The digest names it below the Next step.
+//! differ where `a == b`. The digest names it below the Next step, and only for
+//! the one comparison the edit changed: the old line and the new one must agree
+//! everywhere else.
 //!
 //! It stays away as soon as the project may hold a test, because ripr then
 //! cannot tell that the case is missing: on 45 real pull requests, all five
@@ -11,7 +13,6 @@
 //! it, since a crate without Rust tests may be tested from Python.
 
 use crate::domain::{Finding, NO_PYTHON_TESTS, NO_TYPESCRIPT_TESTS};
-use std::collections::BTreeSet;
 
 /// Longest case shown; a longer one is too much to read as an input to try.
 const MAX_CASE_CHARS: usize = 60;
@@ -19,6 +20,7 @@ const MAX_CASE_CHARS: usize = 60;
 /// One ordering comparison, as written.
 #[derive(Debug, PartialEq, Eq)]
 struct Comparison<'a> {
+    text: &'a str,
     left: &'a str,
     operator: &'static str,
     right: &'a str,
@@ -46,9 +48,9 @@ fn is_number(operand: &str) -> bool {
 /// The comparisons `line` decides on: an `if`, `elif` or `while` condition, a
 /// returned or asserted condition, or the condition of `a ? b : c`. Each side of an `and`
 /// or `or` is read on its own, and a side that is not one plain spaced
-/// comparison names nothing.
-fn comparisons(line: &str) -> Vec<Comparison<'_>> {
-    let mut text = without_comment(line).trim();
+/// comparison names nothing. `python` tells which comment and slash rules apply.
+fn comparisons(line: &str, python: bool) -> Vec<Comparison<'_>> {
+    let mut text = without_comment(line, python).trim();
     if let Some((condition, _)) = text.split_once(" ? ") {
         text = condition;
         if let Some((_, value)) = text.rsplit_once(" = ") {
@@ -61,6 +63,9 @@ fn comparisons(line: &str) -> Vec<Comparison<'_>> {
         text = text.strip_prefix(keyword).unwrap_or(text).trim_start();
     }
     text = parenthesized_head(text).trim_end_matches(['{', ':', ';', ' ']);
+    if may_hold_other_text(text, python) {
+        return Vec::new();
+    }
     sides(without_parentheses(text))
         .into_iter()
         .filter_map(comparison)
@@ -101,18 +106,32 @@ fn is_length(operand: &str) -> bool {
         || operand.ends_with(".length")
 }
 
-/// `line` without a trailing comment. `//` counts only after `{` or `;`,
-/// because it divides in Python, and a `#` after a quote may be text.
-fn without_comment(line: &str) -> &str {
-    if let Some((code, _)) = line.split_once(" # ")
-        && !code.contains(['"', '\''])
-    {
-        return code;
-    }
-    match line.split_once(" // ") {
-        Some((code, _)) if code.trim_end().ends_with(['{', ';']) => code,
+/// `line` without a trailing comment. `//` divides in Python, and a comment
+/// mark after a quote may be text.
+fn without_comment(line: &str, python: bool) -> &str {
+    let mark = if python { "#" } else { "//" };
+    match line.split_once(mark) {
+        Some((code, _)) if !code.contains(['"', '\'', '`']) => code,
         _ => line,
     }
+}
+
+/// Whether `text` may hold a comment or a regular expression, whose words are
+/// no code. In TypeScript every `/` must read as a division: spaced on both
+/// sides and after a value.
+fn may_hold_other_text(text: &str, python: bool) -> bool {
+    if python {
+        return text.contains(['#', '\\']);
+    }
+    text.match_indices('/').any(|(at, _)| {
+        let (before, after) = (text.get(..at), text.get(at + 1..));
+        let after_value = before
+            .and_then(|code| code.strip_suffix(' '))
+            .is_some_and(|code| {
+                code.ends_with(|last: char| last.is_alphanumeric() || "_$)]".contains(last))
+            });
+        !(after_value && after.is_some_and(|code| code.starts_with(' ')))
+    })
 }
 
 fn without_parentheses(mut text: &str) -> &str {
@@ -167,6 +186,7 @@ fn comparison(side: &str) -> Option<Comparison<'_>> {
                 return None;
             }
             found = Some(Comparison {
+                text,
                 left: left.trim(),
                 operator,
                 right: right.trim(),
@@ -233,31 +253,49 @@ fn asks_for_first_test(finding: &Finding) -> bool {
         .is_some_and(|step| step.contains(NO_PYTHON_TESTS) || step.contains(NO_TYPESCRIPT_TESTS))
 }
 
+/// The comparison the edit from `old` to `new` changed, when the lines agree
+/// everywhere outside it. An edit elsewhere, a second changed comparison or a
+/// comparison the line repeats leaves open which one is meant, so none is named.
+fn changed_comparison<'a>(old: &str, new: &'a str, python: bool) -> Option<Comparison<'a>> {
+    let (old, new) = (old.trim(), new.trim());
+    let replaced = comparisons(old, python);
+    let mut changed = comparisons(new, python).into_iter().filter(|found| {
+        new.matches(found.text).count() == 1
+            && replaced.iter().any(|earlier| {
+                earlier.text != found.text && new.replacen(found.text, earlier.text, 1) == old
+            })
+    });
+    let found = changed.next()?;
+    changed.next().is_none().then_some(found)
+}
+
 /// The label and the text of the line, or nothing when there is no such case.
+/// The two operators give different answers there, but an earlier line or the
+/// rest of the condition may take the input first, so the line says `can`.
 pub(super) fn line(finding: &Finding) -> Option<(&'static str, String)> {
     if !asks_for_first_test(finding) {
         return None;
     }
-    let mut found = comparisons(&finding.probe.expression);
-    found.retain(|comparison| comparison.case().chars().count() <= MAX_CASE_CHARS);
-    let cases: BTreeSet<String> = found
-        .iter()
-        .map(|comparison| format!("`{}`", super::escape_terminal_display(&comparison.case())))
-        .collect();
-    let above = found.iter().any(|one| one.operator.starts_with('>'));
-    let below = found.iter().any(|one| one.operator.starts_with('<'));
-    let pair = match (above, below) {
-        (true, true) => "`>` and `>=` (or `<` and `<=`)",
-        (true, false) => "`>` and `>=`",
-        (false, true) => "`<` and `<=`",
-        (false, false) => return None,
+    let python = finding
+        .recommended_next_step
+        .as_deref()
+        .is_some_and(|step| step.contains(NO_PYTHON_TESTS));
+    let before = finding.probe.before.as_deref()?;
+    let found = changed_comparison(before, &finding.probe.expression, python)?;
+    let case = found.case();
+    if case.chars().count() > MAX_CASE_CHARS {
+        return None;
+    }
+    let pair = if found.operator.starts_with('>') {
+        "`>` and `>=`"
+    } else {
+        "`<` and `<=`"
     };
-    let label = match cases.len() {
-        1 => "Case to include",
-        _ => "Cases to include",
-    };
-    let cases = cases.into_iter().collect::<Vec<_>>().join(" and ");
-    Some((label, format!("{cases}; only there do {pair} differ")))
+    let case = super::escape_terminal_display(&case);
+    Some((
+        "Case to include",
+        format!("`{case}`; there {pair} can differ"),
+    ))
 }
 
 #[cfg(test)]
