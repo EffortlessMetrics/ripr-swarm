@@ -13,6 +13,7 @@ use crate::domain::{
     ExposureClass, OracleKind, OracleStrength, OwnerKind, ProbeFamily, RelatedTest,
 };
 use rayon::prelude::*;
+use rustpython_parser::ast::{Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -3836,6 +3837,143 @@ pub(super) fn binding_target_for_construction(
     Some(name.to_string())
 }
 
+/// Whether `var`, bound more than once, holds an instance built by
+/// `class_local(...)` after every binding: each binding is a `var =
+/// class_local(...)` statement of the test function itself, with that call as
+/// the whole value. Such a test rebuilds its receiver (`k = K(); ...; k =
+/// K(100)`), so whichever instance a later call sees, it is the class's.
+///
+/// That is a claim about the class a call on `var` runs on, not about one
+/// instance: a reader of state the call left behind must not use it.
+///
+/// Refuses every other shape it reads: another value (a mock, another class,
+/// a factory, a conditional expression), a binding under `if`, `for`, `while`,
+/// `with`, `try` or `match`, any other binding form of `var`, `var` as a
+/// parameter, a body that binds the class spelling itself, a body that spells
+/// the letters `nonlocal` or `global` anywhere, a body with a `;`, a line
+/// ending in `\`, or a control character or blank other than a space, a tab
+/// and a line feed (with its carriage return) anywhere, strings and comments
+/// included, and a construction that does not start its own line as
+/// `var = ...`. A binding spelled with a compatibility form of `var` that
+/// Python normalises to it (a full-width `v`) is not read, here or by the
+/// single-binding rule.
+fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
+    let root = class_local.split('.').next().unwrap_or(class_local);
+    // A nested scope reaches this one only through `nonlocal` or `global`,
+    // and either may list `var` or the class after other names
+    // (`nonlocal other, v`), which the keyword scan below does not read.
+    if text_contains(body, "nonlocal") || text_contains(body, "global") {
+        return false;
+    }
+    if keyword_or_operator_binds_text(body, var, true)
+        || plain_assignment_lines(body, root) > 0
+        || keyword_or_operator_binds_text(body, root, false)
+    {
+        return false;
+    }
+    let Some((parameters, statements)) = super::sink_alignment::parse_test_function_scope(body)
+    else {
+        return false;
+    };
+    if parameters.iter().any(|parameter| parameter == var) {
+        return false;
+    }
+    // Any other statement that binds the class spelling. The scope walk asks
+    // for two bindings, so it reads the statements twice. An unaliased import
+    // of the name is the import the class is read from; for a dotted
+    // spelling only `import pkg.mod` is, since `from other import pkg` binds
+    // the root to another object.
+    let dotted = root != class_local;
+    let mut twice: Vec<Stmt> = statements
+        .iter()
+        .filter(|statement| !is_unaliased_import(statement, dotted))
+        .cloned()
+        .collect();
+    twice.extend_from_within(..);
+    if super::module_constants::body_rebinds_name(&twice, root) {
+        return false;
+    }
+    let constructs = |statement: &Stmt| {
+        let Stmt::Assign(assign) = statement else {
+            return false;
+        };
+        let ([Expr::Name(target)], Expr::Call(call)) =
+            (assign.targets.as_slice(), assign.value.as_ref())
+        else {
+            return false;
+        };
+        // The statement begins with the name itself: `(v) = Cls()`, on one
+        // line or several, binds `v` but is left with the other statements,
+        // where the scope walk below counts it as a further binding.
+        target.id.as_str() == var
+            && target.range().start() == assign.range().start()
+            && spelled_as(call.func.as_ref(), class_local)
+    };
+    let (built, mut rest): (Vec<Stmt>, Vec<Stmt>) = statements.into_iter().partition(constructs);
+    // Each construction starts a physical line of its own as `var = ...`.
+    // Readers that scan the test's lines for a binding of `var` then see
+    // every one of them, as they see a single binding. A construction is a
+    // top-level statement that begins with its bare target (`constructs`), so
+    // with no `;`, no `\` continuation and no line break or blank other than
+    // the ones `str::lines` and the line counter read, it is one counted
+    // line; equal counts then leave no look-alike line (in a string, or a
+    // keyword argument) for the readers to take as a further binding.
+    if text_contains(body, ";")
+        || has_unread_line_break_or_blank(body)
+        || body.lines().any(|line| line.trim_end().ends_with('\\'))
+        || built.len() != plain_assignment_lines(body, var)
+    {
+        return false;
+    }
+    // Keeping one construction, any further binding of `var` left in the
+    // body makes the shared scope walk see it bound twice.
+    let Some(first) = built.into_iter().next() else {
+        return false;
+    };
+    rest.push(first);
+    !super::module_constants::body_rebinds_name(&rest, var)
+}
+
+/// Whether `body` has a line break `str::lines` does not split on, or a
+/// blank other than a space or a tab: a bare carriage return, a form feed,
+/// any other control character, or a non-ASCII space. Python (or the parser)
+/// may end a line or skip a blank there where the line scans do not.
+fn has_unread_line_break_or_blank(body: &str) -> bool {
+    let mut chars = body.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let read = match ch {
+            ' ' | '\t' | '\n' => true,
+            '\r' => chars.peek() == Some(&'\n'),
+            _ => !ch.is_control() && !ch.is_whitespace(),
+        };
+        if !read {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_unaliased_import(statement: &Stmt, dotted: bool) -> bool {
+    let names = match statement {
+        Stmt::Import(import) => &import.names,
+        Stmt::ImportFrom(import) if !dotted => &import.names,
+        _ => return false,
+    };
+    names.iter().all(|alias| alias.asname.is_none())
+}
+
+/// Whether `callee` is the name or dotted attribute path `spelled`. A call
+/// inside the path (`K()()`, `factory().K()`) is another callee.
+fn spelled_as(callee: &Expr, spelled: &str) -> bool {
+    match callee {
+        Expr::Name(name) => name.id.as_str() == spelled,
+        Expr::Attribute(attribute) => spelled.rsplit_once('.').is_some_and(|(value, attr)| {
+            attribute.attr.as_str() == attr && spelled_as(&attribute.value, value)
+        }),
+        _ => false,
+    }
+}
+
 /// Counts the test body's bindings of `name` by assignment, so a reassigned
 /// binding is rejected. The count is the plain `name = ...` lines; one such
 /// line counts as two when the parsed scope holds another binding of the
@@ -4043,7 +4181,7 @@ pub(super) fn owner_method_result_locals(
 ) -> Vec<String> {
     let body = test.body_text.as_str();
     let class_locals = owner_class_locals(test, owner, class);
-    let mut receivers = owner_method_bound_locals(test, owner, class, method);
+    let mut receivers = owner_method_called_locals(test, owner, class, method);
     receivers.extend(setup_bound_receivers(test, owner, class, method));
     let needle = format!(".{method}(");
     let bound_receiver = |receiver: &str| {
@@ -5693,13 +5831,17 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
         return true;
     }
     // Pattern 3: `v = Local(...); v.method(` — an unambiguous local binding
-    // (direct assignment, one assignment of the bound local) then a method
-    // call on that local. Other constructions of the class do not make the
-    // binding ambiguous (`expected = Local(...)` or an inline `Local(...)`
-    // operand, #17495): the bound local's single assignment fixes its class.
+    // (direct assignment; one assignment of the bound local, or every
+    // assignment a construction of the class, #20533) then a method call on
+    // that local. Other constructions of the class do not make the binding
+    // ambiguous (`expected = Local(...)` or an inline `Local(...)` operand,
+    // #17495): the bound local's assignments fix its class.
     constructions.iter().any(|&idx| {
         binding_target_for_construction(body, idx).is_some_and(|var| {
-            assignment_count(body, &var) == 1
+            (assignment_count(body, &var) == 1 || rebuilt_only_by(body, &var, local))
+                // `(v := Other())`, `nonlocal v` and the like are not counted
+                // above.
+                && !keyword_or_operator_binds_text(body, &var, true)
                 && !repair_receiver::nested_parameter_named(body, &var)
                 && !nested_parameter_named_in_body(body, &var)
                 && contains_attribute_call(body, &var, method)
@@ -5716,6 +5858,33 @@ pub(super) fn owner_method_bound_locals(
     owner: &PythonOwner,
     class: &str,
     method: &str,
+) -> Vec<String> {
+    bound_locals(test, owner, class, method, false)
+}
+
+/// [`owner_method_bound_locals`], plus a local the test rebuilds from the
+/// class ([`rebuilt_only_by`], #20533). Such a local names an instance of the
+/// class at every call, but not one instance: `v.add(5); v = Cls(); assert
+/// v.total == 0` reads a receiver the call never ran on. Only a reader that
+/// asks which class a `v.method(...)` call runs on may use this list; a
+/// reader of the receiver's state or effects needs the one-binding list.
+/// A gate that asks whether the test calls the owner at all must use this
+/// one, or it stands down for a call the relation layer credits.
+pub(super) fn owner_method_called_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+) -> Vec<String> {
+    bound_locals(test, owner, class, method, true)
+}
+
+fn bound_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+    rebuilt: bool,
 ) -> Vec<String> {
     let body = test.body_text.as_str();
     let mut locals = Vec::new();
@@ -5734,7 +5903,8 @@ pub(super) fn owner_method_bound_locals(
         // local's single assignment to the class unambiguous.
         for &construction in &constructions {
             if let Some(var) = binding_target_for_construction(body, construction)
-                && assignment_count(body, &var) == 1
+                && (assignment_count(body, &var) == 1
+                    || (rebuilt && rebuilt_only_by(body, &var, &class_local)))
                 && !binds_other_than_assignment(test, &var)
                 && !nested_parameter_named_in_test(test, &var)
                 && contains_attribute_call(body, &var, method)
@@ -5823,7 +5993,7 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
 ) -> bool {
     let needle = format!(".{method}");
     let class_locals = owner_class_locals(test, owner, class);
-    let bound_locals = owner_method_bound_locals(test, owner, class, method);
+    let bound_locals = owner_method_called_locals(test, owner, class, method);
     let mut saw_call = false;
     for (dot, _) in assertion_text.match_indices(&needle) {
         // `.total` must end the attribute name: `.totals` is another one.

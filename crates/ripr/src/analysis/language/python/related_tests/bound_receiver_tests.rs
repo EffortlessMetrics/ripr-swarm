@@ -3,12 +3,21 @@
 //! constructs the class again elsewhere (#17495).
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::sink_alignment::parse_test_function_scope;
-use super::{body_calls_method_on_owner_bound_receiver, owner_method_bound_locals};
+use super::{
+    body_calls_method_on_owner_bound_receiver, owner_method_bound_locals,
+    owner_method_called_locals,
+};
 use std::path::Path;
 
 const OWNER: &str = "class Version:\n    def __init__(self, patch, pre=None):\n        self.patch = patch\n        self.pre = pre\n\n    def bump_pre(self, token):\n        return Version(self.patch, \"1\")\n";
 
 fn bound_locals(test_body: &str) -> Result<Vec<String>, String> {
+    locals_read_by(test_body, false)
+}
+
+/// The one-binding list, or with `called` the list that also admits a local
+/// rebuilt from the class (#20533).
+fn locals_read_by(test_body: &str, called: bool) -> Result<Vec<String>, String> {
     let owners = extract_owners(Path::new("src/ver.py"), OWNER);
     let owner = owners
         .iter()
@@ -19,9 +28,12 @@ fn bound_locals(test_body: &str) -> Result<Vec<String>, String> {
     let [test] = tests.as_slice() else {
         return Err("expected one test".into());
     };
-    Ok(owner_method_bound_locals(
-        test, owner, "Version", "bump_pre",
-    ))
+    let read = if called {
+        owner_method_called_locals
+    } else {
+        owner_method_bound_locals
+    };
+    Ok(read(test, owner, "Version", "bump_pre"))
 }
 
 #[test]
@@ -48,12 +60,96 @@ fn a_construction_bound_to_another_local_is_not_the_receiver() -> Result<(), Str
         "Version",
         "bump_pre"
     ));
-    // A receiver assigned twice stays unbound.
-    let rebound = "    v = Version(5)\n    v = Version(6)\n    assert v.bump_pre(\"\") == Version(6, \"1\")\n";
-    assert!(bound_locals(rebound)?.is_empty());
-    assert!(!body_calls_method_on_owner_bound_receiver(
-        rebound, "Version", "bump_pre"
-    ));
+    Ok(())
+}
+
+fn rebound_reads_bound(rebinding: &str) -> Result<bool, String> {
+    let body = format!(
+        "    v = Version(5)\n{rebinding}    assert v.bump_pre(\"\") == Version(6, \"1\")\n"
+    );
+    let locals = !locals_read_by(&body, true)?.is_empty();
+    let relation = body_calls_method_on_owner_bound_receiver(&body, "Version", "bump_pre");
+    if locals != relation {
+        return Err(format!("the two readers disagree on {body:?}"));
+    }
+    Ok(relation)
+}
+
+#[test]
+fn a_local_rebuilt_from_the_same_class_stays_bound() -> Result<(), String> {
+    for rebinding in [
+        "    v = Version(6)\n",
+        "    assert v.bump_pre(\"\") == Version(5, \"1\")\n    v = Version(\n        6,\n        pre=None,\n    )\n",
+        "    assert isinstance(v, Version)\n    v = Version(6)\n",
+    ] {
+        assert!(rebound_reads_bound(rebinding)?, "rebuilt by {rebinding:?}");
+    }
+    Ok(())
+}
+
+/// A rebuilt local names the class at every call but not one instance, so the
+/// list that state and effect readers use leaves it out: `v.add(5); v =
+/// Cls(); assert v.total == 0` reads an instance the call never ran on.
+#[test]
+fn a_rebuilt_local_is_not_one_instance_for_state_readers() -> Result<(), String> {
+    let body = "    v = Version(5)\n    v = Version(6)\n    assert v.bump_pre(\"\") == Version(6, \"1\")\n";
+    assert_eq!(locals_read_by(body, true)?, vec!["v".to_string()]);
+    assert!(bound_locals(body)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_local_rebound_to_anything_else_is_not_a_receiver() -> Result<(), String> {
+    for rebinding in [
+        "    v = Legacy()\n",
+        "    v = Version(6); v = Version(7)\n",
+        "    w = 1; v = Version(6)\n",
+        "    (v) = Version(6)\n",
+        "    (v) = Version(6)\n    text = \"\"\"\n    v = Version(7)\n    \"\"\"\n",
+        "    ( ( v ) ) = Version(6)\n    d = dict(\n    v=1)\n",
+        "    v \\\n        = Version(6)\n    d = dict(\n    v=1)\n",
+        "    (\n        v\n    ) = Version(6)\n    d = dict(\n    v=1)\n",
+        "    (\n    v) = Version(6)\n    d = dict(\n    v=1)\n",
+        "    d = dict(\n    v=1)\n    v = Version(6)\n",
+        "    v = Version(6)\n    w = 1; x = 2\n",
+        "    v = MagicMock()\n",
+        "    v = Mock(spec=Version)\n",
+        "    v = make_version()\n",
+        "    v = Version\n",
+        "    v = Version(6).bumped\n",
+        "    v = Version(6)()\n",
+        "    v = Version(6) if flag else Legacy()\n",
+        "    v = Version(6) or Legacy()\n",
+        "    v = factory().Version(6)\n",
+        "    w = v = Version(6)\n",
+        "    v, w = Legacy(), 1\n",
+        "    v: object = Legacy()\n",
+        "    v += 1\n",
+        "    del v\n",
+        "    (v := Legacy())\n",
+        "    if flag:\n        v = Legacy()\n",
+        "    if flag:\n        v = Version(6)\n",
+        "    for x in xs:\n        v = Version(x)\n",
+        "    while flag:\n        v = Version(6)\n",
+        "    with ctx():\n        v = Version(6)\n",
+        "    try:\n        v = Version(6)\n    except ValueError:\n        pass\n",
+        "    for v in others:\n        pass\n",
+        "    with ctx() as (v, w):\n        pass\n",
+        "    match other:\n        case [v]:\n            pass\n",
+        "    from helpers import v\n",
+        "    def swap():\n        nonlocal v\n        v = Legacy()\n    swap()\n",
+        "    other = 0\n    def swap():\n        nonlocal other, v\n        v = Legacy()\n    swap()\n",
+        "    other = 0\n    class Swap:\n        nonlocal other, v\n        v = Legacy()\n",
+        "    def swap():\n        global other, Version\n        Version = Legacy\n    swap()\n    v = Version(6)\n",
+        "    from alt import Version\n    v = Version(6)\n    Version = 1\n",
+        "    Version = Legacy\n    v = Version(6)\n",
+        "    Version, other = Legacy, 1\n    v = Version(6)\n",
+        "    [Version] = [Legacy]\n    v = Version(6)\n",
+        "    for Version in kinds:\n        pass\n    v = Version(6)\n",
+        "    from legacy import Legacy as Version\n    v = Version(6)\n    Version = 1\n",
+    ] {
+        assert!(!rebound_reads_bound(rebinding)?, "rebound by {rebinding:?}");
+    }
     Ok(())
 }
 
@@ -141,4 +237,24 @@ fn a_rebound_class_name_binds_no_receiver() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn a_line_break_or_blank_the_line_scans_do_not_read_is_found() {
+    for body in [
+        "x = 1\rv = Version()\n",
+        "\x0cv = Version()\n",
+        "v\x0c= Version()\n",
+        "v\u{a0}= Version()\n",
+        "s = '\u{2028}'\n",
+        "s = '\x1b'\n",
+    ] {
+        assert!(super::has_unread_line_break_or_blank(body), "{body:?}");
+    }
+    for body in [
+        "v = Version()\r\n\tw = 'caf\u{e9}'\n",
+        "v = Version()  # \u{1f600}\n",
+    ] {
+        assert!(!super::has_unread_line_break_or_blank(body), "{body:?}");
+    }
 }
