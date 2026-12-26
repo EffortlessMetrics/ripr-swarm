@@ -1453,11 +1453,13 @@ fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize
 }
 
 fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, String> {
-    let value: Value = serde_json::from_str(contents).map_err(|err| {
+    let mut value: Value = serde_json::from_str(contents).map_err(|err| {
         format!(
             "invalid JSON: {err}; regenerate the input with the command that wrote it, then rerun"
         )
     })?;
+    // A `json-terse` file codes and indexes repeated text; read it as `json`.
+    crate::output::json::restore_terse_document(&mut value)?;
     let items = value
         .get("finding_alignment")
         .and_then(|alignment| alignment.get("items"))

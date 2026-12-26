@@ -1130,3 +1130,244 @@ fn legacy_unknown_empty_diff_is_limited_but_explicit_repo_exposure_is_no_action(
 
 #[path = "first_pr_check_output_currentness/python_first_action.rs"]
 mod python_first_action;
+
+/// Four copies of one changed boundary, so `json-terse` codes the repair text
+/// they share. The change is committed on top of a base commit.
+fn repeated_boundary_project(typescript: bool) -> Result<tempfile::TempDir, String> {
+    let dir = tempfile::Builder::new()
+        .prefix("ripr-21776-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let root = dir.path();
+    let write = |path: String, content: String| -> Result<(), String> {
+        let path = root.join(path);
+        let parent = path.parent().ok_or("fixture path has no parent")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        fs::write(path, content).map_err(|e| e.to_string())
+    };
+    let modules = ["shop", "tax", "ship", "fees"];
+    let source = |module: &str, changed: bool| {
+        if typescript {
+            let op = if changed { "<=" } else { "<" };
+            (
+                format!("src/{module}.ts"),
+                format!(
+                    "export const DISCOUNT_THRESHOLD = 10000;\n\nexport function discountedTotal(amount: number): number {{\n  if (DISCOUNT_THRESHOLD {op} amount) {{\n    return amount - Math.floor(amount / 10);\n  }}\n  return amount;\n}}\n"
+                ),
+            )
+        } else {
+            let op = if changed { ">=" } else { ">" };
+            (
+                format!("src/{module}.py"),
+                format!(
+                    "LIMIT = 100\n\n\ndef total_due(amount):\n    if amount {op} LIMIT:\n        return amount - 10\n    return amount\n"
+                ),
+            )
+        }
+    };
+    let language = if typescript { "typescript" } else { "python" };
+    write(
+        "ripr.toml".into(),
+        format!("[languages]\nenabled = [\"rust\", \"{language}\"]\n"),
+    )?;
+    write(".gitignore".into(), "/target/\n".into())?;
+    if typescript {
+        write(
+            "package.json".into(),
+            "{ \"name\": \"wf\", \"devDependencies\": { \"jest\": \"^29.0.0\" }, \"scripts\": { \"test\": \"jest\" } }\n".into(),
+        )?;
+    }
+    for module in modules {
+        let (path, content) = source(module, false);
+        write(path, content)?;
+        if typescript {
+            write(
+                format!("tests/{module}.test.ts"),
+                format!(
+                    "import {{ discountedTotal }} from '../src/{module}';\n\ntest('no discount below threshold', () => {{\n  expect(discountedTotal(5000)).toBe(5000);\n}});\n\ntest('discounts far above threshold', () => {{\n  expect(discountedTotal(20000)).toBe(18000);\n}});\n"
+                ),
+            )?;
+        } else {
+            write(
+                format!("tests/test_{module}.py"),
+                format!(
+                    "from src.{module} import total_due\n\n\ndef test_{module}_smoke():\n    result = total_due(500)\n    if result is None:\n        raise AssertionError(\"missing result\")\n"
+                ),
+            )?;
+        }
+    }
+    git(root, &["-c", "init.templateDir=", "init", "-q"])?;
+    git(root, &["config", "user.name", "synthetic"])?;
+    git(root, &["config", "user.email", "fixture@example.invalid"])?;
+    git(root, &["config", "commit.gpgSign", "false"])?;
+    git(root, &["add", "."])?;
+    git(root, &["commit", "-qm", "base"])?;
+    for module in modules {
+        let (path, content) = source(module, true);
+        write(path, content)?;
+    }
+    git(root, &["add", "."])?;
+    git(root, &["commit", "-qm", "change"])?;
+    Ok(dir)
+}
+
+/// The ledger `reports gap-ledger` writes for `document`. The input path is the
+/// same on every call, so two ledgers differ only where the document does.
+fn ledger_from_check(root: &Path, document: &[u8]) -> Result<Value, String> {
+    let dir = root.join("target");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let input = dir.join("check.json");
+    let out = dir.join("ledger.json");
+    let _ = fs::remove_file(&out);
+    fs::write(&input, document).map_err(|e| e.to_string())?;
+    // A refused document still writes its `blocked` ledger.
+    let run = fixture_command(root, env!("CARGO_BIN_EXE_ripr"))
+        .args(["reports", "gap-ledger", "--root", ".", "--check-output"])
+        .args([text(&input)?, "--out", text(&out)?])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let bytes = fs::read(&out).map_err(|e| {
+        format!(
+            "no ledger written ({e}): {}",
+            String::from_utf8_lossy(&run.stderr)
+        )
+    })?;
+    let mut ledger: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if let Some(ledger) = ledger.as_object_mut() {
+        ledger.remove("generated_at");
+    }
+    Ok(ledger)
+}
+
+/// #13673: a ledger read from `json-terse` carries the same records and repair
+/// routes as one read from `json`, never the codes of a legend it does not hold.
+fn terse_ledger_matches_json(typescript: bool, card: &str, field: &str) -> Result<(), String> {
+    let dir = repeated_boundary_project(typescript)?;
+    let root = dir.path();
+    let check = |format: &str| {
+        ripr(
+            root,
+            &[
+                "check", "--root", ".", "--base", "HEAD~1", "--format", format,
+            ],
+        )
+    };
+    let full = check("json")?;
+    let terse = check("json-terse")?;
+
+    // The fixture reaches the coded instruction, or the comparison is empty.
+    let mut document: Value = serde_json::from_slice(&terse).map_err(|e| e.to_string())?;
+    let coded = document["findings"][0][card][field]
+        .as_str()
+        .ok_or_else(|| format!("first finding has no {field}"))?
+        .to_string();
+    assert!(
+        document["evidence_legend"].get(&coded).is_some(),
+        "{field} is not coded: {coded}"
+    );
+
+    let expected = ledger_from_check(root, &full)?;
+    let routes: Vec<&Value> = expected["records"]
+        .as_array()
+        .ok_or("ledger records")?
+        .iter()
+        .filter(|record| record["repairability"] == "repairable")
+        .map(|record| &record["repair_route"])
+        .collect();
+    assert_eq!(routes.len(), 4, "{expected}");
+    assert!(
+        routes
+            .iter()
+            .all(|route| route["assertion_shape"].is_string())
+    );
+    assert_eq!(ledger_from_check(root, &terse)?, expected);
+
+    // A code without its legend entry is refused, not copied into a record.
+    document["evidence_legend"]
+        .as_object_mut()
+        .ok_or("legend")?
+        .remove(&coded);
+    let dangling = serde_json::to_vec(&document).map_err(|e| e.to_string())?;
+    let refused = ledger_from_check(root, &dangling)?;
+    assert_eq!(refused["status"], "blocked", "{refused}");
+    assert_eq!(refused["records"], serde_json::json!([]));
+    assert!(
+        refused["warnings"].to_string().contains(&coded),
+        "{refused}"
+    );
+
+    // `ripr outcome` reads the same file kind through the same decoder.
+    let snapshot = |name: &str, bytes: &[u8]| -> Result<(), String> {
+        fs::write(root.join("target").join(name), bytes).map_err(|e| e.to_string())
+    };
+    let outcome = || {
+        ripr(
+            root,
+            &[
+                "outcome",
+                "--before",
+                "target/before.json",
+                "--after",
+                "target/after.json",
+                "--format",
+                "json",
+            ],
+        )
+    };
+    snapshot("before.json", &full)?;
+    snapshot("after.json", &full)?;
+    let from_json = outcome()?;
+    snapshot("after.json", &terse)?;
+    assert_eq!(
+        String::from_utf8_lossy(&outcome()?),
+        String::from_utf8_lossy(&from_json)
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn typescript_gap_ledger_from_terse_equals_json() -> Result<(), String> {
+    terse_ledger_matches_json(true, "typescript_repair_packet", "assertion_shape")
+}
+
+#[test]
+fn python_gap_ledger_from_terse_equals_json() -> Result<(), String> {
+    terse_ledger_matches_json(false, "python_repair_card", "suggested_assertion")
+}
+
+#[test]
+fn ts_limitations_reads_coded_evidence_through_the_legend() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = dir.path();
+    let limitation = "typescript_limitation: typescript_mock_only_observer";
+    let finding = |evidence: &str| serde_json::json!({"id": "probe:a", "language": "typescript", "evidence": [evidence]});
+    let mut reports = Vec::new();
+    for document in [
+        serde_json::json!({"findings": [finding(limitation)]}),
+        serde_json::json!({"rendering": "terse", "evidence_legend": {"E0001": limitation}, "findings": [finding("E0001")]}),
+    ] {
+        fs::write(root.join("check.json"), document.to_string()).map_err(|e| e.to_string())?;
+        ripr(
+            root,
+            &[
+                "reports",
+                "ts-limitations",
+                "--root",
+                ".",
+                "--check-output",
+                "check.json",
+                "--out",
+                "limitations.json",
+                "--out-md",
+                "limitations.md",
+            ],
+        )?;
+        let bytes = fs::read(root.join("limitations.json")).map_err(|e| e.to_string())?;
+        let report: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        reports.push(report["limitations"].clone());
+    }
+    assert_eq!(reports[0][0]["kind"], "typescript_mock_only_observer");
+    assert_eq!(reports[1], reports[0]);
+    Ok(())
+}

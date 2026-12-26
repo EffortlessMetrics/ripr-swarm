@@ -542,11 +542,15 @@ fn parse_repo_exposure_static_snapshot(
 }
 
 fn parse_snapshot_json(json: &str, role: &str, path: &str) -> Result<Value, String> {
-    serde_json::from_str(json).map_err(|err| {
+    let mut value: Value = serde_json::from_str(json).map_err(|err| {
         format!(
             "{role} snapshot {path} is not valid JSON: {err}; regenerate it with the same command as the other snapshot, either `ripr check --format repo-exposure-json` or `ripr check --json`, so both sides use one format"
         )
-    })
+    })?;
+    // A `json-terse` file codes and indexes repeated text; read it as `json`.
+    crate::output::json::restore_terse_document(&mut value)
+        .map_err(|err| format!("{role} snapshot {path}: {err}"))?;
+    Ok(value)
 }
 
 fn parse_static_snapshot(value: &Value) -> Result<StaticSnapshot, String> {
