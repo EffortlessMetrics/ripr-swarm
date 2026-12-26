@@ -178,6 +178,8 @@ fn every_test_mention_is_a_row(
                 .filter(|import| import.imported == owner.name)
                 .map(|import| import.alias.as_str()),
         );
+        spellings.sort_unstable();
+        spellings.dedup();
         test.body_text.lines().enumerate().all(|(offset, line)| {
             let named: usize = spellings.iter().map(|name| mentions(line, name)).sum();
             named == 0
@@ -229,16 +231,32 @@ pub(super) fn python_added_condition_gap(
         )
     };
     // Python stops at the first operand that decides the condition, and an
-    // operand it does evaluate may raise. Only a condition whose every
-    // operand is read is shown to leave the call on its old path.
-    let operands: Vec<&str> = super::guard_atoms::split_top_level(&condition, " or ")
-        .into_iter()
-        .flat_map(|disjunct| super::guard_atoms::split_top_level(disjunct, " and "))
-        .map(str::trim)
-        .collect();
+    // operand it does evaluate may raise. A call stays on its old path only
+    // when every operand it evaluates is read: up to the first false one of
+    // an `and` chain, or all of them once an `or` is involved.
+    let disjuncts = super::guard_atoms::split_top_level(&condition, " or ");
+    let conjuncts = super::guard_atoms::split_top_level(&condition, " and ");
     let never_holds = rows.iter().all(|row| {
-        holds(&condition, row) == Some(false)
-            && (operands.len() < 2 || operands.iter().all(|operand| holds(operand, row).is_some()))
+        if holds(&condition, row) != Some(false) {
+            return false;
+        }
+        if disjuncts.len() > 1 {
+            return disjuncts
+                .iter()
+                .flat_map(|disjunct| super::guard_atoms::split_top_level(disjunct, " and "))
+                .all(|operand| holds(operand.trim(), row).is_some());
+        }
+        if conjuncts.len() < 2 {
+            return true;
+        }
+        for operand in &conjuncts {
+            match holds(operand.trim(), row) {
+                Some(false) => return true,
+                Some(true) => {}
+                None => return false,
+            }
+        }
+        false
     });
     if !never_holds {
         return None;
