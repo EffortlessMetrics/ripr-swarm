@@ -176,8 +176,8 @@ pub(super) fn collect_substitution_scope(
             _ => None,
         })
         .collect();
-    for (index, (stmt, stands)) in statements.iter().zip(stands).enumerate() {
-        let redefined = nearest_fixture::redefined_later(statements, index);
+    let redefined = nearest_fixture::redefined_later(statements);
+    for ((stmt, stands), redefined) in statements.iter().zip(stands).zip(redefined) {
         match stmt {
             Stmt::FunctionDef(function) => read_function(
                 &ctx,
@@ -241,8 +241,10 @@ pub(super) fn collect_substitution_scope(
                 }
                 let members_stand =
                     nearest_fixture::definitions_that_stand(source, &class.body, BTreeSet::new());
-                for (index, (member, stands)) in class.body.iter().zip(members_stand).enumerate() {
-                    let redefined = nearest_fixture::redefined_later(&class.body, index);
+                let redefined = nearest_fixture::redefined_later(&class.body);
+                for ((member, stands), redefined) in
+                    class.body.iter().zip(members_stand).zip(redefined)
+                {
                     match member {
                         Stmt::FunctionDef(function) => read_function(
                             &ctx,

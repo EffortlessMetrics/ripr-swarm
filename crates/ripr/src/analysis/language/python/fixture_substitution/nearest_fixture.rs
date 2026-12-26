@@ -36,14 +36,22 @@ pub(super) fn definitions_that_stand(
     stands
 }
 
-/// Whether a later `def` of the suite takes the name `suite[index]` defines.
-pub(super) fn redefined_later(suite: &[Stmt], index: usize) -> bool {
-    defined_name(&suite[index]).is_some_and(|name| {
-        suite[index + 1..].iter().any(|later| {
-            matches!(later, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_))
-                && defined_name(later) == Some(name)
-        })
-    })
+/// For each statement of a suite, whether a later `def` takes the name it
+/// defines. One pass from the end: a test module may hold tens of thousands of
+/// `def`s, so no statement may look through the ones after it.
+pub(super) fn redefined_later(suite: &[Stmt]) -> Vec<bool> {
+    let mut redefined = vec![false; suite.len()];
+    let mut later_defs = BTreeSet::new();
+    for (index, stmt) in suite.iter().enumerate().rev() {
+        let Some(name) = defined_name(stmt) else {
+            continue;
+        };
+        redefined[index] = later_defs.contains(name);
+        if matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)) {
+            later_defs.insert(name);
+        }
+    }
+    redefined
 }
 
 /// Names a module's functions rebind through a `global` declaration.
@@ -458,3 +466,6 @@ pub(super) enum ClassRead {
 
 /// The classes of a module that are bound once and still bound at its end.
 pub(super) type ClassReads = BTreeMap<String, ClassRead>;
+
+#[cfg(test)]
+mod tests;
