@@ -78,7 +78,11 @@ pub(in crate::analysis) fn build_finding_with_origins(
     mut evidence: ClassifiedProbeEvidence,
     origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
 ) -> Finding {
-    let missing = missing_evidence(
+    let removed_constant = (class == ExposureClass::WeaklyExposed)
+        .then_some(context.owner_baseline.as_ref())
+        .flatten()
+        .and_then(|baseline| baseline.removed_constant_guidance(&evidence.infect));
+    let mut missing = missing_evidence(
         context.probe,
         &class,
         &evidence.infect,
@@ -86,6 +90,9 @@ pub(in crate::analysis) fn build_finding_with_origins(
         &evidence.discriminate,
         &evidence.activation,
     );
+    if let Some((check, _)) = &removed_constant {
+        missing.push(check.clone());
+    }
     // #8999: for a user `PartialEq::eq`/`ne` owner only, a fixture/builder
     // word in a test that merely shares a file or a name token with the owner
     // says nothing about the inputs that reach it. When some related test
@@ -236,7 +243,13 @@ pub(in crate::analysis) fn build_finding_with_origins(
         .flatten()
         .filter(|fact| fact.reason.starts_with(ARM_UNSELECTED_REASON_PREFIX))
         .map(|fact| format!("{} =>", fact.value));
-    let recommended_next_step = if let Some(guard) = unentered_guard {
+    let recommended_next_step = if class == ExposureClass::WeaklyExposed
+        && context.unread_panic_text
+    {
+        Some(crate::analysis::classify::PANIC_TEXT_NEXT_STEP.to_string())
+    } else if let Some((_, step)) = removed_constant {
+        Some(step)
+    } else if let Some(guard) = unentered_guard {
         Some(format!(
             "Add a related test input that enters `{guard}`; no related test call runs the changed line, so no assertion can observe it yet."
         ))

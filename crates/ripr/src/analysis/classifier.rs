@@ -559,6 +559,17 @@ fn classify_with_owner(
             candidate_index.module_declarations(),
         )
     });
+    context.unread_panic_text = changed_file
+        .zip(owner_fn)
+        .and_then(|(changed, owner)| {
+            super::classify::panic_text_change(probe, owner, changed, index)
+        })
+        .is_some_and(|change| {
+            !context
+                .related_tests
+                .iter()
+                .any(|(test, _)| change.is_read_by(test))
+        });
     // #15104: the legacy constant-tail edge reads only the new-side owner,
     // so it asks the shared owner's gate decision whether a test may run a
     // `cfg` twin instead, only for a probe that edge would read. The #13037

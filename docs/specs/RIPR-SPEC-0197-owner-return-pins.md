@@ -5984,6 +5984,54 @@ that grants credit (the exact-input separation and unary-tail readings, the
 contradiction verdicts and the relational truth reading) still stops at a
 call.
 
+#### A pin of the constant the replaced line returned (#21011)
+
+`0` changed to `out` at the end of a summing loop, under
+`assert_eq!(total(&[]), 0)`, read `exposed`. The old owner answered `0`
+wherever it reached that line and its other lines did not change, so the
+assertion passes on both versions.
+
+When the diff replaces exactly the owner's tail line, or one line that is a
+whole `return` statement, and the replaced line spells one constant, the
+infection stage is `weak` if every use of the owner in the related tests
+expects that same constant. The finding stays below `exposed`, its missing
+check names the old constant, and its next step asks for an input whose result
+differs. A constant is an integer, `bool` or string literal, `None`, an empty
+`Vec` or `String` constructor, `Default::default()` where the declared return
+type has one of those as its default, or `Some`, `Ok` or `Err` around one.
+Where it is `Some` or `Ok` around one, `.unwrap()` or `.expect("..")` on the
+owner's call expects the value inside: `assert_eq!(total(&[]).unwrap(), 0)`
+agrees with a removed `Ok(0)`.
+
+The reading only downgrades, and it is off when:
+
+- a test expects another value, binds the result first, compares it with a
+  name, or uses the owner outside such an assertion;
+- a related test does not name the owner while another function calls it, since
+  that test may run it unseen;
+- a test that pins the constant also asserts something else, or calls anything
+  but a constructor or a plain conversion, since that part may notice the edit;
+- another function calls the owner, and a test that pins the constant calls a
+  constructor or conversion that may be it, beside the pin or in its
+  arguments. `Vec::new()`, `String::new()`, `String::from("..")`, a tuple
+  struct or variant, and `to_string` or `to_owned` on a literal run no function
+  of the workspace;
+- the owner takes a `&mut` parameter or `&mut self`, since the new line may
+  change what the caller holds;
+- a related test is `#[should_panic]`;
+- no test is seen calling the owner, so a call of that name may be another
+  type's (`Some(x).is_some()` beside a changed `is_some` method);
+- the new line is a constant too (`42` changed to `40 + 2` or to `43`): the
+  value is the same, or every test that reaches the line notices;
+- the replaced line is no constant, or sits in a closure, a nested function,
+  or an `async`, `const` or `unsafe` block.
+
+One limit remains. A second test that calls the owner only through a renamed
+re-export (`pub use total::sum as other;` in the test file, then
+`other(&[4])`) is not seen as a use of the owner, so its different expected
+value does not switch the reading off. The finding then stays below `exposed`
+although that test would notice the edit.
+
 #### Receivers, tuple results and other changed syntax (#15272)
 
 Three shapes passed identically on both versions and still read `exposed`.
