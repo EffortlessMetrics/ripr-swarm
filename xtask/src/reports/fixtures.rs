@@ -22,6 +22,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod combined_wording;
+mod json_prose;
 mod next_step_lift;
 mod observation_tail_return;
 mod preparation;
