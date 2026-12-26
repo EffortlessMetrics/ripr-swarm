@@ -1,0 +1,8 @@
+# Registers the #21740 public-API controls under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change_test_file_const_argument.rs::a_const_brought_in_by_an_item_is_folded_like_the_literal",
+  "crates/ripr/tests/invisible_change_test_file_const_argument.rs::an_imported_const_that_separates_the_versions_stays_exposed",
+  "crates/ripr/tests/invisible_change_test_file_const_argument.rs::an_imported_value_the_fold_does_not_read_keeps_its_verdict",
+]

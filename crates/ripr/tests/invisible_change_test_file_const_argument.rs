@@ -9,6 +9,9 @@
 //! whose text leaves open which `A` the test names. Every case writes a small
 //! crate and reads the finding through `check_workspace`.
 //!
+//! #21740 adds the same reading for a `const` the test brings in by an item
+//! (`{ use k::x; assert_eq!(price(x, x), 5) }`).
+//!
 //! Static evidence only: no case here claims a runtime mutation outcome.
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
@@ -310,4 +313,132 @@ fn an_a_from_another_file_keeps_its_verdict() -> Result<(), String> {
         "weakly_exposed" => Ok(()),
         class => Err(format!("expected weakly_exposed for {read}, found {class}")),
     }
+}
+
+/// A test module holding `mod k { x }` and `mod j { x }` beside one test.
+fn imported(k: u32, j: u32, body: &str) -> String {
+    test_module(
+        GLOB,
+        &format!(
+            "    mod k {{\n        pub const x: u32 = {k};\n    }}\n    mod j {{\n        pub const x: u32 = {j};\n    }}\n{}",
+            test_fn(body)
+        ),
+    )
+}
+
+#[test]
+fn a_const_brought_in_by_an_item_is_folded_like_the_literal() -> Result<(), String> {
+    // #21740: `x` is 2, so `price(x, x)` is 5 for either version.
+    let pin = "assert_eq!(price(x, x), 5);";
+    let bodies = [
+        format!("{{ use k::x; {pin} }}"),
+        format!("use k::x;\n        {pin}"),
+        "{ use k::x as y; assert_eq!(price(y, y), 5); }".to_string(),
+        format!("{{ use k::*; {pin} }}"),
+        format!("{{ use self::k::x; {pin} }}"),
+        format!("{{ use k::x; {{ {pin} }} }}"),
+        format!("{{ const x: u32 = 2; {pin} }}"),
+        format!("const x: u32 = 2;\n        {pin}"),
+    ];
+    let mut cases: Vec<String> = bodies.iter().map(|body| imported(2, 3, body)).collect();
+    // The inner block's import is found before the outer one's.
+    cases.push(imported(
+        2,
+        3,
+        &format!("{{ use j::x; {{ use k::x; {pin} }} }}"),
+    ));
+    // The file's const through `use super::x;`, and one the module imports.
+    cases.push(format!(
+        "\nconst x: u32 = 2;\n{}",
+        test_module(GLOB, &test_fn(&format!("{{ use super::x; {pin} }}")))
+    ));
+    cases.push(format!(
+        "\npub mod k {{\n    pub const x: u32 = 2;\n}}\n{}",
+        test_module("    use super::*;\n    use super::k::x;\n", &test_fn(pin))
+    ));
+    // The owner's `*` glob is refused elsewhere for `use k::*;`, which reads
+    // `reachable_unrevealed`; no case here may read `exposed`.
+    let mut wrong = Vec::new();
+    for rest in &cases {
+        let finding = return_value_finding(rest, &[])?;
+        let class = classification(&finding);
+        let expected = if rest.contains("use k::*;") {
+            class != "exposed"
+        } else {
+            class == "weakly_exposed"
+        };
+        if !expected {
+            wrong.push(format!("found {class} for {rest}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+#[test]
+fn an_imported_const_that_separates_the_versions_stays_exposed() -> Result<(), String> {
+    // Each test reads an `x` that is 3, so `price(x, x)` is 7 and the old
+    // owner gives 10. A 2 stands beside it, so reading the wrong `x` would
+    // take that credit away.
+    let pin = "assert_eq!(price(x, x), 7);";
+    let cases = [
+        imported(3, 2, &format!("{{ use k::x; {pin} }}")),
+        imported(2, 3, &format!("{{ use j::x; {pin} }}")),
+        // The inner import or const shadows the outer one.
+        imported(2, 3, &format!("{{ use k::x; {{ use j::x; {pin} }} }}")),
+        imported(
+            2,
+            3,
+            &format!("use k::x;\n        {{ const x: u32 = 3; {pin} }}"),
+        ),
+        // Two reads of the name that mean two consts.
+        imported(
+            2,
+            3,
+            &format!("{{ use k::x; assert_eq!(price(x, x), 5); }}\n        {{ use j::x; {pin} }}"),
+        ),
+        // A binding takes the name.
+        imported(
+            2,
+            2,
+            &format!("{{ use k::x; let _ = x; }}\n        for x in [3] {{ {pin} }}"),
+        ),
+        // The import is out of scope at the assertion.
+        format!(
+            "\nconst x: u32 = 3;\n{}",
+            test_module(
+                GLOB,
+                &format!(
+                    "    mod k {{\n        pub const x: u32 = 2;\n    }}\n{}",
+                    test_fn(&format!("{{ use k::x; let _ = x; }}\n        {pin}"))
+                )
+            )
+        ),
+    ];
+    expect_class(&cases, "exposed")
+}
+
+#[test]
+fn an_imported_value_the_fold_does_not_read_keeps_its_verdict() -> Result<(), String> {
+    // Nothing here is a literal const, so the reading stands aside.
+    let pin = "{ use k::x; assert_eq!(price(x, x), 7); }";
+    let cases: Vec<String> = [
+        "pub static x: u32 = 3;",
+        "const fn three() -> u32 {\n            3\n        }\n        pub const x: u32 = three();",
+        "pub const x: u32 = 1 + 2;",
+        "#[cfg(any())]\n        pub const x: u32 = 2;\n        #[cfg(all())]\n        pub const x: u32 = 3;",
+        "mod j {\n            pub const x: u32 = 3;\n        }\n        pub use self::j::x;",
+    ]
+    .iter()
+    .map(|items| {
+        test_module(
+            GLOB,
+            &format!("    mod k {{\n        {items}\n    }}\n{}", test_fn(pin)),
+        )
+    })
+    .collect();
+    expect_class(&cases, "exposed")
 }

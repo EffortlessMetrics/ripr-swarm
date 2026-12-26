@@ -6571,6 +6571,19 @@ unmet condition keeps today's reading:
    is ASCII with no raw identifier. Any other const argument leaves the fold
    unread (#20188). The literal is the const's value in the analyzed tree, also
    when the diff retunes the const.
+   A plain name of any case also resolves to a `const` that an item brings
+   into scope (#21740): a `const` of an enclosing block or of the module
+   holding the test `fn`, or an explicit `use` (`as` included) there, or one
+   glob of an enclosing block, whose path runs through inline `mod`s of the
+   same file (`self::`, `super::`, or a `mod` of the block, the test's module,
+   or the file through its one `use super::*;`). The innermost block that
+   binds the name wins, an explicit item or import over a glob. The `const`
+   must be an unattributed decimal literal that fits its type, every read of
+   the name in the test `fn` must come to the same literal, and the `fn`
+   invokes only standard assertion and formatting macros. A pattern binding of
+   the name, a `static`, a computed or attributed `const`, a re-export, two
+   globs in one block, a `crate::` path, an out-of-line `mod`, a path read or
+   a macro input with a block or closure leaves the fold unread.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`
