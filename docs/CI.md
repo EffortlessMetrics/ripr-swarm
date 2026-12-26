@@ -1527,6 +1527,13 @@ matching the test profile. Dev artifacts lose file/line debug metadata; assertio
 overflow checks, features, commands and scratch execution remain unchanged.
 The environment-key change can make initial qualification cold.
 
+Separate gate/shard caches restore compatible default-branch entries. Only
+selected manual main qualification may save (shard 1 for tests); no PR/G write
+or automatic warmer is added. Missing, incompatible or evicted entries require
+cold recomputation. #7827 pins these domains and mandatory consumers; #7685 owns
+contamination controls. Hit rates, persistence and cold cost require native proof;
+restore errors remain infrastructure failures.
+
 The diff-scoped PR evidence (`ripr-pr`, review comments, impacted evidence, PR
 summary and annotations, each with its `--check`) runs in the `PR evidence` job
 of `rust-gates.yml`, beside the `Rust gates` job (#20606). At the end of the
@@ -1556,13 +1563,6 @@ Unless the caller sets `upload-success-artifacts`, the `<artifact-name>` and
 evidence-only failure uploads `<artifact-name>-pr-evidence` and not the
 `<artifact-name>` reports. The `-nextest` and `-wildcard-calibration` uploads
 of the gates job keep their own conditions.
-
-Separate gate/shard caches restore compatible default-branch entries. Only
-selected manual main qualification may save (shard 1 for tests); no PR/G write
-or automatic warmer is added. Missing, incompatible or evicted entries require
-cold recomputation. #7827 pins these domains and mandatory consumers; #7685 owns
-contamination controls. Hit rates, persistence and cold cost require native proof;
-restore errors remain infrastructure failures.
 
 Rust qualification runs dependency, process and network checks once. Their
 original diagnostics and exit statuses remain authoritative. Cheap policy
