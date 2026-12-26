@@ -698,7 +698,7 @@ impl Snapshot {
         if !reading.read.is_empty() {
             let listing =
                 crate::output::analyzed_revisions::name_paths(&reading.read, str::to_string);
-            let verb = reading.read_verb();
+            let verb = crate::output::analyzed_revisions::UNTRACKED_READ_VERB;
             let others = if reading.rest_may_hold_tests {
                 format!(" Other untracked files are present, and {may_hold}.")
             } else {
@@ -1733,7 +1733,7 @@ impl WorkspaceSession {
             outcome["label"] = match snapshot.untracked_tests_read_note() {
                 // #20437: not "existing" tests when Git does not hold them.
                 Some(_) => json!(
-                    "no test gap listed: every finding is gripped by a test, and a test in an untracked file Git does not hold counts or may count (see limitations)"
+                    "no test gap listed: every finding is gripped by a test, and a test in an untracked file Git does not hold may count (see limitations)"
                 ),
                 None => {
                     json!("no test gap found: every finding is already gripped by existing tests")

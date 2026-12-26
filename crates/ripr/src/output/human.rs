@@ -721,7 +721,7 @@ fn untracked_header_line(output: &CheckOutput, bounded: bool) -> Option<String> 
             "untracked tests read: {} {} ({listing}); their tests {} these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n",
             reading.read.len(),
             noun(reading.read.len()),
-            reading.read_verb()
+            crate::output::analyzed_revisions::UNTRACKED_READ_VERB
         ));
     }
     Some(lines)
@@ -733,7 +733,6 @@ fn untracked_reading(output: &CheckOutput) -> crate::output::analyzed_revisions:
     if !crate::output::analyzed_revisions::is_working_tree_read(output) {
         return crate::output::analyzed_revisions::UntrackedReading {
             read: Vec::new(),
-            read_all_credit: true,
             rest: output.untracked_working_tree_source_paths.clone(),
             rest_may_hold_tests: false,
         };

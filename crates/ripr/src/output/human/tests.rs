@@ -4170,7 +4170,7 @@ fn header_names_untracked_test_files_the_worktree_read_related() {
     let rendered = render(&output);
     assert!(
         rendered.contains(
-            "untracked: 1 file not analyzed (src/extra.rs); run `git add -N <paths>` for the new files, then re-run `ripr check`, or pass `--diff PATH`\nuntracked tests read: 1 file (tests/new.rs); their tests count toward these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n"
+            "untracked: 1 file not analyzed (src/extra.rs); run `git add -N <paths>` for the new files, then re-run `ripr check`, or pass `--diff PATH`\nuntracked tests read: 1 file (tests/new.rs); their tests may count toward these results but Git does not hold them; run `git add <paths>` before you commit, or a committed read will not see them\n"
         ),
         "{rendered}"
     );

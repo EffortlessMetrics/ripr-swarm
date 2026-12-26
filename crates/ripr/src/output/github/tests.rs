@@ -219,7 +219,7 @@ fn working_tree_read_names_untracked_test_files_it_related() {
     let rendered = render(&output);
     assert!(
         rendered.contains(
-            "::warning title=ripr untracked tests read::Tests in untracked files (tests/new.rs) were read and count toward these results, but Git does not hold them: run `git add <path>` before you commit"
+            "::warning title=ripr untracked tests read::Tests in untracked files (tests/new.rs) were read and may count toward these results, but Git does not hold them: run `git add <path>` before you commit"
         ),
         "{rendered}"
     );

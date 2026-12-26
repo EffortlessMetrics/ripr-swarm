@@ -111,11 +111,6 @@ pub(crate) struct UntrackedReading {
     /// Files a kept related test with a path to the change came from, in the
     /// order of the untracked list.
     pub(crate) read: Vec<String>,
-    /// Whether every file in `read` supplied a kept test with no recorded
-    /// miss. A row with a miss (no assertion, an assertion that does not
-    /// observe the change) was examined and can still move a class, so its
-    /// file is read; only "may count" is true of it.
-    pub(crate) read_all_credit: bool,
     /// The other untracked files.
     pub(crate) rest: Vec<String>,
     /// A finding kept fewer related tests than it matched, so a file in
@@ -142,43 +137,28 @@ pub(crate) fn untracked_reading(
         .iter()
         .cloned()
         .partition(|path| related.contains(&stable(path)));
-    let crediting = findings
-        .iter()
-        .flat_map(|finding| finding.related_tests.iter())
-        .filter(|test| test.miss.is_none())
-        .map(|test| stable(&test.file.to_string_lossy()))
-        .collect::<std::collections::BTreeSet<_>>();
-    let read_all_credit = read.iter().all(|path| crediting.contains(&stable(path)));
     let rest_may_hold_tests = !rest.is_empty()
         && findings
             .iter()
             .any(|finding| finding.related_tests_total() > finding.related_tests.len());
     UntrackedReading {
         read,
-        read_all_credit,
         rest,
         rest_may_hold_tests,
     }
 }
 
-impl UntrackedReading {
-    /// What is true of the tests in `read`: they count, or, where a file's
-    /// kept tests all carry a miss, they may.
-    pub(crate) fn read_verb(&self) -> &'static str {
-        if self.read_all_credit {
-            "count toward"
-        } else {
-            "may count toward"
-        }
-    }
-}
+/// What every surface says of the tests in a read file. A kept row does
+/// not record whether it decided the class (an absent miss is not credit),
+/// so "count" would claim more than the row shows.
+pub(crate) const UNTRACKED_READ_VERB: &str = "may count toward";
 
 /// The clause a surface adds about `rest` when the kept related tests are
 /// not all of them.
 pub(crate) const UNTRACKED_MAY_HOLD_TESTS: &str =
     "a test there may still count toward these results, because not every related test is kept";
 
-/// What to say about untracked files whose tests count toward the results
+/// What to say about untracked files whose tests may count toward the results
 /// (#20437): the tests were read, Git does not hold them, and the step that
 /// keeps the result after a commit. `None` when there is no such file.
 pub(crate) fn untracked_tests_read_message(
@@ -189,7 +169,7 @@ pub(crate) fn untracked_tests_read_message(
         return None;
     }
     let listing = name_paths(&reading.read, display);
-    let verb = reading.read_verb();
+    let verb = UNTRACKED_READ_VERB;
     Some(format!(
         "Tests in untracked files ({listing}) were read and {verb} these results, but Git \
          does not hold them: run `git add <path>` before you commit, or a committed read will \
