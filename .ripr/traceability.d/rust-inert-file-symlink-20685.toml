@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/unseen_member/tests.rs::only_a_link_that_carries_no_rust_keeps_the_member_walk",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/unseen_member.rs",
+]
