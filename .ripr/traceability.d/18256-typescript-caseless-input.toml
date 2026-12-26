@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/literal_eval/string_methods.rs::case_probe_separates"]
+tests = ["crates/ripr/tests/typescript_literal_inputs_agree.rs::a_string_method_at_its_fixed_point_is_not_credited"]

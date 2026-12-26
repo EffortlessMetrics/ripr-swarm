@@ -76,6 +76,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Use the integration-only link option staged by #19021 until a test
+      # profile owns stripping. Keep one setting from the first Cargo call
+      # through native enumeration, execution and the separate feature checks.
+      - name: Select link settings for the integration tests
+        run: |
+          python3 -I - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          with open("Cargo.toml", "rb") as manifest:
+              profile = tomllib.load(manifest).get("profile", {}).get("test", {})
+          overrides = ("CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_TEST_STRIP")
+          key = "RIPR_PACKED_TESTS_ROOT"
+          enabled = profile.get("debug") == 0 and "strip" not in profile and not any(k in os.environ for k in overrides)
+          if enabled or key in os.environ:
+              root = Path.cwd() / "crates/ripr" if enabled else ""
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
+                  print(f"{key}={root}", file=out)
+          PY
+
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
@@ -129,11 +150,26 @@ jobs:
       # could not write its own log. Remove preinstalled SDKs no step here
       # uses (Android, .NET, Haskell, Swift, CodeQL). It only adds disk; every
       # build and test stays as it is, and a failed removal only warns.
-      - name: Free runner disk for the test build
+      #
+      # The removal runs beside the build instead of before it. It took 58 to
+      # 131 seconds of each shard in three merge-group runs on 2026-12-24
+      # while the build waited, and in those runs the slower shard and the
+      # gates job finished within 35 seconds of each other (#20606). The
+      # build starts from the image's 85 GB free and needs the extra space
+      # only once the test binaries link, minutes after the removal ends; the
+      # step after the build waits for the removal and prints the result, so
+      # a slow or failed removal is still reported.
+      - name: Free runner disk beside the test build
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#19809)"
-          df -h /
+          state="$RUNNER_TEMP/ripr-free-disk"
+          mkdir -- "$state"
+          (
+            status=0
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || status=$?
+            printf '%s\n' "$status" > "$state/status.new"
+            mv -- "$state/status.new" "$state/status"
+          ) > "$state/log" 2>&1 < /dev/null &
 
       # Hosted shard losses ("runner received a shutdown signal", exit 143, or "lost
       # communication") happened inside the test-profile compile of
@@ -229,8 +265,38 @@ jobs:
             } > "$metrics/$phase.txt"; then echo "::warning::build phase metrics unavailable: $phase"; printf 'native_exit=%s\nmeasurement=unavailable\n' "$native_exit" > "$metrics/$phase.txt" || true; fi
             return "$native_exit"
           }
+          # The `ripr` lib test is one rustc that needs most of the runner's memory.
+          # Beside the 664 integration targets it took 21 to 28 minutes in swap;
+          # alone it takes 9 to 10. Compiled first, the whole build took 20:47 to
+          # 23:30 in three trials against 22:42 to 29:26 in five trials without
+          # this phase (#20418). The next command reuses this phase's units and
+          # still builds everything else, so the test selection is unchanged.
+          build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
           build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics
+
+      # The background removal above normally ends within the build's first
+      # minutes. Wait for it here, up to 300 seconds, so the test step does not
+      # normally overlap it, and report what it did. Like the former foreground
+      # step, a failed or unfinished removal only warns (#19809).
+      - name: Confirm the runner disk removal finished
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          state="$RUNNER_TEMP/ripr-free-disk"
+          if [ ! -d "$state" ]; then
+            echo "The unused SDK removal never started in this job; nothing to wait for."
+            exit 0
+          fi
+          waited=0
+          while [ ! -f "$state/status" ] && [ "$waited" -lt 300 ]; do sleep 5; waited=$((waited + 5)); done
+          if [ ! -f "$state/status" ]; then
+            echo "::warning::unused preinstalled SDK removal did not finish within the build and 300 more seconds (#19809)"
+          elif [ "$(cat "$state/status")" != 0 ]; then
+            echo "::warning::could not remove every unused preinstalled SDK (#19809)"
+          fi
+          cat "$state/log" 2>/dev/null || true
+          df -h /
 
       # #21160: test programs once came within about 9 GB of filling this disk.
       # Print what they take and what is left, so growth shows in the log
@@ -276,10 +342,11 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         env:
+          CAPTURE_LIBRARY_TESTS: ${{ steps.dependency-build.outputs.capture_library_tests }}
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi

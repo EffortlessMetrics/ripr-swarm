@@ -16,6 +16,7 @@ mod boolean_boundary_pin;
 mod both_diff_versions;
 mod call_budget;
 mod claims_payload_pin;
+mod error_guard_pin;
 mod framework_snapshot;
 pub(in crate::analysis) mod local_operand_alias;
 mod macro_operand_owner_call;
@@ -39,6 +40,7 @@ use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREF
 mod value_contradiction;
 mod whole_body_match;
 
+pub(in crate::analysis) use error_guard_pin::VariantSites;
 pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
@@ -391,7 +393,8 @@ std::thread_local! {
 
 /// [`evidence_for_seams`] plus the pass's limitations: the one pass-wide
 /// `producer_failure` when the pass answered with the fail-closed stand-in
-/// because its shared-table warm panicked (#11524), else empty. A caller that
+/// because its shared-table warm panicked (#11524), one when a file it read
+/// changed before it finished (#20747), else empty. A caller that
 /// persists or replays the result must not store it when the list is
 /// non-empty: the stand-in is a transient fault of one run, not a property of
 /// the inputs the cache key names (#13340). An undescribable failure is `Err`.
@@ -414,6 +417,10 @@ pub(crate) fn evidence_for_seams_reporting_failure_with_shared_context<'index>(
     let pass = EvidencePass::with_shared_context(index, shared_context);
     let mut evidence = pass.evidence_for(seams);
     cancellation::checkpoint()?;
+    #[cfg(test)]
+    if let Some(action) = BEFORE_RECAPTURE.take() {
+        action();
+    }
     if !pass.finalize_filesystem_currentness() {
         EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
     }
@@ -443,6 +450,19 @@ pub(crate) fn is_incomplete_stand_in(evidence: &TestGripEvidence) -> bool {
 /// holding it is never stored or replayed as a later stable run's answer.
 pub(crate) fn is_currentness_withdrawn(evidence: &TestGripEvidence) -> bool {
     evidence.reach.summary == FILESYSTEM_CURRENTNESS_WITHDRAWN
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BEFORE_RECAPTURE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Test-only: run `action` once in the next complete evidence pass on this
+/// thread, after its evidence is built and before its inputs are checked again.
+#[cfg(test)]
+pub(crate) fn on_next_recapture(action: impl FnOnce() + 'static) {
+    BEFORE_RECAPTURE.set(Some(Box::new(action)));
 }
 
 /// Test-only: arm the shared-table warm panic of every [`EvidencePass`] built
@@ -644,6 +664,9 @@ pub(crate) struct EvidencePass<'index> {
     /// incomplete. Once set, no seam reads them; every seam gets the fail-closed
     /// stand-in instead.
     warm_failed: std::sync::atomic::AtomicBool,
+    /// Set once the terminal recapture found a changed input (#20747): the
+    /// file that changed, when the recapture could name it.
+    changed_input: std::sync::OnceLock<Option<std::path::PathBuf>>,
     /// Seams and files answered with the stand-in. The failure is
     /// pass-wide (the memos are shared), so this is the scope of the pass's
     /// stand-ins, not the file whose input caused the panic.
@@ -706,6 +729,7 @@ impl<'index> EvidencePass<'index> {
             shared_tables_warmed: std::sync::Once::new(),
             pass_filesystem,
             warm_failed: std::sync::atomic::AtomicBool::new(false),
+            changed_input: std::sync::OnceLock::new(),
             incomplete_scope: std::sync::Mutex::new(IncompleteScope::default()),
             issued_evidence: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -731,20 +755,61 @@ impl<'index> EvidencePass<'index> {
         false
     }
 
-    /// This pass's limitations: the one [`Self::pass_failure`] limitation, or
-    /// none for a healthy pass (#13340). A pass whose failure cannot be
-    /// described is an explicit error, never a dropped limitation, so a
-    /// walk cannot read as complete when its evidence pass failed closed.
+    /// This pass's limitations: the [`Self::pass_failure`] limitation, the
+    /// [`Self::changed_input_limitation`], or none for a healthy pass
+    /// (#13340). A pass whose failure cannot be described is an explicit
+    /// error, never a dropped limitation, so a walk cannot read as complete
+    /// when its evidence pass failed closed.
     pub(crate) fn limitations(
         &self,
     ) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
         self.pass_failure()
-            .map(|limitation| limitation.into_iter().collect())
+            .and_then(|failure| {
+                let changed = self.changed_input_limitation()?;
+                Ok(failure.into_iter().chain(changed).collect())
+            })
             .map_err(|error| {
                 format!(
                     "seam evidence pass failure could not be described as a limitation: {error}"
                 )
             })
+    }
+
+    /// The limitation for a pass whose evidence was withdrawn because a file it
+    /// read changed before it finished, or `None` when none did (#20747).
+    /// Without it, the withdrawn seams read as a complete inventory with
+    /// nothing actionable, and a repo badge turns green.
+    fn changed_input_limitation(
+        &self,
+    ) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+        use crate::analysis_outcome::{
+            AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+            AnalysisStage, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
+        };
+        let Some(path) = self.changed_input.get() else {
+            return Ok(None);
+        };
+        // Consumers end the detail themselves.
+        let withdrawn = FILESYSTEM_CURRENTNESS_WITHDRAWN.trim_end_matches('.');
+        let named = path.as_ref().map(|path| {
+            format!(
+                "{withdrawn}; first changed file: {}",
+                path.to_string_lossy().replace('\\', "/")
+            )
+        });
+        let detail = named
+            .filter(|detail| detail.chars().count() <= MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)
+            .unwrap_or_else(|| withdrawn.to_owned());
+        AnalysisLimitation::new(
+            AnalysisLimitationKind::ProducerFailure,
+            AnalysisStage::LanguageAdapter,
+            AnalysisRecovery::new(
+                AnalysisRecoveryKind::Retry,
+                "Run the command again once no file in the workspace is changing.",
+            )?,
+        )
+        .with_detail(detail)
+        .map(Some)
     }
 
     /// The single pass-wide `producer_failure` limitation for a pass whose
@@ -947,7 +1012,12 @@ impl<'index> EvidencePass<'index> {
             return true;
         };
         let terminal_started = Instant::now();
-        let ok = self.pass_filesystem.terminal_generation_matches(authority);
+        let verified = self.pass_filesystem.verify_terminal_generation(authority);
+        let ok = verified.is_ok();
+        if let Err(path) = verified {
+            // A second recapture of the same pass keeps the first answer.
+            let _ = self.changed_input.set(path);
+        }
         if ok {
             trace_latency_phase(
                 "evidence_filesystem_currentness",
@@ -4890,6 +4960,15 @@ fn boundary_equality_overlap_score(
         {
             continue;
         }
+        // A same-named free function, called bare or through a module path,
+        // is not the associated owner; its equal arguments say nothing about
+        // the owner's boundary (#20678).
+        if !is_alias
+            && owner_fn.impl_context != FunctionImplContext::Free
+            && super::classify::call_text_only_calls_free_function(&call.text, &owner_fn.name)
+        {
+            continue;
+        }
         let call_name = if is_alias {
             call.name.as_str()
         } else {
@@ -6168,11 +6247,13 @@ fn oracles_match_sink(
                         | OracleKind::WholeObjectEquality
                         | OracleKind::Snapshot
                         | OracleKind::RelationalCheck
-                ) || smoke_owner_result::smoke_reads_owner_result(
-                    seam, oracle, owner_fn, test, index,
-                ) || (seam.kind() == SeamKind::ReturnValue
-                    && matches!(oracle.kind, OracleKind::ExactErrorVariant)
-                    && exact_err_return_matches_error_pin(seam, &oracle.text))
+                ) || error_guard_pin::admits(seam, oracle, test, owner_fn, index)
+                    || smoke_owner_result::smoke_reads_owner_result(
+                        seam, oracle, owner_fn, test, index,
+                    )
+                    || (seam.kind() == SeamKind::ReturnValue
+                        && matches!(oracle.kind, OracleKind::ExactErrorVariant)
+                        && exact_err_return_matches_error_pin(seam, &oracle.text))
             }
             ExpectedSink::ErrorChannel => matches!(
                 oracle.kind,
@@ -6319,7 +6400,10 @@ fn discriminate_evidence(
             };
             if graded.rank() > best.rank() {
                 best = graded;
-                best_kind_matches = Some(oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind));
+                best_kind_matches = Some(
+                    oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind)
+                        || error_guard_pin::admits(seam, oracle, test, owner_fn, index),
+                );
                 best_branch_withheld = branch_withheld;
                 best_owner_value_masked = owner_value_masked;
             }
@@ -6588,6 +6672,8 @@ pub(in crate::analysis) fn contradicted_assertion_reading_is_established(
 ///
 /// For most non-ErrorVariant seams this is identical to
 /// `oracle_kind_matches_seam` (the existing kind-category check).
+/// A `PredicateBoundary` seam also accepts an exact pin of the one error its
+/// guard returns ([`error_guard_pin`], #20645).
 /// `FieldConstruction` additionally requires the oracle to name the exact
 /// constructed field through a member access or record field/pattern. A strong
 /// assertion on a sibling field is not evidence for this field seam.
@@ -6687,6 +6773,7 @@ fn oracle_discriminates_seam_in_test(
                 ));
     }
     oracle_discriminates_seam(seam, oracle)
+        || error_guard_pin::admits(seam, oracle, test, owner, index)
 }
 
 /// #14496: whether the branch gate withholds credit for this oracle. Shared by
@@ -6716,6 +6803,7 @@ fn branch_gate_withholds(
                     test,
                     index,
                     false,
+                    crate::analysis::classify::UnreadItems::Refuse,
                 )
             }) == Some(false)
         })
@@ -7697,9 +7785,13 @@ fn exact_err_return_matches_error_pin(seam: &RepoSeam, oracle_text: &str) -> boo
 /// seam's own expression is the payload source; the oracle must construct
 /// the same constructor path with the same string literals.
 fn tuple_variant_payload_oracle_matches_seam(seam: &RepoSeam, oracle_text: &str) -> bool {
+    error_variant_payload_matches(seam.expression(), oracle_text)
+}
+
+fn error_variant_payload_matches(construction: &str, oracle_text: &str) -> bool {
     use super::classify::error_constructor_payloads;
 
-    let seam_payloads = error_constructor_payloads(seam.expression());
+    let seam_payloads = error_constructor_payloads(construction);
     if !seam_payloads
         .iter()
         .any(|payload| !payload.string_literals.is_empty())

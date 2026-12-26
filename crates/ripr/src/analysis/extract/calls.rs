@@ -427,8 +427,7 @@ fn turbofish_start(line: &str, end: usize) -> Option<usize> {
             b'<' => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    return (i >= 2 && bytes[i - 1] == b':' && bytes[i - 2] == b':')
-                        .then_some(i - 2);
+                    return line[..i].strip_suffix("::").map(str::len);
                 }
             }
             _ => {}

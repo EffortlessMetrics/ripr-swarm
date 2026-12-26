@@ -65,3 +65,29 @@ fn unregistered_target_with_a_registration_names_the_entry_and_the_run() {
     );
     assert!(!unresolved.contains("[[test]]"), "{unresolved}");
 }
+
+/// Target names and manifest paths are repository text: none adds a line.
+#[test]
+fn repository_text_cannot_add_lines_to_the_run_line() {
+    let run = run_line(Some("cargo test\nrm x"), true, None, "t.rs", None);
+    assert_eq!(run.lines().count(), 1, "{run}");
+    let none = run_line(None, false, None, "a\nb\u{1b}.rs", None);
+    assert_eq!(none.lines().count(), 1, "{none}");
+    assert!(!none.contains('\u{1b}'));
+    let hint = super::RegistrationHint {
+        manifest: "p\nq/Cargo.toml".to_string(),
+        entry: crate::app::test_stub::TestTargetRegistration {
+            name: "t".to_string(),
+            path: "tests/t.rs".to_string(),
+        },
+        run_after: Some("cargo test\nx".to_string()),
+    };
+    let registered = run_line(
+        None,
+        true,
+        Some(&TargetLookup::NotRegistered),
+        "t.rs",
+        Some(&hint),
+    );
+    assert_eq!(registered.lines().count(), 5, "{registered}");
+}
