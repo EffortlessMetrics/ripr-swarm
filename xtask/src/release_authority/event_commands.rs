@@ -57,6 +57,14 @@ pub(super) fn render_workflow_input_locator(args: &[String]) -> Result<(), Strin
     workflow_admission::render_workflow_input_locator(args)
 }
 
+pub(super) fn verify_probe(args: &[String]) -> Result<(), String> {
+    workflow_admission::verify_probe(args)
+}
+
+pub(super) fn render_probe_consumed(args: &[String]) -> Result<(), String> {
+    workflow_admission::render_probe_consumed(args)
+}
+
 pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
     workflow_admission::verify_ship_inputs(args)
 }
