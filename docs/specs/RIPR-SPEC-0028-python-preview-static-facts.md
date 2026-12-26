@@ -3867,6 +3867,23 @@ result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
 
+## Module-Level Owner Stand-In Amendment (#21626)
+
+A test module that imports the owner and then binds the same name again at
+module level (`def fee(*args, **kwargs): return 30` after
+`from shop import fee`) hands every call of that name in its tests to the
+substitute. An assertion that spells the call already reads `orthogonal`
+(#8247). The same holds when the assertion reads the call another way: a
+local bound from it (`result = fee(10)`), a `pytest.raises` block around it,
+or captured output after it. No assertion of such a test observes the
+imported owner, so the finding is `weakly_exposed`.
+
+The reading needs the rebound name to be the one the test imported the owner
+under and the test to call it by that bare name. A test that also calls the
+owner through an attribute (`core.fee(10)`) keeps its reading, since that
+call still reaches the owner. The same tests without the module-level
+rebinding keep `exposed`.
+
 ## Missing branch input guidance (#10705)
 
 When every readable related call to a Python function skips a direct parameter-to-literal

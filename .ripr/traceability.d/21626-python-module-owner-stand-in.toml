@@ -1,0 +1,15 @@
+# Registers the Python module-level owner stand-in tests and fixtures (#21626)
+# under the Python preview static facts spec.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_module_stand_in.rs::a_module_level_stand_in_takes_calls_the_assertion_reads_indirectly",
+  "crates/ripr/tests/python_module_stand_in.rs::tests_that_reach_the_imported_owner_keep_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/sink_alignment.rs",
+]
+fixtures = [
+  "fixtures/python_module_owner_stand_in_indirect",
+  "fixtures/python_module_owner_stand_in_indirect_control",
+]

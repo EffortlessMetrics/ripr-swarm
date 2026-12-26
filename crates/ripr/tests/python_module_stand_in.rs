@@ -1,0 +1,196 @@
+//! Public-API cases for a test module that binds the imported owner's name
+//! again at module level (#21626).
+//!
+//! Every call of that name runs the substitute, also one the assertion reads
+//! through a local, a `pytest.raises` block or captured output. Each refusal
+//! has a control that reaches the imported owner and keeps its class.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+#![cfg(feature = "lang-python")]
+
+use ripr::app::{CheckInput, Mode, OutputFormat, check_workspace_with_config, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-python-added-condition-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The guard owns only a directory this call created, and owns it
+        // before anything is written inside.
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
+        Ok(scratch)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        std::fs::write(self.0.join(name), text).map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One hunk between the common head and tail of the two sources.
+fn diff(old: &str, new: &str) -> String {
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let removed = &old[head..old.len() - tail];
+    let added = &new[head..new.len() - tail];
+    let body: String = removed
+        .iter()
+        .map(|line| format!("-{line}\n"))
+        .chain(added.iter().map(|line| format!("+{line}\n")))
+        .collect();
+    let start = |count: usize| if count == 0 { head } else { head + 1 };
+    format!(
+        "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{},{} +{},{} @@\n{body}",
+        start(removed.len()),
+        removed.len(),
+        start(added.len()),
+        added.len()
+    )
+}
+
+/// The findings for the edit `old` -> `new` of `size.py` under one test body.
+fn findings(old: &str, new: &str, test: &str) -> Result<Vec<Value>, String> {
+    let scratch = Scratch::create()?;
+    scratch.write("size.py", new)?;
+    scratch.write("tests/__init__.py", "")?;
+    scratch.write("tests/test_size.py", &format!("import pytest\n{test}"))?;
+    scratch.write("change.diff", &diff(old, new))?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            mode: Mode::Fast,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "missing findings".to_string())
+}
+
+/// The finding on the changed line holding `text`.
+fn finding(old: &str, new: &str, text: &str, test: &str) -> Result<Value, String> {
+    let line = new
+        .lines()
+        .position(|line| line.contains(text))
+        .map(|at| at + 1)
+        .ok_or("the new source must hold the changed line")?;
+    findings(old, new, test)?
+        .into_iter()
+        .find(|finding| finding["probe"]["line"].as_u64() == Some(line as u64))
+        .ok_or_else(|| format!("no finding on line {line}"))
+}
+
+const FEE: (&str, &str) = (
+    "def f(amount):\n    return amount * 2\n",
+    "def f(amount):\n    return amount * 3\n",
+);
+const CHECK: (&str, &str) = (
+    "def f(name):\n    if not name:\n        raise KeyError('empty')\n    return name\n",
+    "def f(name):\n    if not name:\n        raise KeyError('blank')\n    return name\n",
+);
+const SAY: (&str, &str) = (
+    "def f(name):\n    print('hi ' + name)\n",
+    "def f(name):\n    print('hey ' + name)\n",
+);
+const BOUND: &str = "def test_f():\n    result = f(10)\n    assert result == 30\n";
+const RAISED: &str =
+    "def test_f():\n    with pytest.raises(KeyError, match='blank'):\n        f('')\n";
+const CAPTURED: &str =
+    "def test_f(capsys):\n    f('x')\n    assert capsys.readouterr().out == 'hey x\\n'\n";
+
+fn class_of(sources: (&str, &str), text: &str, test: &str) -> Result<String, String> {
+    let finding = finding(sources.0, sources.1, text, test)?;
+    Ok(finding["classification"].as_str().unwrap_or("").to_string())
+}
+
+fn cases() -> [(
+    (&'static str, &'static str),
+    &'static str,
+    &'static str,
+    &'static str,
+); 3] {
+    [
+        (FEE, "amount * 3", "    return 30\n", BOUND),
+        (CHECK, "'blank'", "    raise KeyError('blank')\n", RAISED),
+        (SAY, "'hey '", "    print('hey x')\n", CAPTURED),
+    ]
+}
+
+/// The test module binds the imported name again, so its tests call the
+/// substitute and pass on either version (#21626).
+#[test]
+fn a_module_level_stand_in_takes_calls_the_assertion_reads_indirectly() -> Result<(), String> {
+    for (sources, text, stand_in, test) in cases() {
+        let module =
+            format!("from size import f\n\n\ndef f(*args, **kwargs):\n{stand_in}\n\n{test}");
+        let class = class_of(sources, text, &module)?;
+        if class != "weakly_exposed" {
+            return Err(format!("the test calls a stand-in: {class} for {test:?}"));
+        }
+    }
+    // A module-level assignment replaces the import the same way.
+    let module = format!("from size import f\n\nf = lambda amount: 30\n\n\n{BOUND}");
+    let class = class_of(FEE, "amount * 3", &module)?;
+    if class != "weakly_exposed" {
+        return Err(format!("a module-level lambda is a stand-in: {class}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn tests_that_reach_the_imported_owner_keep_credit() -> Result<(), String> {
+    // No redefinition.
+    for (sources, text, _, test) in cases() {
+        let class = class_of(sources, text, &format!("from size import f\n\n\n{test}"))?;
+        if class != "exposed" {
+            return Err(format!("the test calls the owner: {class} for {test:?}"));
+        }
+    }
+    // The owner is imported under another name; the module's own `f` is a
+    // different function, defined twice.
+    let module = "from size import f as real\n\n\ndef f(*args):\n    return 30\n\n\ndef f(*args):\n    return 30\n\n\ndef test_f():\n    result = real(10)\n    assert result == 30\n";
+    let class = class_of(FEE, "amount * 3", module)?;
+    if class != "exposed" {
+        return Err(format!("`real` is the imported owner: {class}"));
+    }
+    // A call through the module still reaches the owner.
+    let module = "import size\nfrom size import f\n\n\ndef f(*args):\n    return 30\n\n\ndef test_f():\n    result = size.f(10)\n    assert result == 30\n";
+    let class = class_of(FEE, "amount * 3", module)?;
+    if class != "exposed" {
+        return Err(format!("`size.f` is the owner: {class}"));
+    }
+    Ok(())
+}

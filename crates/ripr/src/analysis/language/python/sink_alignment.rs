@@ -2666,6 +2666,37 @@ fn assertion_calls_stand_in(unit: &AlignmentUnit<'_>, owner: &PythonOwner) -> bo
         .any(|name| {
             oracle_operand_calls(&unit.text, name) && function_scope_stand_in(test, name, owner)
         })
+        || module_stand_in_takes_the_calls(test, owner)
+}
+
+/// Whether the test's module binds the name it imported the owner under a
+/// second time (a later `def fee`, `fee = ...`), and the test reaches the
+/// owner only through that name. Every such call runs the stand-in, also one
+/// whose result the assertion reads through a local, a `pytest.raises` block
+/// or captured output rather than in its own text (#21626). A call through
+/// another spelling (`core.fee(...)`) may still reach the owner, so it keeps
+/// the reading.
+fn module_stand_in_takes_the_calls(test: &PythonTest, owner: &PythonOwner) -> bool {
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let called = |name: &str, qualified: bool| {
+        let needle = format!("{name}(");
+        test.body_text.match_indices(&needle).any(|(idx, _)| {
+            let before = test.body_text[..idx].chars().next_back();
+            if qualified {
+                before == Some('.')
+            } else {
+                before.is_none_or(|ch| !is_ident(ch) && ch != '.')
+            }
+        })
+    };
+    let mut aliases = test.imports.iter().filter_map(|import| {
+        (import.imported == owner.name
+            && import_source_module_matches_owner(import, owner, &test.file))
+        .then_some(import.alias.as_str())
+    });
+    !called(&owner.name, true)
+        && aliases
+            .any(|alias| test.constant_rebinding.module_rebinds(alias) && called(alias, false))
 }
 
 /// Whether `name` is bound in the test function's own scope by a substitute
