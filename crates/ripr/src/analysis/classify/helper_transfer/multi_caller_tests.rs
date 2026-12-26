@@ -76,7 +76,7 @@ fn the_reached_caller_is_chosen_whichever_is_declared_first() -> Result<(), Stri
 }
 
 #[test]
-fn a_test_reaching_a_second_caller_declines_the_chain() -> Result<(), String> {
+fn tests_reaching_two_callers_carry_reach_and_no_value() -> Result<(), String> {
     for body in [
         // One test calls both entries.
         "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
@@ -84,12 +84,14 @@ fn a_test_reaching_a_second_caller_declines_the_chain() -> Result<(), String> {
         "        check(\"215 B\", ByteSize(215), true);\n    }\n    #[test]\n    fn u() {\n        render(&ByteSize(1));",
     ] {
         let chain = chain_of(&crate_with(OTHER_CALLER, body))?;
-        assert!(chain.hops.is_empty(), "{chain:?}");
+        // #21212: the owner runs whichever caller the test enters through, so
+        // the first one stands for reach. It binds no argument, because the
+        // other caller may pass another.
+        let hop = chain.hops.first().ok_or_else(|| format!("{chain:?}"))?;
+        assert_eq!(hop.caller.name, "to_string_as", "{chain:?}");
+        assert!(hop.reach_only(), "{chain:?}");
         assert!(
-            chain
-                .stop_above
-                .as_deref()
-                .is_some_and(|edge| edge.contains("more than one of them")),
+            hop.arguments.is_empty() && hop.receiver.is_none(),
             "{chain:?}"
         );
     }
@@ -217,13 +219,19 @@ fn reach_only_chains_through_several_display_callers_keep_the_first() -> Result<
 }
 
 #[test]
-fn a_binding_chain_among_several_reached_callers_keeps_the_decline() -> Result<(), String> {
+fn a_binding_chain_among_several_reached_callers_lends_no_value() -> Result<(), String> {
     // `render` calls `fmt_size` directly and binds its arguments, so which
-    // caller a test enters through still decides a value.
+    // caller a test enters through still decides a value. #21212: the owner
+    // runs either way, so the first caller stands for reach alone.
     let chain = chain_of(&crate_with(
         OTHER_CALLER,
         "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
     ))?;
-    assert!(chain.hops.is_empty(), "{chain:?}");
+    assert!(
+        chain.hops.first().is_some_and(|hop| hop.reach_only()
+            && hop.arguments.is_empty()
+            && hop.receiver.is_none()),
+        "{chain:?}"
+    );
     Ok(())
 }

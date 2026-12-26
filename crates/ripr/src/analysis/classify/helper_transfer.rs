@@ -47,6 +47,7 @@ mod macro_argument;
 mod own_crate_test_hop;
 mod qualified_hop;
 mod returned_ledger;
+mod typed_call_hop;
 pub(crate) use returned_ledger::{ReturnedLedger, returned_ledger};
 #[cfg(test)]
 mod asserting_entry_tests;
@@ -1440,6 +1441,24 @@ pub(crate) fn resolve_chain(
     resolve_chain_typed(callee_name, None, index, workspace_complete, visited)
 }
 
+/// #21287: whether an index narrowed to packages answers for a callee the way
+/// a whole one does: it holds the package of every function of the name, and
+/// no file it left out declares the name or the type.
+fn package_scope_settles(callee_name: &str, callee_type: Option<&str>, index: &RustIndex) -> bool {
+    let Some(scope) = index.package_scope.as_deref() else {
+        return false;
+    };
+    let mut named = index
+        .functions()
+        .iter()
+        .filter(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
+        .peekable();
+    named.peek().is_some()
+        && named.all(|function| scope.holds_package_of(&function.file))
+        && !scope.may_declare(callee_name)
+        && !callee_type.is_some_and(|ty| scope.may_declare(ty))
+}
+
 /// [`resolve_chain`] for a callee that may be one of several same-named
 /// functions (#19010). `callee_type` is the impl type of the inherent method
 /// the chain resolved to; with it, a name shared by other types' methods is
@@ -1456,7 +1475,7 @@ fn resolve_chain_typed(
         hops: Vec::new(),
         stop_above: Some(edge),
     };
-    if !workspace_complete {
+    if !workspace_complete && !package_scope_settles(callee_name, callee_type, index) {
         return stopped(
             "helper chain requires a workspace-complete index (the analysis mode indexed a subset)"
                 .to_string(),
@@ -1583,6 +1602,26 @@ fn direct_call_count(text: &str, callee_name: &str) -> usize {
 /// callee with more direct callers declines as before.
 const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 
+/// The chain with hops whose lowest caller comes first in the source, made
+/// reach-only at that caller.
+fn first_bound_chain(chains: &[&HelperChain]) -> Option<HelperChain> {
+    let mut chain = chains
+        .iter()
+        .filter(|chain| !chain.hops.is_empty())
+        .min_by_key(|chain| {
+            chain
+                .hops
+                .first()
+                .map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
+        })
+        .map(|chain| (*chain).clone())?;
+    let lowest = chain.hops.first_mut()?;
+    lowest.multi_site = true;
+    lowest.arguments = Vec::new();
+    lowest.receiver = None;
+    Some(chain)
+}
+
 /// A callee with more than one direct caller (#9329). The chain binds per
 /// resolvable caller: each caller is resolved on its own, and the chain is
 /// the one caller a test actually reaches. A caller no test reaches
@@ -1590,8 +1629,8 @@ const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 /// `to_string_as` neither binds nor blocks.
 ///
 /// Fail closed: the chain declines, with the multi-caller edge named, when
-/// no caller is reached, when two callers are both reached (the tests'
-/// call path to the callee is ambiguous), or when the callee has more than
+/// no caller is reached, when a test calls the callee itself beside a reached
+/// caller (the tests' call path to the callee is ambiguous), or when the callee has more than
 /// [`MAX_MULTI_CALLER_BINDINGS`] callers. A reached caller whose hop does
 /// not bind carries its own stop edge instead of a chain.
 fn resolve_multi_caller(
@@ -1688,6 +1727,17 @@ fn resolve_multi_caller(
             if let Some(first) = non_test.first() {
                 return (*first).clone();
             }
+        }
+        // #21212 (http): `retain` and `take` both call the private `find`, and
+        // tests enter through each. The owner runs either way, so the first
+        // reached chain stands for reach alone: its lowest hop binds no
+        // argument and forwards no result. A test that calls the owner itself
+        // is better evidence, and keeps the callers apart as before.
+        if non_test.len() == reached.len()
+            && visited.is_empty()
+            && let Some(chain) = first_bound_chain(&non_test)
+        {
+            return chain;
         }
     }
     let mut reached: Vec<HelperChain> = reached.into_iter().map(|(chain, _)| chain).collect();
@@ -1836,6 +1886,7 @@ fn chain_through_caller(
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
             .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+            .or_else(|| typed_call_hop::typed_call_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -1851,6 +1902,7 @@ fn chain_through_caller(
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
             .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+            .or_else(|| typed_call_hop::typed_call_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -2093,7 +2145,10 @@ pub(crate) fn test_calls_method_entry(
     use crate::analysis::facts::FunctionContainer;
     chain.hops.iter().enumerate().any(|(at, hop)| {
         let entry = &hop.caller;
-        matches!(entry.item.container, FunctionContainer::Inherent { .. })
+        // Cheapest first: most tests of a workspace never call the name, and
+        // the checks between here and the call itself read signatures.
+        test.calls.iter().any(|call| call.name == entry.name)
+            && matches!(entry.item.container, FunctionContainer::Inherent { .. })
             && !entry.source_role.is_evidence_role()
             && chain.hops[..=at]
                 .iter()
@@ -2975,7 +3030,12 @@ fn test_call_is_shadowed_with(
     call_line: usize,
     own_package_crates: &BTreeSet<String>,
 ) -> bool {
-    if !callee_is_unique_cached(callee, index) {
+    if !callee_is_unique_cached(callee, index)
+        || index
+            .package_scope
+            .as_deref()
+            .is_some_and(|scope| scope.may_declare(callee))
+    {
         return true;
     }
     test_call_is_shadowed_ignoring_uniqueness(index, test, callee, call_line, own_package_crates)
@@ -4856,29 +4916,44 @@ fn transparent_macro_name_rebound_for(
         .filter(|name| !names.contains(name))
         .collect();
     let bound_anywhere = std::cell::OnceCell::new();
-    index.files().iter().any(|(path, file)| {
-        if !in_scope(path)
-            || !may_bind_any(&file, &names)
-            || sites(&file, path, &names, &names).is_empty()
-        {
-            return false;
-        }
-        let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
-            index
-                .files()
+    // A pure function of the index, the names and the files in scope. Every hop
+    // of every chain asks, so one scan answers for all of them.
+    let scope = caller_file.filter(|_| mates.is_some());
+    let key = format!(
+        "transparent_macro_rebound:{}@{}",
+        names.join(","),
+        scope
+            .map(|file| file.display().to_string())
+            .unwrap_or_default()
+    );
+    let rebound = || {
+        index.files().iter().any(|(path, file)| {
+            if !in_scope(path)
+                || !may_bind_any(&file, &names)
+                || sites(&file, path, &names, &names).is_empty()
+            {
+                return false;
+            }
+            let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
+                index
+                    .files()
+                    .iter()
+                    .filter(|(other_path, other)| {
+                        in_scope(other_path) && may_bind_any(other, &extra)
+                    })
+                    .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
+                    .map(|(name, _)| name)
+                    .collect()
+            });
+            let context: Vec<&str> = names
                 .iter()
-                .filter(|(other_path, other)| in_scope(other_path) && may_bind_any(other, &extra))
-                .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
-                .map(|(name, _)| name)
-                .collect()
-        });
-        let context: Vec<&str> = names
-            .iter()
-            .copied()
-            .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
-            .collect();
-        !sites(&file, path, &names, &context).is_empty()
-    })
+                .copied()
+                .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
+                .collect();
+            !sites(&file, path, &names, &context).is_empty()
+        })
+    };
+    index.call_identity_memos.memo_flag(key, rebound)
 }
 
 /// Method-entry reach permits only evaluated assertion/collection macros.

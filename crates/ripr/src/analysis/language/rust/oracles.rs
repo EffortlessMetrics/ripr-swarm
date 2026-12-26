@@ -316,6 +316,19 @@ impl<'a> PropertyMacroMentionIndex<'a> {
         self.known_package(relative)
     }
 
+    /// Whether the owner's file and an indexed file have one known manifest in
+    /// common. An unknown package, or the manifestless directory fallback,
+    /// answers `false`.
+    pub(super) fn same_known_package(
+        &self,
+        owner_file: &std::path::Path,
+        indexed_file: &std::path::Path,
+    ) -> bool {
+        self.owner_package(owner_file)
+            .filter(|package| !package.starts_with("directory:"))
+            .is_some_and(|package| self.known_package(indexed_file) == Some(package))
+    }
+
     /// A test from a different known manifest cannot supply a local
     /// inspection pointer. Preserve the unresolved hint when either
     /// identity is missing or comes from the manifestless directory fallback.

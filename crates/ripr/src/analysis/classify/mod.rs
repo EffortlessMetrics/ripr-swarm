@@ -238,6 +238,9 @@ pub(in crate::analysis) use owner_baseline::{
 };
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
+pub(in crate::analysis) use owner_pin::constant_body::{
+    changes_whole_boolean_body, returned_call_became_a_constant,
+};
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
@@ -264,6 +267,12 @@ pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
 pub(in crate::analysis) use propagation_witness::{
+    ENTERED_EXIT_LIMITATION, PathCompleteness, changes_computed_whole_body_tail,
+    changes_constant_owner_tail, changes_sibling_direct_return_tail_probe,
+    constant_tail_change_witness, constant_tail_witness, early_return_literal_witness,
+    entered_exit_witness, fallible_literal_witness, format_tail_witness, result_map_witness,
+};
+pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,
@@ -272,12 +281,6 @@ pub(in crate::analysis) use propagation_witness::{
     pushed_payload_agrees_at_every_call, pushed_payload_lacks_separating_input,
     retain_returned_ledger, returned_ledger_witness, sole_pushed_buffer_at,
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
-};
-pub(in crate::analysis) use propagation_witness::{
-    changes_computed_whole_body_tail, changes_constant_owner_tail,
-    changes_sibling_direct_return_tail_probe, constant_tail_change_witness, constant_tail_witness,
-    early_return_literal_witness, fallible_literal_witness, format_tail_witness,
-    result_map_witness,
 };
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;

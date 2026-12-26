@@ -52,6 +52,7 @@ pub(super) mod closure_adaptor;
 mod converting_exit;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
+pub(in crate::analysis::classify) mod entered_exit;
 mod exit_record_types;
 mod expected_binding;
 mod fallback_receiver;
@@ -59,6 +60,7 @@ mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
 mod helper_arguments;
+mod parent_declared_type;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
 mod refusal_memo;
@@ -71,6 +73,9 @@ mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
 mod value_collapse;
+
+pub(super) mod constant_body;
+mod owner_change;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -192,11 +197,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// arithmetic subset, when both are and it is called by its bare name. It
     /// lets a pinned literal that neither version returns withhold the credit.
     closed_owner: Option<super::owner_value::ClosedChange>,
-    /// #8361: the edit only drops or adds whole guard operands of the bool
-    /// owner's `&&` / `||` tail. A pinned call whose literal arguments leave
-    /// every such operand at its chain's identity value runs both versions
-    /// to the same result, so it withholds the credit.
-    guard_operands: Option<short_circuit::GuardOperandChange>,
+    /// What the change says about the result whatever a test passes: guard
+    /// operands (#8361), a constant body (#21004), an operand neutral at zero
+    /// (#20727).
+    guard_operands: Option<owner_change::OwnerChange>,
     /// #20124: the changed tail is the owner's only exit and one float
     /// literal in both versions, so a pinned float equal to neither returned
     /// value fails on both versions.
@@ -6240,6 +6244,11 @@ enum ReturnPathGate {
         /// diff's own old line must match.
         old_line: String,
     },
+    /// #21380: the changed line is one exit of an owner with text parameters
+    /// or a text return, which [`entered_exit::EnteredExit`] runs on both
+    /// versions. The pinned call must pass literal arguments on which they
+    /// return different values, and the pinned value must be one of the two.
+    EnteredExit(entered_exit::EnteredExit),
 }
 
 /// The owner-side facts [`ReturnPathGate::WholeValueField`] checks a test's
@@ -6662,6 +6671,58 @@ impl OwnerReturnPin {
             .is_some_and(|change| change.refuses_call_in_test(call, test_body))
     }
 
+    /// #20378: whether the owner's two versions are not shown to differ at the
+    /// value a `const` or `static` receiver holds. `receiver` is the item
+    /// itself or a local the test binds to it; any other receiver answers
+    /// `false`. An owner whose two versions are not both known hides the
+    /// change, because nothing says what it does at the item's value.
+    fn item_receiver_hides_change(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        receiver: &str,
+        type_name: &str,
+        call_text: Option<&str>,
+        index: &RustIndex,
+    ) -> bool {
+        let Some(mut item) =
+            super::related_tests::item_receiver::item_receiver(index, test, receiver)
+                .or_else(|| local_item_receiver(index, test, receiver))
+        else {
+            return false;
+        };
+        let Some(change) = self.pointer_return_change.as_ref() else {
+            return true;
+        };
+        // `let mut e = NAME;` may hold another value by the time of the call.
+        if contains_as_whole_word(&mask_comments_and_strings(&test.body), "mut") {
+            item.initializer = None;
+        }
+        let constructors = index
+            .functions()
+            .iter()
+            .find(|function| {
+                function.name == self.name
+                    && function.start_line == self.owner_start_line
+                    && function.file == self.owner_file
+            })
+            .zip(index.files().get(&self.owner_file))
+            .and_then(|(owner, facts)| {
+                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                    &facts.source,
+                    owner,
+                )
+            });
+        let call = call_text.unwrap_or(assertion.text.as_str());
+        !change.separates_at_item_receiver(
+            call,
+            &self.name,
+            type_name,
+            item.initializer.as_deref(),
+            constructors.as_ref(),
+        )
+    }
+
     /// #19662: a pin admitted only because the comparison reads module
     /// integer consts is kept for a direct, `let`-bound or `assert!` call
     /// just where that comparison evaluates the call and the two versions
@@ -6754,6 +6815,38 @@ impl OwnerReturnPin {
         self.returns_bool && matches!(self.path, ReturnPathGate::Any)
     }
 
+    /// #21004: whether the owner's whole new body is one constant and the old
+    /// body is not another one. A literal the body and an assertion share
+    /// (`"xyzzy"`) then says only that the new version passes, so just the
+    /// pin on the owner's own call can show that the test notices.
+    pub(in crate::analysis) fn constant_body_needs_the_pin(&self) -> bool {
+        self.constant_body()
+            .is_some_and(|body| !body.old_is_another_constant())
+    }
+
+    fn constant_body(&self) -> Option<&constant_body::ConstantBody> {
+        self.guard_operands.as_ref()?.constant_body.as_ref()
+    }
+
+    /// #21004: `edited` answers whether this diff edits a test or a test
+    /// helper it calls. Such a test keeps its pin on a constant new body.
+    pub(in crate::analysis) fn keeping_edited_tests<'a>(
+        mut self,
+        tests: impl IntoIterator<Item = &'a TestSummary>,
+        edited: &dyn Fn(&TestSummary) -> bool,
+    ) -> Self {
+        if let Some(change) = self.guard_operands.as_mut()
+            && change.constant_body.is_some()
+        {
+            change.edited_tests = tests
+                .into_iter()
+                .filter(|test| edited(test))
+                .map(|test| (test.file.clone(), test.start_line))
+                .collect();
+        }
+        self
+    }
+
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
@@ -6829,6 +6922,19 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #21380: this pin, admitting only a call on whose literal arguments the
+    /// owner's two versions return different values.
+    pub(in crate::analysis) fn running_both_versions(
+        mut self,
+        owner: &FunctionSummary,
+        probe: &Probe,
+        index: &RustIndex,
+    ) -> Option<Self> {
+        self.path =
+            ReturnPathGate::EnteredExit(entered_exit::EnteredExit::establish(owner, probe, index)?);
+        Some(self)
+    }
+
     /// #14387: bind a guard-return pin to the diff's real old owner. The
     /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
     /// one-line tail `if` when its condition changed beside the arm. Every
@@ -6839,6 +6945,11 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         probe_line: usize,
     ) -> Option<Self> {
+        // #21380: the two versions run in full, so the diff must change the
+        // owner on this line alone.
+        if let ReturnPathGate::EnteredExit(change) = &self.path {
+            return change.is_the_sole_change(sole_change).then_some(self);
+        }
         let ReturnPathGate::ClosedGuardReturn { change, old_line } = &mut self.path else {
             return Some(self);
         };
@@ -7156,6 +7267,10 @@ impl OwnerReturnPin {
                                         if !guard_owner_established(change, owner, index)
                                 )
                             })
+                        })
+                        .or_else(|| {
+                            entered_exit::EnteredExit::establish(owner, probe, index)
+                                .map(ReturnPathGate::EnteredExit)
                         })?
                 }
             }
@@ -7357,7 +7472,30 @@ impl OwnerReturnPin {
             root_glob_trait: SyncMemo::default(),
             identity,
             closed_owner,
-            guard_operands,
+            guard_operands: Some(owner_change::OwnerChange {
+                guards: guard_operands,
+                returned_type: declared_return_type(&owner.body),
+                constant_body: constant_body::ConstantBody::read(
+                    &owner.body,
+                    probe.before.as_deref(),
+                    owner.start_line..=owner.end_line,
+                    owner_file_changed_lines,
+                ),
+                edited_tests: BTreeSet::new(),
+                // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
+                // from the receiver's state may be zero at a pinned call.
+                neutral_operand: probe
+                    .before
+                    .as_deref()
+                    .filter(|_| probe.family == ProbeFamily::ReturnValue)
+                    .and_then(|before| {
+                        crate::analysis::test_grip_evidence::NeutralStateOperand::read(
+                            owner,
+                            before,
+                            &probe.expression,
+                        )
+                    }),
+            }),
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
@@ -8191,7 +8329,8 @@ impl OwnerReturnPin {
             &self.path,
             ReturnPathGate::ClosedGuardReturn { change, .. }
                 if change.reads_strings() || change.reads_int_guards()
-        ) {
+        ) || matches!(&self.path, ReturnPathGate::EnteredExit(_))
+        {
             return false;
         }
         self.admits_spelled(
@@ -8291,6 +8430,7 @@ impl OwnerReturnPin {
         // source, not the file that holds the comment.
         let doctest = index.doctest_source(test);
         let condition;
+        let side_operand;
         let matches_operands: [String; 2];
         let expect_operands: [String; 2];
         let pointer_call;
@@ -9052,10 +9192,69 @@ impl OwnerReturnPin {
             } else {
                 return false;
             }
+        } else if !is_guard
+            && let Some(operand) = self.guard_operands.as_ref().and_then(|change| {
+                change.constant_body.as_ref()?.failing_side_check(
+                    &assertion.text,
+                    change.returned_type.as_deref(),
+                    index,
+                )
+            })
+        {
+            side_operand = operand;
+            let Some(call) = self.awaited_call_shape(poll_context, &side_operand, &self.name)
+            else {
+                return false;
+            };
+            // #21084: `assert!(owner(..).is_some())` fails for every input when
+            // the whole new body is `None`.
+            (call, "true", Some(side_operand.as_str()))
         } else {
             return false;
         };
         if self.const_read_call_is_unconfirmed(call_text, expected) {
+            return false;
+        }
+        // A test this diff edits was written against the new body and may well
+        // have failed before, so only an unedited one is held to have passed.
+        let edited = self.guard_operands.as_ref().is_some_and(|change| {
+            change
+                .edited_tests
+                .contains(&(test.file.clone(), test.start_line))
+        });
+        if self.constant_body().is_some_and(|body| {
+            // `let expected = ""; assert_eq!(expected, owner(..))`.
+            let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
+                match bindings.as_slice() {
+                    [binding] => binding.trim().strip_prefix('='),
+                    _ => None,
+                }
+            });
+            !edited
+                && body.hides_change(
+                    call_text,
+                    unwrapped,
+                    bound.unwrap_or(expected),
+                    self.pointer_return_change.as_ref(),
+                )
+        }) {
+            return false;
+        }
+        let neutral_operand = self
+            .guard_operands
+            .as_ref()
+            .and_then(|change| change.neutral_operand.as_ref());
+        if neutral_operand.is_some_and(|operand| {
+            !operand.pin_excludes_zero(expected, unwrapped)
+                && !operand.receiver_excludes_zero(call_text, &|name| match receiver_let_bindings(
+                    test, name,
+                )?
+                .as_slice()
+                {
+                    [binding] => Some(binding.trim().strip_prefix('=')?.trim().to_string()),
+                    _ => None,
+                })
+        }) {
             return false;
         }
         if !syntax.admits(test, assertion, index) {
@@ -9199,6 +9398,23 @@ impl OwnerReturnPin {
                             .is_some_and(|(before, after)| reading.separates(before, after)),
                         None => closed.pin_discriminates(&self.name, &call, expected),
                     }))
+        {
+            return false;
+        }
+        // #21380: the same for an exit both versions were run to.
+        if let ReturnPathGate::EnteredExit(change) = &self.path
+            && !(helper.is_none()
+                && substituted.is_none()
+                && !unwrapped
+                && !renders
+                && !indexes
+                && !tuple_projected
+                && tolerance_reading.is_none()
+                && matches!(self.call, PinCall::Bare)
+                && call_text
+                    .map(str::to_string)
+                    .or_else(|| owner_call_in(&assertion.text, &self.name, false))
+                    .is_some_and(|call| change.pin_discriminates(&self.name, &call, expected)))
         {
             return false;
         }
@@ -9489,7 +9705,10 @@ impl OwnerReturnPin {
                 let guard_site = call_text
                     .or_else(|| derived_call.get())
                     .unwrap_or(assertion.text.as_str());
-                if let Some(guards) = &self.guard_operands
+                if let Some(guards) = self
+                    .guard_operands
+                    .as_ref()
+                    .and_then(|change| change.guards.as_ref())
                     && guards.pinned_call_agrees(
                         test,
                         // A substituted pin reads its call in the test's own
@@ -9700,6 +9919,14 @@ impl OwnerReturnPin {
                             if self.deref_wrapper(index).as_deref() == Some(name.as_str()))
                 };
                 if !receivers.contains(&receiver_type) && !deref_wrapped() {
+                    return false;
+                }
+                if let CallShape::Method(receiver) | CallShape::Constructed(receiver) = call
+                    && let ReceiverType::Named(type_name) = &receiver_type
+                    && self.item_receiver_hides_change(
+                        test, assertion, receiver, type_name, call_text, index,
+                    )
+                {
                     return false;
                 }
                 let shadowed_by_std = match &receiver_type {
@@ -10578,10 +10805,38 @@ impl FreeOwnerBinding<'_> {
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
             _ => {
-                if !self.krate_root_names_owner_crate(first, scope.file, scope.source, index) {
-                    return None;
-                }
                 let root = composed_root(self.owner_file, index);
+                if !self.krate_root_names_owner_crate(first, scope.file, scope.source, index) {
+                    // #21161: `mod enc; use enc::f;` names the child module,
+                    // as `self::enc::f` does. In the 2015 edition a bare path
+                    // starts at the crate root, so a second module of the name
+                    // there leaves the path unsettled. `::enc::f` is a crate.
+                    if flattened_use_paths(scope.source).iter().any(|import| {
+                        import.path.strip_prefix("::").is_some_and(|path| {
+                            path.split("::").next().map(strip_raw) == Some(first)
+                        })
+                    }) {
+                        return None;
+                    }
+                    let (file, stack) =
+                        Self::local_module_child(scope.file, scope.stack, first, index, syntax)?;
+                    let scope_root = composed_root(scope.file, index);
+                    if (scope.file != scope_root || !scope.stack.is_empty())
+                        && Self::local_module_child(&scope_root, &[], first, index, syntax)
+                            .is_some()
+                    {
+                        return None;
+                    }
+                    return self.resolve_module_path(
+                        index,
+                        syntax,
+                        scope,
+                        &file,
+                        &stack,
+                        segments,
+                        reexport_hops,
+                    );
+                }
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
         }
@@ -11043,7 +11298,7 @@ impl ReturnPathGate {
             Self::WholeValueField(gate) => gate.admits(expected),
             // Read per call in `admits_candidate`, where the call's literal
             // arguments are known.
-            Self::ClosedGuardReturn { .. } => true,
+            Self::ClosedGuardReturn { .. } | Self::EnteredExit(_) => true,
         }
     }
 }
@@ -11440,7 +11695,9 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
         }
         let constructed = if is_plain_identifier(receiver) {
             false
-        } else if inline_method_receiver(receiver) {
+        } else if inline_method_receiver(receiver)
+            || super::related_tests::item_receiver::is_anchored_item_path(receiver)
+        {
             true
         } else {
             return None;
@@ -14444,7 +14701,7 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     let scope = OwnerScope::new(&owner.name, owner.start_line, &owner.file);
     if !matches!(
         named_or_slice(constructor, test, Some(source), index,
-            &|_, name| file_imports_foreign_callee_name(source, name, &index.package_names), scope),
+            &|_, name| super::reveal::indexed_file_imports_foreign_callee_name(&test.file, source, name, &index.package_names), scope),
         Some(ReceiverType::Named(name)) if name == constructor
     ) {
         return false;
@@ -15199,16 +15456,22 @@ fn public_use_statements(source: &str) -> Vec<&str> {
 /// library and the workspace names `base` or globs (a re-export of a
 /// foreign item), or a workspace file renames an item to `base` or aliases
 /// a type as `base`.
-fn workspace_may_export_other(index: &RustIndex, base: &str) -> bool {
-    index.files().values().any(|facts| {
+pub(super) fn workspace_may_export_other(index: &RustIndex, base: &str) -> bool {
+    let leads_elsewhere = |statement: &String| {
+        (contains_as_whole_word(statement, base) || statement.contains('*'))
+            && use_statement_first_segment(statement)
+                .is_none_or(|root| !(STD_ROOTS.contains(&root) || is_workspace_root(root, index)))
+    };
+    index.files().iter().any(|(file, facts)| {
         file_renames_to(&facts.source, base)
             || file_aliases_type(&facts.source, base)
-            || file_use_statements(&facts.source).iter().any(|statement| {
-                (contains_as_whole_word(statement, base) || statement.contains('*'))
-                    && use_statement_first_segment(statement).is_none_or(|root| {
-                        !(STD_ROOTS.contains(&root) || is_workspace_root(root, index))
-                    })
-            })
+            || (file_use_statements(&facts.source)
+                .iter()
+                .any(leads_elsewhere)
+                // #21161: `mod enc; pub use enc::T;` stays in the workspace.
+                && super::reveal::own_use_statements(file, &facts.source)
+                    .iter()
+                    .any(leads_elsewhere))
     })
 }
 
@@ -17179,6 +17442,11 @@ pub(super) fn module_declaration_name(declaration: &str) -> Option<String> {
 /// `fn`: a `static`/`const` (any form) or a tuple struct. Type-only
 /// items share no namespace with a value call.
 fn declares_value_twin(masked: &str, name: &str) -> bool {
+    declares_value_item(masked, name) || declares_constructor(masked, name)
+}
+
+/// Whether a `const` or `static` called `name` is declared in `masked`.
+pub(super) fn declares_value_item(masked: &str, name: &str) -> bool {
     let name = strip_raw(name);
     ["static", "const"].iter().any(|keyword| {
         whole_word_offsets(masked, keyword)
@@ -17194,7 +17462,13 @@ fn declares_value_twin(masked: &str, name: &str) -> bool {
                 };
                 strip_item_name(rest, name).is_some()
             })
-    }) || whole_word_offsets(masked, "struct")
+    })
+}
+
+/// Whether `masked` declares a tuple or unit `struct` called `name`.
+fn declares_constructor(masked: &str, name: &str) -> bool {
+    let name = strip_raw(name);
+    whole_word_offsets(masked, "struct")
         .into_iter()
         .any(|offset| {
             strip_item_name(masked[offset + "struct".len()..].trim_start(), name)
@@ -18077,6 +18351,28 @@ fn test_receiver_type(
         }
     }
     bound
+}
+
+/// #20378: the item a test's `let receiver = PATH;` binds. When the test binds
+/// the name more than once, the call may run on any of those values, so the
+/// item keeps its type and loses its value.
+fn local_item_receiver(
+    index: &RustIndex,
+    test: &TestSummary,
+    receiver: &str,
+) -> Option<super::related_tests::item_receiver::ItemReceiver> {
+    let bindings = receiver_let_bindings(test, receiver)?;
+    let mut item = bindings.iter().find_map(|binding| {
+        super::related_tests::item_receiver::item_receiver(
+            index,
+            test,
+            binding.trim().strip_prefix('=')?.trim(),
+        )
+    })?;
+    if bindings.len() > 1 {
+        item.initializer = None;
+    }
+    Some(item)
 }
 
 /// #6578: the declared type of a test parameter `[mut] receiver: T` that
@@ -21256,6 +21552,19 @@ fn binding_type(
     if is_byte_slice_expression(initializer) {
         return Some(ReceiverType::ByteSlice);
     }
+    // #20378: a `const` or `static` item is typed by its declaration, as a
+    // `let receiver: T = NAME;` annotation would type it.
+    if let Some(item) = super::related_tests::item_receiver::item_receiver(index, test, initializer)
+    {
+        return named_or_slice(
+            &item.type_name,
+            test,
+            test_source,
+            index,
+            imports_foreign,
+            owner,
+        );
+    }
     let (initializer, unwrapped) = strip_unwrap(initializer);
     if !unwrapped
         && !initializer.is_empty()
@@ -22192,7 +22501,12 @@ pub(in crate::analysis) fn test_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         test_source.is_none_or(|source| {
-            super::reveal::file_imports_foreign_callee_name(source, name, &index.package_names)
+            super::reveal::indexed_file_imports_foreign_callee_name(
+                &test.file,
+                source,
+                name,
+                &index.package_names,
+            )
         })
     };
     let syntax = OwnerPinSyntax::default();
@@ -22273,7 +22587,12 @@ pub(in crate::analysis) fn helper_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         source.is_none_or(|source| {
-            super::reveal::file_imports_foreign_callee_name(source, name, &index.package_names)
+            super::reveal::indexed_file_imports_foreign_callee_name(
+                &helper.file,
+                source,
+                name,
+                &index.package_names,
+            )
         })
     };
     match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {
@@ -22302,6 +22621,57 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
         .get(name)
         .copied()
         .unwrap_or(0)
+}
+
+/// Whether `name`, spelled in `from`, can only be one type of the workspace:
+/// the index holds one type declaration of it, and no package a narrowed index
+/// left out may declare it (#21301). Library code cannot name what a file of
+/// `tests/`, `examples/` or `benches/` declares, so those do not count for it.
+pub(super) fn type_name_is_the_workspaces_one(name: &str, from: &Path, index: &RustIndex) -> bool {
+    if index
+        .package_scope
+        .as_deref()
+        .is_some_and(|scope| scope.may_declare(name))
+    {
+        return false;
+    }
+    match workspace_type_name_count(name, index) {
+        0 => false,
+        1 => true,
+        _ => {
+            !file_of_another_target(from)
+                && index.call_identity_memos.memo_flag(
+                    format!("library_type_unique:{name}"),
+                    || {
+                        index
+                            .files()
+                            .iter()
+                            .filter(|(file, facts)| {
+                                !file_of_another_target(file) && facts.source.contains(name)
+                            })
+                            .map(|(_, facts)| {
+                                let masked = mask_comments_and_strings(&facts.source);
+                                type_name_counts::declared_type_names(&masked)
+                                    .into_iter()
+                                    .filter(|declared| *declared == name)
+                                    .count()
+                            })
+                            .sum::<usize>()
+                            == 1
+                    },
+                )
+        }
+    }
+}
+
+/// Whether `file` sits in a package's `tests/`, `examples/` or `benches/`
+/// directory, outside any `src/`: a target of its own that library code never
+/// names.
+fn file_of_another_target(file: &Path) -> bool {
+    file.components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .find(|part| matches!(*part, "src" | "tests" | "examples" | "benches"))
+        .is_some_and(|part| part != "src")
 }
 
 /// Whether some `type NAME` item of the workspace (a type alias, or an
@@ -22719,7 +23089,10 @@ fn parent_root_shadows_item(
     {
         return false;
     }
-    true
+    // #21297: an owner whose `impl` takes its self type from this very root
+    // implements the declared type, so the declaration hides nothing.
+    kind == ShadowKind::Trait
+        || !parent_declared_type::owner_impl_takes_type_from(index, owner, parent_file, base)
 }
 
 /// The root of a parent file's clean parse: the snapshot's shared green tree

@@ -48,8 +48,8 @@ pub(in crate::analysis) fn unpaired_return_gate(
     {
         return None;
     }
-    let after = ShortCircuitTail::parse(&owner.body, &probe.expression)?;
-    let before = after.with_chain(probe.before.as_deref()?)?;
+    let after = ShortCircuitTail::parse_grouped(&owner.body, &probe.expression)?;
+    let before = after.with_grouped_chain(probe.before.as_deref()?)?;
     let change = after.comparison_gate(&before)?;
     let paired = tests.iter().any(|test| {
         test.assertions.iter().any(|assertion| {

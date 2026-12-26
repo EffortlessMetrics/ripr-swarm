@@ -65,7 +65,7 @@ Limitation detail
   non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 
 Next step
-  ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test
+  No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Read `discount_boundary` (line 19). If it would not fail when this line is wrong, add a test that would. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast probe:src_lib.rs:predicate:41e056ec
@@ -121,7 +121,7 @@ Limitation detail
   non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 
 Next step
-  ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test
+  No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Read `discount_boundary` (line 19). If it would not fail when this line is wrong, add a test that would. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast probe:src_lib.rs:return_value:cc17bcd3

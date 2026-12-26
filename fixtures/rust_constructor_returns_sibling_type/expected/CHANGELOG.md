@@ -25,3 +25,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_constructor_returns_sibling_type (3)
+
+Reason:
+RIPR-SPEC-0114: name the test file and the function behind an unfollowed path (#21363)
+
+Command:
+`cargo xtask goldens bless rust_constructor_returns_sibling_type --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

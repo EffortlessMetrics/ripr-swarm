@@ -838,3 +838,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_transitive_reach_test_helper_chain (65)
+
+Reason:
+RIPR-SPEC-0114: name the test file and the function behind an unfollowed path (#21363)
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_test_helper_chain --reason "..."`
+
+Updated:
+- `expected/human.txt`

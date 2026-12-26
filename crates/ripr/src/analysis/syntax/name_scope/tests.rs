@@ -380,6 +380,19 @@ fn opaque_macro_calls_in_a_generated_body_may_declare() {
         "fn t() { helpers::bind!(); owner(1); }"
     ));
     assert!(expansion_declares_items("fn t() { bind!(); owner(1); }"));
+    // #21380: a closure parameter no call resolves through rebinds no callee.
+    assert!(!expansion_declares_items(
+        "fn t() { let n = owner(1).map(|v| v.to_string()); assert_eq!(n, None); }"
+    ));
+    assert!(expansion_declares_items(
+        "fn t() { let n = pick().map(|owner| owner(1)); }"
+    ));
+    assert!(expansion_declares_items(
+        "fn t() { let n = pick().map(|owner| apply(owner)); }"
+    ));
+    assert!(expansion_declares_items(
+        "fn t() { let n = pick().map(|owner| { assert_eq!(owner (1), 2) }); }"
+    ));
     assert!(expansion_declares_items(
         "fn t() { std::assert_eq!(1, 1); }"
     ));

@@ -99,6 +99,25 @@ impl ShortCircuitTail {
     /// `function` (the owner's text from `fn`) declares plain identifier
     /// parameters with no receiver.
     pub(in crate::analysis::classify) fn parse(function: &str, changed: &str) -> Option<Self> {
+        Self::parse_operands_by(function, changed, parse_operand)
+    }
+
+    /// [`Self::parse`] that also reads a comparison written in parentheses,
+    /// `(x > 100) && flag` and `!(x > 100) || flag`. Only the refusal in
+    /// `unpaired_return_gate` asks for it (#21380); every reader that credits
+    /// keeps the plain form.
+    pub(in crate::analysis::classify) fn parse_grouped(
+        function: &str,
+        changed: &str,
+    ) -> Option<Self> {
+        Self::parse_operands_by(function, changed, parse_grouped_operand)
+    }
+
+    fn parse_operands_by(
+        function: &str,
+        changed: &str,
+        read: fn(&str, &[String]) -> Option<Operand>,
+    ) -> Option<Self> {
         let parameters = parameter_names(function)?;
         // The chain must be the whole body: an earlier statement could
         // rebind a parameter (`let x = x + 1;`), and then the call's
@@ -106,7 +125,7 @@ impl ShortCircuitTail {
         if !is_whole_body(function, changed) {
             return None;
         }
-        let chain = Self::from_chain(parameters, changed)?;
+        let chain = Self::from_operands(parameters, changed, read)?;
         // #15030: a string literal compares by its text only against a plain
         // string parameter; another type may carry its own
         // `PartialEq<&str>`, so its `==` is not text equality.
@@ -192,11 +211,24 @@ impl ShortCircuitTail {
         Self::from_chain(self.parameters.clone(), chain)
     }
 
+    /// [`Self::with_chain`] for [`Self::parse_grouped`].
+    pub(in crate::analysis::classify) fn with_grouped_chain(&self, chain: &str) -> Option<Self> {
+        Self::from_operands(self.parameters.clone(), chain, parse_grouped_operand)
+    }
+
     /// The chain `changed` over the named `parameters`, with no claim about
     /// where the chain sits in an owner's body.
     pub(in crate::analysis::classify) fn from_chain(
         parameters: Vec<String>,
         changed: &str,
+    ) -> Option<Self> {
+        Self::from_operands(parameters, changed, parse_operand)
+    }
+
+    fn from_operands(
+        parameters: Vec<String>,
+        changed: &str,
+        read: fn(&str, &[String]) -> Option<Operand>,
     ) -> Option<Self> {
         // Split where the masked text holds the operator, so a `&&` inside
         // a string or comment is never one; read operands from the original
@@ -213,10 +245,10 @@ impl ShortCircuitTail {
         let mut operands = Vec::new();
         let mut start = 0;
         for (at, _) in masked.match_indices(operator) {
-            operands.push(parse_operand(&changed[start..at], &parameters)?);
+            operands.push(read(&changed[start..at], &parameters)?);
             start = at + operator.len();
         }
-        operands.push(parse_operand(&changed[start..], &parameters)?);
+        operands.push(read(&changed[start..], &parameters)?);
         (operands.len() >= 2).then_some(Self {
             operator,
             parameters,
@@ -805,6 +837,23 @@ fn parse_operand(text: &str, parameters: &[String]) -> Option<Operand> {
         negations,
         kind: OperandKind::Flag(parameter),
     })
+}
+
+/// [`parse_operand`], and one comparison in parentheses after any number of
+/// `!`: `!(x > 100)` is that comparison negated.
+fn parse_grouped_operand(text: &str, parameters: &[String]) -> Option<Operand> {
+    if let Some(plain) = parse_operand(text, parameters) {
+        return Some(plain);
+    }
+    let mut text = text.trim();
+    let mut negations = 0;
+    while let Some(rest) = text.strip_prefix('!') {
+        negations += 1;
+        text = rest.trim_start();
+    }
+    let mut inner = parse_operand(text.strip_prefix('(')?.strip_suffix(')')?, parameters)?;
+    inner.negations += negations;
+    Some(inner)
 }
 
 fn parse_atom(text: &str, parameters: &[String]) -> Option<Atom> {

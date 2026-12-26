@@ -13163,14 +13163,34 @@ fn replaced_literal_swap(probe: &Probe) -> Option<ReplacedConstant> {
 pub(in crate::analysis) fn comparison_operands(expression: &str) -> Option<(String, String)> {
     for operator in [">=", "<=", "==", "!=", ">", "<"] {
         if let Some((left, right)) = expression.split_once(operator) {
-            let left = clean_operand(left);
-            let right = clean_operand(right);
+            let left = without_redundant_parentheses(clean_operand(left));
+            let right = without_redundant_parentheses(clean_operand(right));
             if !left.is_empty() && !right.is_empty() {
                 return Some((left, right));
             }
         }
     }
     None
+}
+
+/// `x` for `(x)`: parentheses around one plain name, field path or literal
+/// change nothing, so `(x) > 100` compares the same operand as `x > 100`.
+/// Any other operand is returned as it is written.
+fn without_redundant_parentheses(operand: String) -> String {
+    let mut inner = operand.as_str();
+    while let Some(next) = inner
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        inner = next.trim();
+    }
+    let plain = !inner.is_empty()
+        && !inner.starts_with('.')
+        && !inner.ends_with('.')
+        && inner
+            .chars()
+            .all(|c| c == '_' || c == '.' || c.is_alphanumeric());
+    if plain { inner.to_string() } else { operand }
 }
 
 /// The comparison operands with the owner-bound side first. A reversed

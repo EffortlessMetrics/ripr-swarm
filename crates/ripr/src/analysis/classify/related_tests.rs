@@ -33,6 +33,7 @@ use ra_ap_syntax::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+pub(in crate::analysis::classify) mod assoc_entry_name;
 mod callback_closure;
 mod dependent_test_hosts;
 mod dispatch_target;
@@ -47,10 +48,12 @@ mod implicit_dispatch;
 mod instantiation_sibling;
 mod into_dispatch;
 mod invoked_closure;
+pub(super) mod item_receiver;
 mod iterator_dispatch;
 mod member_qualifier;
 mod module_helper;
 mod operator_dispatch;
+mod own_struct_import;
 mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
@@ -1143,7 +1146,9 @@ struct MethodEntryHop<'a> {
 /// as the spelled path `Type::name(..)`.
 struct AssocEntryHop<'a> {
     caller: &'a FunctionSummary,
-    identity: super::call_identity::OwnerCallIdentity,
+    /// `None` when the type's declaration does not settle by its path; the
+    /// entry is then read by its type's name alone (#21301).
+    identity: Option<super::call_identity::OwnerCallIdentity>,
 }
 
 /// #18589: a helper-chain hop whose caller is a trait impl method taking
@@ -1594,11 +1599,9 @@ fn find_related_tests_with_candidates<'a>(
                             .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
                         && super::helper_transfer::inherent_entry_type_is_unambiguous(index, caller)
                 })
-                .filter_map(|caller| {
-                    Some(AssocEntryHop {
-                        caller,
-                        identity: super::call_identity::assoc_entry_type_identity(index, caller)?,
-                    })
+                .map(|caller| AssocEntryHop {
+                    caller,
+                    identity: super::call_identity::assoc_entry_type_identity(index, caller),
                 })
                 .collect()
         })
@@ -3882,6 +3885,16 @@ fn masked_call_line_for(
     line: usize,
     text: &str,
 ) -> String {
+    // #21286: a macro-written test is pinned to its invocation line, which
+    // spells no call. Its call fact holds the expanded line. An expansion with
+    // items of its own may rebind the name and reads as before.
+    if test
+        .generated
+        .as_ref()
+        .is_some_and(|origin| !origin.body_declares_items)
+    {
+        return mask_comments_and_strings(text);
+    }
     match candidates {
         RelatedTestCandidates::Indexed(candidate_index) => {
             candidate_index.masked_call_line(index, test, line, text)
@@ -4011,6 +4024,22 @@ fn imported_own_crate_prefix_is_bound_to_the_library(
     let uses_prefix = super::reveal::flattened_use_paths(&facts.source)
         .iter()
         .any(|import| {
+            // #21285: `use crate::other;` in the entry's own library says
+            // nothing about the entry. Only an import that binds its name, or
+            // a glob that may, needs the proof.
+            if in_src_unit_test
+                && import.path.starts_with("crate::")
+                && !import.path.ends_with('*')
+                && import
+                    .alias
+                    .as_deref()
+                    .or_else(|| import.path.rsplit("::").next())
+                    .map(unraw)
+                    .as_deref()
+                    != Some(caller.name.as_str())
+            {
+                return false;
+            }
             // An absolute `::lib::..` import names the extern crate; it goes
             // through the same proof as the bare-name prefix.
             import
@@ -7912,12 +7941,19 @@ fn test_calls_assoc_entry(
     entry: &AssocEntryHop<'_>,
     index: &RustIndex,
 ) -> bool {
+    // Both readings below need a call of the name; asked first, since the
+    // checks after it read syntax and run for every test of the workspace.
+    if !test.calls.iter().any(|call| call.name == entry.caller.name) {
+        return false;
+    }
     if super::call_identity::is_plain_integration_test(index, test)
         && super::call_identity::owner_is_private_to_its_crate(index, entry.caller)
     {
         return false;
     }
-    spelled_assoc_call_binds_entry_type(test, entry.caller, &entry.identity, index)
+    entry.identity.as_ref().is_some_and(|identity| {
+        spelled_assoc_call_binds_entry_type(test, entry.caller, identity, index)
+    }) || assoc_entry_name::test_calls_entry_by_type_name(test, entry.caller, index)
 }
 
 /// #5334: `test` (or a helper read as one) holds a call fact of `entry` whose
@@ -8317,13 +8353,23 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             });
         }
         index.is_some_and(|index| {
+            // #20378: a `const` or `static` receiver, typed by its item.
+            if let Some(function) = item_receiver::parse_item_request(ty) {
+                return function == test.name
+                    && item_receiver::item_receiver(index, test, name)
+                        .is_some_and(|item| item.type_name == impl_type)
+                    && !root_rebinding::file_respells_type(index, &test.file, impl_type, test);
+            }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
                     && free_fn_returns_tuple_element(index, name, impl_type, element);
             }
             if ty.is_empty() {
                 let head = name;
-                if test_module_rebinds_free_function(index, test, head) {
+                if test_module_rebinds_free_function(index, test, head)
+                    && !(head == impl_type
+                        && own_struct_import::only_names_the_workspace_struct(index, head))
+                {
                     return false;
                 }
                 // #18914: `use super::Name;` names this file's own tuple
@@ -9323,6 +9369,12 @@ fn scoped_receiver_names_type(
                     param_typing,
                     method_return,
                 );
+            }
+            // #20378: `super::NAME.method(..)`.
+            // Any other path, such as the variant `RenameRule::UpperCase`, is
+            // read as an initializer below.
+            if item_receiver::is_anchored_item_path(name) && item_names_type(name, call, factory) {
+                return true;
             }
         }
         // A literal's type is fixed by its own spelling (#17944): `"ab"` is
@@ -11026,15 +11078,26 @@ fn visible_receiver_binding_names_type(
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
-                            || (text.trim() == impl_type && unit_struct(impl_type)))
+                            || (text.trim() == impl_type && unit_struct(impl_type))
+                            // #20378: `let e = NAME;` holds the item's value.
+                            || (matches!(initializer, ast::Expr::PathExpr(_))
+                                && item_names_type(text.trim(), call, factory)))
                 });
             }
         }
         if let Some(function) = ast::Fn::cast(ancestor) {
-            return owner_unrebound() && fn_param_names_type(&function, name, impl_type);
+            // #20378: bound by nothing in the function, `NAME` is an item.
+            return (owner_unrebound() && fn_param_names_type(&function, name, impl_type))
+                || item_names_type(name, call, factory);
         }
     }
     false
+}
+
+/// #20378: whether `path`, read in the function around `call`, names a `const`
+/// or `static` item whose declared type is the owner's.
+fn item_names_type(path: &str, call: &SyntaxNode, factory: &dyn Fn(&str, &str) -> bool) -> bool {
+    item_receiver::item_request(call).is_some_and(|request| factory(&request, path))
 }
 
 /// Whether `name`, bound by one element of the flat tuple pattern of

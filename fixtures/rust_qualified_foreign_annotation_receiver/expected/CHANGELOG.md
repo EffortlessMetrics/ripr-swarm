@@ -23,3 +23,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_qualified_foreign_annotation_receiver (3)
+
+Reason:
+RIPR-SPEC-0114: name the test file and the function behind an unfollowed path (#21363)
+
+Command:
+`cargo xtask goldens bless rust_qualified_foreign_annotation_receiver --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

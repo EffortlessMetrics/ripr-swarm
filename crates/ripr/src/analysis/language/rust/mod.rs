@@ -24,8 +24,10 @@ mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
+mod program_tests;
 mod proof_harness;
 mod repo;
+mod trait_value_tests;
 
 pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 pub(crate) use probes::{
@@ -2477,6 +2479,103 @@ fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
             .contains(&StopReason::HelperIdentityUnresolved)
 }
 
+/// The trait-value half of [`apply_rust_untraced_use_limit`].
+fn apply_rust_trait_value_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    let Some(owner) = probe
+        .owner
+        .as_ref()
+        .and_then(|id| index.functions().iter().find(|function| function.id == *id))
+    else {
+        return false;
+    };
+    // RIPR-SPEC-0240 names the same kind of test with more care and runs
+    // later; where it applies, it keeps the finding.
+    if classify::withhold_implicit_call_gap(&mut finding.clone(), index, None) {
+        return false;
+    }
+    let own_reading: Vec<_> = finding
+        .related_tests
+        .iter()
+        .filter(|test| {
+            !test
+                .relation_reason
+                .is_some_and(classify::is_proximity_only)
+        })
+        .collect();
+    let Some(held) = trait_value_tests::test_holding_the_value(
+        index,
+        owner,
+        &probe.location.file,
+        packages,
+        &own_reading,
+    ) else {
+        return false;
+    };
+    trait_value_tests::apply_limit(finding, &owner.name, &held);
+    true
+}
+
+/// #21363: a finding no test is seen calling, where a test is named like the
+/// owner. That keeps its class's own reading for the package-wide limits
+/// (#11481), but a test named `mul_size_hints` says nothing about the
+/// `size_hint` of another type.
+fn needs_owner_named_trait_limit(finding: &Finding) -> bool {
+    matches!(
+        finding.class,
+        ExposureClass::WeaklyExposed
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::StaticUnknown
+    ) && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && finding
+            .related_tests
+            .iter()
+            .any(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                classify::is_proximity_only(reason)
+                    || reason == crate::domain::RelationReason::OwnerNamedTest
+            })
+        })
+}
+
+/// #21363: a trait method no related test reaches. Its reach is `weak` rather
+/// than `no`, because formatting, an operator or generic code can run it, so
+/// the readings for a missing path never ask about it.
+fn needs_untested_trait_method_limit(finding: &Finding) -> bool {
+    matches!(
+        finding.class,
+        ExposureClass::WeaklyExposed
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::InfectionUnknown
+            | ExposureClass::PropagationUnknown
+    ) && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && finding.related_tests.is_empty()
+}
+
+/// #21363: a `static_unknown` finding whose related tests only share its file
+/// or a name token. No test is seen calling the owner, the same unresolved
+/// negative as with no related test at all.
+fn needs_static_unknown_proximity_limit(finding: &Finding) -> bool {
+    finding.class == ExposureClass::StaticUnknown
+        && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && !finding.related_tests.is_empty()
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason
+                .is_some_and(classify::is_proximity_only)
+        })
+        && !finding
+            .stop_reasons
+            .contains(&StopReason::HelperIdentityUnresolved)
+}
+
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
 /// (#11481) finding's only reach is proximity: every
 /// related test shares the owner's file, module or a name token (an
@@ -2537,6 +2636,14 @@ fn apply_rust_no_static_path_limit(
 ) {
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
+        // Last, so a traced witness is never displaced by these wider ones.
+        if finding.static_limit_kind.is_none() {
+            apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
+        }
+        return;
+    }
+    if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
+        apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2550,7 +2657,7 @@ fn apply_rust_no_static_path_limit(
         }
         return;
     }
-    if needs_static_unknown_reach_limit(finding) {
+    if needs_static_unknown_reach_limit(finding) || needs_static_unknown_proximity_limit(finding) {
         // #19011: a `static_unknown` change with no related test, such as a
         // changed `const` read by a branch condition, names the test a
         // name-only call chain reaches its owner from. The class stays.
@@ -2560,6 +2667,8 @@ fn apply_rust_no_static_path_limit(
                 .or_else(|| transitive_reach.deep_transitive_witness(&owner_name))
         {
             apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
+        } else {
+            apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2618,7 +2727,31 @@ fn apply_rust_no_static_path_limit(
         // #11719: last, so no traced or structural witness is displaced.
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
+    } else if apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions) {
+        replace_witnessed_no_path_infection_summary(finding);
     }
+}
+
+/// Names what a test does that ripr does not follow: it holds a value whose
+/// trait method changed (#21363), or it runs the package's built program
+/// (#21323). Returns whether a limit was named.
+fn apply_rust_untraced_use_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    if apply_rust_trait_value_limit(finding, probe, index, packages) {
+        return true;
+    }
+    if let Some(owner) = owner_name_from_id(&probe.owner, &probe.location.file)
+        && let Some(run) =
+            program_tests::program_run_by_package_tests(index, &probe.location.file, packages)
+    {
+        program_tests::apply_limit(finding, &owner, &run);
+        return true;
+    }
+    false
 }
 
 /// Repo-mode post-classify limits shared by [`repo`].
@@ -2704,7 +2837,7 @@ fn apply_rust_facade_reach_limit(
 
 /// RIPR-SPEC-0114/0117 for a proximity-only `weakly_exposed` finding: the
 /// class stays, and a transitive or macro witness names the limit. The
-/// subprocess and property-macro limits stay `no_static_path`-only.
+/// property-macro limit stays `no_static_path`-only.
 fn apply_rust_proximity_reach_limit(
     finding: &mut Finding,
     probe: &Probe,
@@ -2756,12 +2889,7 @@ fn apply_rust_proximity_reach_limit(
     };
     if let Some(witness) = transitive {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
-        unresolved_reach_next_step(
-            finding,
-            &witness.test_name,
-            &witness.entry_symbol,
-            &owner_name,
-        );
+        transitive_reach_next_step(finding, &witness, &owner_name);
     } else if let Some(witness) = transitive_reach
         .macro_reach_witness(&owner_name)
         .filter(|witness| admits(&witness.test_file, &witness.entry_symbol))
@@ -2779,12 +2907,7 @@ fn apply_rust_proximity_reach_limit(
         transitive_reach.deep_transitive_witness(&owner_name)
     } {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
-        unresolved_reach_next_step(
-            finding,
-            &witness.test_name,
-            &witness.entry_symbol,
-            &owner_name,
-        );
+        transitive_reach_next_step(finding, &witness, &owner_name);
     }
 }
 
@@ -2881,6 +3004,30 @@ fn apply_rust_macro_reach_limit(
         .extend(classify::macro_reach_limitation_detail_lines(
             witness, owner,
         ));
+}
+
+/// The advice for an owner a test reaches only through a caller. TypeScript and
+/// Python findings use the same two sentences (#21293).
+fn transitive_reach_next_step(
+    finding: &mut Finding,
+    witness: &classify::TransitiveWitness,
+    owner: &str,
+) {
+    if witness.via_derive.is_some() {
+        // The test's file applies the derive; no test calls the entry.
+        unresolved_reach_next_step(finding, &witness.test_name, &witness.entry_symbol, owner);
+        return;
+    }
+    replace_unresolved_reach_advice(
+        finding,
+        format!(
+            "No test calls `{owner}` directly, but `{}` uses `{}`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Read `{}` (line {}). If it would not fail when this line is wrong, add a test that would.",
+            witness.test_file.display().to_string().replace('\\', "/"),
+            witness.entry_symbol,
+            witness.test_name,
+            witness.test_line
+        ),
+    );
 }
 
 /// The weak finding's next step and missing lines were the gap's
@@ -3726,6 +3873,25 @@ impl RustAdapter {
         // #13703: keep raw bytes only for files whose indexed text differs;
         // origin capture borrows the rest from the index.
         let loaded_files = origin_sources(loaded_files, &index);
+        // #21287: a helper chain inside a package that is indexed whole does
+        // not need the rest of the workspace, only its declared names.
+        if index_files.len() != analyzable_rust_files.len()
+            && unreadable_unchanged_paths.is_empty()
+            && options.include_unchanged_tests
+            && !matches!(options.mode, AnalysisMode::Instant)
+        {
+            let indexed: BTreeSet<&PathBuf> = index_files.iter().collect();
+            index.package_scope = Some(std::sync::Arc::new(
+                crate::analysis::facts::PackageScope::new(
+                    &options.root,
+                    analyzable_rust_files
+                        .iter()
+                        .filter(|file| !indexed.contains(file))
+                        .cloned()
+                        .collect(),
+                ),
+            ));
+        }
         let property_macro_mentions =
             oracles::PropertyMacroMentionIndex::new(&index, &options.root);
         // #8387: tests this diff adds or changes lead their relation tier.
@@ -3733,7 +3899,8 @@ impl RustAdapter {
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
             &analyzable_changed_files,
             index.tests().iter(),
-        );
+        )
+        .with_helpers(&analyzable_changed_files, index.functions().iter());
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
         // #9278: the scope's shared full-selection index and the lookups
         // derived from it, built once for every finding that searches it.

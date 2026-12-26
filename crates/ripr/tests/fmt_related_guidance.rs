@@ -70,10 +70,11 @@ fn unbound_formatting_guidance_checks_reach_but_direct_calls_stay_direct()
         .as_str()
         .ok_or("missing next step")?;
     assert!(
-        step.contains("check whether it reaches the changed code"),
+        step.contains("ripr cannot tell whether that test would notice this change"),
         "{step}"
     );
-    assert!(step.contains("inspect other existing tests"), "{step}");
+    // The named test holds the changed type, not one of its own by that name.
+    assert!(step.contains("`format_boundary` (src/lib.rs:"), "{step}");
     let rows = fmt["related_tests"]
         .as_array()
         .ok_or("missing related tests")?;
