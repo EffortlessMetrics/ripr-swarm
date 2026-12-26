@@ -83,7 +83,7 @@ concurrency:
 #   - `windows-advisory`: unit targets (`--lib --bins`, the one `test = true`
 #     example) and doctests, twice, then the verdict over all parts.
 #
-# The three name patterns are complementary, so no integration target can
+# The three name expressions are complementary, so no integration target can
 # fall between them. The summarizer still does not take the split on trust:
 # it refuses a target that two parts both ran, and it checks every sample
 # against the executables `cargo test --workspace --no-run` built
@@ -117,21 +117,25 @@ jobs:
     name: windows-advisory-integration-${{ matrix.part }}
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # Above the step deadlines below (15+45+30+65+65+45), which bound the work.
+    # Above the step deadlines below (15+5+45+30+65+65+45), which bound the work.
     # Measured on 2026-11-21, a slow night: 19 to 23 minutes per sample.
     timeout-minutes: 280
     strategy:
       fail-fast: false
       matrix:
         include:
-          # `[a-c]*`, `[d-o]*` and `[!a-o]*` are complementary: the first two
-          # are exactly `[a-o]*`. Change them only as a set.
+          # Regular expressions over target names, read by the "Select this
+          # part's integration targets" step. They are complementary: a target
+          # goes by its first letter, except the `suite_*` programs of
+          # `crates/ripr/tests` (#12914), which go with the letters of the
+          # files they hold so that no part gets all of them. Change them only
+          # as a set.
           - part: a-c
-            pattern: "[a-c]*"
+            pattern: "^([a-c]|suite_(a_b|c)$)"
           - part: d-o
-            pattern: "[d-o]*"
+            pattern: "^([d-o]|suite_(d_f|g_i|j_l|m|n_p)$)"
           - part: rest
-            pattern: "[!a-o]*"
+            pattern: "^(?!suite_(a_b|c|d_f|g_i|j_l|m|n_p)$)[^a-o]"
     env:
       # The same filter as the other half of each sample, so one sample has one filter.
       ACL_SKIPS: --skip denies_creation --skip denying_subdirectories --skip real_unreadable_subtree
@@ -167,6 +171,23 @@ jobs:
         run: |
           cargo build -p xtask && mkdir -p target/advisory-run && cp target/debug/xtask.exe target/advisory-run/xtask.exe
 
+      # A `--test` name pattern also selects targets that `test = false`
+      # switches off, such as the files `crates/ripr/tests/suite_*.rs` mount
+      # (#12914), and would run their tests a second time as separate
+      # programs. So each part names its targets: the integration targets
+      # Cargo tests by default whose name matches the part's expression. An
+      # empty list fails here, and `${TEST_ARGS:?}` stops each later command
+      # when this step did not set it, because `cargo test` with no `--test`
+      # runs every target.
+      - name: Select this part's integration targets
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          select_targets() { cargo metadata --no-deps --format-version 1 --locked | jq -r --arg re "$PATTERN" --arg package "$1" '[.packages[] | select($package == "" or .name == $package) | .targets[] | select(.kind == ["test"] and .test) | .name | select(test($re))] | unique | map("--test " + .) | join(" ")' | tr -d '\r'; }
+          all="$(select_targets "")"; ripr="$(select_targets ripr)"
+          if [ -z "$all" ] || [ -z "$ripr" ]; then echo "::error::no integration target matches part $PART"; exit 1; fi
+          { echo "TEST_ARGS=$all"; echo "RIPR_TEST_ARGS=$ripr"; } >> "$GITHUB_ENV"
+
       # `--workspace` on every invocation of the split, so Cargo resolves the
       # same features as the unsplit `cargo test --workspace` and the parts
       # run the targets that build would have run.
@@ -175,7 +196,7 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/windows-integration-$PART-build.log" --status "target/windows-integration-$PART-build.status" -- cargo test --workspace --no-run --test "$PATTERN" || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/windows-integration-$PART-build.log" --status "target/windows-integration-$PART-build.status" -- cargo test --workspace --no-run ${TEST_ARGS:?} || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
 
       # The help-proof harness (`xtask/tests/common/ripr_help.rs`) asks Cargo
       # for `cargo build -p ripr --bin ripr --locked --offline --jobs 1`
@@ -200,14 +221,14 @@ jobs:
         timeout-minutes: 65
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run1.log" --status "target/windows-integration-$PART-run1.status" -- cargo test --workspace --no-fail-fast --test "$PATTERN" -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run1.log" --status "target/windows-integration-$PART-run1.status" -- cargo test --workspace --no-fail-fast ${TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       - name: Run this part's integration tests (advisory, run 2)
         if: ${{ !cancelled() }}
         timeout-minutes: 65
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run2.log" --status "target/windows-integration-$PART-run2.status" -- cargo test --workspace --no-fail-fast --test "$PATTERN" -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 60 --log "target/windows-integration-$PART-run2.log" --status "target/windows-integration-$PART-run2.status" -- cargo test --workspace --no-fail-fast ${TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # Feature-combination testing (#2400, #16036): this part's `ripr`
       # integration targets with the Rust-only feature set. One step of
@@ -224,7 +245,7 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/nofeatures-test-$PART.log" --status "target/nofeatures-test-$PART.status" -- cargo test -p ripr --no-default-features --features lang-rust --no-fail-fast --test "$PATTERN" -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/nofeatures-test-$PART.log" --status "target/nofeatures-test-$PART.status" -- cargo test -p ripr --no-default-features --features lang-rust --no-fail-fast ${RIPR_TEST_ARGS:?} -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # `always()`, so a cancelled or cut job still hands over what it wrote:
       # the summarizer then names the missing or truncated part itself.
@@ -253,8 +274,8 @@ jobs:
     needs: windows-advisory-integration
     if: ${{ !cancelled() && !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # The hosted maximum. The cargo step deadlines below sum to 455 minutes
-    # (15+15+45+20+15+45+115+95+20+20+25+25: checks, runner build,
+    # The hosted maximum. The cargo step deadlines below sum to 480 minutes
+    # (15+15+45+20+15+45+115+95+20+20+25+50: checks, runner build,
     # no-default-features unit tests and doctests, the test-binary build, both unit runs, both
     # doctest runs, real-ACL and file-policy), more than any job may run, so
     # they cannot all be exhausted in one night. A night that does is cancelled
@@ -452,15 +473,13 @@ jobs:
       # fact is that the job mixes both selections, so the build is paid
       # explicitly here.
       #
-      # `cargo test -p xtask --no-run` is the facade command's own build
-      # selection: both select the xtask package with its default features and
-      # targets. The facade's only extra Cargo arguments are the TESTNAME
-      # positional and the harness flags after `--`; a test-name filter changes
-      # which tests run, never what Cargo compiles (`preparation_args_identity`
-      # in `xtask/src/policy/file_policy.rs` asserts the same invariant, and xtask
-      # has no lib target, so there are no doctests). `--bin xtask` is
-      # deliberately absent because the facade command selects the whole
-      # package. The step runs under `!cancelled()` with its own 25-minute budget
+      # `cargo test -p xtask --no-run` is the build selection the facade step
+      # below takes its test executable from: the xtask package with its
+      # default features and targets (`preparation_args_identity` in
+      # `xtask/src/policy/file_policy.rs` asserts that a test-name filter
+      # changes which tests run, never what Cargo compiles, and xtask has no
+      # lib target, so there are no doctests). `--bin xtask` is deliberately
+      # absent because the facade step selects the whole package. The step runs under `!cancelled()` with its own 25-minute budget
       # and fails closed: a failed or timed-out warm-up fails this step and the
       # job, while the facade and admission steps still run under their own
       # `!cancelled()` guards and admission still refuses missing evidence. The
@@ -477,14 +496,49 @@ jobs:
         shell: bash
         run: cargo test -p xtask --no-run
 
+      # The facade runs from a copy of the test executable, not through `cargo
+      # test` (#12668). The file-policy check inside it resolves `covered_by`
+      # pointers with its own Cargo builds, and one of those selections
+      # (`cargo test -p xtask --bin xtask <name> --no-run`) relinks the `xtask`
+      # test executable. Windows cannot overwrite a running image, so when the
+      # facade was that executable the link failed with `rust-lld: error:
+      # failed to write output ... xtask-da2d1b7309f356a7.exe: permission
+      # denied` (runs 49982640112, 50448077864, 51254965748: facade status
+      # 101). The copy leaves Cargo free to rewrite its own output. The copy is
+      # taken from `cargo test -p xtask --no-run`, the build the warm-up step
+      # above just paid for, so it is the executable `cargo test -p xtask`
+      # would have run; a `test <name> ... ok` row from it is the same
+      # observation the admission below reads.
+      #
+      # Cargo's `[env]` table does not reach a directly started executable, so
+      # the step sets the scratch directory `.cargo/config.toml` gives every
+      # `cargo test` child (`target`, absolute).
+      #
+      # The deadlines cover the builds as measured, not as hoped: on the nights
+      # the link did not fail first, the check's own Cargo builds took 13 to 19
+      # minutes (51516536063: 726 s for the `ripr` selection alone, then the
+      # 20-minute wrapper expired inside the `xtask` one; 51254965748: 628 s +
+      # 361 s + 149 s before the failed link), because `-p ripr` and `-p xtask`
+      # unify dependency features differently from the `--workspace` builds
+      # earlier in this job and nothing before this step builds them. The
+      # facade child's own deadline is `RIPR_TOOL_BUILD_TIMEOUT_SECS` (floor 30
+      # minutes); 40 minutes sits under the 45-minute wrapper so a slow night
+      # ends in the child's named diagnostic, and the wrapper sits under the
+      # 50-minute step limit.
       - name: Admit retained file-policy evidence (#5044)
         if: ${{ !cancelled() }}
-        timeout-minutes: 25
+        timeout-minutes: 50
         shell: bash
+        env:
+          RIPR_TOOL_BUILD_TIMEOUT_SECS: "2400"
         run: |
           mkdir -p target target/ripr/reports
-          rm -f target/ripr/reports/file-policy.md target/ripr/reports/file-policy.subject.json
-          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/file-policy-facade.log --status target/file-policy-facade.status -- cargo test -p xtask tests::policy_checker_facade_runs_current_repo_checks -- --exact --nocapture
+          rm -f target/ripr/reports/file-policy.md target/ripr/reports/file-policy.subject.json target/advisory-run/xtask-policy-facade.exe
+          facade_exe="$(cargo test -p xtask --no-run --message-format=json-render-diagnostics | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "xtask" and (.target.kind | index("bin")) and .executable != null) | .executable' | tail -n 1)"
+          [ -n "$facade_exe" ] || { echo "::error::cargo test -p xtask --no-run named no xtask test executable"; exit 1; }
+          cp -- "$facade_exe" target/advisory-run/xtask-policy-facade.exe
+          root="$(pwd -W)"
+          TEMP="$root/target" TMP="$root/target" TMPDIR="$root/target" target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 45 --log target/file-policy-facade.log --status target/file-policy-facade.status -- "$root/target/advisory-run/xtask-policy-facade.exe" tests::policy_checker_facade_runs_current_repo_checks --exact --nocapture
           target/advisory-run/xtask.exe windows-advisory-file-policy-evidence \
             --report target/ripr/reports/file-policy.md \
             --subject target/ripr/reports/file-policy.subject.json \

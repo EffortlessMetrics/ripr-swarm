@@ -90,9 +90,15 @@ Details: [CI strategy](CI.md), generated workflow section.
 What to expect on the first pull request:
 
 - **Where the result is.** The `RIPR advisory reports` check. Read its job
-  summary first, then the `ripr-reports` artifact it links. On a
-  same-repository pull request with Rust findings the workflow also posts
-  one summary comment and updates it on every push.
+  summary first, then the `ripr-reports` artifact it links. By default, the
+  workflow posts one summary comment for eligible findings and updates it
+  on later pushes to the same pull request. Fork and Dependabot pull
+  requests skip the comment.
+- **Which findings appear.** A pull request that changes only Python,
+  TypeScript or JavaScript can get a summary comment and changed-line
+  annotations. If it also changes Rust production code, those two surfaces
+  show Rust findings. Look for the other languages in the job summary and
+  in `ripr/pr/check.json` in the artifact.
 - **Permissions.** The workflow asks for three, and two are optional:
 
   | Permission | Used for | To do without it |
@@ -287,11 +293,13 @@ and `RIPR_GATE_BASELINE` variables. For GitLab, `ripr init --ci gitlab` writes
 `.gitlab-ci.yml` with one `ripr-advisory` job that runs only on merge-request
 pipelines and has `allow_failure: true`, so it never blocks a merge request. It
 runs `ripr check` and `ripr review-comments` and keeps `target/ripr/` as a job
-artifact for 14 days. It does not post merge-request comments, render SARIF, or
+artifact for 14 days. If the repository already has its own `.gitlab-ci.yml`,
+init writes nothing and tells you how to add the job from a separate file with
+`include:`; `--force` would replace your whole pipeline. It does not post merge-request comments, render SARIF, or
 configure gate modes. For a merge request from a fork, it fetches the target
 project's branch as the diff base. It needs no secrets (only public release downloads), so
 keep protected CI/CD variables out of merge-request pipelines. To turn it off, delete
-the `ripr-advisory` job from `.gitlab-ci.yml`; "Rolling back" below is GitHub-only.
+the `ripr-advisory` job (or its `include:` entry) from `.gitlab-ci.yml`; "Rolling back" below is GitHub-only.
 Details: [CI strategy](CI.md).
 
 ## Rolling back

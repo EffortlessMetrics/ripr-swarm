@@ -1,0 +1,11 @@
+# #20778: header spellings the LSP base protocol allows (any-case names,
+# any-case or absent UTF-8 charset, unknown headers) start an editor
+# session instead of ending it with one -32700.
+[[extend]]
+id = "RIPR-SPEC-0129"
+tests = [
+  "crates/ripr/tests/lsp_lifecycle.rs::allowed_header_spellings_start_the_session",
+  "crates/ripr/src/lsp/frame_recovery/headers/tests.rs::a_conformant_header_is_left_as_sent",
+  "crates/ripr/src/lsp/frame_recovery/headers/tests.rs::headers_the_protocol_allows_are_reduced_to_content_length",
+  "crates/ripr/src/lsp/frame_recovery/headers/tests.rs::headers_the_codec_must_still_refuse_keep_their_bytes",
+]

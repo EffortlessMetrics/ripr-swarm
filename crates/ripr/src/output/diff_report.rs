@@ -334,10 +334,8 @@ pub(crate) fn build_diff_report(
             .preview_language_advisories
             .iter()
             .map(|advisory| {
-                let analyzed = advisory.analyzed(
-                    &output.language_runs,
-                    &output.dispatched_preview_languages,
-                );
+                let analyzed =
+                    advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages);
                 {
                     let nested = crate::output::nested_python_preview::disclosure_from_advisory(
                         advisory,
@@ -360,11 +358,10 @@ pub(crate) fn build_diff_report(
                         enabled: advisory.enabled,
                         analyzed,
                         category: "preview_language_advisory",
-                        why: if analyzed {
-                            "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean".to_string()
-                        } else {
-                            advisory.unaudited_why(&output.language_runs)
-                        },
+                        why: advisory.report_why(
+                            &output.language_runs,
+                            &output.dispatched_preview_languages,
+                        ),
                         nested_packages,
                         nested_packages_with_changes,
                         suggested_check_root,

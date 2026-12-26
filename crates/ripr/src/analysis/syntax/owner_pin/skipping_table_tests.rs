@@ -230,3 +230,60 @@ fn a_body_fingerprint_follows_the_text_exactly() {
     );
     assert_ne!(BodyFingerprint::of("é"), BodyFingerprint::of("ab"));
 }
+
+/// #20274: a loop supplies no value of a name the test reads only under a
+/// block import outside the loop; any other read keeps the column.
+#[test]
+fn a_name_read_only_from_a_block_import_has_no_loop_column() {
+    let column = |body: &str| {
+        constant_table_column(&format!("fn rows() {{\n    {body}\n}}\n"), "x").is_some()
+    };
+    let sibling = "{ use k::x; assert_eq!(cut(x), 3); }";
+    for (label, body) in [
+        ("loop after", format!("{sibling} for x in [0, 1] {{}}")),
+        ("loop before", format!("for x in [0, 1] {{}} {sibling}")),
+        (
+            "nested block under the import",
+            "{ use k::x; { assert_eq!(cut(x), 3); } } for x in [0, 1] {}".into(),
+        ),
+        (
+            "grouped import",
+            "{ use k::{x, y}; assert_eq!(cut(x), 3); } for x in [0, 1] {}".into(),
+        ),
+    ] {
+        assert!(!column(&body), "{label}");
+    }
+    for (label, body) in [
+        (
+            "read in the loop",
+            "for x in [0, 1] { assert_eq!(cut(x), 0); }".into(),
+        ),
+        (
+            "read in the loop beside an imported read",
+            format!("{sibling} for x in [0, 1] {{ assert_eq!(cut(x), 0); }}"),
+        ),
+        (
+            "import inside the loop",
+            "for x in [0, 1] { { use k::x; assert_eq!(cut(x), 3); } }".into(),
+        ),
+        (
+            "read outside the importing block",
+            "{ use k::x; } assert_eq!(cut(x), 3); for x in [0, 1] {}".into(),
+        ),
+        ("no read at all", "{ use k::x; } for x in [0, 1] {}".into()),
+        (
+            "glob import",
+            "{ use k::*; assert_eq!(cut(x), 3); } for x in [0, 1] {}".into(),
+        ),
+        (
+            "conditional import",
+            "{ #[cfg(all())] use k::x; assert_eq!(cut(x), 3); } for x in [0, 1] {}".into(),
+        ),
+        (
+            "macro handed the name",
+            "{ use k::x; zero!(x); assert_eq!(cut(x), 0); } for x in [0, 1] {}".into(),
+        ),
+    ] {
+        assert!(column(&body), "{label}");
+    }
+}

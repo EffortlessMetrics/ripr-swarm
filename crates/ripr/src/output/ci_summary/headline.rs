@@ -45,11 +45,10 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
                 .into(),
         );
     }
-    let count = digest.changed.len();
     if let Some(row) = digest.changed.first() {
-        let noun = if count == 1 { "spot" } else { "spots" };
         lines.push(format!(
-            "**{count} changed-behavior {noun} where the tests may not notice a wrong result.**"
+            "**{} where the tests may not notice a wrong result.**",
+            digest.changed_spots()
         ));
         let (file, line) = crate::output::review_comments::digest::row_location(row);
         let place = format!("{}:{line}", clean(&file));
@@ -83,6 +82,17 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
             let command = crate::output::evidence_record::displayed_repair_start(command);
             lines.push(format!("- Next step: {}", code_span(&command)));
         }
+    }
+    // Cards with no test to suggest: counted apart, never as weak spots (#20318).
+    if let (Some(count), Some(row)) = (digest.no_suggestion_line(), digest.no_suggestion.first()) {
+        lines.push(format!("**{count}.**"));
+        let (file, line) = crate::output::review_comments::digest::row_location(row);
+        let place = code_span(&format!("{}:{line}", clean(&file)));
+        match row["owner"].as_str() {
+            Some(owner) => lines.push(format!("- First: {place} in {}", code_span(&clean(owner)))),
+            None => lines.push(format!("- First: {place}")),
+        }
+        lines.push("- Next step: review that change and its tests by hand; the reason is in the full report.".into());
     }
     let notes = digest.notes();
     if digest.is_clean() {

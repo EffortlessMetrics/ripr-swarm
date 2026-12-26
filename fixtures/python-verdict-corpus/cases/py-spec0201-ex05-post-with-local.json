@@ -1,0 +1,49 @@
+{
+  "case_id": "py-spec0201-ex05-post-with-local",
+  "subject_id": "authored-py-pytest-spec-controls",
+  "diff": "cases/py-spec0201-ex05-post-with-local.diff",
+  "anchor": {
+    "file": "demo/prepared.py",
+    "line": 3
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "return_value",
+  "test_shape": "pytest_module_function_builds_local_instance",
+  "hard_case": "the test calls a module function that stores the class instance in a local",
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.5, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return body.lower()",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests/test_prepared.py::test_post",
+        "equivalence_review": "The edit changes the exact value the test asserts."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "RIPR-SPEC-0201 example 5 keeps `no_static_path` without a named limitation. Only `post` constructs `PreparedRequest`, and its local binding prevents single-return evaluation. The edit lowers the body and fails the assertion of `\"OK\"`.",
+  "labeling_observation": {
+    "ripr_commit": "8f379ea2af5a",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "no_static_path"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0201#5"
+  ],
+  "record_evidence": true
+}

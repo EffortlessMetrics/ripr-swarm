@@ -22,6 +22,16 @@ pub(crate) fn exact_changed_line(row: &Value) -> bool {
             .is_some_and(|s| !s.trim().is_empty())
 }
 
+/// A card with no test to suggest: a present `gap_state` other than
+/// `actionable` (a static limitation). The annotations print the same card
+/// as a notice, not a warning, and the publish plan never posts it inline.
+/// A card with no `gap_state` keeps its reading as a gap (#20318).
+pub(super) fn offers_no_test(row: &Value) -> bool {
+    row.get("gap_state")
+        .and_then(Value::as_str)
+        .is_some_and(|state| state != "actionable")
+}
+
 /// A report rendered by `review-comments --gap-ledger`. Its cards come from
 /// a gap ledger, not seams: each is anchored at its record's line with
 /// `gap_record_anchor`, and first-pr already reads them as the pull
@@ -156,6 +166,25 @@ pub(crate) fn bounded_report(report: &Value) -> bool {
             .iter()
             .any(|key| scope.get(*key).is_some_and(|v| v.as_u64() != Some(0)))
         || cap_may_hide_changed_lines(scope)
+}
+
+/// How many findings the item limit left out of the report altogether, when
+/// one of them may sit on a changed line (#20325). `None` when there is none
+/// or the count is unreadable. The flag says the count is a minimum: the
+/// analysis also stopped before evaluating every seam.
+pub(super) fn cap_omitted_findings(report: &Value) -> Option<(u64, bool)> {
+    let scope = &report["analysis_scope"];
+    let count = scope["cap_omitted_seams"]
+        .as_u64()
+        .filter(|count| *count > 0 && cap_may_hide_changed_lines(scope))?;
+    let minimum = ["budget_stopped_seams", "unevaluated_seams"]
+        .iter()
+        .any(|key| {
+            scope
+                .get(*key)
+                .is_some_and(|value| value.as_u64() != Some(0))
+        });
+    Some((count, minimum))
 }
 
 /// A cap that dropped seams hides something from a pull-request reader only
