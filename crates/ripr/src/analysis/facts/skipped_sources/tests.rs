@@ -1,4 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::skipped_rust_sources;
 use crate::analysis::facts::model::RustIndex;
 use std::path::{Path, PathBuf};
