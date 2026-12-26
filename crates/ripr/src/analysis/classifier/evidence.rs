@@ -363,6 +363,7 @@ impl ClassifiedProbeEvidence {
             &context.related_tests,
             context.owner_fn,
             context.diff_touched,
+            Some(context.index),
             || {
                 context
                     .owner_fn
