@@ -368,6 +368,10 @@ impl ConsumptionRecord {
         Ok(())
     }
 
+    pub(super) fn aggregate(&self) -> &str {
+        &self.aggregate
+    }
+
     pub(super) fn before_channel_execution(&self) -> bool {
         self.state == State::ExecutionStarted
             && !self.credentials_requested
