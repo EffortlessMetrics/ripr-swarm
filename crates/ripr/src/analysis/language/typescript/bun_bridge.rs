@@ -1453,6 +1453,7 @@ pub(crate) fn bun_cross_language_finding_for_changed_rust_line_with_profile(
         superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
+        base_file: None,
     })
 }
 

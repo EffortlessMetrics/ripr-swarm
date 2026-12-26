@@ -4713,6 +4713,7 @@ fn classify_change_for_owner_inner<'a>(
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
+        base_file: None,
     };
     if presentation_allowed && finding.canonical_gap.is_some() {
         let (presented_family, presented_delta) = super::probe_shape::presented_python_shape(

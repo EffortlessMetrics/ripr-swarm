@@ -1205,6 +1205,7 @@ fn sample_finding(oracle_kind: OracleKind, oracle_strength: OracleStrength) -> F
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

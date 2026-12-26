@@ -107,6 +107,7 @@ fn boundary_weak_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -462,6 +463,28 @@ fn only_a_candidate_current_finding_is_actionable_and_others_disclose_why() {
         removed.source_currentness_disclosure().as_deref(),
         Some("base_deleted \u{2014} base-side evidence, not a candidate edit target (old line 15)")
     );
+    // #18014: in a renamed file the old line is named with the old path.
+    let renamed = |path: &str| {
+        edited(|finding| {
+            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.base_line = Some(15);
+            finding.base_file = Some(path.into());
+        })
+    };
+    assert_eq!(
+        renamed("src/old.rs")
+            .source_currentness_disclosure()
+            .as_deref(),
+        Some(
+            "base_deleted \u{2014} base-side evidence, not a candidate edit target (old line 15 of `src/old.rs`)"
+        )
+    );
+    assert_eq!(
+        renamed("src/a`b\n.rs").old_line_text().as_deref(),
+        Some("old line 15 of `src/a'b\\n.rs`")
+    );
+    let path_without_line = edited(|finding| finding.base_file = Some("src/old.rs".into()));
+    assert_eq!(path_without_line.old_line_text(), None);
     let current_with_line = edited(|finding| finding.base_line = Some(15));
     assert_eq!(current_with_line.source_currentness_disclosure(), None);
 }

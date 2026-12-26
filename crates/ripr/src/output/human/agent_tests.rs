@@ -67,6 +67,7 @@ pub(super) fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

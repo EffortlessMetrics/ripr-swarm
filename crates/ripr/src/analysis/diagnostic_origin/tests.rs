@@ -69,6 +69,7 @@ fn finding_on(
         superseded_alignment_reason: None,
         source_currentness: currentness,
         base_line: None,
+        base_file: None,
     }
 }
 

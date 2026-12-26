@@ -82,6 +82,7 @@ fn finding(
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -156,6 +157,7 @@ fn finding_with_evidence(rows: Vec<RelatedTest>, evidence: &[&str]) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

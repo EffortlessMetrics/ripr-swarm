@@ -562,9 +562,15 @@ fn brief_gap_text_names_the_old_line_of_removed_code() -> Result<(), String> {
     }
     document["item"]["source_currentness"] = json!("base_deleted");
     document["item"]["base_line"] = json!(15);
-    let text = brief_text_of(document)?;
+    let text = brief_text_of(document.clone())?;
     if !text.contains("static_limitation: none; source: base_deleted (old line 15)\n") {
         return Err(format!("old line missing:\n{text}"));
+    }
+    // #18014: the old path of a renamed file is named with the line.
+    document["item"]["base_file"] = json!("src/old.rs");
+    let text = brief_text_of(document)?;
+    if !text.contains("source: base_deleted (old line 15 of src/old.rs)\n") {
+        return Err(format!("old path missing:\n{text}"));
     }
     Ok(())
 }

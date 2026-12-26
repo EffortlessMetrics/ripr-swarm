@@ -1121,6 +1121,15 @@ pub struct Finding {
     /// older artifact deserializes as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_line: Option<usize>,
+    /// Old path of the file `base_line` counts in, when the diff itself says
+    /// the file was renamed (#18014). The path is spelled as the diff spells
+    /// it. Set only together with `base_line`: `None` for a file that kept its
+    /// path, and for a diff that states no rename, where the old path is not
+    /// guessed. `probe.location.file` stays the current path.
+    /// Omitted from serialized `Finding` when `None`; a missing field in an
+    /// older artifact deserializes as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_file: Option<PathBuf>,
     /// Typed analysis scope of the run that produced this finding (#5531).
     /// Required in every construction (no `Default` is applied by struct
     /// literals), so a producer must state its scope; repo-mode producers
@@ -1407,6 +1416,28 @@ impl Finding {
             && self.static_limit_kind == Some(super::StaticLimitKind::ProofHarnessNotEvaluated)
     }
 
+    /// The words every prose surface uses for the old position of removed code:
+    /// `old line N`, followed by the old path when the diff renamed the file
+    /// (#18014). `None` when the producer named no old line.
+    pub fn old_line_text(&self) -> Option<String> {
+        let line = self.base_line?;
+        let Some(file) = &self.base_file else {
+            return Some(format!("old line {line}"));
+        };
+        // Quoted as code, so Markdown cannot read `__init__` as emphasis; a
+        // control character or backtick in a name cannot end the line or span.
+        let mut name = String::new();
+        for character in file.to_string_lossy().chars() {
+            match character {
+                '`' => name.push('\''),
+                '\\' if cfg!(windows) => name.push('/'),
+                other if other.is_control() => name.extend(other.escape_default()),
+                other => name.push(other),
+            }
+        }
+        Some(format!("old line {line} of `{name}`"))
+    }
+
     /// The one sentence every surface uses to say a finding is not a
     /// candidate edit target (#11905). `None` for a candidate-current finding.
     /// Human, hover and any later renderer take the wording from here so a
@@ -1426,8 +1457,8 @@ impl Finding {
             "source currentness not established, not a candidate edit target"
         };
         let old_line = self
-            .base_line
-            .map(|line| format!(" (old line {line})"))
+            .old_line_text()
+            .map(|text| format!(" ({text})"))
             .unwrap_or_default();
         Some(format!(
             "{} \u{2014} {reason}{old_line}",

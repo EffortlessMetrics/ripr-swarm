@@ -55,6 +55,7 @@ fn finding(language: Option<LanguageId>) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
         analysis_scope: crate::domain::AnalysisScope::Diff,
     }
 }

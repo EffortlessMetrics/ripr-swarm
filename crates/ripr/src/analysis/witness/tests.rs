@@ -187,6 +187,7 @@ impl FindingSpec {
             superseded_alignment_reason: None,
             source_currentness: self.source_currentness,
             base_line: None,
+            base_file: None,
         }
     }
 }

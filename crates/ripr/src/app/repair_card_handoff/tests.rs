@@ -984,6 +984,7 @@ fn rust_producer_gap_does_not_bind_a_seam_witness_by_id_coincidence() -> Result<
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     };
     if witness_from_findings(
         std::slice::from_ref(&finding),
@@ -1083,6 +1084,7 @@ pub(crate) fn producer_gap_finding(
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

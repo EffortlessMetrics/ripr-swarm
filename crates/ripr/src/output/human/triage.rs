@@ -2229,8 +2229,8 @@ fn no_selection_mix(omitted: &[&Finding]) -> NoSelectionMix {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding keeps `:line`.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding.probe.location.line),
     }
 }
