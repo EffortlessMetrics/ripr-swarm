@@ -269,9 +269,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
    no rebinding, no function or class body binding the same name and no
    assignment to an `ANY` attribute. An enum member or project constant named
-   `ANY`, a conditional or function-local import, a hand-written matcher
-   object and a display that mixes `ANY` with pinned values keep the exact
-   reading. A comparison chain that mixes `==` with any
+   `ANY`, a conditional or function-local import and a display that mixes
+   `ANY` with pinned values keep the exact reading. A hand-written matcher
+   object reads the same way as `ANY` only when the test file itself proves
+   it permissive: a module-level class bound once, with no nested scope
+   binding the same name, whose single `__eq__` body is exactly
+   `return True` or `return isinstance(other, ...)`, used directly
+   (`f(2) == Anything()`) or through a module name bound once to an instance
+   of it (`IS_INT = IsInt()`). An imported matcher, a value-comparing or
+   multi-statement `__eq__`, a class with no `__eq__`, and a rebound matcher
+   class or instance name keep the exact reading. A comparison chain that mixes `==` with any
    other operator (`int('1') == 1 < parse('x')`) also assigns
    `relational_check` / weak: the operand the owner result sits in may be
    compared only by the other operator.
@@ -1522,7 +1529,24 @@ string; no bracket is open across lines at the changed line or the rebinding
 first later line that mentions the name (a `#` inside a string is not a
 comment) rebinds it at the same depth, on one line, without reading it. Its
 missing-check text says the changed value is replaced before it is read,
-instead of asking for another assertion on the same output. A free-function owner's identity, delta-token and
+instead of asking for another assertion on the same output. A changed store
+into an item or attribute of a parameter (`d["a"] = n` to `d["a"] = n + 1`), a
+module-level object built by a literal, a name declared `global`, or a local
+nothing later mentions reaches no result either when the owner does not read
+the stored slot back, so it earns no result credit (#17962). The proof fails
+open to the existing credit: the store is one one-line statement of the owner's
+own body, both versions store to the same slot (or to two string keys of one
+dict), neither value calls code, and an operator only one version applies has
+number operands in every related call. An augmented store (`d["a"] += n`)
+also needs the value it adds to to be a number, written by the owner or in the
+object the test hands over, because `+=` on any other object may change it in
+place under its other names. Every related test that runs the owner
+must also be unable to see the store: it hands over an object it builds in
+place and reads no more than other keys of it, or nothing after the call runs
+code or names it. A test naming a same-module caller of the owner, a same-file
+test helper that calls the owner, an object whose class intercepts the store or
+is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
+call. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -2527,7 +2551,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
-    `addopts`) withholds credit for its scope. The detailed report directs the
+    `addopts`) withholds credit for its scope. One hook is read: a plain
+    undecorated `def pytest_collect_file(...)` whose body names no other
+    collection switch is inert (#20293), because pytest calls every
+    implementation of that hook and keeps every collector returned, so it can
+    add items for another file type and cannot stop a test module from being
+    collected. A decorated one (a hook wrapper may replace the combined
+    result), an assigned one or one held by a class still withholds credit. The detailed report directs the
     reader to check collection with `python -m pytest --collect-only -q`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
@@ -2582,6 +2612,34 @@ mutant calibrates the rule; ripr reports only the static shape.
     its `__test__` binding is unseen. A space-separated value of a known
     value-taking option (`--junitxml`, `--html`, `--log-file`,
     `--basetemp`, ...) is not treated as a positional path.
+    A skip raised by setup code controls the test the same way (#17964): a
+    fixture the test requests by parameter or `usefixtures`, an autouse
+    fixture of its module, its class or a chain `conftest.py`, a
+    `setup_module` / `setup_function` hook, a `setup_method` / `setUp` /
+    `setUpClass` / `setup_class` hook of the test's own class, and a chain
+    conftest's `pytest_runtest_setup` hook, when a top-level statement of
+    that body, before any `yield`, calls `pytest.skip(...)`,
+    `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
+    not always present. The finding is `static_unknown` with
+    `test_activation_unresolved`. A skip under an `if`, in a `try` or in a helper
+    the setup code calls, a hook inherited from a base class, and a fixture
+    the test does not run under control nothing. A test inherited from a mixin
+    in another module is read under the module that collects it: the setup
+    code of the module that writes the body does not run for it.
+    A fixture name means the definition pytest runs: the nearest of the
+    test's class, its module and each `conftest.py` upwards. A skipping
+    fixture that a nearer one replaces controls nothing, unless its
+    replacement requests its own name (`def gate(gate):`), directly or
+    through another fixture. A direct parametrize value replaces the fixture
+    of its name; an `indirect` one still runs it. A setup hook that a later
+    `def` of the same name replaces does not run. A definition replaces the outer ones only when nothing later in
+    its scope rebinds its name, no second decorator wraps it and its body
+    does not call `getfixturevalue`. A name that a nearer class or module may
+    bind in a way this read does not follow (an import, an `if`, an
+    assignment, a base class) replaces nothing, so the outer skip still
+    counts. `setup_module` in a conftest, `pytest_runtest_setup` in a test
+    module and `pytestmark` in a conftest have no effect in pytest and
+    control nothing.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
@@ -3268,6 +3326,22 @@ mutant calibrates the rule; ripr reports only the static shape.
     blocks nothing, so a module that writes only its own instance
     attributes and never imports the class keeps the card. The finding
     stays `weakly_exposed`; only the repair placement is withheld.
+
+35. **A literal environment fallback depends on a known key state** (#13723).
+    For a single changed string default returned by `os.environ.get`, a test
+    that supplies the same key with the built-in `monkeypatch.setenv` may
+    pass the same exact return assertion before and after the edit. The
+    finding is `weakly_exposed` and names the absent key as the missing
+    input. A test that explicitly removes the key with
+    `monkeypatch.delenv(key, raising=False)` earns `exposed` when its exact
+    assertion distinguishes the two returns. The read accepts a direct
+    lookup or one unformatted lookup surrounded by constant f-string text.
+    It requires a single related test, a literal key and values, an
+    unshadowed fixture, and a direct zero-argument call to an owner that
+    does nothing besides return the value. Other keys, ambient environment
+    values, configured plugins, uncertain fixture registrations, rebound
+    owner names and non-discriminating absent-key pins keep
+    the imported-name limitation.
 
 ### Verdict ladder
 
