@@ -53,8 +53,8 @@ pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate block
 pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
 
 /// The warning that marks a calibrated-gate block caused by the review cap
-/// dropping seams that may sit on changed lines (#21204).
-pub(crate) const CAP_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the review cap left changed-line seams out of the gate input: no decision was made for them, so the listed decisions are not evidence that the whole change is tested; split the change, or run in a mode that does not block on unjudged changes";
+/// dropping seams that a card would place on a changed line (#21204).
+pub(crate) const CAP_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the review cap left seams in the changed code out of the gate input: no decision was made for them, so the listed decisions are not evidence that the whole change is tested; split the change, or run in a mode that does not block on unjudged changes";
 /// The closed top-level `status` set a gate decision may carry
 /// (`schemas/ripr/gate-decision.schema.json`, in schema order), mirrored
 /// from the `top_level_status` producer. Consumers validating an unknown
@@ -1746,13 +1746,14 @@ fn budget_stopped_scope_warning(scope: &Value) -> Option<String> {
 
 /// The gate warning for a review-comments scope whose cap dropped seams
 /// (`cap_omitted_seams`, #21204). The gate judges only the listed seams, so a
-/// dropped changed-line seam got no decision. Silent when the key is absent
-/// (a scope that is not a capped review, or an older producer), when the count
-/// is zero, or when the producer states that no dropped seam can sit on a
-/// changed line (`cap_omitted_seams_may_include_changed_lines: false`, #17806:
-/// seams off the changed lines are never blocking candidates). A count that is
-/// not a non-negative integer warns too, and so does a statement that is not
-/// a boolean.
+/// dropped seam got no decision. Silent when the key is absent (a scope that
+/// is not a capped review, or an older producer), when the count is zero, or
+/// when the producer states that no dropped seam would be placed on a changed
+/// line (`cap_omitted_seams_may_include_changed_lines: false`, #17806). Only a
+/// card placed on a changed line can block: the seam's own line changed, or
+/// another line of its function did, and the producer's statement covers
+/// both. A count that is not a non-negative integer warns too, and so does a
+/// statement that is not a boolean.
 fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
     let value = scope.get("cap_omitted_seams")?;
     let may_include_changed_lines = scope.get("cap_omitted_seams_may_include_changed_lines");
@@ -1762,14 +1763,15 @@ fn cap_omitted_scope_warning(scope: &Value) -> Option<String> {
         Some(count) if may_include_changed_lines.is_none_or(|statement| statement.is_boolean()) => {
             format!(
                 "analysis_scope lists cap_omitted_seams: {count} seam(s) in the reviewed scope \
-                 were left out by the review cap and may sit on changed lines; no gate decision \
-                 was made for them, so the decisions listed here are not evidence that the \
-                 whole change is tested; run `ripr check` on the same diff to list every \
-                 finding, or split the change into smaller diffs and rerun"
+                 were left out by the review cap and may sit on changed lines or in changed \
+                 functions; no gate decision was made for them, so the decisions listed here \
+                 are not evidence that the whole change is tested; split the change into \
+                 smaller diffs and rerun, or run `ripr check` on the same diff to see what \
+                 it reports for the changed lines"
             )
         }
         Some(_) => "analysis_scope has a malformed cap_omitted_seams_may_include_changed_lines, \
-                    so whether the review cap left out a changed-line seam is not established \
+                    so whether the review cap left out a seam in the changed code is not established \
                     and the decisions listed here are not evidence that the whole change is \
                     tested; regenerate the gate input, then rerun"
             .to_string(),

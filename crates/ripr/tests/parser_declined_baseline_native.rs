@@ -721,8 +721,17 @@ fn a_changed_file_absent_from_the_worktree_never_reads_as_gate_pass() -> Result<
 /// below them gets no decision, so the run must not be silent about it: a
 /// warning naming the count in the default mode (in the report and on
 /// stderr), and a block in `calibrated-gate`.
+///
+/// Both ways a card reaches a changed line are covered: the gap's own line
+/// changed (`n > 100` to `n >= 100`), and another line of its function changed
+/// (`let limit = 100;` to `101`), where the card sits on that line instead.
 #[test]
 fn seams_cut_by_the_review_cap_never_leave_the_gate_silent() -> Result<(), String> {
+    cap_cut_gap_is_disclosed(false)?;
+    cap_cut_gap_is_disclosed(true)
+}
+
+fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
     let root = temp_fixture("cap-omitted")?;
     let _fixture = Fixture(root.clone());
     fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
@@ -740,10 +749,15 @@ fn seams_cut_by_the_review_cap_never_leave_the_gate_silent() -> Result<(), Strin
     let source = |moved: &[usize], touched: &[usize]| {
         (1..=30)
             .map(|i| {
-                let operator = if moved.contains(&i) { ">=" } else { ">" };
+                let is_moved = moved.contains(&i);
+                let (limit, operator) = match (edit_beside_the_gap, is_moved) {
+                    (true, true) => (101, ">"),
+                    (false, true) => (100, ">="),
+                    (_, false) => (100, ">"),
+                };
                 let note = if touched.contains(&i) { " // touched" } else { "" };
                 format!(
-                    "\npub fn fee{i:02}(amount: u64) -> u64 {{\n    if amount {operator} 100 {{ amount + 7 }} else {{ amount }}\n}}\n\n#[cfg(test)]\nmod fee{i:02}_tests {{\n    #[test]\n    fn fee{i:02}_extremes() {{{note}\n        assert_eq!(super::fee{i:02}(500), 507);\n        assert_eq!(super::fee{i:02}(5), 5);\n    }}\n}}\n"
+                    "\npub fn fee{i:02}(amount: u64) -> u64 {{\n    let limit = {limit};\n    if amount {operator} limit {{ amount + 7 }} else {{ amount }}\n}}\n\n#[cfg(test)]\nmod fee{i:02}_tests {{\n    #[test]\n    fn fee{i:02}_extremes() {{{note}\n        assert_eq!(super::fee{i:02}(500), 507);\n        assert_eq!(super::fee{i:02}(5), 5);\n    }}\n}}\n"
                 )
             })
             .collect::<String>()
@@ -883,7 +897,7 @@ fn seams_cut_by_the_review_cap_never_leave_the_gate_silent() -> Result<(), Strin
     assert_eq!(blocked.status.code(), Some(3), "{blocked_gate}");
     let stderr = String::from_utf8_lossy(&blocked.stderr);
     assert!(
-        stderr.contains("the review cap left changed-line seams out of the gate input")
+        stderr.contains("the review cap left seams in the changed code out of the gate input")
             && stderr.contains(&expected),
         "{stderr}"
     );
@@ -897,18 +911,45 @@ fn seams_cut_by_the_review_cap_never_leave_the_gate_silent() -> Result<(), Strin
         "{baselined_gate}"
     );
     // The control keeps its verdict in calibrated-gate too: no cap block.
+    // Without calibration evidence its one new gap stays advisory there.
     let (clear, clear_gate) = gate("alone-review.json", "calibrated-gate", &calibrated)?;
     assert!(
         !clear_gate["warnings"].to_string().contains("review cap"),
         "{clear_gate}"
     );
-    assert_ne!(
-        (
-            clear.status.code(),
-            clear_gate["summary"]["blocking"].as_u64()
-        ),
-        (Some(3), Some(0)),
-        "{clear_gate}"
+    assert_eq!(clear_gate["status"], "advisory", "{clear_gate}");
+    assert_eq!(clear.status.code(), Some(0), "{clear_gate}");
+
+    // With a gap ledger the candidates are the ledger's, which the review cap
+    // does not cut, so the review's count is not carried into that decision.
+    write(&root, "records.json", "[]")?;
+    run(
+        &root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--records",
+            "records.json",
+            "--out",
+            "ledger.json",
+        ],
+    )?;
+    let with_ledger = ["--baseline", "baseline.json", "--gap-ledger", "ledger.json"];
+    let (ledger, ledger_gate) = gate("capped-review.json", "calibrated-gate", &with_ledger)?;
+    assert_eq!(
+        ledger_gate["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{ledger_gate}"
+    );
+    assert_eq!(
+        ledger_gate["warnings"],
+        serde_json::json!([]),
+        "{ledger_gate}"
+    );
+    assert_eq!(ledger.status.code(), Some(0), "{ledger_gate}");
+    assert!(
+        !String::from_utf8_lossy(&ledger.stderr).contains("cap_omitted_seams"),
+        "{}",
+        String::from_utf8_lossy(&ledger.stderr)
     );
     Ok(())
 }

@@ -11976,8 +11976,11 @@ Field contract:
   (configured off, static limitation), which baseline diff must not read as
   resolved, the optional `cap_omitted_seams_may_include_changed_lines` (present
   only when `cap_omitted_seams` is nonzero; #17806) says whether a dropped seam
-  can sit on a changed line (`false` only when the last kept seam is not on a
-  changed line and no retention overflow happened; the PR summary comment and
+  would be placed on a changed line: its own line changed, or another line of
+  its function did (`false` only when the last kept seam's why-now reason
+  ranks below changed line, changed function and edited related test, no
+  retention overflow happened and no changed line sits in a nested function;
+  #21204 widened this from the seam's own line; the PR summary comment and
   job-summary headline then do not call the list incomplete), the optional `static_limited_omitted_seams` (present only when
   nonzero; #14082) counts the static-limitation part of `omitted_by_policy`,
   the optional `strongly_gripped_omitted_seams` (present only when nonzero;
@@ -13233,14 +13236,17 @@ Field contract:
   document lists at most `rendering_limits.max_summary_items` seams and the gate
   judges only the listed ones, so a nonzero `cap_omitted_seams` means changed
   seams got no decision (#21204). Unless the document states
-  `cap_omitted_seams_may_include_changed_lines: false` (seams off the changed
-  lines are never blocking candidates), a nonzero count adds a gate warning
+  `cap_omitted_seams_may_include_changed_lines: false` (only a card placed on
+  a changed line can block, and that statement covers every such placement), a
+  nonzero count adds a gate warning
   with the count, the command also prints that warning on stderr, and
   `calibrated-gate` makes the top-level `status` `blocked` (exit `3`) with an
   extra warning saying so. A count that is not a non-negative integer, or a
   statement that is not a boolean, warns and blocks the same way. The other
   modes keep exit `0` with the warning: the dropped seams are still not
-  judged, so a blocking gap among them is not reported there. An absent count
+  judged, so a blocking gap among them is not reported there, and no
+  acknowledgement label lifts the `calibrated-gate` block: split the change,
+  or use the gap-ledger route. An absent count
   is silent, and with `--gap-ledger` the ledger's candidates are not capped,
   so the review's count is not carried over. The gate carries
   `parser_declined_files`, `absent_changed_files`, `excluded_languages` and

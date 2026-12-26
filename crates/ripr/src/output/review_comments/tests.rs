@@ -4037,21 +4037,99 @@ fn review_card_prefers_a_weak_value_test_over_a_different_arm_pin() -> Result<()
     Err("expected a working-set card".to_string())
 }
 
-/// #17806: the cap can hide a changed-line seam only when the last seam it
-/// kept is itself on a changed line (or a retention overflow happened).
+/// #17806, #21204: the cap can hide a seam a card would place on a changed
+/// line only when the last seam it kept has a reason such a seam can have
+/// (changed line, changed function, edited related test), a retention
+/// overflow happened, or a changed line sits in a nested function.
 #[test]
 fn cap_omission_names_whether_a_changed_line_seam_can_be_missing() {
     let seams = vec![classified(10), classified(20)];
+    let plain =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/lib.rs", 10)]);
     let mut on_changed = selection(&seams);
     on_changed.omitted_by_cap = 3;
-    assert!(cap_may_omit_changed_line_seams(&on_changed));
+    assert!(cap_may_omit_changed_line_seams(&on_changed, &plain));
 
-    let mut context_last = selection(&seams);
-    context_last.omitted_by_cap = 3;
-    if let Some(last) = context_last.top_seams.last_mut() {
-        last.why_now.reason = AgentBriefWhyNowReason::SameFileSeam;
+    let with_last = |reason, confidence| {
+        let mut kept = selection(&seams);
+        kept.omitted_by_cap = 3;
+        if let Some(last) = kept.top_seams.last_mut() {
+            last.why_now.reason = reason;
+            last.why_now.confidence = confidence;
+        }
+        kept
+    };
+    // A seam in a function the diff edits is placed on that function's
+    // changed line, under either of these reasons (#21204).
+    for (reason, confidence) in [
+        (
+            AgentBriefWhyNowReason::ChangedOwnerFunction,
+            AgentBriefWhyNowConfidence::High,
+        ),
+        (
+            AgentBriefWhyNowReason::ChangedTestForRelatedSeam,
+            AgentBriefWhyNowConfidence::High,
+        ),
+    ] {
+        assert!(
+            cap_may_omit_changed_line_seams(&with_last(reason, confidence), &plain),
+            "{reason:?}"
+        );
     }
-    assert!(!cap_may_omit_changed_line_seams(&context_last));
+    // Every later reason ranks below all of them, so nothing placed was cut.
+    for (reason, confidence) in [
+        (
+            AgentBriefWhyNowReason::ChangedAssertionNearRelatedTest,
+            AgentBriefWhyNowConfidence::Medium,
+        ),
+        (
+            AgentBriefWhyNowReason::ChangedTestForRelatedSeam,
+            AgentBriefWhyNowConfidence::Medium,
+        ),
+        (
+            AgentBriefWhyNowReason::SameFileSeam,
+            AgentBriefWhyNowConfidence::Low,
+        ),
+    ] {
+        assert!(
+            !cap_may_omit_changed_line_seams(&with_last(reason, confidence), &plain),
+            "{reason:?}"
+        );
+    }
+    let context_last = with_last(
+        AgentBriefWhyNowReason::SameFileSeam,
+        AgentBriefWhyNowConfidence::Low,
+    );
+
+    // A changed line in a nested function: the outer function's seams are
+    // placed on it under any reason, so the reading stays conservative. The
+    // same line owned by its only enclosing function, or in a test file, does
+    // not.
+    let owner = |file: &str, name: &str| AgentBriefChangedOwner::new(file, 10, name);
+    let nested = plain
+        .clone()
+        .with_changed_owners(vec![owner("src/lib.rs", "outer::inner")])
+        .with_enclosing_owners(vec![
+            owner("src/lib.rs", "outer"),
+            owner("src/lib.rs", "outer::inner"),
+        ]);
+    assert!(cap_may_omit_changed_line_seams(&context_last, &nested));
+    let flat = plain
+        .clone()
+        .with_changed_owners(vec![owner("src/lib.rs", "outer")])
+        .with_enclosing_owners(vec![owner("src/lib.rs", "outer")]);
+    assert!(!cap_may_omit_changed_line_seams(&context_last, &flat));
+    let nested_test = plain
+        .clone()
+        .with_changed_owners(vec![owner("tests/it.rs", "outer::inner")])
+        .with_enclosing_owners(vec![
+            owner("tests/it.rs", "outer"),
+            owner("tests/it.rs", "outer::inner"),
+        ]);
+    assert!(!cap_may_omit_changed_line_seams(
+        &context_last,
+        &nested_test
+    ));
 
     // Discriminating alternates: a retention overflow or nothing kept stays
     // conservative.
@@ -4059,7 +4137,7 @@ fn cap_omission_names_whether_a_changed_line_seam_can_be_missing() {
     overflow
         .warnings
         .push(crate::app::agent_brief::RETENTION_OVERFLOW_WARNING.to_string());
-    assert!(cap_may_omit_changed_line_seams(&overflow));
+    assert!(cap_may_omit_changed_line_seams(&overflow, &plain));
     let empty: Vec<ClassifiedSeam> = Vec::new();
-    assert!(cap_may_omit_changed_line_seams(&selection(&empty)));
+    assert!(cap_may_omit_changed_line_seams(&selection(&empty), &plain));
 }
