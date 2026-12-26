@@ -295,7 +295,26 @@ pub(crate) fn build_gate_decision_report(
     };
     let candidates = if config_errors.is_empty() {
         if let Some(records) = gap_ledger.as_ref() {
-            candidates_from_gap_ledger(records)
+            let mut candidates = candidates_from_gap_ledger(records);
+            // #21215, #21652: the ledger's records are the candidates, but a
+            // guidance finding must not go undecided because the ledger holds
+            // no record for it (an empty ledger beside blocking guidance read
+            // `pass`) or holds only a record the gate will not judge (every
+            // repo-exposure record is `repo_scoped_not_pr_local`). Such a
+            // finding is judged from the guidance, exactly as it is without a
+            // ledger, and the warning keeps the result off `pass`.
+            let from_guidance = guidance_candidates_outside_ledger(&pr_guidance, &candidates);
+            warnings.extend(unrecorded_guidance_warning(&from_guidance));
+            // The declined records would be second, `not_applicable` decisions
+            // for the findings the guidance candidates now decide.
+            let mut index = 0;
+            candidates.retain(|_| {
+                index += 1;
+                !from_guidance.declined_records.contains(&(index - 1))
+            });
+            candidates.extend(from_guidance.unrecorded);
+            candidates.extend(from_guidance.declined);
+            candidates
         } else {
             candidates_from_pr_guidance(&pr_guidance)
         }
@@ -744,6 +763,165 @@ fn candidates_from_pr_guidance(value: &Value) -> Vec<GateCandidate> {
         candidates.push(candidate_from_guidance_item("suppressed", item, true));
     }
     candidates
+}
+
+/// The PR-guidance findings the gate judges from the guidance although a gap
+/// ledger was supplied in the same run.
+struct GuidanceOutsideLedger {
+    /// Findings the ledger holds no record for (#21215).
+    unrecorded: Vec<GateCandidate>,
+    /// Findings whose only ledger records are ones the gate does not judge
+    /// (#21652), for example `repo_scoped_not_pr_local`.
+    declined: Vec<GateCandidate>,
+    /// Why the first declined finding's ledger record is not judged.
+    declined_reason: Option<String>,
+    /// Positions, in the ledger candidates, of the records naming a declined
+    /// finding. None of them is one the ledger decides.
+    declined_records: Vec<usize>,
+}
+
+/// Whether the ledger decides this record's gap itself: the gate judges the
+/// record (`candidate_is_policy_eligible`), or the record is suppressed or
+/// configured off, which is a decision that must stay visible and cannot
+/// block (RIPR-SPEC-0014).
+fn ledger_decides(record: &GateCandidate) -> bool {
+    record.suppressed || record.configured_off || candidate_is_policy_eligible(record)
+}
+
+/// Why the gate does not judge a ledger record that `ledger_decides` rejects.
+fn ledger_record_unjudged_reason(record: &GateCandidate) -> String {
+    if !record.gap_ledger_gate_candidate {
+        format!(
+            "the record is not gate-candidate eligible (`{}`)",
+            record
+                .gap_ledger_gate_reason
+                .as_deref()
+                .unwrap_or("not_gate_candidate")
+        )
+    } else if !record.gap_ledger_safe_gate_predicate {
+        "the record does not satisfy the safe gate predicate".to_string()
+    } else {
+        "the record lacks a complete repair route".to_string()
+    }
+}
+
+/// Whether a guidance candidate and a ledger candidate name one gap: by seam,
+/// by canonical gap identity or by gap id.
+fn names_same_gap(finding: &GateCandidate, record: &GateCandidate) -> bool {
+    let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
+    same(&finding.seam_id, &record.seam_id)
+        || same(&finding.canonical_gap_id, &record.canonical_gap_id)
+        || same(&finding.gap_id, &record.gap_id)
+}
+
+/// Splits the PR-guidance findings the ledger does not decide from the ones
+/// it does. A finding is decided by the ledger when a record naming it is one
+/// the ledger decides (`ledger_decides`). A finding with no record (#21215),
+/// or with only records the gate does not judge (#21652), is returned as a
+/// guidance candidate, so the gate judges it as it does without a ledger: a
+/// supplied ledger never leaves a guidance finding less judged.
+fn guidance_candidates_outside_ledger(
+    pr_guidance: &Value,
+    ledger_candidates: &[GateCandidate],
+) -> GuidanceOutsideLedger {
+    let mut outside = GuidanceOutsideLedger {
+        unrecorded: Vec::new(),
+        declined: Vec::new(),
+        declined_reason: None,
+        declined_records: Vec::new(),
+    };
+    for (source, suppressed) in [
+        ("comments", false),
+        ("summary_only", false),
+        ("suppressed", true),
+    ] {
+        for item in pr_guidance
+            .get(source)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let candidate = candidate_from_guidance_item(source, item, suppressed);
+            // Match on the item's own gap id even where the candidate
+            // withholds it.
+            let item_gap_id = string_field(item.get("gap_id"));
+            let records: Vec<(usize, &GateCandidate)> = ledger_candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| {
+                    names_same_gap(&candidate, record)
+                        || (item_gap_id.is_some() && item_gap_id == record.gap_id)
+                })
+                .collect();
+            let Some((_, first)) = records.first() else {
+                outside.unrecorded.push(candidate);
+                continue;
+            };
+            if records.iter().any(|(_, record)| ledger_decides(record)) {
+                continue;
+            }
+            // A suppressed row that names its gap only by gap id is the
+            // ledger's own record restated, for example the
+            // `not_pr_comment_eligible` row `ripr review-comments
+            // --gap-ledger` writes for a record it declines. It cannot block
+            // and carries no seam or canonical identity, so judging it in
+            // the record's place would trade an identified decision for an
+            // anonymous one that a baseline diff reads as a resolved gap.
+            // The ledger keeps its record.
+            if suppressed && candidate.seam_id.is_none() && candidate.canonical_gap_id.is_none() {
+                continue;
+            }
+            if outside.declined_reason.is_none() {
+                outside.declined_reason = Some(ledger_record_unjudged_reason(first));
+            }
+            outside
+                .declined_records
+                .extend(records.iter().map(|(index, _)| *index));
+            outside.declined.push(candidate);
+        }
+    }
+    outside
+}
+
+/// The gate warning for guidance findings judged from the guidance beside a
+/// gap ledger (#21215, #21652): the counts, the first location of each kind,
+/// and what was done with them.
+fn unrecorded_guidance_warning(outside: &GuidanceOutsideLedger) -> Option<String> {
+    let place = |candidates: &[GateCandidate]| {
+        let first = candidates.first()?;
+        Some(match (&first.placement.path, first.placement.line) {
+            (Some(path), Some(line)) => format!(" (first: {path}:{line})"),
+            (Some(path), None) => format!(" (first: {path})"),
+            _ => String::new(),
+        })
+    };
+    let mut parts = Vec::new();
+    if let Some(place) = place(&outside.unrecorded) {
+        parts.push(format!(
+            "{} finding(s){place} that the gap ledger has no record for",
+            outside.unrecorded.len()
+        ));
+    }
+    if let Some(place) = place(&outside.declined) {
+        let reason = outside
+            .declined_reason
+            .as_deref()
+            .map(|reason| format!(": {reason}"))
+            .unwrap_or_default();
+        parts.push(format!(
+            "{} finding(s){place} whose gap ledger record the gate does not judge{reason}",
+            outside.declined.len()
+        ));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "pr_guidance holds {}; the gate judged them from the guidance, as it does without \
+         `--gap-ledger`, so this result is not the ledger's alone; run `ripr gate evaluate` \
+         without `--gap-ledger` to judge every guidance finding that way",
+        parts.join(" and ")
+    ))
 }
 
 fn candidates_from_gap_ledger(records: &[GapRecord]) -> Vec<GateCandidate> {

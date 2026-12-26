@@ -251,7 +251,12 @@ no-action records such as an already-observed gap. The gate reads a ledger
 record as suppressed only from `policy_state = "suppressed"` or a suppressed
 safe gate predicate; any other record that is not gate-candidate eligible is
 `not_applicable` with a reason naming the ledger state, and its
-`evidence.configured_off` is `false`.
+`evidence.configured_off` is `false`. When PR guidance supplied in the same
+gate run holds a finding that no ledger record decides, the finding is judged
+from the guidance and the records naming it, which the gate does not judge,
+are dropped instead of listed as `not_applicable` (RIPR-SPEC-0014, #21652),
+with one exception. A suppressed guidance row that names the record only by gap id does not
+replace it: the record stays, so its decision keeps its identities.
 
 ### Badge Targets
 
