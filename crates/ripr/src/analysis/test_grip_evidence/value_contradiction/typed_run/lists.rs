@@ -51,6 +51,13 @@ pub(super) fn method(name: &str, parts: &[Data], arguments: &[Data]) -> Option<D
             "split_last" => Some(optional(parts.split_last().map(|(last, rest)| {
                 Data::Tuple(vec![last.clone(), Data::Array(rest.to_vec())])
             }))),
+            "concat" if matches!(parts.first(), Some(Data::Array(_))) => {
+                let parts = parts.iter().map(|part| match part {
+                    Data::Array(parts) => Some(parts.as_slice()),
+                    _ => None,
+                });
+                list(parts.collect::<Option<Vec<_>>>()?.concat())
+            }
             "concat" => gathered_text(parts).map(Data::Text),
             "collect" => Some(Data::Gathered(parts.to_vec())),
             _ => None,

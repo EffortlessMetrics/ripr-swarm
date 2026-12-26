@@ -131,6 +131,10 @@ pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
         texts.truncate(1);
         texts.extend([" 7 ", "12", "-3.5", "true", "-4", "0"].map(str::to_string));
     }
+    // One that another of these equals in all but its case.
+    if versions.iter().any(|version| version.contains("case")) {
+        texts.push("A".to_string());
+    }
     let spelled: Vec<String> = versions.into_iter().flat_map(spelled_texts).collect();
     let within = spelled.iter().map(|text| format!("a{text}b{text}c"));
     let around = spelled.iter().map(|text| format!("{text}b{text}"));

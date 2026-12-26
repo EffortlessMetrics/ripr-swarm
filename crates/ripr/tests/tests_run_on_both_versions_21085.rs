@@ -1139,6 +1139,18 @@ fn an_order_and_a_named_function_are_evaluated() -> Result<(), String> {
             "assert_eq!(value(&[2]), 2);",
             "assert_eq!(value(&[2, 3]), 5);",
         ),
+        (
+            "(a: &str, b: &str) -> bool",
+            ("a == b", "a.eq_ignore_ascii_case(b)"),
+            "assert!(value(\"a\", \"a\"));",
+            "assert!(value(\"a\", \"A\"));",
+        ),
+        (
+            "(a: &[i32], b: &[i32]) -> Vec<i32>",
+            ("[a, b].concat()", "[b, a].concat()"),
+            "assert_eq!(value(&[1], &[]), [1]);",
+            "assert_eq!(value(&[1], &[2]), [2, 1]);",
+        ),
     ] {
         let lib = format!("pub fn value{signature} {{\n    {}\n}}\n", change.1);
         for (test, credited) in [(agrees, false), (separates, true)] {
