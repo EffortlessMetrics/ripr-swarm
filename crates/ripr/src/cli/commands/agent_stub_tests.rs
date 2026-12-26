@@ -17,6 +17,7 @@ fn stub_detail_lines_escape_repository_controls() {
                 .to_string(),
         ),
         input_setup: Some("s = \"\u{1b}[2J\", as in the existing test `t`".to_string()),
+        replaced_condition: None,
     };
     let lines = stub_detail_lines(&stub);
     assert_eq!(
@@ -313,6 +314,7 @@ fn stub_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), CommandEr
         root: root.to_path_buf(),
         root_explicit: true,
         selector,
+        was: None,
         write: false,
         json: false,
     })
@@ -326,6 +328,7 @@ fn stub_write_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), Com
         root: root.to_path_buf(),
         root_explicit: true,
         selector,
+        was: None,
         write: true,
         json: false,
     })
@@ -357,8 +360,9 @@ fn second_write_for_the_same_seam_reports_already_written() -> Result<(), String
     let selector = TestStubSelector::parse_at("src/lib.rs:2")
         .and_then(|selector| selector.with_kind("predicate"))
         .map_err(|error| error.to_string())?;
-    let resolution = resolve_test_stub(&root, &RiprConfig::default(), &selector)
-        .map_err(|error| format!("{error:?}"))?;
+    let resolution =
+        crate::app::test_stub::resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map_err(|error| format!("{error:?}"))?;
     let already_present = resolution
         .outcome
         .as_ref()
@@ -431,8 +435,9 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
         .map_err(|error| format!("first write must succeed: {error:?}"))?;
     let selector = TestStubSelector::parse_at("src/lib.rs:2")?.with_kind("predicate")?;
     // Resolve while the stub is on disk: already_present.
-    let resolution = resolve_test_stub(&root, &RiprConfig::default(), &selector)
-        .map_err(|error| format!("{error:?}"))?;
+    let resolution =
+        crate::app::test_stub::resolve_test_stub(&root, &RiprConfig::default(), &selector)
+            .map_err(|error| format!("{error:?}"))?;
     let present = resolution
         .outcome
         .as_ref()
@@ -442,7 +447,7 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
         return Err("fixture: the stub on disk must resolve as already present".to_string());
     }
     // Unchanged bytes: the skip survives the re-read.
-    match revalidate_already_present_stub(&root, &RiprConfig::default(), &selector) {
+    match revalidate_already_present_stub(&root, &RiprConfig::default(), &selector, None) {
         Ok(AlreadyPresentRevalidation::Current(_)) => {}
         other => {
             let _ = std::fs::remove_dir_all(&root);
@@ -456,7 +461,7 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
     // returns a fresh resolution whose stub writes through the guarded
     // path.
     std::fs::write(root.join("src/lib.rs"), OPEN_GAP).map_err(|error| error.to_string())?;
-    let outcome = revalidate_already_present_stub(&root, &RiprConfig::default(), &selector);
+    let outcome = revalidate_already_present_stub(&root, &RiprConfig::default(), &selector, None);
     let AlreadyPresentRevalidation::Rewrite(fresh) = outcome.inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&root);
     })?

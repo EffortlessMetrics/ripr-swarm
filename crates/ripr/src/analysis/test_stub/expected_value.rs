@@ -57,6 +57,8 @@ struct Context<'a> {
     /// The changed comparison, evaluated with its neighbor operator
     /// (`>` as `>=`) when set.
     flip: Option<TextRange>,
+    /// The changed comparison, evaluated as its opposite when set.
+    negate: Option<TextRange>,
 }
 
 /// What the owner returns for the stub's inputs, for the label of the
@@ -65,9 +67,10 @@ struct Context<'a> {
 pub(super) struct ExpectedHint {
     /// The constant the changed code returns.
     pub(super) changed: String,
-    /// `(neighbor operator, constant)` with the changed comparison's
-    /// operator replaced by its neighbor, for a relational boundary.
-    pub(super) neighbor: Option<(&'static str, String)>,
+    /// `(alternative, constant)`: what the owner returns with the changed
+    /// comparison's operator replaced by its neighbor (``with `>` ``), for a
+    /// relational boundary, or with the condition the change replaced.
+    pub(super) neighbor: Option<(String, String)>,
 }
 
 impl ExpectedHint {
@@ -188,12 +191,17 @@ enum Flow {
 /// The constant the owner returns for `inputs` (`(binding, value text)`),
 /// and for a relational boundary what it returns with the neighbor
 /// operator, or `None` when the path or the value is not decided.
+///
+/// `old` names the condition the change replaced when `inputs` were chosen so
+/// that it and the changed one differ (#21814). The old result is then the
+/// owner's with the changed comparison negated.
 pub(super) fn expected_value(
     seam: &RepoSeam,
     signature: &OwnerSignature,
     source: &str,
     inputs: &[(String, String)],
     allow_paths: bool,
+    old: Option<&str>,
 ) -> Option<ExpectedHint> {
     if signature.receiver.is_some() || signature.has_type_generics || signature.is_async {
         return None;
@@ -307,11 +315,33 @@ pub(super) fn expected_value(
             .collect(),
         allow_paths,
         flip: None,
+        negate: None,
     };
     let changed = match context.block(&body.stmt_list()?, true)? {
         Flow::Return(value) => value,
         Flow::Next => return None,
     };
+    if let Some(old) = old {
+        // The seam's own comparison starts at its offset; an enclosing
+        // comparison may start there too, so the shortest one is the seam's.
+        let changed_text = one_spaced(seam.expression());
+        let bin = body
+            .syntax()
+            .descendants()
+            .filter_map(ast::BinExpr::cast)
+            .filter(|bin| bin.syntax().text_range().contains(offset))
+            .filter(|bin| {
+                matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_)))
+                    && changed_text.ends_with(&one_spaced(&bin.syntax().text().to_string()))
+            })
+            .max_by_key(|bin| bin.syntax().text_range().len())?;
+        context.negate = Some(bin.syntax().text_range());
+        let neighbor = match context.block(&body.stmt_list()?, true)? {
+            Flow::Return(value) => Some((old.to_string(), value)),
+            Flow::Next => None,
+        };
+        return Some(ExpectedHint { changed, neighbor });
+    }
     // The innermost relational comparison at the seam, if any.
     let boundary = body
         .syntax()
@@ -334,7 +364,7 @@ pub(super) fn expected_value(
             Flow::Return(value) => value,
             Flow::Next => return None,
         };
-        Some((operator(ordering, !strict), value))
+        Some((format!("with `{}`", operator(ordering, !strict)), value))
     });
     Some(ExpectedHint { changed, neighbor })
 }
@@ -355,8 +385,13 @@ pub(in crate::analysis) fn condition_value(
             .collect(),
         allow_paths: false,
         flip: None,
+        negate: None,
     };
     context.condition(condition)
+}
+
+fn one_spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn operator(ordering: ast::Ordering, strict: bool) -> &'static str {
@@ -514,7 +549,8 @@ impl Context<'_> {
                             }
                             other => other,
                         };
-                        compare(op, &self.operand(&lhs)?, &self.operand(&rhs)?)
+                        let holds = compare(op, &self.operand(&lhs)?, &self.operand(&rhs)?)?;
+                        Some(holds != (self.negate == Some(bin.syntax().text_range())))
                     }
                     _ => None,
                 }

@@ -310,7 +310,15 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
     // Precondition: the location form for this finding's line refuses.
     let (file, line, kind) = stub_route_location(field, &root).ok_or("no route")?;
     assert!(matches!(
-        resolve_at_location(&root, &config, &file, line, Some(kind), &mut None),
+        resolve_at_location(
+            &root,
+            &config,
+            &file,
+            line,
+            Some(kind),
+            &mut None,
+            OldCondition::Unstated
+        ),
         Err(TestStubError::Ambiguous { .. })
     ));
     assert_eq!(
@@ -330,7 +338,17 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
         stub_route_location(finding, &root).is_some_and(|(_, _, kind)| kind != "field_construction")
     }) {
         let (file, line, kind) = stub_route_location(finding, &root).ok_or("no route")?;
-        if resolve_at_location(&root, &config, &file, line, Some(kind), &mut None).is_ok() {
+        if resolve_at_location(
+            &root,
+            &config,
+            &file,
+            line,
+            Some(kind),
+            &mut None,
+            OldCondition::Unstated,
+        )
+        .is_ok()
+        {
             assert_eq!(
                 stub_route_seam_choice(&root, finding),
                 StubRouteSeamChoice::Location
@@ -401,7 +419,7 @@ fn narrowed_field_seam_is_printed_only_when_the_seam_id_stub_succeeds() -> Resul
         // (#14369). The seam-cap case runs as a subprocess in
         // `agent_stub_compiles`, since the cap is process-wide.
         let executed = match &decision {
-            StubRouteDecision::SeamStub { seam_id } => {
+            StubRouteDecision::SeamStub { seam_id, .. } => {
                 let located = analysis::SEAM_FILE_LOCATIONS.with(std::cell::Cell::get);
                 let resolved =
                     resolve_test_stub(&root, &config, &TestStubSelector::SeamId(seam_id.clone()));
@@ -420,7 +438,7 @@ fn narrowed_field_seam_is_printed_only_when_the_seam_id_stub_succeeds() -> Resul
             workspace, 0,
             "a file-scoped ambiguity must not classify the whole workspace"
         );
-        if let (StubRouteDecision::SeamStub { seam_id }, Some((walks, resolved))) =
+        if let (StubRouteDecision::SeamStub { seam_id, .. }, Some((walks, resolved))) =
             (&decision, executed)
         {
             assert_eq!(walks, 1, "a seam id is located by the uncapped seam walk");
@@ -453,7 +471,7 @@ fn narrowed_field_seam_is_printed_only_when_the_seam_id_stub_succeeds() -> Resul
 fn fold_keeps_weak_oracle_distinct_from_refusal() {
     let weak = |id: &str| (id.to_string(), SeamStubOutcome::WeakOracle("fix it".into()));
     let hard = |id: &str| (id.to_string(), SeamStubOutcome::Refused("no".into()));
-    let ok = |id: &str| (id.to_string(), SeamStubOutcome::Stub);
+    let ok = |id: &str| (id.to_string(), SeamStubOutcome::Stub { was: None });
     let why = || "several".to_string();
     assert_eq!(
         fold_seam_outcomes(vec![weak("a")], why(), true),
@@ -526,7 +544,8 @@ fn fold_keeps_weak_oracle_distinct_from_refusal() {
     assert_eq!(
         fold_seam_outcomes(vec![weak("a"), ok("b")], why(), true),
         StubRouteDecision::SeamStub {
-            seam_id: "b".into()
+            seam_id: "b".into(),
+            was: None,
         }
     );
 }
@@ -558,6 +577,7 @@ fn narrowed_ambiguity_withholds_with_a_plain_reason() {
             finding_id: label.to_owned(),
             hidden: false,
             decision: PendingStubDecision::Ambiguous(AmbiguousLine {
+                old: OldCondition::Unstated,
                 file: Some("src/lib.rs".into()),
                 candidates: ids(count),
                 narrowed: false,
@@ -672,6 +692,7 @@ fn at_selector_refuses_a_suffix_that_names_two_files_with_gaps() {
         "src/lib.rs",
         2,
         None,
+        OldCondition::Unstated,
     );
     assert!(
         matches!(&result, Err(TestStubError::Ambiguous { message, .. })
@@ -688,6 +709,7 @@ fn at_selector_refuses_a_suffix_that_names_two_files_with_gaps() {
         "crates/a/src/lib.rs",
         2,
         None,
+        OldCondition::Unstated,
     );
     assert!(
         matches!(&one, Err(TestStubError::Operational(_))),
@@ -727,6 +749,7 @@ fn run_command_targets_the_package_that_owns_the_stub() -> Result<(), String> {
         derived_inputs: Vec::new(),
         receiver_setup: None,
         input_setup: None,
+        replaced_condition: None,
     };
     let inline = stub(TestStubPlacement::NewInlineModule {
         file: PathBuf::from("crates/a/src/lib.rs"),
@@ -993,6 +1016,7 @@ fn integration_target_name_follows_cargo_target_registration() -> Result<(), Str
         derived_inputs: Vec::new(),
         receiver_setup: None,
         input_setup: None,
+        replaced_condition: None,
     };
     let got = |tail: &str, file: &str| -> Result<Option<String>, String> {
         std::fs::write(
@@ -1246,8 +1270,16 @@ fn kind_ranks_the_matching_seam_ahead_of_a_nearer_one() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     let config = RiprConfig::default();
     let kind_of = |kind: Option<&str>| -> Result<(String, bool), String> {
-        let resolution = resolve_at_location(&root, &config, "src/lib.rs", 2, kind, &mut None)
-            .map_err(|error| format!("{error:?}"))?;
+        let resolution = resolve_at_location(
+            &root,
+            &config,
+            "src/lib.rs",
+            2,
+            kind,
+            &mut None,
+            OldCondition::Unstated,
+        )
+        .map_err(|error| format!("{error:?}"))?;
         let seams =
             analysis::scoped_file_seams(&root, &config, Path::new("src/lib.rs"), &mut None)?;
         let seam = seams
@@ -1298,8 +1330,16 @@ fn at_prefers_the_seam_whose_span_contains_the_named_line() -> Result<(), String
     .map_err(|error| error.to_string())?;
     let config = RiprConfig::default();
     let resolved_line = |line: usize, kind: Option<&str>| -> Result<(bool, usize), String> {
-        let resolution = resolve_at_location(&root, &config, "src/lib.rs", line, kind, &mut None)
-            .map_err(|error| format!("{error:?}"))?;
+        let resolution = resolve_at_location(
+            &root,
+            &config,
+            "src/lib.rs",
+            line,
+            kind,
+            &mut None,
+            OldCondition::Unstated,
+        )
+        .map_err(|error| format!("{error:?}"))?;
         if resolution.outcome.is_err() {
             return Ok((false, 0));
         }
@@ -1880,6 +1920,7 @@ fn ambiguous_rows_share_one_bounded_evaluation_and_match_whole_file_guidance() -
                 finding_id: id.to_owned(),
                 hidden: false,
                 decision: PendingStubDecision::Ambiguous(AmbiguousLine {
+                    old: OldCondition::Unstated,
                     file: Some(file.to_owned()),
                     candidates,
                     narrowed,
@@ -1907,7 +1948,9 @@ fn ambiguous_rows_share_one_bounded_evaluation_and_match_whole_file_guidance() -
                                 .classified
                                 .iter()
                                 .find(|entry| entry.seam.id().as_str() == id)
-                                .map(|entry| seam_stub_outcome(&root, &config, entry))
+                                .map(|entry| {
+                                    seam_stub_outcome(&root, &config, entry, OldCondition::Unstated)
+                                })
                                 .unwrap_or(SeamStubOutcome::Missing);
                             (id, outcome)
                         })
@@ -1951,6 +1994,7 @@ fn next_repair_names_the_start_and_the_agreeing_surface() -> Result<(), String> 
         &RiprConfig::default(),
         &entry,
         FREE_FN_SOURCE.to_string(),
+        OldCondition::Unstated,
     );
     // #8727 review: filename agreement is the projection's own rule, but
     // the before phase's edit cage is the authority that must admit the
@@ -2008,6 +2052,7 @@ fn next_repair_warns_when_the_stub_lands_outside_the_packet_surface() -> Result<
         &RiprConfig::default(),
         &entry,
         IMPL_METHOD_SOURCE.to_string(),
+        OldCondition::Unstated,
     );
     let stub = resolution
         .outcome
@@ -2045,6 +2090,7 @@ fn next_repair_stays_silent_when_the_repair_route_is_not_eligible() -> Result<()
         &RiprConfig::default(),
         &entry,
         FREE_FN_SOURCE.to_string(),
+        OldCondition::Unstated,
     );
     let outcome_ok = resolution.outcome.is_ok();
     let next_repair = resolution.next_repair;
@@ -2068,7 +2114,13 @@ fn next_repair_stays_silent_when_the_class_is_configured_off() -> Result<(), Str
     let root = scratch_stub_crate("next-repair-configured-off", FREE_FN_SOURCE)?;
     let entry = repair_ready_entry(2, seam_offset(FREE_FN_SOURCE)?, "clamp_to");
     let config = crate::config::tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")?;
-    let resolution = resolution_for(&root, &config, &entry, FREE_FN_SOURCE.to_string());
+    let resolution = resolution_for(
+        &root,
+        &config,
+        &entry,
+        FREE_FN_SOURCE.to_string(),
+        OldCondition::Unstated,
+    );
     let outcome_ok = resolution.outcome.is_ok();
     let next_repair = resolution.next_repair;
     let _ = std::fs::remove_dir_all(&root);
@@ -2102,6 +2154,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         derived_inputs: Vec::new(),
         receiver_setup: None,
         input_setup: None,
+        replaced_condition: None,
     };
     let resolution = TestStubResolution {
         seam_id: "seam".to_string(),
@@ -2113,6 +2166,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         next_repair: None,
         seam_line: 1,
         weak_oracle_guidance: None,
+        old_condition_unknown: false,
     };
     std::os::unix::fs::symlink(&outside, ws.join("tests")).map_err(|e| e.to_string())?;
     let refused = write_test_stub(&ws, &resolution, &stub);
@@ -2147,6 +2201,7 @@ fn next_repair_start_preserves_a_literal_backslash_unix_root() -> Result<(), Str
         derived_inputs: Vec::new(),
         receiver_setup: None,
         input_setup: None,
+        replaced_condition: None,
     };
     let next = next_repair_for(root, &RiprConfig::default(), &entry, &stub)
         .ok_or("a repair-ready stub must name its repair journey")?;

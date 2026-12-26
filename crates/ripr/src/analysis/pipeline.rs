@@ -2767,6 +2767,15 @@ fn run_pipeline_for_diff_text_with_language_config(
             super::stable_path_text(&file.path),
             file.added_lines.iter().map(|line| line.new_side_line),
         );
+        // Only the Rust stub route reads these (#21814).
+        if file.path.extension().is_some_and(|ext| ext == "rs") {
+            changed_line_index.record_removed_lines(
+                super::stable_path_text(&file.path),
+                file.removed_lines
+                    .iter()
+                    .map(|line| (line.new_side_line, line.text.clone())),
+            );
+        }
     }
     for (path, setting) in configured_exclusions {
         changed_line_index.record_configured_exclusion(path, setting);

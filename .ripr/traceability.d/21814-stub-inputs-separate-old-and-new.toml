@@ -1,0 +1,17 @@
+# A suggested test input tells the changed condition from the one it replaced (#21814).
+[[extend]]
+id = "RIPR-SPEC-0122"
+code = [
+  "crates/ripr/src/analysis/test_stub/separating.rs",
+  "crates/ripr/src/analysis/test_stub/old_condition.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_written_input_separates_the_conditions_whenever_one_exists",
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_moved_limit_or_added_guard_changes_the_suggested_input",
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::an_input_the_function_answers_the_same_way_is_skipped",
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_label_states_the_condition_when_no_value_can_be_written",
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_changed_line_names_the_old_operand_in_the_same_place",
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::an_added_condition_was_false_unless_it_wraps_code_that_ran",
+  "crates/ripr/src/analysis/test_stub/old_condition_tests.rs::a_changed_constant_names_the_old_limit",
+  "crates/ripr/tests/agent_stub_at_disclosure.rs::check_and_its_stub_suggest_an_input_that_tells_old_from_new",
+]

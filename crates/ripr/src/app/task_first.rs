@@ -729,7 +729,7 @@ fn stub_refusal(
 ) -> Option<TestStubRefusal> {
     let root = root.source?;
     let source = std::fs::read_to_string(root.join(entry.seam.file())).ok()?;
-    crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, &source).err()
+    crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, &source, None).err()
 }
 
 /// The most common refusal on real crates: no test calls the changed owner
@@ -2339,7 +2339,7 @@ pub(crate) fn no_test_route_refusal(
         && weak_oracle_guidance(entry).is_none()
         && source.is_some_and(|text| {
             matches!(
-                rust_test_stub_for_selected_classified_seam(root, entry, text),
+                rust_test_stub_for_selected_classified_seam(root, entry, text, None),
                 Err(TestStubRefusal::SameBoundaryOutput)
             )
         })
@@ -2376,7 +2376,7 @@ pub(crate) fn no_test_route_refusal(
     // lookup does not call a gap: the printed `--at ... --kind` form reads
     // the file's shape and does not ask the class.
     let stub_refuses = source.is_some_and(|text| {
-        crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text)
+        crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text, None)
             .is_err_and(|refusal| {
                 refusal.reason() != crate::analysis::test_stub::TestStubRefusal::NotAGap.reason()
             })

@@ -35,10 +35,10 @@ use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, TextSize};
 
 /// The longest boundary string written out.
-const MAX_LENGTH: i128 = 64;
+pub(super) const MAX_LENGTH: i128 = 64;
 
 /// One side of the changed comparison.
-enum Side {
+pub(super) enum Side {
     /// The length of this `&str` parameter.
     Length(String),
     /// A known non-negative integer.
@@ -54,11 +54,61 @@ pub(super) fn length_inputs(
     derive(seam, signature, source).unwrap_or_default()
 }
 
+/// Each of `operands` (expressions as text) read as a side of a comparison at
+/// the seam, for #21814: the old condition's operands name the same parameters
+/// and constants as the changed one's. All `None` when the seam's owner cannot
+/// be read this way.
+pub(super) fn sides_of(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+    operands: &[&str],
+) -> Vec<Option<Side>> {
+    at_comparison(seam, signature, source, |context, _| {
+        Some(
+            operands
+                .iter()
+                .map(|operand| context.side(&super::separating::parse_condition(operand)?))
+                .collect(),
+        )
+    })
+    .unwrap_or_else(|| operands.iter().map(|_| None).collect())
+}
+
 fn derive(
     seam: &RepoSeam,
     signature: &OwnerSignature,
     source: &str,
 ) -> Option<Vec<(String, String)>> {
+    at_comparison(seam, signature, source, |context, comparison| {
+        let lhs = context.side(&comparison.lhs()?)?;
+        let rhs = context.side(&comparison.rhs()?)?;
+        let value = |length: i128| -> Option<String> {
+            if !(0..=MAX_LENGTH).contains(&length) {
+                return None;
+            }
+            Some(format!("\"{}\"", "x".repeat(usize::try_from(length).ok()?)))
+        };
+        match (lhs, rhs) {
+            (Side::Length(param), Side::Number(length))
+            | (Side::Number(length), Side::Length(param)) => Some(vec![(param, value(length)?)]),
+            (Side::Length(left), Side::Length(right)) if left != right => Some(vec![
+                (left, "\"ab\"".to_string()),
+                (right, "\"cd\"".to_string()),
+            ]),
+            _ => None,
+        }
+    })
+}
+
+/// `read` with the names in scope at the changed comparison, or `None` when
+/// the owner does not keep them readable.
+fn at_comparison<T>(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+    read: impl FnOnce(&Context<'_>, &ast::BinExpr) -> Option<T>,
+) -> Option<T> {
     if seam.kind() != SeamKind::PredicateBoundary {
         return None;
     }
@@ -137,23 +187,7 @@ fn derive(
         signature,
         at,
     };
-    let lhs = context.side(&comparison.lhs()?)?;
-    let rhs = context.side(&comparison.rhs()?)?;
-    let value = |length: i128| -> Option<String> {
-        if !(0..=MAX_LENGTH).contains(&length) {
-            return None;
-        }
-        Some(format!("\"{}\"", "x".repeat(usize::try_from(length).ok()?)))
-    };
-    match (lhs, rhs) {
-        (Side::Length(param), Side::Number(length))
-        | (Side::Number(length), Side::Length(param)) => Some(vec![(param, value(length)?)]),
-        (Side::Length(left), Side::Length(right)) if left != right => Some(vec![
-            (left, "\"ab\"".to_string()),
-            (right, "\"cd\"".to_string()),
-        ]),
-        _ => None,
-    }
+    read(&context, &comparison)
 }
 
 struct Context<'a> {

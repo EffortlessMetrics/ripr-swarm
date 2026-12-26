@@ -512,6 +512,81 @@ fn off_line_at_that_refuses_keeps_the_note_first_in_json_warnings() -> Result<()
     Ok(())
 }
 
+/// #21814: `ripr check` and the stub command it prints name the same input,
+/// and that input tells the old condition from the new one.
+#[test]
+fn check_and_its_stub_suggest_an_input_that_tells_old_from_new() -> Result<(), String> {
+    let returns =
+        |condition: &str| format!("pub fn grade(value: i64) -> bool {{\n    {condition}\n}}\n");
+    let guard = "pub fn grade(value: i64) -> i64 {\n    if value < 0 {\n        return 0;\n    }\n    value * 2\n}\n";
+    let plain = "pub fn grade(value: i64) -> i64 {\n    value * 2\n}\n";
+    let cases = [
+        (
+            "moved",
+            returns("10 <= value"),
+            returns("11 <= value"),
+            "value = 10",
+            " --was '10 <= value'",
+        ),
+        (
+            "operator",
+            returns("value > 10"),
+            returns("value >= 10"),
+            "value = 10",
+            "",
+        ),
+        (
+            "guard",
+            plain.to_string(),
+            guard.to_string(),
+            "value = -1",
+            " --was false",
+        ),
+    ];
+    for (label, old, new, input, was) in cases {
+        let scratch = Scratch::create(label, &old)?;
+        let root = &scratch.0;
+        for args in [&["add", "-A"][..], &["commit", "-q", "-m", "old"]] {
+            common::fixture_git::fixture_git_ok(root, args)?;
+        }
+        std::fs::write(root.join("src/lib.rs"), &new).map_err(|error| error.to_string())?;
+        let check = ripr_command()
+            .args(["check", "--root"])
+            .arg(root)
+            .output()
+            .map_err(|error| format!("spawn ripr check: {error}"))?;
+        let check = String::from_utf8_lossy(&check.stdout).into_owned();
+        let line = format!("Inputs from the changed code: {input}\n");
+        let ending = format!(" --at src/lib.rs:2 --kind predicate{was}\n");
+        assert!(
+            check.contains(&line) && check.contains(&ending),
+            "{label}: {check}"
+        );
+        let mut command = ripr_command();
+        command.args(["agent", "stub", "--root"]).arg(root).args([
+            "--at",
+            "src/lib.rs:2",
+            "--kind",
+            "predicate",
+        ]);
+        if let Some(was) = was.strip_prefix(" --was ") {
+            command.args(["--was", was.trim_matches('\'')]);
+        }
+        let stub = command
+            .output()
+            .map_err(|error| format!("spawn ripr agent stub: {error}"))?;
+        let stub = String::from_utf8_lossy(&stub.stdout).into_owned();
+        assert!(stub.contains(&line), "{label}: {stub}");
+        // Without the old condition the stub says what it does not know.
+        assert_eq!(
+            stub.contains("sit on the new condition's boundary"),
+            was.is_empty(),
+            "{label}: {stub}"
+        );
+    }
+    Ok(())
+}
+
 /// An open-gap seam owns the stub ripr writes; the stub's own seam is then
 /// not `strongly_gripped` but `propagation_unknown`, because the stub's
 /// expected value is still an unfilled `todo!()` and pins nothing (#14810).

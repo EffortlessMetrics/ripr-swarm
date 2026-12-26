@@ -133,7 +133,7 @@ pub(crate) use navigation::{
     CheckDiffProvenance, CheckRepairRoute, FindingDrillIn, FindingNavigation, GapRepairRoute,
     PathCommitUnsafe, RepairRoute, RepairRouteRefusal, SeamStartPremise,
     commit_prerequisite_command, commit_step_subject, finding_navigation,
-    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise,
+    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise, stub_was_args,
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,
