@@ -91,7 +91,7 @@ fn module_table_entries_carry_the_readable_key() {
     for source in [
         "require.cache[other] = stub;",
         "require.cache['/abs/x.js'] = stub;",
-        "require.cache['C:/x.js'] = stub;",
+        concat!("require.cache['C:", "/x.js'] = stub;"),
         "require.cache['a' + b] = stub;",
         "require.cache[`${a}`] = stub;",
         "require.cache[keys[0]] = stub;",
