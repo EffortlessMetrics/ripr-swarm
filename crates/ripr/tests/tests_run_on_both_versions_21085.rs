@@ -1769,9 +1769,9 @@ fn a_literal_of_another_number_type_keeps_the_credit() -> Result<(), String> {
 // #21722: a function beside the test that calls the owner by another name.
 #[test]
 fn an_import_under_another_name_keeps_the_credit() -> Result<(), String> {
-    let lib = "pub fn price(n: i32) -> i32 {\n    n * 3\n}\n";
+    let lib = "pub fn price(n: i32) -> i32 {\n    let base = n;\n    base * 3\n}\n";
     let test = "assert_eq!(go(2), 6);\n    assert_eq!(price(0), 0);\n}\nuse app::price as p;\nfn go(n: i32) -> i32 {\n    p(n)";
-    assert!(exposed(lib, ("n * 2", "n * 3"), test)?);
+    assert!(exposed(lib, ("base * 2", "base * 3"), test)?);
     Ok(())
 }
 
