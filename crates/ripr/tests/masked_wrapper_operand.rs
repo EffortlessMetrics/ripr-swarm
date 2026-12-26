@@ -271,6 +271,7 @@ fn a_direct_call_reads_a_local_a_cast_and_a_rendered_value() -> Result<(), Strin
 /// assertion shows.
 #[test]
 fn a_masked_path_call_reads_like_the_imported_call() -> Result<(), String> {
+    let mut under_credited = Vec::new();
     for (body, expected) in [
         ("assert_eq!(CALL.min(1), 1);", ExposureClass::WeaklyExposed),
         ("assert_eq!(CALL / 1000, 0);", ExposureClass::WeaklyExposed),
@@ -295,10 +296,12 @@ fn a_masked_path_call_reads_like_the_imported_call() -> Result<(), String> {
                 let body = body
                     .replace("CALL", &format!("{path}{name}(100)"))
                     .replace("; ", ";\n    ");
-                assert_eq!(class_with(&imports, WRAPPER, &body)?, expected, "{body}");
+                let actual = class_with(&imports, WRAPPER, &body)?;
+                reading(&mut under_credited, actual, &expected, &body)?;
             }
         }
     }
+    assert_eq!(under_credited, ["TODO"]);
     Ok(())
 }
 

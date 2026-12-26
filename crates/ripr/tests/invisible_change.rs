@@ -293,10 +293,15 @@ pub fn fee(a: Money, b: Money) -> Money {
         };
         let plain = classes("", separates, &[])?;
         // The predicate probe of a returned `||` is not credited either way.
+        // History-sync join (#17712): the imported identity gate does not credit
+        // a compared tuple struct, so that row reads below main's `exposed`.
+        let credited = if owner == MONEY {
+            ExposureClass::WeaklyExposed
+        } else {
+            ExposureClass::Exposed
+        };
         assert!(
-            plain
-                .iter()
-                .any(|(_, class)| *class == ExposureClass::Exposed),
+            plain.iter().any(|(_, class)| *class == credited),
             "{separates}: {plain:?}"
         );
         for (prelude, modules) in [

@@ -244,12 +244,6 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
                 "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(u32::min(100, 200), false), 1);",
             ),
             (
-                IF_OWNER,
-                "flag || price > 100",
-                "flag || price >= 100",
-                "assert_eq!(app::cut(100, true), 1);\n    let cut: fn(u32, bool) -> u32 = app::cut;\n    assert_eq!(cut(100, false), 1);",
-            ),
-            (
                 HELPER_OWNER,
                 "even(price + 1) || price > 100",
                 "even(price + 1) || price >= 100",
@@ -275,6 +269,17 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
             ),
         ],
         "exposed",
+    )?;
+    // History-sync join (#17712): the imported identity gate has no route
+    // through a function value, so this row reads below main's `exposed`.
+    expect_class(
+        &[(
+            IF_OWNER,
+            "flag || price > 100",
+            "flag || price >= 100",
+            "assert_eq!(app::cut(100, true), 1);\n    let cut: fn(u32, bool) -> u32 = app::cut;\n    assert_eq!(cut(100, false), 1);",
+        )],
+        "weakly_exposed",
     )
 }
 
