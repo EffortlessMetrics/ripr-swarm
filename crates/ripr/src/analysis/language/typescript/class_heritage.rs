@@ -23,14 +23,25 @@
 //! or its file can supply or replace a member without naming it as a plain
 //! identifier key: a decorator, a computed, string or numeric key, a static
 //! block, a constructor that returns a value, `this[...]`, `Object.assign(
-//! this`, a second declaration or a reassignment of the class name, or any
-//! mention in the file of `defineProperty`, `defineProperties`,
-//! `setPrototypeOf`, `__proto__` or `<Class>.prototype`. A class expression,
+//! this`, a `Reflect`/`Object` write whose first argument is `this`, or any
+//! other bare `this` outside a direct static field write (`this.x = ...`,
+//! including transparent type/parenthesis wrappers) or the required `super`
+//! call. Member reads and method calls are effectful positions, and there is
+//! no trusted freezing or read-only intrinsic exception. Nested member
+//! projections and constructor/prototype/`__proto__` projections are not
+//! direct field writes. Dynamic code (`eval`, `Function` or `with`) can mutate
+//! the instance outside visible syntax and is opaque; computed global or
+//! string-literal dynamic-constructor access is included. Storing `this` in
+//! any variable, property or container is opaque immediately; no carrier-alias
+//! shape is enumerated. A
+//! second declaration or a reassignment of the class name, or any mention in
+//! the file of `defineProperty`, `defineProperties`, `setPrototypeOf`,
+//! `__proto__` or `<Class>.prototype`. A class expression,
 //! a class nested in a function or namespace, and a mixin, call or member
 //! heritage (`extends mixin(Base)`, `extends ns.Base`) are not recorded.
 
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// One top-level class declaration that extends a plain identifier.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -189,7 +200,8 @@ pub(crate) fn class_heritage_facts(
             || super::tests_extract::identifier_written_strictly(source, base.name.as_str())
             || compact_source.contains(&format!("{name}.prototype"))
             || text.is_empty()
-            || super::instance_factories::this_written_without_a_name(text);
+            || super::instance_factories::this_written_without_a_name(text)
+            || rewriting_call_takes_this(class);
         for element in &class.body.body {
             let (key, computed) = match element {
                 ClassElement::MethodDefinition(method) => {
@@ -248,6 +260,7 @@ pub(crate) fn class_heritage_facts(
                 },
             }
         }
+        members.extend(this_member_write_names(class));
         members.extend(this_rebound_names(text));
         let compact_text: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
         members.extend(this_rebound_names(&compact_text));
@@ -265,6 +278,239 @@ pub(crate) fn class_heritage_facts(
     facts
 }
 
+/// `true` when `expression` mentions `this` anywhere, including as the
+/// receiver object of a method callee. Call and constructor receivers need
+/// this broader scan: `this.method()` hands the instance to that method even
+/// though the same spelling as a plain property read would not expose it.
+fn expression_mentions_this(expression: &Expression<'_>) -> bool {
+    use oxc_ast_visit::Visit;
+
+    #[derive(Default)]
+    struct Visitor {
+        found: bool,
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_this_expression(&mut self, _expression: &oxc_ast::ast::ThisExpression) {
+            self.found = true;
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_expression(expression);
+    visitor.found
+}
+
+/// `true` when class code exposes `this` outside a direct static field write.
+/// There is deliberately no carrier fixed point here: reading `this`, invoking a
+/// method on it, storing it in a binding/property/container/template hole,
+/// returning it, or passing it to any call/new makes the class opaque
+/// immediately. `super(...)` contains no `this`; if one of its arguments does,
+/// that argument is still an escape.
+fn rewriting_call_takes_this(class: &Class<'_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+
+    #[derive(Default)]
+    struct Visitor {
+        this_spans: HashSet<(u32, u32)>,
+        direct_write_this_spans: HashSet<(u32, u32)>,
+        receiver_exposes_this: bool,
+    }
+
+    impl Visitor {
+        fn arguments_mention_this(arguments: &[oxc_ast::ast::Argument<'_>]) -> bool {
+            arguments.iter().any(|argument| {
+                if let oxc_ast::ast::Argument::SpreadElement(spread) = argument {
+                    expression_mentions_this(&spread.argument)
+                } else {
+                    argument
+                        .as_expression()
+                        .is_some_and(expression_mentions_this)
+                }
+            })
+        }
+
+        fn this_span(expression: &Expression<'_>) -> Option<(u32, u32)> {
+            if let Expression::ThisExpression(this_expression) = unwrap_type_wrappers(expression) {
+                Some((this_expression.span.start, this_expression.span.end))
+            } else {
+                None
+            }
+        }
+
+        fn direct_member_write_span(expression: &Expression<'_>) -> Option<(u32, u32)> {
+            match unwrap_type_wrappers(expression) {
+                Expression::StaticMemberExpression(member)
+                    if !matches!(
+                        member.property.name.as_str(),
+                        "constructor" | "prototype" | "__proto__"
+                    ) =>
+                {
+                    Self::this_span(&member.object)
+                }
+                Expression::ComputedMemberExpression(member) => {
+                    let plain_static_key = member.static_property_name().is_some_and(|name| {
+                        !matches!(name.as_ref(), "constructor" | "prototype" | "__proto__")
+                    });
+                    plain_static_key
+                        .then(|| Self::this_span(&member.object))
+                        .flatten()
+                }
+                _ => None,
+            }
+        }
+
+        fn direct_assignment_write_span(
+            target: &oxc_ast::ast::SimpleAssignmentTarget<'_>,
+        ) -> Option<(u32, u32)> {
+            use oxc_ast::ast::SimpleAssignmentTarget as Target;
+            match target {
+                Target::StaticMemberExpression(member)
+                    if !matches!(
+                        member.property.name.as_str(),
+                        "constructor" | "prototype" | "__proto__"
+                    ) =>
+                {
+                    Self::this_span(&member.object)
+                }
+                Target::ComputedMemberExpression(member) => {
+                    let plain_static_key = member.static_property_name().is_some_and(|name| {
+                        !matches!(name.as_ref(), "constructor" | "prototype" | "__proto__")
+                    });
+                    plain_static_key
+                        .then(|| Self::this_span(&member.object))
+                        .flatten()
+                }
+                Target::TSAsExpression(wrapped) => {
+                    Self::direct_member_write_span(&wrapped.expression)
+                }
+                Target::TSSatisfiesExpression(wrapped) => {
+                    Self::direct_member_write_span(&wrapped.expression)
+                }
+                Target::TSNonNullExpression(wrapped) => {
+                    Self::direct_member_write_span(&wrapped.expression)
+                }
+                Target::TSTypeAssertion(wrapped) => {
+                    Self::direct_member_write_span(&wrapped.expression)
+                }
+                _ => None,
+            }
+        }
+
+        fn exposes_this(&self) -> bool {
+            self.receiver_exposes_this
+                || self
+                    .this_spans
+                    .iter()
+                    .any(|span| !self.direct_write_this_spans.contains(span))
+        }
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_this_expression(&mut self, expression: &oxc_ast::ast::ThisExpression) {
+            self.this_spans
+                .insert((expression.span.start, expression.span.end));
+        }
+
+        fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.receiver_exposes_this |=
+                super::pass_through_input::dynamic_code_name(identifier.name.as_str());
+        }
+
+        fn visit_identifier_reference(
+            &mut self,
+            identifier: &oxc_ast::ast::IdentifierReference<'a>,
+        ) {
+            self.receiver_exposes_this |=
+                super::pass_through_input::dynamic_code_name(identifier.name.as_str());
+        }
+
+        fn visit_identifier_name(&mut self, identifier: &oxc_ast::ast::IdentifierName<'a>) {
+            self.receiver_exposes_this |=
+                super::pass_through_input::dynamic_code_name(identifier.name.as_str());
+        }
+
+        fn visit_ts_type(&mut self, _type: &oxc_ast::ast::TSType<'a>) {}
+
+        fn visit_with_statement(&mut self, statement: &oxc_ast::ast::WithStatement<'a>) {
+            self.receiver_exposes_this = true;
+            walk::walk_with_statement(self, statement);
+        }
+
+        fn visit_static_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::StaticMemberExpression<'a>,
+        ) {
+            self.receiver_exposes_this |= member.property.name.as_str() == "constructor";
+            walk::walk_static_member_expression(self, member);
+        }
+
+        fn visit_computed_member_expression(
+            &mut self,
+            member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+        ) {
+            self.receiver_exposes_this |=
+                super::pass_through_input::computed_member_dynamic_code_access(member);
+            walk::walk_computed_member_expression(self, member);
+        }
+
+        fn visit_private_field_expression(
+            &mut self,
+            member: &oxc_ast::ast::PrivateFieldExpression<'a>,
+        ) {
+            walk::walk_private_field_expression(self, member);
+        }
+
+        fn visit_simple_assignment_target(
+            &mut self,
+            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+        ) {
+            if let Some(span) = Self::direct_assignment_write_span(target) {
+                self.direct_write_this_spans.insert(span);
+            }
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if expression_mentions_this(call.callee.get_inner_expression())
+                || Self::arguments_mention_this(&call.arguments)
+            {
+                self.receiver_exposes_this = true;
+            }
+            walk::walk_call_expression(self, call);
+        }
+
+        fn visit_new_expression(&mut self, new: &oxc_ast::ast::NewExpression<'a>) {
+            if expression_mentions_this(new.callee.get_inner_expression())
+                || Self::arguments_mention_this(&new.arguments)
+            {
+                self.receiver_exposes_this = true;
+            }
+            walk::walk_new_expression(self, new);
+        }
+
+        fn visit_tagged_template_expression(
+            &mut self,
+            tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+        ) {
+            if expression_mentions_this(tagged.tag.get_inner_expression())
+                || tagged
+                    .quasi
+                    .expressions
+                    .iter()
+                    .any(expression_mentions_this)
+            {
+                self.receiver_exposes_this = true;
+            }
+            walk::walk_tagged_template_expression(self, tagged);
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_class(class);
+    visitor.exposes_this()
+}
+
 /// `true` when `constructor` holds a `return` that is not a bare `return;`.
 /// Text-level, nested functions included: it can only over-report.
 fn returns_a_value(constructor: &str) -> bool {
@@ -278,6 +524,85 @@ fn returns_a_value(constructor: &str) -> bool {
                 .is_none_or(|ch| !is_javascript_identifier_char(ch))
             && !rest.trim_start().starts_with([';', '}'])
     })
+}
+
+/// Names assigned or deleted through a member whose receiver unwraps to
+/// `this`. The AST scan is the precise inventory: parentheses, type wrappers
+/// and whitespace do not change the runtime receiver but do defeat the older
+/// textual `this.` spelling.
+fn this_member_write_names(class: &Class<'_>) -> Vec<String> {
+    use oxc_ast_visit::{Visit, walk};
+
+    fn object_is_this(expression: &Expression<'_>) -> bool {
+        matches!(
+            unwrap_type_wrappers(expression),
+            Expression::ThisExpression(_)
+        )
+    }
+
+    fn member_write_name(expression: &Expression<'_>) -> Option<String> {
+        match unwrap_type_wrappers(expression) {
+            Expression::StaticMemberExpression(member) if object_is_this(&member.object) => {
+                Some(member.property.name.to_string())
+            }
+            Expression::ComputedMemberExpression(member) if object_is_this(&member.object) => {
+                member
+                    .static_property_name()
+                    .map(|name| name.as_ref().to_string())
+            }
+            _ => None,
+        }
+    }
+
+    fn assignment_target_name(target: &oxc_ast::ast::SimpleAssignmentTarget<'_>) -> Option<String> {
+        use oxc_ast::ast::SimpleAssignmentTarget as Target;
+        match target {
+            Target::StaticMemberExpression(member) if object_is_this(&member.object) => {
+                Some(member.property.name.to_string())
+            }
+            Target::ComputedMemberExpression(member) if object_is_this(&member.object) => member
+                .static_property_name()
+                .map(|name| name.as_ref().to_string()),
+            Target::TSAsExpression(wrapped) => member_write_name(&wrapped.expression),
+            Target::TSSatisfiesExpression(wrapped) => member_write_name(&wrapped.expression),
+            Target::TSNonNullExpression(wrapped) => member_write_name(&wrapped.expression),
+            Target::TSTypeAssertion(wrapped) => member_write_name(&wrapped.expression),
+            _ => None,
+        }
+    }
+
+    #[derive(Default)]
+    struct Visitor {
+        names: Vec<String>,
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_simple_assignment_target(
+            &mut self,
+            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+        ) {
+            if let Some(name) = assignment_target_name(target)
+                && !self.names.contains(&name)
+            {
+                self.names.push(name);
+            }
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
+            if unary.operator == oxc_ast::ast::UnaryOperator::Delete
+                && let Some(name) = member_write_name(&unary.argument)
+                && !self.names.contains(&name)
+            {
+                self.names.push(name);
+            }
+            walk::walk_unary_expression(self, unary);
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_class(class);
+    visitor.names
 }
 
 /// Names the class text assigns, deletes or defines on `this`.

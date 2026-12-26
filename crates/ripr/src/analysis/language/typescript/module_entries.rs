@@ -186,15 +186,48 @@ pub(crate) enum TypeScriptInstanceKind {
     /// `new Class(...)` (#10402). `name` is the exported name.
     #[default]
     ExportedFactory,
+    /// An exported factory with a leading pass-through guard. `parameter`
+    /// is the positional argument the guard returns unchanged (#21066).
+    ExportedPassThroughFactory { parameter: usize },
     /// A static method of the owner's own class whose every return is `new
     /// Class(...)`, called through the class binding (`Cart.make()`). `name`
     /// is the static method's name.
     StaticFactory,
+    /// A static factory with a leading pass-through guard. `parameter` is
+    /// the positional argument the guard returns unchanged (#21066).
+    StaticPassThroughFactory { parameter: usize },
     /// A class that inherits the owner's member unchanged; a test builds the
     /// instance with `new Subclass(...)`. `name` is the subclass's name,
     /// `exported_as_default` its default-export state and `cross_module`
     /// its file with every module on the `extends` chain.
     Subclass,
+}
+
+impl TypeScriptInstanceKind {
+    /// The positional argument a pass-through guard returns unchanged.
+    pub(crate) fn pass_through_parameter(self) -> Option<usize> {
+        match self {
+            Self::ExportedPassThroughFactory { parameter }
+            | Self::StaticPassThroughFactory { parameter } => Some(parameter),
+            Self::ExportedFactory | Self::StaticFactory | Self::Subclass => None,
+        }
+    }
+
+    /// `true` for an exported factory, whether or not it has a pass-through.
+    pub(crate) fn is_exported_factory(self) -> bool {
+        matches!(
+            self,
+            Self::ExportedFactory | Self::ExportedPassThroughFactory { .. }
+        )
+    }
+
+    /// `true` for a static factory, whether or not it has a pass-through.
+    pub(crate) fn is_static_factory(self) -> bool {
+        matches!(
+            self,
+            Self::StaticFactory | Self::StaticPassThroughFactory { .. }
+        )
+    }
 }
 
 /// Receiver required to reach the calling export. An ordinary export
@@ -1882,12 +1915,13 @@ fn arrow_expression_body<'a>(arrow: &'a ArrowFunctionExpression<'a>) -> Option<&
     }
 }
 
-/// Strip `as T`, `satisfies T`, `x!` and parentheses, which do not change the
-/// runtime value.
+/// Strip type wrappers and parentheses, which do not change the runtime
+/// value.
 pub(crate) fn unwrap_type_wrappers<'a>(expression: &'a Expression<'a>) -> &'a Expression<'a> {
     match expression {
         Expression::TSAsExpression(inner) => unwrap_type_wrappers(&inner.expression),
         Expression::TSSatisfiesExpression(inner) => unwrap_type_wrappers(&inner.expression),
+        Expression::TSTypeAssertion(inner) => unwrap_type_wrappers(&inner.expression),
         Expression::TSNonNullExpression(inner) => unwrap_type_wrappers(&inner.expression),
         Expression::ParenthesizedExpression(inner) => unwrap_type_wrappers(&inner.expression),
         other => other,

@@ -4561,8 +4561,85 @@ the masker.
     anything beside the `return` refuse as before. The value passed through
     may be an instance of a subclass that overrides the member, so a factory
     with a guard refuses when its file writes `extends Class` anywhere, or
-    mentions `hasInstance`. Known limit: a subclass declared in another file
-    (the test file included) and passed to the factory is not detected.
+    mentions `hasInstance`. At the test's call site (2026-12-25, #21066), the
+    pass-through argument is parsed as an expression rather than read by a
+    lexical prefix. Credit stands when the expression cannot pass the guard
+    (a primitive, template, arithmetic result, object or array literal whose
+    literal does not install `__proto__`) or when it is an exact `new` of the
+    owner's class or of a subclass shown to inherit the member unchanged.
+    Parentheses, `as`, `satisfies`, non-null and type assertions are
+    transparent; a singly initialized immutable constant, a file-level
+    constant, a loop over a literal array, and a nested owner factory call are
+    resolved the same way. A resolved object constant keeps credit only while
+    its identity stays in exact identifier aliases, the output alias of an
+    owner pass-through factory whose own input is safe, or the factory's
+    pass-through position. No member projection or method call on the input is
+    a passive observation: an accessor can return or mutate the receiver, and a
+    method can mutate it even when its result is discarded or asserted. Thus
+    `q.foo`, `q.foo()`, and `expect(q.foo)` all refuse. The scan uses the
+    stricter sound form: every use of the input outside exact alias
+    initialization or a direct pass-through factory argument refuses, including
+    a bare `expect(q)`, an identity comparison, or an implicit conversion. The
+    single member exception is the oracle's direct asserted
+    method call on the pass-through factory output (`expect(c.isBig())`);
+    assigning that call's result onward, reading or writing another member, or
+    otherwise escaping the output refuses. Passing the object or an identity
+    alias to any other call, construction, assignment, container, return,
+    throw, yield or template refuses. There is no trusted
+    read-only/freezing intrinsic exception: `Object.freeze`, `Object.seal`,
+    `Object.preventExtensions`, `Object.keys` and `Reflect.*` are calls like
+    any other when they receive the object. Owner-module initialization,
+    re-exported or dynamically imported patch modules, and reflective or
+    non-static extraction of the real `Function` constructor therefore have no
+    trusted-freeze path to reopen. `constructor`, `prototype`, `__proto__`,
+    dynamic member spellings, and anything nested beneath one of them expose
+    mutable constructor or prototype capability and refuse immediately. When
+    the input is a fresh inline construction rather than a named local, a
+    write or escape of a bound factory output in the same environment refuses
+    that input shape conservatively because no input binding can carry the
+    output identity back to the argument. Credit refuses without enumerating
+    the aliasing shape: member-installed mutation intrinsics, intrinsically
+    built member carriers, unknown helpers and unresolved namespace spellings
+    are all non-established in the same way. Dynamic code is not an established
+    position: a runtime identifier, binding or property spelling of
+    `eval`/`Function`, a constructor member projection that can be the dynamic
+    `Function` constructor, a computed string-literal `["eval"]`,
+    `["Function"]` or `["constructor"]` spelling, any computed access on
+    `globalThis`/`window`/`self`, or a `with` statement can mutate the input,
+    prototype chain or intrinsic namespaces outside visible syntax and refuses
+    credit. A direct member or intrinsic write at the asserted member or
+    `__proto__` also refuses.
+    A top-level
+    test-file `extends` chain is followed
+    under the same member and opacity rules as a source-file subclass, so
+    `class Quiet extends Colord {}` keeps credit while `class Loud extends
+    Colord { isBig() { ... } }` refuses. In a subclass constructor or other
+    class code, `this` is confined to direct static field writes. Member reads
+    and method calls are effectful, and there is no freezing-intrinsic
+    exception: `Object.freeze(this)` is an escape like any other call. Direct
+    member writes are inventoried from the syntax tree after stripping
+    transparent parentheses, type assertions, `as`/`satisfies` wrappers and
+    non-null wrappers, so `(this) . member = ...` and
+    `(this as any) . member = ...` still name the overriding member. Dynamic
+    code in the class (`eval`/`Function`, constructor-projection dynamic
+    capability, computed global or string-literal dynamic-constructor access,
+    or `with`) is opaque. Any
+    other bare `this` -- stored in a variable, property, array or
+    object, returned, thrown, yielded, placed in a template, or passed to
+    another call, construction or tagged template -- makes the class opaque
+    immediately; reverse object-identity aliases such as `same = box;
+    same.value = this` need no carrier fixed point because the member write
+    already contains the bare escape. A logical
+    or conditional branch that can yield an overriding or unresolved object
+    refuses; `Object.create`, `Object.assign`, `Object.setPrototypeOf`, a
+    chained construction and a spread that makes the pass-through position
+    uncertain refuse. An unresolved value, opaque helper call, or unresolved
+    import refuses: the test file's visible syntax does not bound the object
+    such a value may be.
+    One safe factory call
+    in the test does not credit an assertion whose own factory receiver is
+    overriding. The direct input (`colord(10)`) and exact fresh-instance
+    controls keep their reading.
     A bodiless class method (a TypeScript overload signature, an `abstract`
     method, or a `declare class` member) defines nothing at runtime and is
     not an owner (#18442). The overloaded implementation is then the only

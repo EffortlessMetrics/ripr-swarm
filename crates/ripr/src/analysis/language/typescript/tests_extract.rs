@@ -316,6 +316,10 @@ fn extract_tests_expanding_suite_factories(
         let admission = TypeScriptAdmissionContext::of_program(&ret.program, &imports, file);
         let hook_calls = HookCalls::of_program(&ret.program, &imports, &admission);
         let mut scope = TestScope {
+            class_heritage_facts: super::class_heritage::class_heritage_facts(
+                &ret.program.body,
+                source,
+            ),
             assertion_bindings: TypeScriptAssertionBindings::from_program(
                 &ret.program.body,
                 &imports,
@@ -1962,6 +1966,9 @@ pub(crate) struct TestScope {
     file_has_focus: bool,
     /// How many enclosing suites of the statements being walked are focused.
     focused_suites: usize,
+    /// Top-level test-file class heritage facts, used to distinguish a
+    /// subclass that inherits an owner member from one that overrides it.
+    class_heritage_facts: Vec<super::class_heritage::ClassHeritageFact>,
 }
 
 /// One binding a scope-level statement makes, and when it runs.
@@ -2070,6 +2077,17 @@ impl TestScope {
                     }
                     _ => Vec::new(),
                 };
+                let class_heritage = match writes.as_slice() {
+                    [(ScopeValue::Other, Phase::Declaration)]
+                        if depth > 0 && depth == levels.len() - 1 =>
+                    {
+                        self.class_heritage_facts
+                            .iter()
+                            .find(|fact| fact.name == name)
+                            .cloned()
+                    }
+                    _ => None,
+                };
                 resolved.push(TypeScriptScopeBinding {
                     name: name.to_string(),
                     constructed_by,
@@ -2078,6 +2096,7 @@ impl TestScope {
                     // enclosing levels innermost first; the last is the file.
                     file_level: depth > 0 && depth == levels.len() - 1,
                     parameter_end: None,
+                    class_heritage,
                 });
             }
         }

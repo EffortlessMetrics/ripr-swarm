@@ -62,11 +62,18 @@ use std::collections::{BTreeMap, BTreeSet};
 /// reach, so the bound is fail-closed.
 const INSTANCE_FACTORY_MAX_PER_OWNER: usize = 16;
 
+/// The class a qualifying factory builds, with the positional parameter a
+/// pass-through guard returns unchanged when it has one.
+struct FactoryBuild {
+    class_name: String,
+    pass_through_parameter: Option<usize>,
+}
+
 /// A top-level binding the module declares, with the class its value builds
 /// when it is a qualifying factory.
 struct FactoryDeclaration<'a> {
     local: &'a str,
-    class_name: Option<String>,
+    build: Option<FactoryBuild>,
 }
 
 /// Record, on each getter or ordinary-method owner, the exported and static
@@ -143,11 +150,17 @@ pub(crate) fn assign_instance_factories(
         }
         let mut entries: Vec<TypeScriptModuleEntry> = Vec::new();
         for declaration in &declarations {
-            if declaration.class_name.as_deref() != Some(class_name)
-                || declared_counts.get(declaration.local) != Some(&1)
+            let Some(build) = declaration.build.as_ref() else {
+                continue;
+            };
+            if build.class_name != class_name || declared_counts.get(declaration.local) != Some(&1)
             {
                 continue;
             }
+            let instance_kind = match build.pass_through_parameter {
+                Some(parameter) => TypeScriptInstanceKind::ExportedPassThroughFactory { parameter },
+                None => TypeScriptInstanceKind::ExportedFactory,
+            };
             for exported in exports.get(declaration.local).into_iter().flatten() {
                 entries.push(TypeScriptModuleEntry {
                     name: exported.clone(),
@@ -155,7 +168,7 @@ pub(crate) fn assign_instance_factories(
                     class_member: None,
                     decorated: None,
                     instance_factory: true,
-                    instance_kind: TypeScriptInstanceKind::ExportedFactory,
+                    instance_kind,
                     hops: 0,
                     cross_module: None,
                     closure: false,
@@ -171,14 +184,18 @@ pub(crate) fn assign_instance_factories(
         entries.dedup();
         entries.truncate(INSTANCE_FACTORY_MAX_PER_OWNER);
         let mut statics: Vec<TypeScriptModuleEntry> = Vec::new();
-        for name in static_factories.get(class_name).into_iter().flatten() {
+        for factory in static_factories.get(class_name).into_iter().flatten() {
+            let instance_kind = match factory.pass_through_parameter {
+                Some(parameter) => TypeScriptInstanceKind::StaticPassThroughFactory { parameter },
+                None => TypeScriptInstanceKind::StaticFactory,
+            };
             statics.push(TypeScriptModuleEntry {
-                name: name.clone(),
+                name: factory.name.clone(),
                 exported_as_default: false,
                 class_member: None,
                 decorated: None,
                 instance_factory: true,
-                instance_kind: TypeScriptInstanceKind::StaticFactory,
+                instance_kind,
                 hops: 0,
                 cross_module: None,
                 closure: false,
@@ -307,14 +324,20 @@ fn is_instance_member_owner(owner: &TypeScriptOwner) -> bool {
         && owner.class_name.is_some()
 }
 
+/// One qualifying static factory of a class.
+struct StaticFactory {
+    name: String,
+    pass_through_parameter: Option<usize>,
+}
+
 /// `class name -> static factory names`: the static methods of each wanted
 /// top-level class whose every return is `new <that class>(...)`.
 fn static_factories(
     program: &oxc_ast::ast::Program<'_>,
     text: &str,
     wanted: &BTreeSet<&str>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+) -> BTreeMap<String, Vec<StaticFactory>> {
+    let mut out: BTreeMap<String, Vec<StaticFactory>> = BTreeMap::new();
     let mut visit = |class: &Class<'_>| {
         let Some(class_name) = class.id.as_ref().map(|id| id.name.as_str()) else {
             return;
@@ -345,7 +368,7 @@ fn static_factories(
         // key this scan cannot name could be any of them.
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut unnamed_key = false;
-        let mut candidates: Vec<String> = Vec::new();
+        let mut candidates: Vec<(String, Option<usize>)> = Vec::new();
         for element in &class.body.body {
             let (key, computed) = match element {
                 ClassElement::MethodDefinition(method) => (&method.key, method.computed),
@@ -369,22 +392,31 @@ fn static_factories(
                 && method.r#static
                 && method.kind == oxc_ast::ast::MethodDefinitionKind::Method
                 && method.decorators.is_empty()
-                && function_factory_class(&method.value, text, wanted).as_deref()
-                    == Some(class_name)
+                && let Some(build) = function_factory_class(&method.value, text, wanted)
+                && build.class_name == class_name
             {
-                candidates.push(name);
+                candidates.push((name, build.pass_through_parameter));
             }
         }
         if unnamed_key {
             return;
         }
-        candidates.retain(|name| {
+        candidates.retain(|(name, _)| {
             counts.get(name) == Some(&1)
                 && is_safe_javascript_identifier(name)
                 && !super::class_entries::assigns_member_named(text, name)
         });
         if !candidates.is_empty() {
-            out.insert(class_name.to_string(), candidates);
+            out.insert(
+                class_name.to_string(),
+                candidates
+                    .into_iter()
+                    .map(|(name, pass_through_parameter)| StaticFactory {
+                        name,
+                        pass_through_parameter,
+                    })
+                    .collect(),
+            );
         }
     };
     for statement in &program.body {
@@ -582,14 +614,11 @@ fn collect_function<'a>(
         return None;
     }
     *declared_counts.entry(name).or_default() += 1;
-    let class_name = function_factory_class(func, text, wanted)
+    let build = function_factory_class(func, text, wanted)
         // A reassigned function declaration is some other value at the call.
         .filter(|_| !super::tests_extract::identifier_written_strictly(text, name));
-    let qualifies = class_name.is_some();
-    declarations.push(FactoryDeclaration {
-        local: name,
-        class_name,
-    });
+    let qualifies = build.is_some();
+    declarations.push(FactoryDeclaration { local: name, build });
     qualifies.then_some(name)
 }
 
@@ -609,7 +638,7 @@ fn collect_variables<'a>(
             continue;
         };
         *declared_counts.entry(name).or_default() += 1;
-        let class_name = declarator
+        let build = declarator
             .init
             .as_ref()
             .filter(|_| is_const)
@@ -620,13 +649,10 @@ fn collect_variables<'a>(
                 Expression::FunctionExpression(func) => function_factory_class(func, text, wanted),
                 _ => None,
             });
-        if class_name.is_some() {
+        if build.is_some() {
             names.push(name);
         }
-        declarations.push(FactoryDeclaration {
-            local: name,
-            class_name,
-        });
+        declarations.push(FactoryDeclaration { local: name, build });
     }
     names
 }
@@ -635,7 +661,7 @@ fn function_factory_class(
     func: &Function<'_>,
     text: &str,
     wanted: &BTreeSet<&str>,
-) -> Option<String> {
+) -> Option<FactoryBuild> {
     if func.r#async || func.generator {
         return None;
     }
@@ -647,7 +673,7 @@ fn arrow_factory_class(
     arrow: &ArrowFunctionExpression<'_>,
     text: &str,
     wanted: &BTreeSet<&str>,
-) -> Option<String> {
+) -> Option<FactoryBuild> {
     if arrow.r#async {
         return None;
     }
@@ -660,7 +686,10 @@ fn arrow_factory_class(
     let class_name = single_class(&[new_class_name(&statement.expression)], wanted)?;
     (!params_mention_class(&arrow.params, text, &class_name)
         && only_new_mentions(span_text(text, arrow.body.span), &class_name))
-    .then_some(class_name)
+    .then_some(FactoryBuild {
+        class_name,
+        pass_through_parameter: None,
+    })
 }
 
 /// The class a function with a block body builds on every path, or `None`.
@@ -669,7 +698,7 @@ fn block_factory_class(
     body: &oxc_ast::ast::FunctionBody<'_>,
     text: &str,
     wanted: &BTreeSet<&str>,
-) -> Option<String> {
+) -> Option<FactoryBuild> {
     let mut returned = Vec::new();
     let mut guards = Vec::new();
     for statement in &body.statements {
@@ -685,12 +714,17 @@ fn block_factory_class(
         return None;
     }
     if guards.is_empty() {
-        return only_new_mentions(body_text, &class_name).then_some(class_name);
+        return only_new_mentions(body_text, &class_name).then_some(FactoryBuild {
+            class_name,
+            pass_through_parameter: None,
+        });
     }
     // The parameter may hold an instance of a subclass, whose own member
     // could run instead, and `Symbol.hasInstance` can admit any value.
+    let pass_through_parameter = guards.first()?.parameter_index;
     if guards.iter().any(|guard| {
         guard.class_name != class_name
+            || guard.parameter_index != pass_through_parameter
             || super::tests_extract::identifier_written_strictly(body_text, guard.parameter)
     }) || declares_subclass_of(text, &class_name)
         || text.contains("hasInstance")
@@ -708,13 +742,17 @@ fn block_factory_class(
         copied = guard.test.end;
     }
     rest.push_str(span_text(text, oxc_span::Span::new(copied, body.span.end)));
-    only_new_mentions(&rest, &class_name).then_some(class_name)
+    only_new_mentions(&rest, &class_name).then_some(FactoryBuild {
+        class_name,
+        pass_through_parameter: Some(pass_through_parameter),
+    })
 }
 
 /// `if (p instanceof Class) return p;`: a call handed an existing instance
 /// gives that instance back.
 struct PassThroughGuard<'a> {
     parameter: &'a str,
+    parameter_index: usize,
     class_name: &'a str,
     test: oxc_span::Span,
 }
@@ -757,11 +795,12 @@ fn pass_through_guard<'a>(
         return None;
     };
     let parameter = value.name.as_str();
-    let is_plain_parameter = params.items.iter().any(|param| {
+    let (parameter_index, _) = params.items.iter().enumerate().find(|(_, param)| {
         param.initializer.is_none() && binding_identifier_name(&param.pattern) == Some(parameter)
-    });
-    (tested.name.as_str() == parameter && is_plain_parameter).then(|| PassThroughGuard {
+    })?;
+    (tested.name.as_str() == parameter).then(|| PassThroughGuard {
         parameter,
+        parameter_index,
         class_name: class.name.as_str(),
         test: test.span,
     })

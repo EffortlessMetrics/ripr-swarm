@@ -267,6 +267,7 @@ mod loop_rows;
 mod loop_scale_guard;
 mod module_siblings;
 mod parse;
+mod pass_through_input;
 mod paths;
 mod probe_shape;
 mod rebound_export_names;

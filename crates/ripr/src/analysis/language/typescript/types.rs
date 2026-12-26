@@ -529,6 +529,12 @@ pub(crate) struct TypeScriptScopeBinding {
     /// when `name` is a destructured fixture parameter. The destructuring is
     /// the binding itself, so a shadow scan of the body starts after it.
     pub(crate) parameter_end: Option<usize>,
+    /// The test-file class declaration this binding names, when the scope
+    /// walk recorded one unambiguous top-level `class Name extends Base`.
+    /// The pass-through factory relation uses it to tell a subclass that
+    /// inherits the changed member from one that overrides it (#21066).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) class_heritage: Option<super::class_heritage::ClassHeritageFact>,
 }
 
 /// A list several tests of one file hold in common. A file with thousands of
