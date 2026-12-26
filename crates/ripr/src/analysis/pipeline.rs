@@ -752,6 +752,16 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Which part of the repository the range diff behind a [`GitRangeInput`]
+/// covers, so an empty one is described by no more than it showed.
+#[derive(Clone, Copy)]
+pub(crate) enum GitRangeScope {
+    /// `ripr diff`: the diff is `--relative` to the analyzed root.
+    AnalyzedRoot,
+    /// `ripr pr-evidence`: the diff is not narrowed by `--root`.
+    WholeRepository,
+}
+
 /// The Git range behind the diff file of a run, when ripr itself wrote that
 /// file from Git (`ripr diff`, `ripr pr-evidence`). The caller never passed
 /// `--diff`, so disclosures must not name it (#20513).
@@ -759,6 +769,7 @@ thread_local! {
 struct GitRangeInput {
     base: String,
     head: String,
+    scope: GitRangeScope,
     /// The `--root` the caller typed, carried into suggested commands.
     root: Option<String>,
 }
@@ -782,12 +793,14 @@ impl Drop for RestoreGitRangeInput {
 pub(crate) fn with_git_range_input<T>(
     base: &str,
     head: &str,
+    scope: GitRangeScope,
     root: Option<&str>,
     work: impl FnOnce() -> T,
 ) -> T {
     let input = GitRangeInput {
         base: base.to_string(),
         head: head.to_string(),
+        scope,
         root: root.map(str::to_string),
     };
     let _restore =
@@ -4356,17 +4369,29 @@ fn empty_diff_input_disclosure(from_stdin: bool) -> &'static str {
 
 /// Stderr note for an empty Git range that ripr loaded itself (#20513).
 ///
-/// The diff is scoped to the analyzed root, so the claim is too. The next step
-/// must be able to change the result: committing does not when the base moves
-/// with `HEAD`, or when `--head` names another ref.
+/// The claim is no wider than the diff that was read, and only a root-scoped
+/// diff can be widened by `--root`. The next step must be able to change the
+/// result: committing does not when the base moves with `HEAD`, or when
+/// `--head` names another ref. It names no example revision, because a root
+/// commit or a depth-1 clone has no parent to resolve.
 fn empty_git_range_disclosure(input: &GitRangeInput) -> String {
     use crate::agent::loop_commands::shell_arg;
-    let GitRangeInput { base, head, root } = input;
-    let outside_root = if root.is_some() {
-        " If the changes are outside that root, pass `--root` naming their directory."
-    } else {
-        ""
+    let GitRangeInput {
+        base,
+        head,
+        scope,
+        root,
+    } = input;
+    let (under_root, outside_root) = match scope {
+        GitRangeScope::AnalyzedRoot => (
+            " under the analyzed root",
+            root.as_ref().map(
+                |_| " If the changes are outside that root, pass `--root` naming their directory.",
+            ),
+        ),
+        GitRangeScope::WholeRepository => ("", None),
     };
+    let outside_root = outside_root.unwrap_or_default();
     let next_step = if head == "HEAD" {
         let root_arg = root
             .as_deref()
@@ -4375,19 +4400,17 @@ fn empty_git_range_disclosure(input: &GitRangeInput) -> String {
         format!(
             "this command does not read uncommitted edits, so run `ripr check{root_arg}`, \
              which reads edits to tracked files, or pass `--base <rev>` naming an earlier \
-             commit (for example `--base HEAD~1`) to analyze committed changes."
+             commit to analyze committed changes."
         )
     } else {
-        let earlier = shell_arg(&format!("{head}~1"));
         format!(
             "this command analyzes only commits, so pass `--base <rev>` naming a commit \
-             before `{head}` (for example `--base {earlier}`), or `--head <rev>` naming the \
-             commits you meant."
+             before `{head}`, or `--head <rev>` naming the commits you meant."
         )
     };
     format!(
-        "ripr: the {base}...{head} range has no changes under the analyzed root, so nothing \
-         was analyzed.{outside_root} This empty result says nothing about whether changed \
+        "ripr: the {base}...{head} range has no changes{under_root}, so nothing was \
+         analyzed.{outside_root} This empty result says nothing about whether changed \
          behavior is tested; {next_step}"
     )
 }

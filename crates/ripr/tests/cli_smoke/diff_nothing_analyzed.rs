@@ -630,13 +630,13 @@ fn an_empty_git_range_names_the_range_not_a_diff_path() -> TestResult {
     let empty = empty.to_string_lossy().into_owned();
     for command in ["diff", "pr-evidence"] {
         let stderr = empty_run_stderr(&root, &[command, "--base", "HEAD"])?;
-        assert!(
-            stderr.contains(
-                "the HEAD...HEAD range has no changes under the analyzed root, \
-                 so nothing was analyzed"
-            ),
-            "{command}: {stderr}"
-        );
+        // Only `diff` narrows its range to the analyzed root.
+        let claim = if command == "diff" {
+            "the HEAD...HEAD range has no changes under the analyzed root, so nothing was analyzed"
+        } else {
+            "the HEAD...HEAD range has no changes, so nothing was analyzed"
+        };
+        assert!(stderr.contains(claim), "{command}: {stderr}");
         assert!(
             stderr.contains("does not read uncommitted edits"),
             "{command}: {stderr}"
@@ -654,37 +654,53 @@ fn an_empty_git_range_names_the_range_not_a_diff_path() -> TestResult {
     Ok(())
 }
 
-/// The diff is scoped to `--root`, so changes elsewhere leave it empty: the
-/// message claims only the analyzed root and keeps the typed root in the
-/// suggested command (#20513).
+/// `diff` scopes its range to `--root`, so changes elsewhere leave it empty:
+/// the message claims only the analyzed root. `pr-evidence` does not, so it
+/// claims the whole range and gives no `--root` advice. Both keep the typed
+/// root, quoted, in the suggested command (#20513).
 #[test]
-fn an_empty_range_under_a_subdirectory_root_claims_only_that_root() -> TestResult {
+fn an_empty_range_under_a_subdirectory_root_claims_only_what_it_read() -> TestResult {
     let root = unique_external_workspace("diff-empty-range-member")?;
     let _cleanup = DeclaredHunkScratch(root.clone());
-    fs::create_dir_all(root.join("member"))?;
+    let member = "member dir";
+    fs::create_dir_all(root.join(member))?;
     super::init_git_fixture_repo(&root)?;
-    fs::write(root.join("member").join("kept.txt"), "kept\n")?;
+    fs::write(root.join(member).join("kept.txt"), "kept\n")?;
     commit_all(&root)?;
     fs::write(root.join("marker.txt"), "changed outside the member\n")?;
     commit_all(&root)?;
-    for command in ["diff", "pr-evidence"] {
-        // `pr-evidence` diffs the whole repository, so only an empty range is
-        // empty for it.
-        let base = if command == "diff" { "HEAD~1" } else { "HEAD" };
-        let stderr = empty_run_stderr(&root, &[command, "--root", "member", "--base", base])?;
-        assert!(
-            stderr.contains("range has no changes under the analyzed root"),
-            "{command}: {stderr}"
-        );
-        assert!(
-            stderr.contains("pass `--root` naming their directory"),
-            "{command}: {stderr}"
-        );
-        assert!(
-            stderr.contains("run `ripr check --root member`,"),
-            "{command}: {stderr}"
-        );
-    }
+    let check = if cfg!(windows) {
+        "run `ripr check --root \"member dir\"`,"
+    } else {
+        "run `ripr check --root 'member dir'`,"
+    };
+
+    let stderr = empty_run_stderr(&root, &["diff", "--root", member, "--base", "HEAD~1"])?;
+    assert!(
+        stderr.contains("range has no changes under the analyzed root"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("pass `--root` naming their directory"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(check), "{stderr}");
+
+    // The same range is not empty for `pr-evidence`.
+    let stderr = empty_run_stderr(
+        &root,
+        &["pr-evidence", "--root", member, "--base", "HEAD~1"],
+    )?;
+    assert!(!stderr.contains("range has no changes"), "{stderr}");
+    let stderr = empty_run_stderr(&root, &["pr-evidence", "--root", member, "--base", "HEAD"])?;
+    assert!(
+        stderr.contains("range has no changes, so nothing was analyzed"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("under the analyzed root"), "{stderr}");
+    assert!(!stderr.contains("outside that root"), "{stderr}");
+    assert!(!stderr.contains("naming their directory"), "{stderr}");
+    assert!(stderr.contains(check), "{stderr}");
     Ok(())
 }
 
@@ -700,7 +716,12 @@ fn the_empty_range_next_step_can_change_the_result() -> TestResult {
     commit_all(&root)?;
     let stderr = empty_run_stderr(&root, &["diff", "--base", "HEAD"])?;
     assert!(!stderr.contains("commit them"), "{stderr}");
-    assert!(stderr.contains("`--base HEAD~1`"), "{stderr}");
+    assert!(
+        stderr.contains("pass `--base <rev>` naming an earlier commit"),
+        "{stderr}"
+    );
+    // A root commit or a depth-1 clone has no `HEAD~1` to suggest.
+    assert!(!stderr.contains("HEAD~1"), "{stderr}");
     let followed = empty_run_stderr(&root, &["diff", "--base", "HEAD~1"])?;
     assert!(!followed.contains("range has no changes"), "{followed}");
 
@@ -713,9 +734,10 @@ fn the_empty_range_next_step_can_change_the_result() -> TestResult {
             "{command}: {stderr}"
         );
         assert!(
-            stderr.contains("for example `--base ") && stderr.contains("side~1"),
+            stderr.contains("pass `--base <rev>` naming a commit before `side`"),
             "{command}: {stderr}"
         );
+        assert!(!stderr.contains("side~1"), "{command}: {stderr}");
         assert!(!stderr.contains("ripr check"), "{command}: {stderr}");
         assert!(!stderr.contains("commit them"), "{command}: {stderr}");
     }

@@ -146,10 +146,13 @@ pub(in crate::cli) fn diff(args: &[String]) -> Result<(), String> {
     let typed_root = options
         .root_explicit
         .then(|| options.root.to_string_lossy().into_owned());
-    let check_result =
-        analysis::with_git_range_input(&base, &options.head, typed_root.as_deref(), || {
-            run_diff_check_from_file(&options, &base, &config, &diff_file)
-        });
+    let check_result = analysis::with_git_range_input(
+        &base,
+        &options.head,
+        analysis::GitRangeScope::AnalyzedRoot,
+        typed_root.as_deref(),
+        || run_diff_check_from_file(&options, &base, &config, &diff_file),
+    );
     let _ = std::fs::remove_file(&diff_file);
     // The temporary diff lives in a per-invocation private directory
     // (#2102); remove it too so runs do not accumulate empty dirs.

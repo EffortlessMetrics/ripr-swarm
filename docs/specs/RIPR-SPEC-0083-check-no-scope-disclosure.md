@@ -402,11 +402,15 @@ deletion-only or mode-only patch: the pipeline has already named why nothing
 was analyzed, and garbage input carries `malformed_diff` instead. An empty
 `--diff` input gets its own stderr line saying the diff is empty (#17359). When
 ripr loaded the diff from a Git range itself (`ripr diff`, `ripr pr-evidence`),
-that line says the `<base>...<head>` range has no changes under the analyzed
-root and never names `--diff`. With `--head HEAD` it says uncommitted edits are
-not read and points at `ripr check` (keeping a typed `--root`) or an earlier
-`--base`; with another `--head` it asks for an earlier `--base` or a different
-`--head`. It never says that committing is enough (#20513). A section
+that line says the `<base>...<head>` range has no changes and never names
+`--diff`. `ripr diff` scopes its diff to the analyzed root, so its line claims
+only that root and, after a typed `--root`, says to pass `--root` naming the
+directory if the changes are outside it. `ripr pr-evidence` does not scope its
+diff to `--root`, so its line gives neither. With `--head HEAD` the line says
+uncommitted edits are not read and points at `ripr check` (keeping a typed
+`--root`) or an earlier `--base`; with another `--head` it asks for an earlier
+`--base` or a different `--head`. It names no example revision and never says
+that committing is enough (#20513). A section
 counts as a mode change only with six-digit octal `old mode`/`new mode`
 values, and as a binary change only with a `Binary files ... differ`
 sentinel or a complete `git diff --binary` patch: the `GIT binary patch`
@@ -508,7 +512,7 @@ parse label.
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_binary_rendered_copy_read_as_added_source_is_not_named_unread` (#15324: a copy destination read whole as added source is not named)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_not_labelled_unparseable` (#15862: real git mode-only and `--binary` patches keep the `malformed_diff` token and well-formed detail in JSON and read the binary/file-mode label in human output and stderr; an invalid-mode lookalike, a bare `GIT binary patch` marker, a size line followed by non-base85 text, a corrupt reverse block, an unfinished patch after a valid mode pair and garbage input keep the parse label)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_git_range_names_the_range_not_a_diff_path` (#20513: `diff` and `pr-evidence` name the empty range; `check --diff` on an empty file still names `--diff`)
-- `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_range_under_a_subdirectory_root_claims_only_that_root` (#20513: a change outside `--root` is not reported as an empty range, and the typed root is carried into the suggested command)
+- `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_range_under_a_subdirectory_root_claims_only_what_it_read` (#20513: a change outside `--root` leaves the `diff` range empty, reported as empty under the analyzed root only; `pr-evidence` reads that change, and on an empty range claims no root scope and gives no `--root` advice; the typed root is carried, quoted, into the suggested command)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::the_empty_range_next_step_can_change_the_result` (#20513: no commit-and-rerun advice; following the named `--base` leaves the empty range, also for another `--head`)
 - `crates/ripr/src/analysis/pipeline/tests.rs::git_range_input_is_restored_when_the_run_unwinds` (#20513)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_a_complete_empty_scope` (#17359, #17362: a mode-only diff and a `logo.png` sentinel or `--binary` patch are complete `no_scope` with exit 0; the same patch on `src/blob.rs` keeps exit 2) and `crates/ripr/src/analysis/pipeline/tests.rs::non_text_shape_separates_binary_bytes_from_mode_only` (routed binary, unrouted assets, and fail-closed rename and ambiguous-header sections)
