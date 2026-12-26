@@ -121,7 +121,7 @@ fn assert_python_refusal_agreement(
     repo: &Repo,
     file_line: &str,
     probe_prefix: &str,
-    expected_reason_fragment: &str,
+    expected_reason: &str,
 ) -> Result<(), String> {
     let root = &repo.0;
     let (_, check) = ripr(root, &["check", "--base", "HEAD~1"])?;
@@ -134,12 +134,11 @@ fn assert_python_refusal_agreement(
         "check must not claim a Python finding has no gap ID when it carries a probe id:\n{check}"
     );
     assert!(
-        check.contains("ripr has no complete repair packet for this Python finding")
-            && check.contains(expected_reason_fragment),
-        "check must name the Python packet state ({expected_reason_fragment}):\n{check}"
+        check.contains(expected_reason),
+        "check must name the Python packet state ({expected_reason}):\n{check}"
     );
     assert!(
-        check.contains("follow the Safe next action above")
+        check.contains("see the Safe next action above")
             && !check.contains("as the Next step above says"),
         "check must point at Safe next action (what Python prints), not Next step:\n{check}"
     );
@@ -190,7 +189,7 @@ fn python_static_limit_check_and_agent_repair_agree() -> Result<(), String> {
         &repo,
         "src/models.py:2",
         "probe:src_models.py:python_preview:",
-        "analysis limit: code generated at run time",
+        "an analysis limit (code generated at run time) keeps this Python preview finding from a repair card",
     )
 }
 
@@ -262,6 +261,8 @@ fn python_no_card_finding_check_and_agent_repair_agree() -> Result<(), String> {
         &repo,
         "src/lib.py:8",
         "probe:src_lib.py:python_preview:",
-        "static evidence names the missing check but not enough to build a card from it",
+        &format!(
+            "this Python preview finding has no repair card ({PYTHON_NO_CARD_GENERIC_REASON})"
+        ),
     )
 }

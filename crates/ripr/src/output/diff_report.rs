@@ -443,6 +443,9 @@ fn render_diff_report_human_unescaped(report: &DiffReport) -> String {
     if report.changed_seams.is_empty() {
         out.push_str("  none\n");
     } else {
+        // #20589: seams of one edit often carry the same advice. A later one
+        // names the seam that printed it instead of printing it again.
+        let mut printed: Vec<(&str, Option<&String>, Option<&String>)> = Vec::new();
         for seam in &report.changed_seams {
             out.push_str(&format!(
                 "  - {} {}:{} {}\n",
@@ -451,12 +454,25 @@ fn render_diff_report_human_unescaped(report: &DiffReport) -> String {
             if let Some(canonical_gap_id) = &seam.canonical_gap_id {
                 out.push_str(&format!("    canonical_gap_id: {canonical_gap_id}\n"));
             }
-            if let Some(next_step) = &seam.recommended_next_step {
+            let (next_step, evidence) =
+                (seam.recommended_next_step.as_ref(), seam.evidence.first());
+            if next_step.is_some()
+                && let Some((first, ..)) = printed
+                    .iter()
+                    .find(|(_, step, seen)| *step == next_step && *seen == evidence)
+            {
+                out.push_str(&format!(
+                    "    next action and evidence: same as {first} above\n"
+                ));
+                continue;
+            }
+            if let Some(next_step) = next_step {
                 out.push_str(&format!("    next action: {next_step}\n"));
             }
-            if let Some(evidence) = seam.evidence.first() {
+            if let Some(evidence) = evidence {
                 out.push_str(&format!("    evidence: {evidence}\n"));
             }
+            printed.push((&seam.seam_id, next_step, evidence));
         }
     }
     out

@@ -186,7 +186,7 @@ fn async_gap_with_no_route_says_to_write_the_test_by_hand() -> Result<(), String
     let repo = async_case()?;
     let check = repo.check()?;
     assert!(
-        check.contains("No test stub here:") && !check.contains("Write a test for it:"),
+        check.contains("No test stub here:") && !offers_stub(&check),
         "precondition, the stub refuses and none is printed:\n{check}"
     );
     assert!(
@@ -306,4 +306,10 @@ fn hidden_row_stub_command_runs_and_succeeds() -> Result<(), String> {
         "the hidden row's printed stub command must run and succeed:\n{check}"
     );
     Ok(())
+}
+
+/// Whether `check` printed either heading that stands above a stub command.
+fn offers_stub(screen: &str) -> bool {
+    screen.contains("Write a test for it:")
+        || screen.contains("If no existing test covers it, start one:")
 }

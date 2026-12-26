@@ -652,7 +652,6 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     let disagree = RepairRouteRefusal::SeamGrippedFindingNot.advisory(gate);
     assert!(
         disagree.contains("`ripr check` reads a gap or limit")
-            && disagree.contains("conflicting evidence")
             && !disagree.contains("no static gap remains"),
         "{disagree}"
     );

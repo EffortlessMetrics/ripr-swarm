@@ -35,3 +35,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_deleted_guarded_assignment_entered (4)
+
+Reason:
+RIPR-SPEC-0122: the default screen lists removed lines once and puts the remainder under its rows (#20589)
+
+Command:
+`cargo xtask goldens bless python_deleted_guarded_assignment_entered --reason "..."`
+
+Updated:
+- `expected/human.txt`

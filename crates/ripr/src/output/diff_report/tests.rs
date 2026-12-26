@@ -707,3 +707,47 @@ fn diff_report_root_renders_through_display_path() {
     );
     assert_eq!(report.root, "repo%2541");
 }
+
+/// #20589: a seam with the advice and evidence of an earlier one names that
+/// seam; a difference in either prints both lines, and JSON keeps every field.
+#[test]
+fn a_repeated_seam_advice_points_at_the_seam_that_printed_it() -> Result<(), String> {
+    let mut report = report_for(PathBuf::from("repo"), PathBuf::from("repo/src/lib.rs"));
+    let mut first = report.changed_seams[0].clone();
+    first.seam_id = "probe:one".to_string();
+    first.recommended_next_step = Some("Check the boundary.".to_string());
+    first.evidence = vec!["a test observes a value".to_string()];
+    let mut same = first.clone();
+    same.seam_id = "probe:two".to_string();
+    let mut other_evidence = first.clone();
+    other_evidence.seam_id = "probe:three".to_string();
+    other_evidence.evidence = vec!["no test observes a value".to_string()];
+    report.changed_seams = vec![first, same, other_evidence];
+
+    let human = render_diff_report_human(&report);
+    assert_eq!(
+        human
+            .matches("    next action: Check the boundary.\n")
+            .count(),
+        2,
+        "{human}"
+    );
+    assert_eq!(
+        human
+            .matches("    next action and evidence: same as probe:one above\n")
+            .count(),
+        1,
+        "{human}"
+    );
+    assert!(
+        human.contains("    evidence: no test observes a value\n"),
+        "{human}"
+    );
+    assert_eq!(
+        render_diff_report_json(&report)?
+            .matches("Check the boundary.")
+            .count(),
+        3
+    );
+    Ok(())
+}

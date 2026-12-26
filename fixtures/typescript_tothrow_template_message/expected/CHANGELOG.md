@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_tothrow_template_message (3)
+
+Reason:
+RIPR-SPEC-0122: the default screen lists removed lines once and puts the remainder under its rows (#20589)
+
+Command:
+`cargo xtask goldens bless typescript_tothrow_template_message --reason "..."`
+
+Updated:
+- `expected/human.txt`

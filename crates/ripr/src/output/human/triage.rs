@@ -24,7 +24,10 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod possible_gaps;
 mod removal_action;
+mod repeats;
+mod top_gap_action;
 
 /// A changed Python predicate that holds several relational comparisons, as
 /// the boundary analysis names it in the Missing check (`The changed predicate
@@ -438,27 +441,6 @@ fn no_diff_finding_safe_action_line(triage: &HumanTriage<'_>, all_noticed: bool)
     )
 }
 
-/// True when a rendered finding digest carries a `Next step` line (either
-/// prefix form the digest uses).
-fn digest_prints_next_step(digest: &str) -> bool {
-    digest
-        .lines()
-        .any(|line| line.starts_with("  Next step: ") || line.starts_with("  Next step — "))
-}
-
-/// The `Safe next action` line for a selected test gap (#14173). The digest
-/// below already states the concrete instruction as `Next step`, so the line
-/// points there instead of repeating the State line in internal words. When
-/// the digest prints no `Next step`, it names the digest lines a reader can
-/// act from (the `Why` reason and the related test). The static advisory boundary stays on both.
-fn top_gap_safe_action_line(digest_has_next_step: bool) -> &'static str {
-    if digest_has_next_step {
-        "  Safe next action: follow the Next step below; this is static advisory evidence only\n"
-    } else {
-        "  Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only\n"
-    }
-}
-
 /// #18008: the leading `Start here` line for a run whose limitation is
 /// `unresolved_conflict_markers` while Git has a merge, rebase or cherry-pick
 /// in progress at the analysis root. It reuses the operation text the doctor
@@ -561,11 +543,13 @@ pub(crate) fn render_human_triage(
     // disagree about which command is recommended.
     let recommend_start = check_case == NextActionCheckCase::PreviewAdvisory
         && recommends_gap_repair_start(triage.selected, drill_in);
-    // #14173: the digest is rendered once, before the action line, so that
-    // line can point at the `Next step` only when the digest prints one.
-    let digest = triage
-        .selected
-        .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
+    // #14173, #20589: the digest is rendered once, before the action line,
+    // so a selected gap's `Next step` can take the action line's place.
+    let mut digest = triage.selected.map(|finding| {
+        render_finding_digest_with_config(finding, config, &output.root, &output.findings)
+    });
+    // #20589: true once the `Removed code` block has named every finding.
+    let mut removed_lines_listed = false;
     match check_case {
         NextActionCheckCase::TopGap | NextActionCheckCase::StaticLimited
             if let Some(owner) = first_test_owner =>
@@ -574,9 +558,15 @@ pub(crate) fn render_human_triage(
                 "  Safe next action: write a first Rust test for `{owner}`\n"
             ));
         }
-        NextActionCheckCase::TopGap => out.push_str(top_gap_safe_action_line(
-            digest.as_deref().is_some_and(digest_prints_next_step),
-        )),
+        NextActionCheckCase::TopGap => {
+            match digest
+                .as_mut()
+                .and_then(top_gap_action::take_next_step_line)
+            {
+                Some(next_step) => out.push_str(&next_step),
+                None => out.push_str(top_gap_action::NO_NEXT_STEP_LINE),
+            }
+        }
         NextActionCheckCase::CandidateFilterHidAll => {
             // #4320: findings exist but the #3281 candidate filter hid
             // every one — the run is not a policy suppression. Claiming
@@ -587,8 +577,11 @@ pub(crate) fn render_human_triage(
             // explicit unknown, not base-side evidence.
             out.push_str(&no_selection_safe_action_line(&triage.omitted));
             // #15617: a removal-only run also lists what was removed.
-            if let Some(rows) = removal_action::removal_only_rows(&output.root, &triage.omitted) {
+            if let Some((rows, all_listed)) =
+                removal_action::removal_only_rows(&output.root, &triage.omitted)
+            {
                 out.push_str(&rows);
+                removed_lines_listed = all_listed;
             }
         }
         NextActionCheckCase::SuppressedByPolicy => {
@@ -613,11 +606,20 @@ pub(crate) fn render_human_triage(
             let plain_no_path = triage.selected.is_some_and(|finding| {
                 finding.class == ExposureClass::NoStaticPath && finding.static_limit_kind.is_none()
             });
-            out.push_str(if plain_no_path {
-                "  Safe next action: look at the reason below and the existing tests before adding a test\n"
-            } else {
-                "  Safe next action: look at the reason below before adding a test\n"
-            });
+            // #20589: as for a selected gap, the digest's own instruction
+            // takes the place of a line that only sends the reader to it.
+            match digest
+                .as_mut()
+                .and_then(top_gap_action::take_next_step_line)
+            {
+                Some(next_step) => out.push_str(&next_step),
+                None if plain_no_path => out.push_str(
+                    "  Safe next action: look at the reason below and the existing tests before adding a test\n",
+                ),
+                None => out.push_str(
+                    "  Safe next action: look at the reason below before adding a test\n",
+                ),
+            }
         }
         NextActionCheckCase::PreviewAdvisory => {
             // #2273: the shared repair-packet validator is the only authority
@@ -997,7 +999,8 @@ pub(crate) fn render_human_triage(
                         && let Some(refusal) = navigation.repair_route_refusal()
                     {
                         let advisory = refusal.advisory(&navigation.repair_command(&finding.id));
-                        out.push_str(&format!("  {advisory}\n"));
+                        let line = repeats::refusal_line(out, advisory);
+                        out.push_str(&format!("  {line}\n"));
                     }
                 }
             }
@@ -1007,19 +1010,33 @@ pub(crate) fn render_human_triage(
             // no test-writing route either, and neither does a weak finding
             // whose reach witness ripr could not trace (#7071).
             if stub_eligible {
+                // When ripr cannot tell, or could not confirm that a test
+                // reaches the code, the text above says to look at the
+                // existing tests first; the heading must not contradict it.
+                let look_first = first_test_owner.is_none()
+                    && (triage.state == HumanTriageState::StaticLimited
+                        || super::sections::reach_claim_is_unsupported(
+                            &finding.class,
+                            &finding.ripr,
+                        ));
+                let test_heading = if look_first {
+                    "If no existing test covers it, start one:\n"
+                } else {
+                    "Write a test for it:\n"
+                };
                 // #5471: only when the check pipeline ran the stub's own
                 // resolver for this finding and it produced a stub; a refusal
                 // prints its reason, and no decision prints nothing.
                 match navigation.stub_route_for(&finding.id) {
                     Some(StubRouteDecision::Stub { file, line, kind }) => {
                         let command = navigation.stub_command(file, *line, kind);
-                        out.push_str("Write a test for it:\n");
+                        out.push_str(test_heading);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
                     Some(StubRouteDecision::SeamStub { seam_id }) => {
                         let command = navigation.stub_seam_command(seam_id);
-                        out.push_str("Write a test for it:\n");
+                        out.push_str(test_heading);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
@@ -1094,7 +1111,7 @@ pub(crate) fn render_human_triage(
     // lower-ranked candidates, so the selected-branch count line names the
     // same mix instead of labeling every omission "lower-priority".
     if triage.omitted.is_empty() {
-        out.push_str("\nMore:\n");
+        out.push_str(&format!("\n{}\n", repeats::MORE_VIEWS));
     } else {
         out.push_str("\nHidden:\n");
         if triage.selected.is_none() {
@@ -1102,16 +1119,38 @@ pub(crate) fn render_human_triage(
         } else {
             out.push_str(&selected_hidden_line(&triage.omitted));
         }
-        let listed = hidden_window(&triage.omitted);
+        // #21212: omitted findings on current code print as a compact block;
+        // a finding whose row carries a test id keeps that row.
+        let (kept, compact) = possible_gaps::split(&triage.omitted, |finding| {
+            offers_test_stub(finding)
+                && matches!(
+                    drill_in,
+                    Some(FindingDrillIn::Commands(navigation))
+                        if matches!(
+                            navigation.stub_route_for(&finding.id),
+                            Some(
+                                StubRouteDecision::SeamStub { .. }
+                                    | StubRouteDecision::Ambiguous { .. }
+                            )
+                        )
+                )
+        });
+        // Rows for lines the `Removed code` block already names are left out.
+        let (rows, listed) = if removed_lines_listed {
+            (Vec::new(), kept.clone())
+        } else {
+            (hidden_rows(&kept), hidden_window(&kept))
+        };
         // #7643: when the omitted set mixes currentness categories, the
         // count line's clauses cannot be connected to individual bullets;
-        // append each finding's category so the reader can tell an
-        // outranked candidate from base-side evidence without a rerun.
+        // append the category of each finding that is not a candidate, so
+        // the reader can tell an outranked candidate (no label, #20589)
+        // from base-side evidence without a rerun.
         // Single-category sets keep the legacy bullet: the count line
         // already names the one category that applies.
         let label_currentness = {
             let mut categories = std::collections::BTreeSet::new();
-            for finding in &triage.omitted {
+            for finding in &kept {
                 categories.insert(hidden_bullet_currentness(finding));
             }
             categories.len() > 1
@@ -1124,13 +1163,13 @@ pub(crate) fn render_human_triage(
         // #14308 item 3: a long reason the row above already printed is
         // written once; later rows say `same as above`.
         let mut last_reason: Option<String> = None;
-        for row_members in hidden_rows(&triage.omitted) {
+        for row_members in rows {
             // #14299: one row stands for every omitted finding that shares
             // file, owner, class, currentness and reason. Members that also
             // share line and kind keep the legacy row and its repeat count.
             let members: Vec<&Finding> = row_members
                 .iter()
-                .filter_map(|index| triage.omitted.get(*index).copied())
+                .filter_map(|index| kept.get(*index).copied())
                 .collect();
             let Some(finding) = members.first().copied() else {
                 continue;
@@ -1144,11 +1183,7 @@ pub(crate) fn render_human_triage(
                 continue;
             }
             let repeat = members.len();
-            let currentness = if label_currentness {
-                format!(", {}", hidden_bullet_currentness(finding))
-            } else {
-                String::new()
-            };
+            let currentness = repeats::currentness_suffix(finding, label_currentness);
             let mut row = String::new();
             row.push_str(&format!(
                 "    - {}{} ({}{}); kind: {}; reason: {}\n",
@@ -1198,6 +1233,24 @@ pub(crate) fn render_human_triage(
         if let Some((prev, count, prev_reason)) = previous.take() {
             push_hidden_row(out, &prev, count, &prev_reason, &mut last_reason);
         }
+        // #20589: the remainder continues the rows, so it stands under them
+        // and not under the class glossary below.
+        let remaining = kept.len() - listed.len();
+        if remaining > 0 {
+            // The window above holds the highest-priority omitted findings,
+            // so the remainder names its own class mix: the reader can see
+            // whether anything beyond the window is still a gap.
+            out.push_str(&format!(
+                "    - … and {remaining} more omitted finding(s): {}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n",
+                unlisted_class_mix(&kept)
+            ));
+        }
+        let compact = possible_gaps::block(
+            &output.root,
+            &compact,
+            matches!(drill_in, Some(FindingDrillIn::Commands(_))),
+        );
+        out.push_str(&compact.text);
         if let Some(command) = stub_template {
             out.push_str("  Write a test for a listed row, replacing TEST_ID with its Test id:\n");
             out.push_str(&format!("    {command}\n"));
@@ -1208,11 +1261,13 @@ pub(crate) fn render_human_triage(
         // rerun to read them.
         let mut listed_classes: Vec<&ExposureClass> = Vec::new();
         for class in ExposureClass::ALL.iter() {
-            if listed.iter().any(|finding| finding.class == *class) {
+            if compact.classes.contains(class)
+                || listed.iter().any(|finding| finding.class == *class)
+            {
                 listed_classes.push(class);
             }
         }
-        if !listed_classes.is_empty() {
+        if !listed_classes.is_empty() && !removed_lines_listed {
             out.push_str("  Hidden classes:\n");
             for class in listed_classes {
                 out.push_str(&format!(
@@ -1222,19 +1277,8 @@ pub(crate) fn render_human_triage(
                 ));
             }
         }
-        let remaining = triage.omitted.len() - listed.len();
-        if remaining > 0 {
-            // The window above holds the highest-priority omitted findings,
-            // so the remainder names its own class mix: the reader can see
-            // whether anything beyond the window is still a gap.
-            out.push_str(&format!(
-                "    - … and {remaining} more omitted finding(s): {}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n",
-                unlisted_class_mix(&triage.omitted)
-            ));
-        }
+        out.push_str(&format!("  {}\n", repeats::MORE_VIEWS));
     }
-    out.push_str("  Full evidence: rerun with --format human-full\n");
-    out.push_str("  Machine data: rerun with --format json\n\n");
 }
 
 /// #4320: the `Hidden:` list names omitted findings so the reader can confirm
@@ -1369,11 +1413,7 @@ fn grouped_hidden_row(
         return None;
     }
     let lines = grouped_line_text(members.iter().map(|f| f.probe.location.line));
-    let currentness = if label_currentness {
-        format!(", {}", hidden_bullet_currentness(first))
-    } else {
-        String::new()
-    };
+    let currentness = repeats::currentness_suffix(first, label_currentness);
     let owner = first
         .probe
         .owner
@@ -1408,6 +1448,11 @@ const GROUPED_LINE_RUNS_LISTED: usize = 3;
 /// span length:
 /// `1078-1241 (5 distinct lines)`.
 fn grouped_line_text(lines: impl Iterator<Item = usize>) -> String {
+    line_runs_text(lines, GROUPED_LINE_RUNS_LISTED)
+}
+
+/// [`grouped_line_text`] with the number of runs it may list.
+fn line_runs_text(lines: impl Iterator<Item = usize>, runs_listed: usize) -> String {
     let distinct: std::collections::BTreeSet<usize> = lines.collect();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for line in &distinct {
@@ -1423,7 +1468,7 @@ fn grouped_line_text(lines: impl Iterator<Item = usize>) -> String {
             format!("{start}-{end}")
         }
     };
-    if runs.len() <= GROUPED_LINE_RUNS_LISTED {
+    if runs.len() <= runs_listed {
         return runs.iter().map(run_text).collect::<Vec<_>>().join(", ");
     }
     match (distinct.first(), distinct.last()) {
@@ -2189,9 +2234,12 @@ fn hidden_bullet_currentness(finding: &Finding) -> &'static str {
         crate::domain::SourceCurrentness::BaseDeleted
         | crate::domain::SourceCurrentness::MovedOrRenamed => "base-side",
         crate::domain::SourceCurrentness::UnresolvedSubject => "unresolved currentness",
-        _ => "lower-priority candidate",
+        _ => LOWER_PRIORITY_CANDIDATE,
     }
 }
+
+/// The currentness category of an omitted finding on current code.
+const LOWER_PRIORITY_CANDIDATE: &str = "lower-priority candidate";
 
 /// #5021: the `Hidden:` count line for a run where a top gap was selected.
 /// `triage.omitted` is every considered finding except the selected one, so
