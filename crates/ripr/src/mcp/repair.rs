@@ -1259,7 +1259,7 @@ fn cli_gap_repair_route(
     let gap_id_matches_item = route.gap_id == item.canonical_id
         || route.gap_id
             == crate::output::typescript_packet_projection::typescript_canonical_gap_id(
-                &item.canonical_id,
+                &item.finding_id,
             );
     if !gap_id_matches_item
         || !route.uncommitted_files.is_empty()
@@ -1687,7 +1687,7 @@ impl WorkspaceSession {
                 .filter(|(captured, _)| Arc::ptr_eq(captured, snapshot))
                 .map(|(_, route)| route);
             let mut next = if let Some(route) = cli_gap_route {
-                cli_gap_repair_next(route, &item.canonical_id)
+                cli_gap_repair_next(route, canonical_id)
             } else {
                 refusal_next(
                     reason,
