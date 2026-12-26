@@ -23,12 +23,15 @@
 //!   diff with a text no removed line carries. A body of moved old code stops
 //!   running for the observed inputs, which a test can notice;
 //! - every strong related call binds readable inputs and `X` is provably false
-//!   for each of them, with every operand of an `and` / `or` read: an operand
-//!   that cannot be read may raise, which a test notices;
+//!   for each of them, with every operand Python evaluates read (an `and`
+//!   chain up to its first false operand, every operand once an `or` is
+//!   involved): one that cannot be read may raise, which a test notices. A
+//!   grouped `and` / `or` inside an operand is not read;
 //! - the owner does not call itself, so no other input arrives from inside;
-//! - the owner is named nowhere but in those calls and in import lines. A
-//!   helper, a fixture, another function, an alias, `partial`, `getattr` or a
-//!   test with a weaker assertion may pass an input no row holds.
+//! - the owner is named nowhere but in those calls and in import lines that
+//!   keep its name. A helper, a fixture, another function, an alias, a
+//!   renamed import, `partial`, `getattr` or a test with a weaker assertion
+//!   may pass an input no row holds.
 //!
 //! Anything else keeps the existing verdict.
 
@@ -115,8 +118,28 @@ fn mentions(text: &str, name: &str) -> usize {
         .count()
 }
 
+/// Whether an import line binds `name` under another name, or holds a
+/// second statement that may use it.
+fn import_hides_a_use(line: &str, name: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    line.contains(';')
+        || line.match_indices(name).any(|(start, _)| {
+            let before = &line[..start];
+            let after = &line[start + name.len()..];
+            !before.ends_with(is_ident)
+                && after
+                    .trim_start()
+                    .strip_prefix("as")
+                    .filter(|rest| rest.starts_with(char::is_whitespace))
+                    .is_some_and(|rest| {
+                        after.starts_with(char::is_whitespace)
+                            && rest.trim_start().split(|ch| !is_ident(ch)).next() != Some(name)
+                    })
+        })
+}
+
 /// Whether the workspace names the owner only on its own `def` line, on
-/// import lines and inside test functions. Any other mention (a helper, a
+/// import lines that keep its name and inside test functions. Any other mention (a helper, a
 /// fixture, another production function) may call it with an input no test
 /// call row holds.
 pub(super) fn owner_named_only_in_tests<'s>(
@@ -133,8 +156,27 @@ pub(super) fn owner_named_only_in_tests<'s>(
             continue;
         }
         let own_file = file == std::path::Path::new(&owner.file);
+        // Inside the parentheses of a wrapped `from x import (` statement.
+        let mut wrapped_import = false;
         for (index, line) in source.lines().enumerate() {
+            let starts_import = {
+                let trimmed = line.trim_start();
+                trimmed.starts_with("from ") || trimmed.starts_with("import ")
+            };
+            let in_import = wrapped_import || starts_import;
+            if starts_import {
+                wrapped_import = line.contains('(');
+            }
+            if wrapped_import && line.contains(')') {
+                wrapped_import = false;
+            }
             if mentions(line, name) == 0 {
+                continue;
+            }
+            if in_import {
+                if import_hides_a_use(line, name) {
+                    return false;
+                }
                 continue;
             }
             let number = index + 1;
@@ -146,8 +188,7 @@ pub(super) fn owner_named_only_in_tests<'s>(
                     .unwrap_or(trimmed)
                     .strip_prefix("def ")
                     .is_some_and(|rest| rest.trim_start().starts_with(name));
-            let import = trimmed.starts_with("from ") || trimmed.starts_with("import ");
-            if own_def || import {
+            if own_def {
                 continue;
             }
             let in_test = tests.iter().any(|test| {
@@ -181,6 +222,12 @@ fn every_test_mention_is_a_row(
         spellings.sort_unstable();
         spellings.dedup();
         test.body_text.lines().enumerate().all(|(offset, line)| {
+            let trimmed = line.trim_start();
+            if (trimmed.starts_with("from ") || trimmed.starts_with("import "))
+                && !import_hides_a_use(line, &owner.name)
+            {
+                return true;
+            }
             let named: usize = spellings.iter().map(|name| mentions(line, name)).sum();
             named == 0
                 || named
@@ -236,6 +283,15 @@ pub(super) fn python_added_condition_gap(
     // an `and` chain, or all of them once an `or` is involved.
     let disjuncts = super::guard_atoms::split_top_level(&condition, " or ");
     let conjuncts = super::guard_atoms::split_top_level(&condition, " and ");
+    // The reader answers for a grouped `(a and b)` as a whole, which hides
+    // an operand of the group that raises first.
+    let grouped = disjuncts
+        .iter()
+        .flat_map(|disjunct| super::guard_atoms::split_top_level(disjunct, " and "))
+        .any(|operand| operand.contains(" and ") || operand.contains(" or "));
+    if grouped {
+        return None;
+    }
     let never_holds = rows.iter().all(|row| {
         if holds(&condition, row) != Some(false) {
             return false;

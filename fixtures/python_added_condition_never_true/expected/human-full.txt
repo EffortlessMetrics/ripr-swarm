@@ -18,10 +18,9 @@ Analysis outcome: findings below (analysis complete; complete_with_findings)
 
 Shared evidence and guidance
   E1 [findings 1, 2]: reach yes: 1 related Python test(s) found for owner `total`
-  E2 [findings 1, 2]: infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input
-  E3 [findings 1, 2]: observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
-  E4 [findings 1, 2]: related test tests/test_shop.py:4 test_total uses strong exact value oracle: assert total([1, 2, 3], 2) == 6
-  E5 [findings 1, 2]: source function argument value limit = 2 at line 5
+  E2 [findings 1, 2]: observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  E3 [findings 1, 2]: related test tests/test_shop.py:4 test_total uses strong exact value oracle: assert total([1, 2, 3], 2) == 6
+  E4 [findings 1, 2]: source function argument value limit = 2 at line 5
 
 Finding 1: WARNING src/shop.py:2
   id: probe:src_shop.py:python_preview:b6856940
@@ -41,15 +40,15 @@ Static exposure
   weakly_exposed (warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
 Evidence
-  shared evidence: E1, E2
+  shared evidence: E1
+  - infection weak: Related tests reach the added condition, but no strong related test call makes it true, so only one of its outcomes is observed
   - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
-  shared evidence: E3
+  shared evidence: E2
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: if limit > 2: (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  shared evidence: E4, E5
+  shared evidence: E3, E4
 Weakness
-  - A strong Python oracle reaches `total`, but static evidence does not place a related test input inside the guarding arm `limit > 2`; every observed input leaves the changed line unexecuted. Add a test input that satisfies the guarding condition
-  - missing discriminator limit > 2: no strong related test input satisfies the added condition `limit > 2`, so each observed input runs the code it ran before the change
+  - A strong Python oracle reaches `total`, but no strong related test input satisfies the added condition `limit > 2`, so each observed input runs the code it ran before the change (observation_unverified). Add a test input that satisfies the added condition
 Next step
   - Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `limit > 2`
 Python repair card (preview/advisory)
@@ -101,12 +100,13 @@ Static exposure
   weakly_exposed (warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
 Evidence
-  shared evidence: E1, E2
+  shared evidence: E1
+  - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input
   - propagation yes: Changed Python return value is already at the owner output boundary
-  shared evidence: E3
+  shared evidence: E2
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches returned value: return -1 (line 3)
-  shared evidence: E4, E5
+  shared evidence: E3, E4
 Weakness
   - A strong Python oracle reaches `total`, but static evidence does not place a related test input inside the guarding arm `limit > 2`; every observed input leaves the changed line unexecuted. Add a test input that satisfies the guarding condition
   - missing discriminator limit > 2: no strong related test input satisfies `limit > 2`; observed limit values: 2; the changed line never executes under an observed input

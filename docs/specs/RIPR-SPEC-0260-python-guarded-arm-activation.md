@@ -409,7 +409,14 @@ The reading engages only when the header is a one-line `if X:` with no
 counterpart in the old file and no `elif` or `else` arm; every line of its
 body was added by the same diff, pairs with no removed line, and carries a
 text no removed line carries; every strong related call binds readable
-inputs; and the owner does not call itself. `X` is read with the guard
+inputs; the owner does not call itself; and the workspace names the owner
+only on its own `def` line, on import lines that keep its name, and in test
+calls a call row was read for. A helper, a fixture, another caller, an
+alias, a renamed import, `partial`, `getattr` or a test with a weaker
+assertion may pass an input no row holds, so each of them keeps the
+existing verdict. Every operand Python evaluates must be read, in its
+short-circuit order: an operand that cannot be read may raise, which a test
+notices. A grouped `and` / `or` inside an operand is not read. `X` is read with the guard
 rule's own condition reader, so a parameter rebound before the header, a
 call, or a non-literal row leaves it undecided.
 

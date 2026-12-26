@@ -224,6 +224,15 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
             return Err(format!("expected the old verdict with {case:?}: {class}"));
         }
     }
+    // A renamed import hides the use from a search for the owner's name.
+    let class = header_class(
+        OLD,
+        NEW,
+        "from size import f\nfrom size import f as g\n\n\ndef go():\n    return g([1], 3)\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n\n\ndef test_go():\n    assert go() == -1\n",
+    )?;
+    if class != "exposed" {
+        return Err(format!("a renamed import passes its own input: {class}"));
+    }
     // Another function of the module that calls the owner.
     let caller = "\n\ndef g(values):\n    return f(values, 3)\n";
     let class = header_class(
@@ -242,10 +251,24 @@ fn an_owner_named_outside_a_read_call_keeps_the_verdict() -> Result<(), String> 
 /// An operand that cannot be read may raise, which the tests notice.
 #[test]
 fn an_added_condition_with_an_unread_operand_keeps_the_verdict() -> Result<(), String> {
+    // Python never evaluates what follows the first false operand.
+    let late = NEW.replace("limit > 2", "limit > 2 and values[5]");
+    refused(OLD, &late, &["assert f([1, 2, 3]) == 6"], "limit > 2")?;
+    let either = NEW.replace("limit > 2", "limit > 2 or limit < 0");
+    refused(OLD, &either, &["assert f([1, 2, 3]) == 6"], "limit > 2")?;
+    // A wrapped import is an import, not another use.
+    let wrapped =
+        "from size import (\n    f,\n)\n\n\ndef test_f():\n    assert f([1, 2, 3], 2) == 6\n";
+    if header_class(OLD, NEW, wrapped)? != "weakly_exposed" {
+        return Err("a wrapped import is no other use of the owner".to_string());
+    }
     for condition in [
         "values[0] and limit > 2",
         "1 / limit and values is None",
         "len(limit) > 0 and values is None",
+        // A group is answered as a whole, which hides the operand that raises.
+        "(values[5] and limit > 2)",
+        "limit > 9 or (values[5] and limit > 2)",
     ] {
         let new = NEW.replace("limit > 2", condition);
         credited(OLD, &new, &["assert f([1, 2, 3]) == 6"])?;
