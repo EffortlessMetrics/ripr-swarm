@@ -516,6 +516,37 @@ fn a_library_name_bound_to_something_else_is_not_the_library() -> Result<(), Str
             "src/lib.rs",
         )?,
     )?;
+    // What a body's block binds and what the module scope binds are two
+    // answers, also when the block holds no import the reading takes.
+    let gated_in_body = "#[test]\nfn a() {\n    // uses fx\n    #[cfg(any(unix, windows))]\n    use fx::scale;\n    assert_eq!(scale(2), 10);\n}\n";
+    let imports = "mod common;\nuse common::fx;\n";
+    let library_in_body = "#[test]\nfn c() {\n    extern crate fx;\n    #[cfg(any(unix, windows))]\n    use fx::scale;\n    assert_eq!(scale(2), 10);\n}\n";
+    for (case, wanted, test) in [
+        (
+            "gated import in a body that names the library twice",
+            false,
+            format!("{imports}{gated_in_body}"),
+        ),
+        (
+            "the same body before a test of the module scope",
+            false,
+            format!("{imports}use fx::scale;\n{gated_in_body}{TEST}"),
+        ),
+        (
+            "library bound in a body after a test of the module scope",
+            true,
+            format!("{imports}use fx::scale;\n{TEST}{library_in_body}"),
+        ),
+    ] {
+        confirm(
+            case,
+            wanted,
+            reading(
+                &[("tests/t.rs", &test), ("tests/common/mod.rs", &common)],
+                "src/lib.rs",
+            )?,
+        )?;
+    }
     // The whole path decides, not the module at its head.
     let nested_lib = "pub mod math { pub fn scale(n: u32) -> u32 { n * 3 } }\n";
     let nested_use = with_test("mod common;\nuse common::fx;\nuse fx::math::scale;\n");

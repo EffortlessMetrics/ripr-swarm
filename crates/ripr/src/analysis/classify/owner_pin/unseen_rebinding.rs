@@ -63,8 +63,9 @@ fn mounts<'s>(index: &RustIndex, syntax: &'s OwnerPinSyntax) -> &'s Mounts {
 }
 
 /// What a scope makes of a library name, per file of the owner. The
-/// third part is the name, then the imports of a test body when those
-/// are what was read.
+/// third part is the name alone for the module scope, and `body`, the
+/// name and the imports for the block of a test body, which is another
+/// question also when it holds no import.
 pub(super) type ReboundMemo = BTreeMap<(PathBuf, Vec<String>, Vec<String>, PathBuf), Rebound>;
 
 /// Whether the module a path ends in hands out a look-alike: the module
@@ -356,7 +357,7 @@ pub(super) fn body_head(
     }
     let (uses, extern_crate, binds) = body_block_uses(body, first);
     let here = (scope.file, scope.stack);
-    let mut read = vec![first.to_string()];
+    let mut read = vec!["body".to_string(), first.to_string()];
     for use_path in &uses {
         read.push(use_path.path.clone());
         read.push(use_path.alias.clone().unwrap_or_default());
