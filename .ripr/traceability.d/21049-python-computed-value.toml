@@ -1,0 +1,23 @@
+# Credit through values a Python function computes (#21049).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_computed_value_21049.rs::an_assertion_that_states_one_versions_value_is_credited",
+  "crates/ripr/tests/python_computed_value_21049.rs::an_assertion_that_does_not_is_left_alone",
+]
+fixtures = [
+  "fixtures/python_computed_local_boundary_pinned",
+  "fixtures/python_computed_local_boundary_away",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/version_run.rs",
+  "crates/ripr/src/analysis/language/python/version_run/builtins.rs",
+  "crates/ripr/src/analysis/language/python/version_run/witness.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_computed_local_boundary_pinned",
+  "fixtures/python_computed_local_boundary_away",
+]
