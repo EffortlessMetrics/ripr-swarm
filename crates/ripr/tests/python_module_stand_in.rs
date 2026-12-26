@@ -22,7 +22,7 @@ impl Scratch {
     fn create() -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "ripr-python-added-condition-{}-{}",
+            "ripr-python-module-stand-in-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
