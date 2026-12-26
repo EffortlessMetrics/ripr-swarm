@@ -75,7 +75,7 @@ fn a_call_without_a_zero_factor_keeps_the_reading() -> Result<(), String> {
 #[test]
 fn a_mention_that_is_not_a_plain_call_keeps_the_reading() -> Result<(), String> {
     for body in [
-        "let f = order_cost; assert_eq!(f(7, 0), 0);",
+        "let f = [order_cost][0]; assert_eq!(f(7, 0), 0);",
         "let order_cost = |a: u64, b: u64| a + b; assert_eq!(order_cost(7, 0), 7);",
         "fn order_cost(a: u64, b: u64) -> u64 { a + b } assert_eq!(order_cost(7, 0), 7);",
         "assert_eq!(shop.order_cost(7, 0), 0);",
