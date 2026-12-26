@@ -190,6 +190,28 @@ fn a_test_that_is_not_evaluated_keeps_its_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// Another test may reach the owner through an item that is no function.
+#[test]
+fn an_owner_that_an_item_uses_keeps_its_credit() -> Result<(), String> {
+    let lib = "pub fn f(a: i32, b: i32) -> i32 {\n    return a + b;\n}\n";
+    let pointer = "fn(i32, i32) -> i32";
+    for (item, in_test, call) in [
+        ("pub use f as g;", "", "app::g"),
+        (&format!("pub static T: {pointer} = f;"), "", "(app::T)"),
+        ("", &format!("const F: {pointer} = f;"), "F"),
+        ("pub mod m { pub use super::f; }", "", ""),
+    ] {
+        let sees =
+            format!("}}\n{in_test}\n#[test]\nfn sees() {{\n    assert_eq!({call}(1, 2), 3);");
+        // Control: a plain import is no use of the owner.
+        let sees = if call.is_empty() { "" } else { &sees };
+        let test = format!("assert_eq!(f(1, 0), 1);\n{sees}");
+        let read = exposed(&format!("{lib}{item}\n"), ("a - b", "a + b"), &test)?;
+        assert_eq!(read, !call.is_empty(), "{item}{test}");
+    }
+    Ok(())
+}
+
 /// The old version read another constant, so the source of today does not say
 /// what it returned.
 #[test]
