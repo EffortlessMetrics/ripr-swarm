@@ -447,9 +447,17 @@ diagnostics on, a save runs the quick analysis, which skips repair spots
 until a full refresh, so a gap finding has no start yet; the command then
 says to run **ripr: Refresh Full Analysis** instead of reporting that no
 gap is near the selection. Under the default `actionable` profile (or with
-spot diagnostics off) no repair spots are built at all, so the command names
-the setting instead: set `ripr.diagnosticProfile` to `full` (with
-`ripr.seamDiagnostics` on), then run
+spot diagnostics off) no repair spots are built at all. When the cursor is
+on the finding's line and its diagnostic names a fix-site test (its "Fix
+site: related test" row), the command opens that test, then runs that
+finding's copy-context action, and says in one line that a guided repair
+start needs `ripr.diagnosticProfile` `full` with `ripr.seamDiagnostics` on
+(#21633). Both steps are bound to that one finding, not to a code lens or
+another finding on the line. It runs no repair command and edits nothing.
+When the nearest finding is on another line, has no fix-site test, or the
+test cannot be opened, nothing is copied and the command names the setting
+instead: set `ripr.diagnosticProfile` to
+`full` (with `ripr.seamDiagnostics` on), then run
 **ripr: Refresh Full Analysis**. If only refresh/setup actions are available and the
 server names no reason, the command reports that no current bounded repair
 action is available.

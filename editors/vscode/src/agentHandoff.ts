@@ -26,6 +26,7 @@ import type {
   RiprContextTarget,
   RiprSuggestedAssertionTarget,
   RiprTargetedTestBriefTarget,
+  RiprRelatedTestTarget,
   RiprAgentLoopCommandTarget,
   RiprLanguageClient,
   RiprSetupStatus,
@@ -33,7 +34,14 @@ import type {
   RiprReceiptArtifactStatus
 } from './client';
 import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
-import { blockedRepairStart, REPAIR_START_ACTION_NAME, type BlockedRepairStart } from './repairStart';
+import {
+  blockedRepairStart,
+  fixSiteTestName,
+  REPAIR_START_ACTION_NAME,
+  REPAIR_START_NEEDS_SETTINGS_REASON,
+  settingsFallbackStartMessage,
+  type BlockedRepairStart
+} from './repairStart';
 import { repairUnavailableMessage } from './repairUnavailableMessage';
 import { contextMissMessage, nearestFindingLine, parseContextMiss, type ContextMiss } from './contextMiss';
 import { commandAtCursor, isRiprFinding, riprDiagnosticsAtCursor, type CursorActionRequest } from './cursorActions';
@@ -574,6 +582,25 @@ function nearestDiagnostic(
  */
 function nearestFindingDiagnostic(editor: vscode.TextEditor): vscode.Diagnostic | undefined {
   return nearestDiagnostic(editor, isRiprFindingDiagnostic);
+}
+
+/**
+ * The related test a finding diagnostic names as its fix site: the server's
+ * related-information row "Fix site: related test `name` ...". `undefined`
+ * when the diagnostic has no such row.
+ */
+function fixSiteTestTarget(diagnostic: vscode.Diagnostic): RiprRelatedTestTarget | undefined {
+  for (const row of diagnostic.relatedInformation ?? []) {
+    const name = fixSiteTestName(row.message);
+    if (name !== undefined) {
+      return {
+        uri: row.location.uri.toString(),
+        line: row.location.range.start.line + 1,
+        test_name: name,
+      };
+    }
+  }
+  return undefined;
 }
 
 /** Finding codes the server's repair start exists for (`is_actionable_gap_class`). */
@@ -1230,6 +1257,20 @@ export class AgentHandoffController {
           return;
         }
         if (blocked?.actionName === REPAIR_START_ACTION_NAME) {
+          // #21633: under settings that never offer a guided start, the
+          // shown finding still has a related test and a context packet.
+          // Use those instead of only asking for two setting changes.
+          // Only for a finding on the cursor line: the nearest finding can
+          // be far away, and a jump to its test would come as a surprise.
+          const cursorLine = editor.selection.active.line;
+          if (
+            blocked.reasonCode === REPAIR_START_NEEDS_SETTINGS_REASON
+            && finding.range.start.line <= cursorLine
+            && cursorLine <= finding.range.end.line
+            && await this.tryOpenFindingRelatedTest(editor.document.uri, finding)
+          ) {
+            return;
+          }
           this.host.runtime.showInformationMessage(`ripr cannot start this repair yet. ${blocked.reason}`);
           return;
         }
@@ -1313,6 +1354,59 @@ export class AgentHandoffController {
       // refused open has already said why, so it gets no note.
       this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
     }
+  }
+
+  /**
+   * The settings fallback of Start Current Repair (#21633): open the test
+   * the finding's own diagnostic names as its fix site, then run that
+   * finding's copy-context action. Both are bound to this finding: the test
+   * comes from the diagnostic's related information, and the copy action
+   * must carry the diagnostic's `finding_id`. Code lenses are not used,
+   * because one lens can stand for several findings and sit on another row.
+   * `false` when the diagnostic names no fix site or the open is refused,
+   * so the caller says why there is no start; nothing is copied then. Runs
+   * no repair command and edits nothing.
+   */
+  private async tryOpenFindingRelatedTest(uri: vscode.Uri, finding: vscode.Diagnostic): Promise<boolean> {
+    const target = fixSiteTestTarget(finding);
+    if (!target) {
+      return false;
+    }
+    const findingId = diagnosticFindingId(finding);
+    let copy: vscode.Command | undefined;
+    if (findingId) {
+      try {
+        const actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+          'vscode.executeCodeActionProvider',
+          uri,
+          finding.range
+        );
+        copy = (actions ?? [])
+          .map(commandForAction)
+          .find((command) =>
+            command?.command === 'ripr.copyContext'
+            && (command.arguments?.[0] as { finding_id?: unknown } | undefined)?.finding_id === findingId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.host.output.appendLine(`ripr start current repair could not read the finding's actions: ${message}`);
+      }
+    }
+    const opened = await vscode.commands.executeCommand<unknown>('ripr.openRelatedTest', target);
+    if (opened !== true) {
+      return false;
+    }
+    // After the open, so a refused open leaves the clipboard alone. The
+    // copy names the finding by id and reports its own result.
+    if (copy) {
+      try {
+        await vscode.commands.executeCommand(copy.command, ...(copy.arguments ?? []));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.host.output.appendLine(`ripr start current repair could not copy the finding context: ${message}`);
+      }
+    }
+    this.host.runtime.showInformationMessage(settingsFallbackStartMessage(target.test_name));
+    return true;
   }
 
   /**
