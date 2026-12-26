@@ -1,0 +1,2 @@
+crates/ripr/tests/cfg_attr_path_orphan_20309.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against isolated temp packages to prove a test in an uncompiled file is not credited. No shell, network, or user-repository mutation.
+crates/ripr/tests/cfg_attr_path_orphan_20309.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

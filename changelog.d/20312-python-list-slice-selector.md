@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a changed element of a returned list no longer reads `exposed` when the only assertion compares a literal slice that leaves that element out (`triple(1, 2, 3)[:1] == [1]` for a change to the second element). The finding reads `weakly_exposed`. A literal slice, a chain such as `[1:][0]` and a negative index are resolved to the elements they read, so `triple(1, 2, 3)[-2] == 4`, which does catch that change, now reads `exposed` instead of `weakly_exposed` (#20312).

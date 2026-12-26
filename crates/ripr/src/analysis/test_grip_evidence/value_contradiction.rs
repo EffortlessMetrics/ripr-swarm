@@ -891,6 +891,27 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         return None;
     }
     let baseline = current.replacen(after, before, 1);
+    // #20229: an owner that calls itself is run again at each such call.
+    // Both versions must read that way, or neither does. Assertions that are
+    // not equalities keep the owner as it is written.
+    let (written_current, written_baseline) = (current, baseline.clone());
+    let recursive = (discriminants.is_none() && helpers.is_some_and(FoldHelpers::reads_self_calls))
+        .then(|| {
+            recursive_owner::fold_form(owner, current)
+                .zip(recursive_owner::fold_form(owner, &baseline))
+        })
+        .flatten()
+        // A payload peeled out of a wrapper is not the owner's value, so the
+        // owner's calls of itself cannot be read through it.
+        .filter(|(current_form, baseline_form)| {
+            shared_constructor_payloads(current, &baseline).is_none()
+                && shared_constructor_payloads(current_form, baseline_form).is_none()
+        })
+        .map(|forms| (forms, FoldHelpers::for_self_calls(&owner.name)));
+    let (current, baseline, helpers) = match &recursive {
+        Some(((current, baseline), own)) => (current.as_str(), baseline.clone(), Some(own)),
+        None => (current, baseline, helpers),
+    };
     // #17347: a receiver used only as its discriminant is one integer
     // parameter; both versions must read that way or neither does.
     let discriminant_forms = discriminants.and_then(|discriminants| {
@@ -1017,7 +1038,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 // #17347: a relational assertion is not read at a variant.
                 Some(_) if discriminants.is_some() => return None,
                 Some(relational) => {
-                    if !relational.truth_unchanged(current, &baseline) {
+                    if !relational.truth_unchanged(written_current, &written_baseline) {
                         return None;
                     }
                     relational_seen = true;
@@ -1108,7 +1129,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     && transformed_operand_folds_equal(
                         actual,
                         &owner.name,
-                        current,
+                        written_current,
                         &current_fold,
                         &baseline_fold,
                     );
@@ -1544,7 +1565,7 @@ pub(in crate::analysis) fn asserted_operand_collapses_change(
     after: &str,
     test: &TestSummary,
     oracle_text: &str,
-    rebind_a_read_name: &dyn Fn() -> bool,
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
 ) -> bool {
     // #20202: the text fold reads one integer-typed operand that spells the
     // call; the evaluated reading also reads a `let` the operand names, a cast
@@ -3612,6 +3633,7 @@ pub(in crate::analysis) use literal_range_input::{
 mod module_const_inline;
 mod operand_change;
 mod owner_fold;
+mod recursive_owner;
 mod row_argument;
 mod transformed_call;
 mod tuple_guard;
@@ -5243,8 +5265,12 @@ impl<'a> Parser<'a> {
                 // call to a resolved helper (#18353).
                 match self.peek_symbol() {
                     Some("(") => {
-                        let body = self.helpers?.body(&name)?;
-                        return self.parse_helper_call(body);
+                        let helpers = self.helpers?;
+                        if let Some(own) = helpers.self_calls().filter(|own| own.is_named(&name)) {
+                            let arguments = self.parse_call_arguments()?;
+                            return own.fold(&arguments, helpers);
+                        }
+                        return self.parse_helper_call(helpers.body(&name)?);
                     }
                     Some("::") => return None,
                     _ => {}
@@ -5265,6 +5291,12 @@ impl<'a> Parser<'a> {
     /// integer and the helper's own text at those values. The helper is
     /// folded without helpers of its own, under its own declared widths.
     fn parse_helper_call(&mut self, body: &str) -> Option<Value> {
+        let arguments = self.parse_call_arguments()?;
+        helper_call::fold_helper_call(body, &arguments, self.range).map(Value::Int)
+    }
+
+    /// The parenthesized arguments of a call, each folded to an integer.
+    fn parse_call_arguments(&mut self) -> Option<Vec<i128>> {
         self.expect_symbol("(")?;
         let mut arguments = Vec::new();
         while !self.eat_symbol(")") {
@@ -5277,7 +5309,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        helper_call::fold_helper_call(body, &arguments, self.range).map(Value::Int)
+        Some(arguments)
     }
 
     /// The `if` keyword has been consumed; parse the condition, the taken

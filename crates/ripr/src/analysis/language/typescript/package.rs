@@ -31,6 +31,12 @@ pub(crate) struct PackageDiscovery {
     pub(crate) workspace_root: Option<PathBuf>,
     /// Framework detected from manifest deps/devDeps (evidence-backed only).
     pub(crate) framework_hint: Option<TsFramework>,
+    /// `framework_hint` is `node:test` only because the manifest lists
+    /// `@types/node`, and `scripts.test` does not start Node's test runner.
+    /// Those are typings that any Node package carries, so the hint holds only
+    /// for a test file that names `node:test` itself
+    /// ([`Self::for_test_file`], #20823).
+    pub(crate) node_test_from_typings_only: bool,
     /// Runner detected from lockfile or `scripts.test` (evidence-backed only).
     pub(crate) runner_hint: Option<TsRunner>,
     /// `scripts.test` cannot run one named test file through `<pm> test --
@@ -62,6 +68,22 @@ pub(crate) struct PackageDiscovery {
 }
 
 impl PackageDiscovery {
+    /// The discovery as it applies to one test file. A `node:test` framework
+    /// read only from `@types/node` does not hold for a file that never names
+    /// `node:test`: in a workspace whose root owns Vitest, `node --test` on
+    /// such a file fails at startup (#20823). The framework is then unresolved,
+    /// and the package manager's `scripts.test` stays the only route.
+    pub(crate) fn for_test_file(mut self, names_node_test: bool) -> Self {
+        if names_node_test || !self.node_test_from_typings_only {
+            return self;
+        }
+        self.framework_hint = None;
+        self.node_test_from_typings_only = false;
+        self.limitations = resolution_limitations(0, self.runner_hint.is_some());
+        self.confidence = resolution_confidence(0, self.runner_hint.is_some());
+        self
+    }
+
     /// Produce evidence lines suitable for appending to a `Finding`'s evidence
     /// vector.  The prefix `typescript_package_discovery:` lets the renderer
     /// and test assertions identify these lines without ambiguity.
@@ -252,6 +274,7 @@ pub(crate) fn resolve_package_discovery(
                 package_root: None,
                 workspace_root: None,
                 framework_hint: None,
+                node_test_from_typings_only: false,
                 runner_hint: None,
                 test_script_rejects_file_arg: false,
                 own_manifest_framework: None,
@@ -270,6 +293,7 @@ pub(crate) fn resolve_package_discovery(
             package_root: None,
             workspace_root: None,
             framework_hint: None,
+            node_test_from_typings_only: false,
             runner_hint: None,
             test_script_rejects_file_arg: false,
             own_manifest_framework: None,
@@ -295,6 +319,7 @@ pub(crate) fn resolve_package_discovery(
                 package_root: None,
                 workspace_root: None,
                 framework_hint: None,
+                node_test_from_typings_only: false,
                 runner_hint: None,
                 test_script_rejects_file_arg: false,
                 own_manifest_framework: None,
@@ -319,40 +344,8 @@ pub(crate) fn resolve_package_discovery(
     let runner_hint =
         detect_runner_from_lockfile(workspace_root, &pkg_root).or(runner_hint_from_script);
 
-    // Determine limitation set.
-    let mut limitations = Vec::new();
-    if framework_hint.is_none() {
-        limitations.push(TsPackageLimitation::FrameworkHintMissing);
-    } else if signals.len() >= 2 {
-        // Two or more DISTINCT framework signals matched (e.g. jest + vitest
-        // devDeps). The reported runner is the first by fixed priority, which
-        // is arbitrary from the evidence — disclose the ambiguity (additive,
-        // classification-neutral) and cap confidence at `medium` below.
-        limitations.push(TsPackageLimitation::FrameworkAmbiguous);
-    }
-    if runner_hint.is_none() {
-        if framework_hint.is_some() {
-            // Framework is known: the framework binary IS the test runner, so a
-            // verify command is derivable without the package manager.  Disclose
-            // only that the package manager (npm/pnpm/yarn/bun) could not be
-            // identified from lockfile evidence — this is an informational gap,
-            // not a blocking one.
-            limitations.push(TsPackageLimitation::PackageManagerUnresolved);
-        } else {
-            // Neither framework nor runner resolved: genuinely no command can be
-            // derived.  Emit the strong fail-closed limitation.
-            limitations.push(TsPackageLimitation::RunnerHintMissing);
-        }
-    }
-
-    // Determine confidence. Ambiguous framework evidence is capped at Medium:
-    // the priority pick is a guess from the manifest's point of view.
-    let ambiguous = signals.len() >= 2;
-    let confidence = match (framework_hint.is_some(), runner_hint.is_some()) {
-        (true, true) if !ambiguous => TsPackageConfidence::High,
-        (true, _) | (_, true) => TsPackageConfidence::Medium,
-        (false, false) => TsPackageConfidence::Low,
-    };
+    let limitations = resolution_limitations(signals.len(), runner_hint.is_some());
+    let confidence = resolution_confidence(signals.len(), runner_hint.is_some());
 
     // Convert absolute paths back to relative-from-workspace for stable output.
     let rel_pkg_root = to_relative(&pkg_root, workspace_root);
@@ -367,6 +360,10 @@ pub(crate) fn resolve_package_discovery(
         package_root: Some(rel_pkg_root),
         workspace_root: Some(rel_ws_root),
         framework_hint,
+        node_test_from_typings_only: signals == [TsFramework::NodeTest]
+            && manifest_facts
+                .as_ref()
+                .is_some_and(node_test_is_named_by_typings_only),
         runner_hint,
         test_script_rejects_file_arg: manifest_test_script_is_placeholder(&pkg_json_text)
             || manifest_test_script_cannot_forward_file(&pkg_json_text),
@@ -378,6 +375,62 @@ pub(crate) fn resolve_package_discovery(
         confidence,
         limitations,
     }
+}
+
+/// The limitations of a manifest that matched `framework_signals` distinct
+/// frameworks and did or did not resolve a package manager.
+fn resolution_limitations(
+    framework_signals: usize,
+    runner_resolved: bool,
+) -> Vec<TsPackageLimitation> {
+    let mut limitations = Vec::new();
+    if framework_signals == 0 {
+        limitations.push(TsPackageLimitation::FrameworkHintMissing);
+    } else if framework_signals >= 2 {
+        // Two or more DISTINCT framework signals matched (e.g. jest + vitest
+        // devDeps). The reported runner is the first by fixed priority, which
+        // is arbitrary from the evidence — disclose the ambiguity (additive,
+        // classification-neutral) and cap confidence at `medium`.
+        limitations.push(TsPackageLimitation::FrameworkAmbiguous);
+    }
+    if !runner_resolved {
+        if framework_signals > 0 {
+            // Framework is known: the framework binary IS the test runner, so a
+            // verify command is derivable without the package manager.  Disclose
+            // only that the package manager (npm/pnpm/yarn/bun) could not be
+            // identified from lockfile evidence — this is an informational gap,
+            // not a blocking one.
+            limitations.push(TsPackageLimitation::PackageManagerUnresolved);
+        } else {
+            // Neither framework nor runner resolved: genuinely no command can be
+            // derived.  Emit the strong fail-closed limitation.
+            limitations.push(TsPackageLimitation::RunnerHintMissing);
+        }
+    }
+    limitations
+}
+
+/// Ambiguous framework evidence is capped at Medium: the priority pick is a
+/// guess from the manifest's point of view.
+fn resolution_confidence(framework_signals: usize, runner_resolved: bool) -> TsPackageConfidence {
+    match (framework_signals, runner_resolved) {
+        (1, true) => TsPackageConfidence::High,
+        (0, false) => TsPackageConfidence::Low,
+        _ => TsPackageConfidence::Medium,
+    }
+}
+
+/// Does nothing but `@types/node` point at `node:test`? A `scripts.test` that
+/// runs `node` in any command (`node --test`, `node --import tsx --test`,
+/// `node test/run.mjs`) or passes a `--test` flag to a loader (`tsx --test`)
+/// is evidence of its own.
+fn node_test_is_named_by_typings_only(facts: &ManifestFacts) -> bool {
+    facts.dep_names.iter().any(|dep| dep == "@types/node")
+        && !facts.test_script.as_ref().is_some_and(|script| {
+            script
+                .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+                .any(|word| matches!(word, "node" | "--test") || word.contains("node:test"))
+        })
 }
 
 /// A test framework named in this package's OWN manifest dependencies.
@@ -602,6 +655,11 @@ fn is_node_test_js(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"))
+}
+
+/// Whether the test file names `node:test`, for [`PackageDiscovery::for_test_file`].
+pub(crate) fn file_names_node_test(workspace_root: &Path, path: &Path) -> bool {
+    read_config_capped(workspace_root, path).is_ok_and(|source| source.contains("node:test"))
 }
 
 /// Readiness has no individual related-test line. Count the file when one of

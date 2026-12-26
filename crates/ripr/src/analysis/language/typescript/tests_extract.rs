@@ -138,19 +138,37 @@ pub(crate) fn try_extract_tests_with_expansion(
     // #17557: a test's inline `require("<literal>").member` becomes a
     // file-level namespace binding appended after the last line, so the
     // ordinary import reader links it. No line moves.
-    let hoisted = if source.contains("require(") {
+    // #20704: a call bound in a `describe` body or at file level is copied into
+    // the tests that read it, on the line that opens each test.
+    let suite_values = super::suite_value::may_bind_suite_value(source);
+    let hoisted = if suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
             let ret = Parser::new(allocator, source, source_type_for(file)).parse();
             if !ret.errors.is_empty() {
                 return None;
             }
-            let hoisted = super::inline_require::hoist_inline_requires(&ret.program, source)?;
-            // A rewrite that fails to parse degrades to the original source.
-            Parser::new(allocator, &hoisted, source_type_for(file))
-                .parse()
-                .errors
-                .is_empty()
-                .then_some(hoisted)
+            // A rewrite that fails to parse degrades to the source before it.
+            let parses = |text: &String| {
+                Parser::new(allocator, text, source_type_for(file))
+                    .parse()
+                    .errors
+                    .is_empty()
+            };
+            let copied = suite_values
+                .then(|| super::suite_value::copy_suite_values_into_tests(&ret.program, source))
+                .flatten()
+                .filter(parses);
+            if !source.contains("require(") {
+                return copied;
+            }
+            let hoisted = match &copied {
+                Some(copied) => {
+                    let ret = Parser::new(allocator, copied, source_type_for(file)).parse();
+                    super::inline_require::hoist_inline_requires(&ret.program, copied)
+                }
+                None => super::inline_require::hoist_inline_requires(&ret.program, source),
+            };
+            hoisted.filter(parses).or(copied)
         }) {
             Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
             Ok(hoisted) => hoisted,
@@ -2644,12 +2662,59 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                         .is_some_and(|tail| tail.starts_with([')', ',']))
                 })
                 .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
-            if !specifiers.contains(&specifier) {
-                specifiers.push(specifier);
+            if specifiers.contains(&specifier) {
+                continue;
             }
+            if callee == "require"
+                && specifier == NON_LITERAL_LOAD
+                && ordinary_require_statement(source, at, open)
+            {
+                continue;
+            }
+            specifiers.push(specifier);
         }
     }
     specifiers
+}
+
+/// `logger.require(message);` uses a method unrelated to module loading
+/// (#18679). Recognize only a discarded direct call with one identifier.
+/// Keep literal loads, used results, opaque receivers and spread calls.
+fn ordinary_require_statement(source: &str, at: usize, open: usize) -> bool {
+    let Some(receiver) = source[..at].trim_end().strip_suffix('.') else {
+        return false;
+    };
+    let receiver = receiver.strip_suffix('?').unwrap_or(receiver).trim_end();
+    let name = receiver
+        .rsplit(|c| !is_javascript_identifier_char(c))
+        .next()
+        .unwrap_or_default();
+    if matches!(
+        name,
+        "" | "this" | "module" | "global" | "globalThis" | "window" | "self"
+    ) {
+        return false;
+    }
+    let head = receiver[..receiver.len() - name.len()].trim_end();
+    if !head.is_empty() && !head.ends_with([';', '{', '}']) {
+        return false;
+    }
+    // A binding or import may alias a real loader (`const loader =
+    // import.meta;`). Only exempt an ambient receiver used once. With a
+    // second require site retain the file's conservative load reading.
+    if source.contains("\\u")
+        || word_occurrences(source, "require").nth(1).is_some()
+        || word_occurrences(source, name).nth(1).is_some()
+    {
+        return false;
+    }
+    let Some((argument, rest)) = source[open..].split_once(')') else {
+        return false;
+    };
+    let argument = argument.trim();
+    !argument.is_empty()
+        && argument.chars().all(is_javascript_identifier_char)
+        && (rest.trim_start().starts_with([';', '}']) || rest.trim().is_empty())
 }
 
 /// The entry `dynamic_load_specifiers` records for a load whose argument is

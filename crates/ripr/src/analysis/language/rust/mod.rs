@@ -2836,19 +2836,20 @@ fn apply_rust_transitive_reach_limit(
         ));
     // #18998: a test in the owner's own file can call the owner directly,
     // whatever its visibility. A derive witness names no such test call.
+    // A doc example is its own crate and cannot call a private owner.
     if witness.via_derive.is_none()
-        && finding
+        && let Some(neighbour) = finding
             .probe
             .owner
             .as_ref()
             .and_then(|owner| transitive_reach.owner_file(owner, owner_name))
-            .is_some_and(|file| file == witness.test_file.as_path())
+            .and_then(|file| transitive_reach.test_beside_owner(file, witness))
     {
         finding.evidence.push(format!(
             "{}`{owner_name}` is declared in {}, where the test `{}` already lives",
             crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX,
             witness.test_file.display().to_string().replace('\\', "/"),
-            witness.test_name
+            neighbour
         ));
     }
     if let Some(boundary) = finding.probe.owner.as_ref().and_then(|owner| {
@@ -3280,6 +3281,9 @@ impl RustAdapter {
             oracle_policy,
             changed_files,
             false,
+            // #18826: this entry cannot tell whether `changed_files` is the
+            // whole diff, so it does not claim so (no rendering credit).
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3299,6 +3303,7 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         single_file_patch: bool,
+        diff_is_whole: bool,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -4118,6 +4123,14 @@ impl RustAdapter {
                 .with_changed_files(classify::ChangedRustFiles::from_changed_files(
                     changed_files,
                 ))
+                // #18826: every changed file, for the Display rendering gate.
+                // `None` when the pipeline set a section aside before this
+                // adapter ran: its per-file counts would read that file as
+                // unchanged.
+                .with_changed_line_counts(
+                    diff_is_whole
+                        .then(|| classify::ChangedLineCounts::from_changed_files(changed_files)),
+                )
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))
