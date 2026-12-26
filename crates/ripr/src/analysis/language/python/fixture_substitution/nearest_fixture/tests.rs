@@ -24,7 +24,7 @@ fn only_a_later_def_takes_a_name_away() -> Result<(), String> {
     );
     // An earlier `def`, a later class, a later assignment and a `def` under an
     // `if` take nothing.
-    let source = "def a(): pass\nclass a: pass\na = 1\nif a:\n    def a(): pass\n";
+    let source = "def a(): pass\nclass a: pass\na = 1\nif flag:\n    def a(): pass\n";
     assert_eq!(redefined(source)?, [false, false, false, false]);
     assert_eq!(redefined("")?, [false; 0]);
     Ok(())
