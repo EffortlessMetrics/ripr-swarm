@@ -138,7 +138,7 @@ impl Reading<'_> {
     /// Whether `item` declares the name for something else. An item whose
     /// own text names the function by a path (`fn scale(n: u32) -> u32 {
     /// fx::scale(n) }`) may hand the call on to it, so it does not count.
-    fn takes_name(&self, item: &(impl AstNode + HasName)) -> bool {
+    fn takes_name(&self, item: &impl HasName) -> bool {
         item.name()
             .is_some_and(|name| strip_raw(name.text()) == self.name)
             && !names_by_path(&item.syntax().text().to_string(), self.name)
