@@ -3953,7 +3953,7 @@ impl ClassifiedProbeEvidence {
             && let Some(file) = context.index.files().get(&owner.file)
             && let Some(reason) = crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
                 owner,
-                change,
+                (&change.0, &change.1),
                 &reached_tests,
                 &file.data().source,
                 changed_lines,
@@ -4243,28 +4243,43 @@ impl ClassifiedProbeEvidence {
 /// What the diff replaced in `owner` and what it put there: the expression of
 /// a returned value, and the whole line of a condition or a call, whose old
 /// expression is not split from its line.
-fn replaced_text<'a>(
-    context: &'a ProbeContext<'_>,
-    owner: &'a FunctionSummary,
-) -> Option<(&'a str, &'a str)> {
+fn replaced_text(context: &ProbeContext<'_>, owner: &FunctionSummary) -> Option<(String, String)> {
     let probe = context.probe;
+    let once = |text: &str| owner.body.matches(text).count() == 1;
+    let of_a_value = matches!(
+        probe.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    );
+    if of_a_value && once(&probe.expression) {
+        return Some((probe.before.clone()?, probe.expression.clone()));
+    }
     match probe.family {
-        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction => {
-            Some((probe.before.as_deref()?, probe.expression.as_str()))
-        }
-        ProbeFamily::Predicate | ProbeFamily::SideEffect | ProbeFamily::CallDeletion => {
-            let old = context.owner_sole_change.as_deref()?;
+        ProbeFamily::ReturnValue
+        | ProbeFamily::FieldConstruction
+        | ProbeFamily::Predicate
+        | ProbeFamily::SideEffect
+        | ProbeFamily::CallDeletion => {
+            let old = context.owner_sole_change.as_deref()?.trim();
             let line = probe.location.line.checked_sub(owner.start_line)?;
             let new = owner.body.lines().nth(line)?;
             // A removed call has a finding of its own, which holds the old line.
             let changed = context.owner_file_changed_lines.as_deref()?;
-            let removed = probe.family != ProbeFamily::Predicate
-                && old.trim() == probe.expression.trim()
+            let removed = matches!(
+                probe.family,
+                ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+            ) && old == probe.expression.trim()
                 && changed.contains(&probe.location.line);
-            if !removed && still_made(context, owner, old) {
+            if !removed
+                && (still_made(context, owner, old) || !new.contains(probe.expression.trim()))
+            {
                 return None;
             }
-            (removed || new.contains(probe.expression.trim())).then(|| (old.trim(), new.trim()))
+            // A line such as `c` stands nowhere else as a line.
+            Some(if once(new.trim()) {
+                (old.to_string(), new.trim().to_string())
+            } else {
+                (format!("\n{old}\n"), format!("\n{new}\n"))
+            })
         }
         _ => None,
     }

@@ -220,32 +220,39 @@ pub(super) fn example_lists(part: &super::reader::Type, spelled: &[Data]) -> Vec
         Data::Array(parts.collect())
     };
     let bools = |parts: &[bool]| Data::Array(parts.iter().copied().map(Data::Bool).collect());
-    let mut lists = match part {
+    let mut lists = vec![Data::Array(Vec::new())];
+    lists.extend(match part {
         Type::Int(ty) => vec![
-            integers(*ty, &[]),
             integers(*ty, &[1]),
             integers(*ty, &[3, 1, 2]),
             integers(*ty, &[2, 2, 5, 0, 7, 100]),
             integers(*ty, &[-3, 4, -1]),
         ],
         Type::Text => vec![
-            texts(&[]),
             texts(&["a"]),
             texts(&["b", "", "a"]),
             texts(&[" A\u{c9}b ", "b", "b", "c"]),
         ],
         Type::Bool => vec![
-            bools(&[]),
             bools(&[true]),
             bools(&[true, false]),
             bools(&[false, true, true]),
         ],
-        _ => Vec::new(),
-    };
-    if lists.is_empty() {
-        lists.push(Data::Array(Vec::new()));
-    } else {
-        lists.push(Data::Array(spelled.to_vec()));
-    }
+        // The first one alone, two of them twice, and all in another order.
+        _ => match spelled {
+            [] => return lists,
+            [first, rest @ ..] => {
+                let second = rest.first().unwrap_or(first);
+                let mut turned = spelled.to_vec();
+                turned.reverse();
+                vec![
+                    Data::Array(vec![first.clone()]),
+                    Data::Array([second, first, first, second].map(Clone::clone).to_vec()),
+                    Data::Array(turned),
+                ]
+            }
+        },
+    });
+    lists.push(Data::Array(spelled.to_vec()));
     lists
 }

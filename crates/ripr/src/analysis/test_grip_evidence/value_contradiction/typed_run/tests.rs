@@ -2,9 +2,10 @@
 //! Each function beside the same code compiled here, over the same inputs.
 
 use super::context::Context;
+use super::decimals::{self, FloatType};
 use super::machine::Machine;
 use super::reader::Program;
-use super::values::Data;
+use super::values::{Data, optional};
 
 fn run(text: &str, arguments: &[i128]) -> Option<Data> {
     let program = Program::read(text, &Context::alone(), &[])?;
@@ -186,7 +187,6 @@ fn what_the_text_does_not_decide_gives_no_answer() {
         "fn f(a: i32) -> i32 { println!(); a }",
         "fn f(a: i32) -> i32 { assert!(a > 0); a }",
         "fn f(a: i32) -> i32 { if a > 0 { panic!() } a }",
-        "fn f(a: i32) -> i32 { (a as f64) as i32 }",
         "fn f(a: usize) -> usize { usize::MAX - a }",
         "fn f(a: usize) -> usize { (0 - a as i64) as usize }",
         "fn f(a: i32) -> i32 { unsafe { a } }",
@@ -248,9 +248,9 @@ fn an_imported_name_is_not_read_as_a_local() -> Result<(), String> {
 fn the_values_that_the_versions_spell_are_tried_too() {
     let owner = |limit: &str| format!("fn f(a: i32) -> i32 {{ let b = a; b.min({limit}) }}");
     let (new, old) = (owner("50"), owner("-20"));
-    let tried = super::separation_grid(2, &new, &old);
+    let tried = super::grid::separation_grid(2, &new, &old);
     assert_eq!(tried[8..], [50, -20, 20, 51, -19, 21, 49, -21]);
-    assert_eq!(super::separation_grid(4, &new, &old).len(), 8);
+    assert_eq!(super::grid::separation_grid(4, &new, &old).len(), 8);
 }
 
 /// Both panic in the least value by -1, where a wider reading finds 0, and a
@@ -445,5 +445,168 @@ fn a_mutable_parameter_keeps_what_was_written() {
             (found, left) => found.is_none() && left.is_none(),
         };
         assert!(same, "{body}: {found:?}");
+    }
+}
+
+/// `Unit` stands for no answer.
+fn answer(owner: &str, argument: Data) -> Data {
+    Program::read(owner, &Context::alone(), &[])
+        .and_then(|program| Machine::owner_at(&program, vec![argument]))
+        .unwrap_or(Data::Unit)
+}
+
+/// The expected values are computed by Rust itself.
+#[test]
+fn a_decimal_number_is_computed_as_rust_computes_it() {
+    let (a, b) = (2.5f64, 2.5f32);
+    let double = |value| decimals::literal(value, Some(FloatType::Double));
+    let single = |value: f32| decimals::literal(f64::from(value), Some(FloatType::Single));
+    let int = |value: i32| Data::Int(i128::from(value), None);
+    let text = |value: String| Data::Text(value);
+    for (returns, body, expected) in [
+        ("f64", "a * 1.1 + 0.1", double(a * 1.1 + 0.1)),
+        (
+            "f64",
+            "{ let k = 0.1 + 0.2; a - k }",
+            double(a - (0.1 + 0.2)),
+        ),
+        ("f64", "-a % 2.0", double(-a % 2.0)),
+        ("f64", "a.round()", double(a.round())),
+        ("f64", "(-a).round()", double((-a).round())),
+        ("f64", "a.sqrt()", double(a.sqrt())),
+        ("f64", "a.max(3.0).min(f64::MAX)", double(3.0)),
+        ("f64", "f64::from(7u8) / a", double(7.0 / a)),
+        ("f64", "7i64 as f64 / 1_0.0", double(0.7)),
+        ("i32", "(a * 1e3) as i32", int(2_500)),
+        ("u8", "(a * 1e3) as u8", int(255)),
+        ("i32", "-a as i32", int(-2)),
+        ("i32", "(a / 0.0) as i32", int(i32::MAX)),
+        ("i32", "((a - a) / 0.0) as i32", int(0)),
+        ("bool", "(a - a) / 0.0 == (a - a) / 0.0", Data::Bool(false)),
+        ("bool", "f64::NAN > a", Data::Bool(false)),
+        ("bool", "a >= 2.5", Data::Bool(true)),
+        ("String", "a.to_string()", text(a.to_string())),
+        // The size of the type, the platform, and another type decide.
+        ("usize", "(a * 1e12) as usize", Data::Unit),
+        ("f64", "a.powf(2.0)", Data::Unit),
+        ("f64", "a.sin()", Data::Unit),
+        ("f64", "a.clamp(3.0, 1.0)", Data::Unit),
+        ("f64", "a as f32", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(a: f64) -> {returns} {{ {body} }}"),
+            double(a),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    for (returns, body, expected) in [
+        ("f32", "a * 1.1 + 0.1", single(b * 1.1 + 0.1)),
+        ("f32", "a / 3.0", single(b / 3.0)),
+        (
+            "String",
+            "(a / 3.0).to_string()",
+            text((b / 3.0).to_string()),
+        ),
+        ("f64", "a as f64", double(2.5)),
+        ("f64", "f64::from(a / 3.0)", double(f64::from(b / 3.0))),
+        // Two literals round as `f32` here, which is not known where they meet.
+        ("f32", "{ let k = 0.1 + 0.2; a - k }", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(a: f32) -> {returns} {{ {body} }}"),
+            single(b),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    // Another order of the same sum differs in the last digit alone.
+    assert!(double((0.1 + 0.2) + 0.3).same(&double(0.1 + (0.2 + 0.3))));
+    assert!(double((0.1 + 0.2) + 0.3).equals(&double(0.1 + (0.2 + 0.3))) == Some(false));
+    assert!(!double(f64::INFINITY).same(&double(1.0)));
+}
+
+#[test]
+fn a_character_method_and_a_parse_give_what_the_standard_library_gives() {
+    let int = |value: i32| Data::Int(i128::from(value), None);
+    let some = |value| optional(Some(value));
+    for (returns, body, expected) in [
+        ("char", "c.to_ascii_uppercase()", Data::Char('F')),
+        ("Option<u32>", "c.to_digit(16)", some(int(15))),
+        ("Option<u32>", "c.to_digit(10)", optional(None)),
+        ("u32", "c as u32", int(102)),
+        ("u8", "c as u8 - b'a'", int(5)),
+        ("u8", "(c as u8).to_ascii_uppercase()", int(70)),
+        ("char", "(c as u8 + 1) as char", Data::Char('g')),
+        ("bool", "c.is_ascii_digit()", Data::Bool(false)),
+        (
+            "bool",
+            "c.is_alphabetic() && !(c as u8).is_ascii_uppercase()",
+            Data::Bool(true),
+        ),
+        ("bool", "matches(c)", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(c: char) -> {returns} {{ {body} }}"),
+            Data::Char('f'),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    let double = |value| decimals::literal(value, Some(FloatType::Double));
+    for (text, returns, body, expected) in [
+        (" 7", "Option<i32>", "s.trim().parse().ok()", some(int(7))),
+        (" 7", "Option<i32>", "s.parse().ok()", optional(None)),
+        ("300", "u8", "s.parse().unwrap_or(9)", int(9)),
+        ("x", "i64", "s.parse::<i64>().unwrap_or_default()", int(0)),
+        (
+            "1.5",
+            "f64",
+            "{ let n: f64 = s.parse().unwrap(); n * 2.0 }",
+            double(3.0),
+        ),
+        (
+            "true",
+            "bool",
+            "s.parse().unwrap_or(false)",
+            Data::Bool(true),
+        ),
+        (
+            "7",
+            "bool",
+            "s.parse::<u8>().is_ok_and(|n| n > 6)",
+            Data::Bool(true),
+        ),
+        (
+            "7",
+            "Result<i32, String>",
+            "{ let n: i32 = s.parse().map_err(|_| \"no\".to_string())?; Ok(n + 1) }",
+            Data::Variant("Ok", Some(Box::new(int(8)))),
+        ),
+        // Nothing says the type, the target decides, or it panics.
+        ("7", "bool", "{ let n = s.parse(); n == Ok(7) }", Data::Unit),
+        ("5000000000", "Option<usize>", "s.parse().ok()", Data::Unit),
+        ("x", "i32", "s.parse().unwrap()", Data::Unit),
+    ] {
+        let owner = format!("fn f(s: &str) -> {returns} {{ {body} }}");
+        let found = answer(&owner, Data::Text(text.to_string()));
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+}
+
+/// A file may give a known name another meaning.
+#[test]
+fn a_file_with_its_own_option_or_f64_is_not_read() {
+    use crate::analysis::syntax::parse_clean_source_file;
+    for (source, own) in [
+        ("type f64 = f32;", true),
+        ("enum Option<T> { None, Some(T) }", true),
+        ("use crate::small::Vec;", true),
+        ("use half::f16 as f32;", true),
+        (
+            "use std::option::Option; use std::fmt; struct Options;",
+            false,
+        ),
+    ] {
+        let tree = parse_clean_source_file(source).map(|parse| parse.tree());
+        let found = tree.map(|file| super::context::redefines_a_known_name(&file));
+        assert_eq!(found, Some(own), "{source}");
     }
 }

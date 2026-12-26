@@ -97,8 +97,9 @@ impl Data {
 }
 
 /// The texts tried to find a call that tells two versions apart: empty and
-/// plain ones, one with blanks and capitals, and for each text that a version
-/// spells a longer one that holds it twice, itself, and its other case.
+/// plain ones, one with blanks and capitals, or numbers for a version that
+/// parses, and for each text that a version spells a longer one that holds it
+/// twice, itself, and its other case.
 pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
     let most = match inputs {
         0 | 1 => 24,
@@ -106,6 +107,10 @@ pub(super) fn example_texts(inputs: usize, versions: [&str; 2]) -> Vec<String> {
         _ => 5,
     };
     let mut texts: Vec<String> = ["", "a", " A\u{c9}b "].map(str::to_string).into();
+    if versions.iter().any(|version| version.contains("parse")) {
+        texts.truncate(1);
+        texts.extend([" 7 ", "12", "-3.5", "true"].map(str::to_string));
+    }
     let spelled: Vec<String> = versions.into_iter().flat_map(spelled_texts).collect();
     let within = spelled.iter().map(|text| format!("a{text}b{text}c"));
     let alone = spelled.iter().cloned();
