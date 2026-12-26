@@ -176,9 +176,11 @@ reaches only after another refusal (an unreadable macro in the test body, a
 `#[should_panic]` on the test), a never-built gate on an out-of-line `mod`
 declaration (`#[cfg(not(test))] mod tests;`), an unknown `cfg` atom (also as
 a `cfg_attr` predicate, `#[cfg_attr(not(miri), ignore)]`), the raw spelling
-`#[r#ignore]`, and the repository-exposure report. An attribute that only
-spells the word (`#[doc = "ignore"]`) is neither the refusal nor the attribute
-its note names.
+`#[r#ignore]`, and never-built gates in the repository-exposure report. That
+report already withheld grip under a literal `#[ignore]`; it now reads a
+`cfg_attr` that applies `ignore` the same way, through the shared
+outcome-settling attribute rule. An attribute that only spells the word
+(`#[doc = "ignore"]`) is neither the refusal nor the attribute its note names.
 
 Return/error `assert!(matches!(..))` oracles also take the shared execution
 and macro-context admission before token or variant matching can credit them.
