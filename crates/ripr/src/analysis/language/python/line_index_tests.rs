@@ -41,7 +41,7 @@ fn line_index_is_built_once_per_source_text() {
 
 #[test]
 fn ancestor_links_skip_siblings_and_keep_unreadable_headers() {
-    let source = "def f(x):\n    if x:\n        return 1\n    # gap\n    elif y:\n        return 2\n    else:\n        if '''text\n    else:\n        ''':\n            return 3\n    return 4\n";
+    let source = "def f(x):\n    if one:\n        return 1\n    # gap\n    elif two:\n        return 2\n    else:\n        if '''text\n    else:\n        ''':\n            return 3\n    return 4\n";
     let lines = line_index(source);
     assert_eq!(lines.enclosing_line(10), Some(7));
     assert_eq!(lines.enclosing_line(7), Some(6));
@@ -52,7 +52,7 @@ fn ancestor_links_skip_siblings_and_keep_unreadable_headers() {
 
 #[test]
 fn exit_links_preserve_body_depth_and_stop_at_the_block_boundary() {
-    let source = "def f(x):\n    if x:\n        return 1\n    if y:\n        if z:\n            return 2\n    if w:\n        raise Error\n    pass\n    return 3\n";
+    let source = "def f(x):\n    if one:\n        return 1\n    if two:\n        if three:\n            return 2\n    if four:\n        raise Error\n    pass\n    return 3\n";
     let lines = line_index(source);
     assert_eq!(lines.preceding_exit(9), Some(6));
     assert_eq!(lines.preceding_exit(6), Some(1));
@@ -62,7 +62,10 @@ fn exit_links_preserve_body_depth_and_stop_at_the_block_boundary() {
 
 #[test]
 fn non_exiting_sibling_guards_need_only_one_parent_per_body() {
-    let source = format!("def f(x):\n{}", "    if x:\n        x += 1\n".repeat(600));
+    let source = format!(
+        "def f(x):\n{}",
+        "    if one:\n        one += 1\n".repeat(600)
+    );
     let lines = line_index(&source);
     for i in (1..lines.len()).step_by(2) {
         assert_eq!(lines.enclosing_line(i), Some(0));
