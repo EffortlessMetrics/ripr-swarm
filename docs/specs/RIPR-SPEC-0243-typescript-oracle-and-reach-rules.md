@@ -4183,7 +4183,14 @@ differs. The rule reads nothing when a member is a shorthand, spread, computed
 or quoted key, method or accessor, when a key repeats or is `__proto__`, when
 the two versions list different keys, when the literal holds a comment or has
 anything chained onto it, or when the subject reaches the field through `?.`,
-`!`, a cast, brackets or a local.
+`!`, a cast, brackets or a local. It also reads nothing when a changed field is
+not a plain literal on both sides, or when anything outside the literal changed
+(`check(); return {..}` to `boom(); return {..}`), since the test can fail on
+that. An owner whose source holds any non-ASCII character is not read either.
+
+`toHaveLength(n)` and `toHaveSize(n)` are weak oracles: alone, or beside an
+equal projection, they do not report `exposed`, so no projection rule reads
+them.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple

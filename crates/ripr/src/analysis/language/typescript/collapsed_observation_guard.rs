@@ -97,8 +97,10 @@ pub(crate) fn ts_changed_return_literal(
 /// `None` when the owner fails [`sole_direct_return`]; when the literal is
 /// not the whole returned expression or holds a comment; when a member is
 /// not a simple `key: value` (shorthand, spread, computed or quoted key,
-/// method, accessor); when a key repeats or is `__proto__`; or when the two
-/// versions list different keys.
+/// method, accessor); when a key repeats or is `__proto__`; when the two
+/// versions list different keys; when a changed field is not a plain literal
+/// on both sides; when anything outside the literal changed; or when the
+/// owner's source is not ASCII.
 pub(crate) fn ts_changed_return_field(
     owner: &TypeScriptOwner,
     changed_index: Option<usize>,
@@ -108,16 +110,19 @@ pub(crate) fn ts_changed_return_field(
     let (old_line, changed) = (old_line?, changed_index?);
     let return_at = sole_direct_return(owner)?;
     let source = owner.source_text.as_deref()?;
-    let mut lines: Vec<&str> = source.split('\n').collect();
-    if lines.get(changed)?.trim() != new_line.trim() {
-        return None;
-    }
+    let old_source = old_owner_source(source, changed, old_line, new_line)?;
     let new = returned_fields(source, return_at)?;
-    *lines.get_mut(changed)? = old_line;
-    let old_source = lines.join("\n");
     // The `return` sits after the changed line when that line precedes it.
     let old_return_at = sole_return_offset(&ts_mask_literals_and_comments(&old_source))?;
     let old = returned_fields(&old_source, old_return_at)?;
+    // Another statement on the changed line may have changed with the field,
+    // and the test can fail on that.
+    if source.get(..new.open)? != old_source.get(..old.open)?
+        || source.get(new.end..)? != old_source.get(old.end..)?
+    {
+        return None;
+    }
+    let (old, new) = (old.fields, new.fields);
     if old.len() != new.len() {
         return None;
     }
@@ -129,9 +134,10 @@ pub(crate) fn ts_changed_return_field(
         if old_value == new_value {
             continue;
         }
-        if let (Some(old), Some(new)) = (plain_literal(&old_value), plain_literal(&new_value))
-            && old != new
-        {
+        // A sibling that changed in any other way (`a.b` to `a.b.c`) can make
+        // the call itself fail.
+        let (old, new) = (plain_literal(&old_value)?, plain_literal(&new_value)?);
+        if old != new {
             values.push(ChangedValue {
                 field: Some(key),
                 old,
@@ -142,9 +148,39 @@ pub(crate) fn ts_changed_return_field(
     (!values.is_empty()).then_some(TypeScriptChangedReturnLiteral { values })
 }
 
-/// `(key, value)` per field of the object literal returned at `return_at`,
-/// when that literal is the whole returned expression.
-fn returned_fields(source: &str, return_at: usize) -> Option<Vec<(String, String)>> {
+/// The owner's source before the change: `source` with its line `changed`
+/// put back to `old_line`. The owner's source starts at the function itself,
+/// so on its first and last lines the diff line also holds what surrounds it
+/// (`export `, `;`), which both versions of the diff line must share.
+fn old_owner_source(
+    source: &str,
+    changed: usize,
+    old_line: &str,
+    new_line: &str,
+) -> Option<String> {
+    let mut lines: Vec<&str> = source.split('\n').collect();
+    let line = *lines.get(changed)?;
+    let (lead, tail) = new_line.trim().split_once(line.trim())?;
+    if (!lead.is_empty() && changed != 0) || (!tail.is_empty() && changed + 1 != lines.len()) {
+        return None;
+    }
+    let old = old_line.trim().strip_prefix(lead)?.strip_suffix(tail)?;
+    let replaced = line.replacen(line.trim(), old, 1);
+    *lines.get_mut(changed)? = &replaced;
+    Some(lines.join("\n"))
+}
+
+/// The object literal returned at `return_at`: its `(key, value)` fields and
+/// the byte range `open..end` it takes in the source.
+struct ReturnedLiteral {
+    fields: Vec<(String, String)>,
+    open: usize,
+    end: usize,
+}
+
+/// The fields of the object literal returned at `return_at`, when that
+/// literal is the whole returned expression.
+fn returned_fields(source: &str, return_at: usize) -> Option<ReturnedLiteral> {
     let masked = ts_mask_literals_and_comments(source);
     if !source.is_ascii() || masked.len() != source.len() {
         return None;
@@ -180,7 +216,20 @@ fn returned_fields(source: &str, return_at: usize) -> Option<Vec<(String, String
         return None;
     }
     let literal = source.get(open..=close)?;
-    if literal.contains("//") || literal.contains("/*") {
+    // A comment opener outside a string: the mask keeps the quotes and blanks
+    // what they hold, so an odd count of one before it means a string.
+    let in_string = |at: usize| {
+        masked.get(open..open + at).is_some_and(|before| {
+            ['\'', '"', '`']
+                .iter()
+                .any(|quote| before.matches(*quote).count() % 2 == 1)
+        })
+    };
+    if literal
+        .match_indices("//")
+        .chain(literal.match_indices("/*"))
+        .any(|(at, _)| !in_string(at))
+    {
         return None;
     }
     let literal = literal.replace(['\r', '\n'], " ");
@@ -191,7 +240,11 @@ fn returned_fields(source: &str, return_at: usize) -> Option<Vec<(String, String
         .all(|(index, (key, _))| {
             key != "__proto__" && !fields.iter().skip(index + 1).any(|(later, _)| later == key)
         })
-        .then_some(fields)
+        .then_some(ReturnedLiteral {
+            fields,
+            open,
+            end: close + 1,
+        })
 }
 
 /// The offset of the first whole-word `return` in `masked`.

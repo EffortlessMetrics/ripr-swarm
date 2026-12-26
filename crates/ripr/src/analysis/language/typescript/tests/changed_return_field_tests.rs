@@ -106,6 +106,67 @@ fn a_reading_that_can_see_the_field_change_keeps_exposed() -> Result<(), String>
     Ok(())
 }
 
+/// `toHaveLength` / `toHaveSize` are weak oracles: they give no `exposed`
+/// alone, nor beside an equal projection, so no projection rule reads them.
+#[test]
+fn a_length_matcher_does_not_report_a_same_length_field_as_exposed() -> Result<(), String> {
+    let new = owner("label: 'yep', n: 1");
+    for matcher in ["toHaveLength", "toHaveSize"] {
+        let alone = format!("expect(make().label).{matcher}(3);");
+        let beside = format!("expect(make().label.length).toBe(3);\n  {alone}");
+        for (label, assertion) in [("alone", &alone), ("beside", &beside)] {
+            let class = class_for(label, &new, 2, OLD, &one(assertion))?;
+            assert_eq!(class, ExposureClass::WeaklyExposed, "{label} {matcher}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn another_change_beside_the_field_keeps_exposed() -> Result<(), String> {
+    let body = one("expect(make().label.length).toBe(3);");
+    for (label, new, old) in [
+        (
+            "statement",
+            "  boom(); return { label: 'yep' };",
+            "  check(); return { label: 'yes' };",
+        ),
+        (
+            "sibling",
+            "  return { label: 'yep', n: a.b.c };",
+            "  return { label: 'yes', n: a.b };",
+        ),
+    ] {
+        let source = format!("export function make() {{\n{new}\n}}\n");
+        let class = class_for(label, &source, 2, old, &body)?;
+        assert_eq!(class, ExposureClass::Exposed, "{label}");
+    }
+    // The same statement on both versions does not hide the field.
+    let source = "export function make() {\n  check(); return { label: 'yep' };\n}\n";
+    let old = "  check(); return { label: 'yes' };";
+    let class = class_for("same-statement", source, 2, old, &body)?;
+    assert_eq!(class, ExposureClass::WeaklyExposed, "same-statement");
+    Ok(())
+}
+
+#[test]
+fn a_comment_opener_in_a_string_and_a_one_line_owner_are_read() -> Result<(), String> {
+    let body = one("expect(make().label.length).toBe(3);");
+    let url = owner("url: 'http://x/*', label: 'yep'");
+    let old = "  return { url: 'http://x/*', label: 'yes' };";
+    let class = class_for("url", &url, 2, old, &body)?;
+    assert_eq!(class, ExposureClass::WeaklyExposed, "url");
+    let commented = owner("/* c */ label: 'yep'");
+    let old = "  return { /* c */ label: 'yes' };";
+    let class = class_for("comment", &commented, 2, old, &body)?;
+    assert_eq!(class, ExposureClass::Exposed, "comment");
+    let one_line = "export function make() { return { label: 'yep' }; }\n";
+    let old = "export function make() { return { label: 'yes' }; }";
+    let class = class_for("one-line", one_line, 1, old, &body)?;
+    assert_eq!(class, ExposureClass::WeaklyExposed, "one-line");
+    Ok(())
+}
+
 /// A literal this rule cannot read keeps the verdict it had.
 #[test]
 fn an_unread_returned_literal_keeps_exposed() -> Result<(), String> {
