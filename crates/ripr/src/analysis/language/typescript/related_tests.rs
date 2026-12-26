@@ -9687,10 +9687,10 @@ pub(super) fn build_output_at(root: &Path, joined: &str, module: &str) -> (Strin
             || std::sync::Arc::new(BuildOutputLayouts::load(root, project)),
         )
     });
-    if located.1 != BuildOutput::NotBuildOutput
+    if located.1 != BuildOutput::Elsewhere
         && !super::ignored_emit::join_is_free_or_ignored_emit(root, joined, module)
     {
-        return (String::new(), BuildOutput::NotBuildOutput);
+        return (String::new(), BuildOutput::Elsewhere);
     }
     located
 }

@@ -5,6 +5,9 @@
 use super::*;
 use crate::analysis::language::typescript::tests::{ts_unique_tempdir, ts_write_file};
 
+/// A fixture file's path and text.
+type File<'a> = (&'a str, &'a str);
+
 const INFERRED: &str = r#"{"include":["src"],"compilerOptions":{"outDir":"dist"}}"#;
 
 fn locate(label: &str, files: &[(&str, &str)], joined: &str) -> Result<BuildOutput, String> {
@@ -31,7 +34,7 @@ fn ambiguous(sources: &[&str]) -> BuildOutput {
 
 #[test]
 fn unset_root_dir_ties_the_one_possible_source() -> Result<(), String> {
-    let cases: [(&str, &[(&str, &str)], &str, &str); 9] = [
+    let cases: [(&str, &[File<'_>], &str, &str); 9] = [
         (
             "file",
             &[("tsconfig.json", INFERRED), ("src/index.ts", "")],
@@ -249,7 +252,7 @@ fn unset_root_dir_with_two_candidates_or_unknown_inputs_is_not_tied() -> Result<
         r#"{"compilerOptions":{"outDir":"dist","rootDir":"src","emitDeclarationOnly":true}}"#;
     let explicit = r#"{"compilerOptions":{"outDir":"dist","rootDir":"src"}}"#;
     let local_base = r#"{"extends":"./base","include":["src"],"exclude":[],"compilerOptions":{"outDir":"dist"}}"#;
-    let cases: Vec<(&str, Vec<(&str, &str)>, BuildOutput)> = vec![
+    let cases: Vec<(&str, Vec<File<'_>>, BuildOutput)> = vec![
         (
             "nested-config",
             vec![
@@ -567,7 +570,7 @@ fn tshy_output_ties_to_src() -> Result<(), String> {
             "dist/esm/index.min.js",
             BuildOutput::Unmapped(UnmappedCause::NoSource),
         ),
-        ("test/index.js", BuildOutput::NotBuildOutput),
+        ("test/index.js", BuildOutput::Elsewhere),
         // Not a directory tshy writes: the project's own `tsc` layout answers.
         ("dist/src/index.js", source("src/index")),
     ] {

@@ -58,7 +58,7 @@ const OTHER_BUILDERS: [&str; 17] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BuildOutput {
     /// The join is not under a directory the build writes.
-    NotBuildOutput,
+    Elsewhere,
     /// The one source module (workspace-relative, extension stripped).
     Source(String),
     /// Build output whose source is not established.
@@ -269,7 +269,7 @@ impl BuildOutputLayouts {
                     }
                 }))
             }
-            _ => BuildOutput::NotBuildOutput,
+            _ => BuildOutput::Elsewhere,
         }
     }
 }
@@ -770,7 +770,7 @@ fn glob_matches(pattern: &str, path: &str) -> Option<bool> {
 fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
     match (pattern.split_first(), path.split_first()) {
         (None, _) => path.is_empty(),
-        (Some((&"**", rest)), _) if rest.is_empty() => !path.is_empty(),
+        (Some((&"**", [])), _) => !path.is_empty(),
         (Some((&"**", rest)), _) => {
             (0..path.len()).any(|skipped| segments_match(rest, &path[skipped..]))
         }
@@ -1104,12 +1104,12 @@ pub(super) fn locate_in_workspace(
     loop {
         if project.is_empty() || workspace.join(&project).join("package.json").is_file() {
             match layouts(&project).locate(workspace, &project, below) {
-                BuildOutput::NotBuildOutput => {}
+                BuildOutput::Elsewhere => {}
                 located => return (project, located),
             }
         }
         let Some((next, rest)) = below.split_once('/') else {
-            return (String::new(), BuildOutput::NotBuildOutput);
+            return (String::new(), BuildOutput::Elsewhere);
         };
         project = join(&project, next);
         below = rest;
@@ -1314,7 +1314,7 @@ fn pieced_target(workspace: &Path, joined: &str) -> Option<String> {
     let at = |joined: &str| {
         let module = strip_typescript_module_extension(joined);
         match super::related_tests::build_output_at(workspace, joined, &module) {
-            (_, BuildOutput::NotBuildOutput) => None,
+            (_, BuildOutput::Elsewhere) => None,
             (project, _) => Some(project),
         }
     };
