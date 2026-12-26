@@ -196,21 +196,37 @@ reads back exactly. Each case still succeeds. A queue edit rebuilds every later
 composition under new refs, so this stops the old compositions' three hosted
 jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional
-housekeeping, never as proof.
+housekeeping outside the required checks.
 
-The gates job checks the queue before setup, repository policy, goldens,
-Clippy, verdict corpora and PR evidence. Each shard checks before its build
-and tests. Shard 1 also checks before the Perl library tests and shard 2 before
-Rust-only Clippy. Ordinary test failure still reaches that lint. A later
-unknown read cannot clear an earlier supersession.
+#### Queue API bounds for merge groups
 
-Including two admission checks, full qualification has 14 currentness checks.
-Each allows two GETs without retries, each limited to five seconds plus one
-second of termination grace. That budgets at most 28 reads and 168 aggregate
-runner-seconds of API wait. With a depth-one checkout the first admission
-check has no parent to inspect and only reads the namespace. Logs and step
-summaries report the decision, reason, call count and measured API seconds.
-Local validation takes additional time. Measure actual savings on the native queue.
+Use the row for the PR evidence layout in `rust-gates.yml`. The totals
+include both admission checks, goldens and Perl. They bound aggregate
+runner time waiting for the API. Local validation takes extra time.
+
+| Two-shard layout | Ref checks | Predecessor checks |
+| --- | ---: | ---: |
+| PR evidence in the gates job | 28 reads in 168 s | 32 reads in 288 s |
+| PR evidence in a separate job with its own setup guard | 30 reads in 180 s | 36 reads in 324 s |
+
+**Product subtotal excluding admission, goldens and Perl**
+
+The checks precede gate setup, repository policy, Clippy, verdict corpora and
+PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
+Clippy. Ordinary test failure still reaches that lint; an earlier guard's
+supersession cannot be cleared by a later unknown read. Each invocation makes
+at most two GETs, each limited to five seconds plus one second of termination
+grace, with no retries. A full two-shard qualification therefore adds at most
+twenty reads and 120 raw runner-seconds of API wait; local validation is
+additional. Logs and step summaries report the decision, reason, call count
+and measured API seconds.
+
+Four other ref checks run on this route. Two run in admission, one before
+goldens and one on shard 1 before Perl. These add at
+most eight reads and 48 runner-seconds. A depth-one checkout has no parent
+to inspect, so its first admission check only reads the queue namespace.
+The docs route uses the two admission checks and a check before precommit.
+Measure actual savings on the native queue.
 
 Result separately distinguishes supersession from genuine exact-tree failure
 (#17183). It reads this run's job/step metadata on merge-group events, counts
@@ -221,13 +237,17 @@ supersession evidence is appended rather than hidden; when only queue guards
 failed, supersession itself is the failure cause. Shard verification uses the
 same narrow evidence to skip artifact download/cover verification only when
 both shards never started after guard failure. A malformed or incomplete jobs
-frame leaves the existing proof in place.
+frame still requires full verification.
 
-After admission, five kinds of checkpoints also read the groups ahead
-(#17438). These cover repository policy, goldens and Clippy in the gates job
-and the build and tests in each shard. Under ALLGREEN, a group that includes
-a failed entry cannot land. On December 10, 2026, 17 runs behind an entry
-refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
+For the predecessor subtotal below, count each product stage once by name.
+Each shard runs both its build and its test check. Admission has its own
+predecessor check after history resolution.
+
+Five of those checkpoints also read the groups ahead (#17438): repository
+policy, goldens and Clippy in the gates job, and the build and the tests in each
+shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
+runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
 reads the tip of `main` and lists the first-parent commits between it and the
 group head, each of which is the head of one group ahead, and reads one page of
@@ -250,11 +270,14 @@ that is not the parent, a `main` that is not among the 257 commits behind the
 head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
-eight seconds plus one second of termination grace. Eight checkpoints including
-admission allow at most 32 additional reads and 288 aggregate runner-seconds
-of API wait. The first group adds one read per checkpoint. A failed ref
-check skips that checkpoint's predecessor read.
-The step reads only, fails its own job and cancels nothing. The stop rests on two facts about the
+eight seconds plus one second of termination grace, so a two-shard
+qualification adds up to 28 reads; the first group of a window adds one per
+checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
+can fail its own job without cancelling other work.
+
+The product budget above excludes the predecessor read in admission.
+Add up to four reads and 36 runner-seconds there. The first admission
+check only verifies the ref. The stop rests on two facts about the
 queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
 failed group behind a green one, remove the `predecessors` inputs first. And a
 failed `merge_group` run is re-queued, never re-run: "Re-run failed jobs"
