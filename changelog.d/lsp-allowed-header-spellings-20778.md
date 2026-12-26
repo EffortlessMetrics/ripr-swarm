@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr lsp --stdio` no longer ends the session on header spellings the LSP base protocol allows: a lowercase `content-length`, `Content-Type: ...; charset=UTF-8`, a `Content-Type` without a charset, or headers it does not know. Each used to get one `-32700` reply before the server exited; such a frame now reaches the codec with its `Content-Length` header only, while a non-UTF-8 charset or a malformed header line is still refused (#20778).

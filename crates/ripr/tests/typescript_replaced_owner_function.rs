@@ -175,6 +175,46 @@ fn plain_namespace_call_is_exposed() -> Result<(), String> {
     assert_exposed("export", NAMESPACE_IMPORT, NAMESPACE_CALL, "baseline")
 }
 
+/// #20570: a string literal that spells the namespace local (radash tests
+/// hold `assert.include(id, '_')` beside `import * as _ from '..'`) is text,
+/// so a member call through a barrel namespace keeps its relation. A bare
+/// use of the binding, an interpolation included, still loses it.
+#[test]
+fn namespace_local_spelled_in_a_string_literal_keeps_the_relation() -> Result<(), String> {
+    const BARREL_IMPORT: &str = "import * as pricing from '../src';";
+    let classification = |line: &str| -> Result<Value, String> {
+        let workspace = Workspace::new(
+            "export",
+            BARREL_IMPORT,
+            &format!("{line}\n    {NAMESPACE_CALL}"),
+        )?;
+        write_file(
+            &workspace.0,
+            "src/index.ts",
+            "export { applyDiscount } from './discount';\n",
+        )?;
+        Ok(workspace.finding()?["classification"].clone())
+    };
+    assert_eq!(classification("")?, "exposed", "barrel baseline");
+    for (label, line) in [
+        (
+            "matcher argument",
+            "expect('a-pricing').toContain('pricing');",
+        ),
+        ("double-quoted binding", "const label = \"pricing\";"),
+        ("template text", "const label = `pricing`;"),
+    ] {
+        assert_eq!(classification(line)?, "exposed", "{label}");
+    }
+    for (label, line) in [
+        ("interpolated bare use", "const text = `${pricing}`;"),
+        ("bare argument", "spy(pricing);"),
+    ] {
+        assert_ne!(classification(line)?, "exposed", "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn replacement_in_the_test_body_withholds_the_relation() -> Result<(), String> {
     for (label, replacement) in [
@@ -234,6 +274,64 @@ fn replacement_in_the_test_body_withholds_the_relation() -> Result<(), String> {
             "export",
             NAMESPACE_IMPORT,
             &format!("{replacement}\n    {NAMESPACE_CALL}"),
+            label,
+        )?;
+    }
+    Ok(())
+}
+
+/// #20570: a three-argument `replace` over an array literal is a list helper
+/// (radash `_.replace(['a'], item, match)`), so the file replaces nothing and
+/// the owner call keeps its relation. A sandbox a test helper exports stays a
+/// replacement of the module it is given, however the member is written.
+#[test]
+fn own_replace_helper_keeps_the_relation() -> Result<(), String> {
+    const OWN_REPLACE: &str = "export function replace<T>(list: T[], item: T, match: (value: T) => boolean): T[] {\n  return list.map(value => (match(value) ? item : value));\n}\n";
+    for (label, prelude, call) in [
+        (
+            "namespace member",
+            NAMESPACE_IMPORT.to_string(),
+            "pricing.replace(['a'], undefined, () => true);",
+        ),
+        (
+            "bare named import",
+            format!("{NAMESPACE_IMPORT}\nimport {{ replace }} from '../src/discount';"),
+            "replace(['a'], 'b', value => value === 'a');",
+        ),
+    ] {
+        let finding = Workspace::with_source_tail(
+            "export",
+            OWN_REPLACE,
+            &prelude,
+            &format!("{call}\n    {NAMESPACE_CALL}"),
+        )?
+        .finding()?;
+        assert_eq!(finding["classification"], "exposed", "{label}: {finding}");
+        assert!(!names_limitation(&finding), "{label}: {finding}");
+    }
+    let sandbox = format!("{NAMESPACE_IMPORT}\nimport {{ sandbox, replace }} from './helpers';");
+    for (label, statement) in [
+        (
+            "literal member",
+            "sandbox.replace(pricing, 'applyDiscount', () => 90);",
+        ),
+        (
+            "computed member",
+            "for (const key of ['applyDiscount'] as const) sandbox.replace(pricing, key, () => 90);",
+        ),
+        (
+            "cast member",
+            "sandbox.replace(pricing, 'applyDiscount' as any, () => 90);",
+        ),
+        (
+            "bare imported replace",
+            "for (const key of ['applyDiscount'] as const) replace(pricing, key, () => 90);",
+        ),
+    ] {
+        assert_withheld(
+            "export",
+            &sandbox,
+            &format!("{statement}\n    {NAMESPACE_CALL}"),
             label,
         )?;
     }

@@ -1,5 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'crypto';
+import { channel } from 'diagnostics_channel';
+import type { ChildProcess } from 'child_process';
 
 export const USER_DATA_DIR_NAME = 'vscode-test-user-data';
 export const HOST_DIAGNOSTICS_DIR_NAME = 'vscode-test-host-diagnostics';
@@ -72,6 +75,82 @@ export function resolveUserDataDir(artifactRoot: string): string {
 
 export function resolveLogDir(userDataDir: string): string {
   return path.join(userDataDir, HOST_LOG_DIR_NAME);
+}
+
+type EditorSuitePhase = 'suite-entered' | 'mocha-started' | 'suite-passed' | 'suite-failed';
+
+export function recordEditorSuitePhase(phase: EditorSuitePhase, env = process.env): void {
+  const file = env.RIPR_TEST_LAUNCH_LOG;
+  if (file) appendLaunchPhase(file, `pid=${process.pid} ${phase}`);
+}
+
+function appendLaunchPhase(file: string, phase: string): void {
+  try {
+    fs.appendFileSync(file, `${Date.now()} ${phase}\n`);
+  } catch {
+    // A logging failure in a process or Mocha callback must not strand its
+    // owner. The parent independently refuses a missing suite-passed record.
+    console.warn(`Could not record editor launch phase: ${phase}`);
+  }
+}
+
+// Both native collectors already copy *.log from the primary profile, even
+// when the outer deadline prevents main() from reaching finalization.
+export async function observeEditorLaunch(
+  userDataDir: string, lane: 'trusted' | 'untrusted' | 'multiroot',
+  launch: (testEnv: NodeJS.ProcessEnv) => Promise<number>
+): Promise<void> {
+  const dir = resolveLogDir(userDataDir);
+  fs.mkdirSync(dir, { recursive: true });
+  // The local retention budget is consumed in filename order, ahead of the
+  // timestamped Electron log directories.
+  const file = path.join(dir, `0000-ripr-${lane}-${randomUUID()}.log`);
+  fs.writeFileSync(file, `${Date.now()} pid=${process.pid} launch-requested\n`, { flag: 'wx' });
+  // test-electron returns on the first of exit and close, and does not expose
+  // its ChildProcess. Observe the directly spawned launcher (cmd on Windows).
+  // Match only this invocation's env tag. Never log its command or environment.
+  const spawning = channel('tracing:child_process.spawn:start');
+  const onSpawn = (event: unknown): void => {
+    const { process: child, options } = event as { process: ChildProcess; options?: { envPairs?: string[] } };
+    if (!options?.envPairs?.includes(`RIPR_TEST_LAUNCH_LOG=${file}`)) return;
+    child.once('spawn', () => appendLaunchPhase(file, `launcher-spawned pid=${child.pid}`));
+    child.once('exit', (code, signal) => appendLaunchPhase(file, `launcher-exit code=${code} signal=${signal}`));
+    child.once('close', (code, signal) => appendLaunchPhase(file, `launcher-close code=${code} signal=${signal}`));
+  };
+  let code: number;
+  try {
+    spawning.subscribe(onSpawn);
+    let pending: Promise<number>;
+    try {
+      // Both launchers spawn synchronously with the already acquired host.
+      pending = launch({ RIPR_TEST_LAUNCH_LOG: file });
+    } finally {
+      spawning.unsubscribe(onSpawn);
+    }
+    code = await pending;
+  } catch (error) {
+    // An SDK spawn failure might carry no observed native exit at all.
+    const outcome = error as { code?: unknown; signal?: unknown } | null;
+    const nativeCode = typeof outcome?.code === 'number' ? outcome.code : 'unknown';
+    const signal = typeof outcome?.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(outcome.signal)
+      ? outcome.signal : 'unknown';
+    appendLaunchPhase(file, `launcher-rejected code=${nativeCode} signal=${signal}`);
+    throw error;
+  }
+  fs.appendFileSync(file, `${Date.now()} launcher-returned code=${code}\n`);
+  // A zero from an editor that closed before invoking the suite is not a pass.
+  // Read a bounded prefix of this launch's file even on corrupt input.
+  const data = Buffer.alloc(4097);
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.readSync(fd, data);
+    if (code !== 0 || size === data.length
+      || !/^\d+ pid=\d+ suite-passed$/m.test(data.toString('utf8', 0, size))) {
+      throw new Error(`${lane} editor returned ${code} without a verified suite pass; inspect ${file}`);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export function resolveHostDiagnosticsDir(artifactRoot: string): string {

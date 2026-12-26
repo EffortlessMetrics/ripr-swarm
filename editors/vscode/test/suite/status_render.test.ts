@@ -158,6 +158,7 @@ suite('Passive stale status presentation (#5319)', () => {
 const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   disabled: false,
   noWorkspace: true,
+  noProject: true,
   workspaceUntrusted: true,
   workspaceAmbiguous: true,
   resolvingServer: true,
