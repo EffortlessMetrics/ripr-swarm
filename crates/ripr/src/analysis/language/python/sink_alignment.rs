@@ -1127,6 +1127,10 @@ pub(super) struct AlignmentSite<'a> {
     /// The changed line stores a value that the owner's result cannot carry
     /// and no test reads another way (#17962, [`super::result_unread_store`]).
     pub(super) unread_store: bool,
+    /// Members of the object the owner builds and returns that cannot read
+    /// the changed constructor argument (#20390); empty when not known. An
+    /// assertion that reads the result only through them observes nothing.
+    pub(super) unread_members: &'a [String],
 }
 
 /// Changed-line text and the membership checks that pin its message.
@@ -1576,6 +1580,7 @@ pub(super) fn sink_alignment_and_rows(
         unreturned_field_store,
         self_returned_fields,
         unread_store,
+        unread_members,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -2167,6 +2172,15 @@ pub(super) fn sink_alignment_and_rows(
                 edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
+            && !(!unread_members.is_empty()
+                && unit.test.is_some_and(|test| {
+                    super::built_object_member::reads_only_members(
+                        &unit.text,
+                        test,
+                        &coarse_owner_names(unit),
+                        unread_members,
+                    )
+                }))
             && !(equality_blind
                 && equality_blind::compares_whole_objects(
                     &unit.text,

@@ -1,0 +1,21 @@
+{
+  "id": "python_changed_kwargs_key_a_call_passes",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_changed_kwargs_key_a_call_passes",
+  "vector": "a_changed_lookup_key_a_call_supplies_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

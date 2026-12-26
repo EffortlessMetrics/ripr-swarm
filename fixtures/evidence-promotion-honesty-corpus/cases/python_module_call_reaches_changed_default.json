@@ -1,0 +1,21 @@
+{
+  "id": "python_module_call_reaches_changed_default",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_module_call_reaches_changed_default",
+  "vector": "a_function_that_omits_the_changed_default_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

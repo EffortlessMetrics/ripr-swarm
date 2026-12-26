@@ -1,0 +1,63 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_changed_kwargs_key_no_call_passes/input
+config: <cwd>/fixtures/python_changed_kwargs_key_no_call_passes/input/ripr.toml
+
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it
+  File: shift.py:2
+  Language: python
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:python:shift.py:shift:return_value:return_value:x+kwargs.get_margin_0
+  Changed behavior: return x + kwargs.get('margin', 0)
+  Missing check (1 of 2): A strong Python oracle reaches `shift`, but the edit only changes
+    `kwargs.get('pad')` to `kwargs.get('margin')`, and no strong related call is seen to pass the
+    keyword `pad` or `margin`; whether these tests would notice the change is not established, so
+    static evidence cannot confirm the change is discriminated. Add a test that calls `shift` with
+    the keyword `pad` or `margin`
+  Related test: tests/test_shift.py:4 test_shift
+  Suggested test file: tests/test_shift.py
+  Suggested test: test_shift
+  Test node: tests/test_shift.py::test_shift
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_changed_kwargs_key_no_call_passes/input && python -m pytest tests/test_shift.py::test_shift)
+  Verify confidence: high
+  Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `shift` with the keyword `pad` or `margin``
+  Evidence: reach yes · infection weak · propagation yes · observation weak · assertion weak
+    - reach yes: 1 related Python test(s) found for owner `shift`
+    - infection weak: Related tests reach the changed call, but no strong related test call is seen to pass the keyword `pad` or `margin`, so whether `kwargs.get('pad')` and…
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_changed_kwargs_key_no_call_passes/input --diff <cwd>/fixtures/python_changed_kwargs_key_no_call_passes/diff.patch --mode fast probe:shift.py:python_preview:7435e3cc
+  ripr context --root <cwd>/fixtures/python_changed_kwargs_key_no_call_passes/input --diff <cwd>/fixtures/python_changed_kwargs_key_no_call_passes/diff.patch --mode fast --at probe:shift.py:python_preview:7435e3cc
+  no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this Python finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
+
+More:
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

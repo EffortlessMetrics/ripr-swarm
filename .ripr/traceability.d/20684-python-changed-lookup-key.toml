@@ -1,0 +1,16 @@
+# A changed lookup key no strong call supplies (#20684), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/call_variant/changed_key_tests.rs::a_key_no_call_supplies_is_not_exposed",
+  "crates/ripr/src/analysis/language/python/call_variant/changed_key_tests.rs::a_call_that_supplies_either_key_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/call_variant/changed_key_tests.rs::a_key_the_reader_cannot_place_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/call_variant/changed_key_tests.rs::only_a_lone_string_key_of_a_lookup_with_a_fallback_is_read",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/call_variant/changed_key.rs",
+]
+fixtures = [
+  "fixtures/python_changed_kwargs_key_no_call_passes",
+  "fixtures/python_changed_kwargs_key_a_call_passes",
+]

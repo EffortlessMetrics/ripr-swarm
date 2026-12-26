@@ -1,0 +1,12 @@
+# A docstring line is no rebinding of a parameter (#20731), RIPR-SPEC-0238 rule 20.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::a_line_inside_a_string_binds_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/guard_activation.rs",
+]
+fixtures = [
+  "fixtures/python_docstring_parameter_line_not_a_rebinding",
+]

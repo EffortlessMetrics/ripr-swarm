@@ -1,0 +1,163 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_changed_kwargs_key_no_call_passes/input",
+  "config_path": "<cwd>/fixtures/python_changed_kwargs_key_no_call_passes/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:6865f76b1f82dc2a","base_revision":null,"input_identity":"sha256:b32743d6d7bc55b5b00daa0ed294a2e46aeed80f95ea177fc1bc914bf97d36e2","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:shift.py:python_preview:7435e3cc",
+      "canonical_gap_id": "gap:python:shift.py:shift:return_value:return_value:x+kwargs.get_margin_0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:shift.py:shift:return_value:return_value:x+kwargs.get_margin_0",
+        "language": "python",
+        "file": "shift.py",
+        "owner": "shift",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "x+kwargs.get_margin_0"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:shift.py:python_preview:7435e3cc",
+        "family": "return_value",
+        "delta": "value",
+        "file": "shift.py",
+        "line": 2,
+        "expression": "    return x + kwargs.get('margin', 0)",
+        "owner": "python:shift.py::shift"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `shift`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed call, but no strong related test call is seen to pass the keyword `pad` or `margin`, so whether `kwargs.get('pad')` and `kwargs.get('margin')` return different values there is not established."},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `shift`", "infection weak: Related tests reach the changed call, but no strong related test call is seen to pass the keyword `pad` or `margin`, so whether `kwargs.get('pad')` and `kwargs.get('margin')` return different values there is not established.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return x + kwargs.get('margin', 0) (line 2)", "related test tests/test_shift.py:4 test_shift uses strong exact value oracle: assert shift(1, unit=\"px\") == 1", "missing discriminator call `shift` with the keyword `pad` or `margin`: the change at line 2 only changes `kwargs.get('pad')` to `kwargs.get('margin')`, and no related call is seen to pass the keyword `pad` or `margin`; whether the current tests would notice the change is not established"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return x + kwargs.get('margin', 0)","line":2}
+      ],
+      "evidence": ["owner: shift", "owner_kind: function", "missing_discriminator: call `shift` with the keyword `pad` or `margin`", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_shift.py", "suggested_test_name: test_shift", "suggested_test_node_id: tests/test_shift.py::test_shift", "suggested_verify_command: python -m pytest tests/test_shift.py::test_shift", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_shift)", "test_verify_command: python -m pytest tests/test_shift.py::test_shift (test_shift)", "related_test_relation: syntactic_call (test_shift)", "test_oracle: exact_value strong (test_shift)"],
+      "missing": ["A strong Python oracle reaches `shift`, but the edit only changes `kwargs.get('pad')` to `kwargs.get('margin')`, and no strong related call is seen to pass the keyword `pad` or `margin`; whether these tests would notice the change is not established, so static evidence cannot confirm the change is discriminated. Add a test that calls `shift` with the keyword `pad` or `margin`."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "call `shift` with the keyword `pad` or `margin`",
+            "reason": "the change at line 2 only changes `kwargs.get('pad')` to `kwargs.get('margin')`, and no related call is seen to pass the keyword `pad` or `margin`; whether the current tests would notice the change is not established",
+            "flow_sink": {"kind":"return_value","text":"return x + kwargs.get('margin', 0)","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "call `shift` with the keyword `pad` or `margin`",
+          "reason": "the change at line 2 only changes `kwargs.get('pad')` to `kwargs.get('margin')`, and no related call is seen to pass the keyword `pad` or `margin`; whether the current tests would notice the change is not established",
+          "flow_sink": {"kind":"return_value","text":"return x + kwargs.get('margin', 0)","line":2}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_shift",
+          "file": "tests/test_shift.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert shift(1, unit=\"px\") == 1"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_shift.py",
+        "suggested_test_name": "test_shift",
+        "suggested_test_node_id": "tests/test_shift.py::test_shift",
+        "verify_command": "python -m pytest tests/test_shift.py::test_shift",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:shift.py:shift:return_value:return_value:x+kwargs.get_margin_0",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "shift",
+        "changed_behavior": "return_value changed at shift.py:2: `return x + kwargs.get('margin', 0)`",
+        "current_test_evidence": "tests/test_shift.py:4 test_shift currently has oracle_strength=strong, oracle_kind=exact_value: assert shift(1, unit=\"px\") == 1",
+        "missing_discriminator": "call `shift` with the keyword `pad` or `margin`",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `call `shift` with the keyword `pad` or `margin``.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_shift.py",
+          "test_name": "test_shift",
+          "pytest_node_id": "tests/test_shift.py::test_shift"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_shift.py::test_shift",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `shift` with the keyword `pad` or `margin``.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `shift` with the keyword `pad` or `margin``.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "kwargs, get, margin",
+      "observed_sink": "assert shift(1) == 1",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["shift.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"shift.py","digest":"sha256:54bce9f425e5a8d1a1a203e06478da55aea5f064f91610050be0cc1089ba5f52"},{"path":"tests/test_shift.py","digest":"sha256:cd5d2c0a8d09a822c354022e6e38f1f1d12eb123cd54e96e572457f84cdd7ac1"}]}
+}

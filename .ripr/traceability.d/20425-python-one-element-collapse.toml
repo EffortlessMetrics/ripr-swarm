@@ -1,0 +1,17 @@
+# A builtin over one element of the result (#20425) and a case edit to format text (#20313), RIPR-SPEC-0238 rule 30.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::a_builtin_over_one_element_is_coarse_for_an_edit_inside_it",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::a_case_edit_to_format_string_text_is_case_only",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/coarse_projection/element_edit.rs",
+  "crates/ripr/src/analysis/language/python/coarse_projection/template_case.rs",
+]
+fixtures = [
+  "fixtures/python_one_element_collapse_reorder",
+  "fixtures/python_one_element_read_reorder",
+  "fixtures/python_format_text_case_folded",
+  "fixtures/python_format_text_case_read",
+]

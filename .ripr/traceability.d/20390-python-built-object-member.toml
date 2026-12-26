@@ -1,0 +1,14 @@
+# A member of a built object that cannot read the changed argument (#20390), RIPR-SPEC-0238 rule 30.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/built_object_member_tests.rs::a_member_that_never_reads_the_argument_is_no_read_of_it",
+  "crates/ripr/src/analysis/language/python/built_object_member_tests.rs::a_member_that_may_read_the_argument_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/built_object_member.rs",
+]
+fixtures = [
+  "fixtures/python_built_object_unrelated_member",
+  "fixtures/python_built_object_member_reads_argument",
+]

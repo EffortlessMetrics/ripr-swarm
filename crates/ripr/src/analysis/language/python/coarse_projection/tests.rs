@@ -716,3 +716,148 @@ fn container_type_only_change_reads_conversions_and_display_swaps_of_the_whole_r
     }
     assert!(!super::EditShape::of(None, "return tuple(x)").container_type_only);
 }
+
+#[test]
+fn a_builtin_over_one_element_is_coarse_for_an_edit_inside_it() {
+    let coarse = |text: &str, old: &str, new: &str| {
+        super::owner_call_only_in_coarse_projection(
+            text,
+            &["f".to_string()],
+            super::EditShape::of(Some(old), new),
+        )
+    };
+    let swap = ("return [(a, b)]", "return [(b, a)]");
+    for hidden in [
+        "assert len(f(3, 5)[0]) == 2",
+        "assert len(list(f(3, 5)[-1])) == 2",
+        "assert sum(f(3, 5)[0]) == 8",
+        "assert sum(f(3, 5)[0], 1) == 9",
+        "assert sorted(f(3, 5)[0]) == [3, 5]",
+        "assert sorted(f(3, 5)[0], reverse=True) == [5, 3]",
+        "assert max(f(3, 5)[0]) == 5",
+        "assert min(m.f(3, 5)[0]) == 3",
+        "assert set(f(3, 5)[0]) == {3, 5}",
+    ] {
+        assert!(coarse(hidden, swap.0, swap.1), "{hidden}");
+        assert!(
+            coarse(
+                hidden,
+                "return [(p, q) for p, q in x]",
+                "return [(q, p) for p, q in x]"
+            ),
+            "{hidden}"
+        );
+    }
+    for read in [
+        "assert f(3, 5)[0] == (3, 5)",
+        "assert f(3, 5)[0][0] == 3",
+        "assert sum(f(3, 5)[0][:1]) == 3",
+        "assert sorted(f(3, 5)[0], key=k) == [3, 5]",
+        "assert sum(f([1], [2])[0], []) == [1, 2]",
+        "assert sum(f(3, 5)[i]) == 8",
+        "assert len(f(3, 5)[0][0]) == 2",
+        "assert len(f(3, 5)[0]) == 2 and f(3, 5)[0] == (3, 5)",
+    ] {
+        assert!(!coarse(read, swap.0, swap.1), "{read}");
+    }
+    // Sets order by subset, so `sorted` and `max` keep the input order.
+    let sets = ("return [({1}, {2})]", "return [({2}, {1})]");
+    assert!(!coarse(
+        "assert sorted(f()[0]) == [{1}, {2}]",
+        sets.0,
+        sets.1
+    ));
+    assert!(!coarse("assert max(f()[0]) == {1}", sets.0, sets.1));
+    assert!(!coarse(
+        "assert sorted(f({1}, {2})[0]) == [{1}, {2}]",
+        swap.0,
+        swap.1
+    ));
+    // Three floats can round by order; two cannot.
+    let three = ("return [(a, b, c)]", "return [(c, b, a)]");
+    assert!(coarse("assert sum(f(1, 2, 3)[0]) == 6", three.0, three.1));
+    assert!(!coarse(
+        "assert sum(f(0.1, 0.2, 0.3)[0]) == 0.6",
+        three.0,
+        three.1
+    ));
+    assert!(coarse("assert sum(f(0.5, 2)[0]) == 2.5", swap.0, swap.1));
+    // An element that runs code cannot move freely.
+    let code = ("return [(next(i), g(i))]", "return [(g(i), next(i))]");
+    assert!(!coarse("assert sum(f(i)[0]) == 8", code.0, code.1));
+    // The whole result reordered: an index picks another element.
+    let whole = ("return [a, b]", "return [b, a]");
+    assert!(!coarse(
+        "assert len(f('ab', 'c')[0]) == 2",
+        whole.0,
+        whole.1
+    ));
+    // A changed value keeps the length and nothing else.
+    let value = ("return {'k': (a, b)}", "return {'k': (a, b + 1)}");
+    assert!(coarse("assert len(f(3, 5)['k']) == 2", value.0, value.1));
+    assert!(!coarse("assert sum(f(3, 5)['k']) == 8", value.0, value.1));
+    assert!(!coarse(
+        "assert len(f(3, 5)['k'][1]) == 2",
+        value.0,
+        value.1
+    ));
+    // A repeat changes the length and the sum, not the distinct values.
+    let repeat = ("return [(a, b)]", "return [(a, b, b)]");
+    assert!(!coarse("assert len(f(3, 5)[0]) == 2", repeat.0, repeat.1));
+    assert!(!coarse("assert sum(f(3, 5)[0]) == 8", repeat.0, repeat.1));
+    assert!(coarse("assert max(f(3, 5)[0]) == 5", repeat.0, repeat.1));
+    let spread = ("return [(a, b)]", "return [(a, *b)]");
+    assert!(!coarse("assert len(f(3, x)[0]) == 2", spread.0, spread.1));
+}
+
+#[test]
+fn a_case_edit_to_format_string_text_is_case_only() {
+    let case_only = |old: &str, new: &str| super::EditShape::of(Some(old), new).case_only;
+    for (old, new) in [
+        (
+            "return '%s has %d items' % (k, n)",
+            "return '%s has %d Items' % (k, n)",
+        ),
+        (
+            "return '%(kind)s Ab %%d' % d",
+            "return '%(kind)s aB %%D' % d",
+        ),
+        (
+            "return '{} has {} items'.format(k, n)",
+            "return '{} Has {} items'.format(k, n)",
+        ),
+        (
+            "return f'{k} has {n:x} items'",
+            "return f'{k} has {n:x} ITEMS'",
+        ),
+        ("yield f'{{a}} {n}'", "yield f'{{A}} {n}'"),
+    ] {
+        assert!(case_only(old, new), "{new}");
+    }
+    for (old, new) in [
+        // The case of a conversion, a name or a format spec is code.
+        ("return '%s-a' % x", "return '%S-A' % x"),
+        ("return '%x' % n", "return '%X' % n"),
+        ("return '%-5.2e a' % n", "return '%-5.2E a' % n"),
+        ("return '%(kind)s' % d", "return '%(Kind)s' % d"),
+        (
+            "return '{k} a'.format(k=1, K=2)",
+            "return '{K} a'.format(k=1, K=2)",
+        ),
+        ("return f'{n:x} a'", "return f'{n:X} A'"),
+        ("return f'{k} a'", "return f'{K} a'"),
+        // The arguments changed, or the literal has escapes.
+        ("return '%s a' % x", "return '%s A' % y"),
+        ("return '%s a' % 'k'", "return '%s a' % 'K'"),
+        ("return '%s \\n' % x", "return '%s \\N' % x"),
+        ("return f'{d[\"k\"]} a'", "return f'{d[\"K\"]} a'"),
+        // Not the whole value, so what follows may read the case.
+        (
+            "return ('%s a' % x).find('a')",
+            "return ('%s A' % x).find('a')",
+        ),
+        ("return g('%s a' % x)", "return g('%s A' % x)"),
+    ] {
+        assert!(!case_only(old, new), "{new}");
+    }
+}

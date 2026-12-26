@@ -1,0 +1,9 @@
+diff --git a/clips.py b/clips.py
+--- a/clips.py
++++ b/clips.py
+@@ -1,4 +1,4 @@
+-def clip(text, width=78):
++def clip(text, width=80):
+     return text[:width]
+ 
+ 

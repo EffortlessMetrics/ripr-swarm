@@ -1,0 +1,7 @@
+diff --git a/pairs.py b/pairs.py
+--- a/pairs.py
++++ b/pairs.py
+@@ -1,2 +1,2 @@
+ def pairs(a, b):
+-    return [(a, b)]
++    return [(b, a)]

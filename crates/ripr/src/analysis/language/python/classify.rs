@@ -38,11 +38,12 @@ use super::loop_entry;
 use super::message_pin;
 use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
 use super::no_behavior::{
-    BracketLine, bare_string_statement_text, changed_default_overridden_params,
-    format_param_name_list, is_annotation_only_def_change, is_annotation_only_var_change,
-    is_comment_or_whitespace_only_change, is_new_def_header_without_defaults,
-    is_python_no_behavior_line_at, is_structural_def_header_text,
+    BracketLine, bare_string_statement_text, format_param_name_list, is_annotation_only_def_change,
+    is_annotation_only_var_change, is_comment_or_whitespace_only_change,
+    is_new_def_header_without_defaults, is_python_no_behavior_line_at,
+    is_structural_def_header_text,
 };
+use super::overridden_default::changed_default_overridden_params;
 use super::owner_result_field::{owner_result_field_read, unread_owner_result_field};
 use super::probe_shape::{
     canonical_python_gap_for, classify_probe_shape_with_old, python_flow_sink_for,
@@ -1226,6 +1227,16 @@ fn classify_change_for_owner_inner<'a>(
         super::bound_receiver_guard::FieldStoreCarry::SelfOnly(fields) => fields,
         _ => &[],
     };
+    // A changed constructor argument of a returned object is seen only by a
+    // read that can reach the attribute it is stored in (#20390).
+    let unread_members = owner_source.map_or_else(Vec::new, |source| {
+        super::built_object_member::members_without_changed_argument(
+            owner,
+            source,
+            line,
+            (old_line_text, line_text),
+        )
+    });
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -1249,6 +1260,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             unread_store: unread_store.is_some(),
+            unread_members: &unread_members,
         },
         SinkAlignmentChange {
             line_text,
@@ -1703,7 +1715,14 @@ fn classify_change_for_owner_inner<'a>(
         owner,
     );
     let changed_default_override = changed_defaults.as_deref().and_then(|params| {
-        changed_default_overridden_params(params, owner, &related_candidates, &focus)
+        changed_default_overridden_params(
+            params,
+            owner,
+            owners,
+            owner_source,
+            &related_candidates,
+            &focus,
+        )
     });
     let changed_default_not_overridden = changed_default_override.is_none();
     // A call can omit a fallback yet return an item instead (#5573).
@@ -3414,6 +3433,7 @@ fn classify_change_for_owner_inner<'a>(
                 unreturned_field_store,
                 self_returned_fields,
                 unread_store: unread_store.is_some(),
+                unread_members: &unread_members,
             },
             SinkAlignmentChange {
                 line_text,
@@ -4380,6 +4400,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             unread_store: unread_store.is_some(),
+            unread_members: &unread_members,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

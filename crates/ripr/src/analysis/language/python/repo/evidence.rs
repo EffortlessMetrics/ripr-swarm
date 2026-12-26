@@ -1065,6 +1065,7 @@ fn build_behavior_item(
             unreturned_field_store: false,
             self_returned_fields: &[],
             unread_store: false,
+            unread_members: &[],
         },
     );
     // The same credited test the finding classifier sees, so a live reader

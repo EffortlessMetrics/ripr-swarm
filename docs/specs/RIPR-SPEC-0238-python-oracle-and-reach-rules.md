@@ -3070,12 +3070,43 @@ mutant calibrates the rule; ripr reports only the static shape.
     Each collapser applies only to the bare owner call (`sorted(f(x))`, not
     `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
     case edit counts only when every literal on the line is returned text,
-    not a key, call argument or f-string field (`d['Key']` to `d['key']`),
-    and no `%` operator sits on the line (`'%s-a' % x` to `'%S-A' % x`
-    changes a format spec, #19496),
+    not a key or call argument (`d['Key']` to `d['key']`). A format string
+    that is the whole value (`"..." % args`, `"...".format(args)`, `f"..."`)
+    counts when only letters outside its fields change (#20313): `'%s has
+    items' % x` to `'%s has Items' % x`, not `'%s-a' % x` to `'%S-A' % x`
+    or `f'{k} a'` to `f'{K} a'`, whose case picks another conversion or name
+    (#19496). Any other line with a `%` operator is not a case edit,
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
+    A function owner whose changed line is one argument of its `return
+    <Class>(..)` builds an object, and a member of that object which cannot
+    read the argument shows nothing of the edit (#20390). An assertion earns
+    no credit when it reads the result, by call or by a local bound once to
+    it, only through such members (`user.label()`, `user.name` for a changed
+    `role=`). The class must be a top-level one of the owner's module with
+    no base and its own `__init__` that stores the argument as it is, a
+    `@dataclass` without `__post_init__`, or a pydantic `BaseModel` without
+    a validator when the new value is a literal of the declared type. A
+    method counts as reading the argument when it names the attribute, uses
+    a member that does, or passes `self` on. Both values must be names,
+    literals or `and`/`or`/`if` over them, so the edit cannot make the call
+    fail. A class from another module keeps its reading.
+    A builtin over one element of the result (`sum(f(x)[0])`, or two
+    constant subscripts for a deeper part) is coarse for an edit inside one
+    element of the returned display, comprehension or dict value (#20425),
+    when the subscripts reach exactly the part that changed: `len` when the
+    part keeps its element count or the subscripts stop above it, `sum` (at
+    most a numeric start) and `sorted` (with or without `reverse=`) when the
+    part's elements only change order, `min`, `max`, `set` and `frozenset`
+    when it keeps the same distinct elements. An index that picks another
+    element reads what did not change. The part's elements must run no code.
+    `sorted`, `min` and `max` keep the credit when an element or an
+    asserted argument holds a set or dict display, and a `sum` of three or
+    more keeps it when the call passes a float literal, whose rounding can
+    follow the order. Known gaps, still `exposed`: a changed value that the
+    builtin happens not to show (`min((a, b + 1))` when `a` is smaller), and
+    a top-level change of length read through an unchanged element.
     `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
     still counts repeats. A permutation counts only when every element runs
     no code of its own (no call, subscript, `await`, `yield`, `:=` or
@@ -3465,6 +3496,32 @@ the first matching row wins (reach / observe / discriminate):
 | 6 | strong, credited, boundary or changed term (rule 20) not activated | `weakly_exposed` | yes / yes / weak |
 | 7 | strong otherwise (orthogonal or error-path gate) | `weakly_exposed` | yes / weak / weak |
 | 8 | weaker than strong | `weakly_exposed` | yes / weak / weak |
+
+Row 5 applies to a free function whose edit only changes default values.
+Every strong related test must call the function and pass every changed
+parameter in each call it makes (#20448). The calls read are bare calls, calls
+through an import alias or a module receiver (`lib.clip(text, 3)`), and the
+same calls in the test-file helpers and fixtures the test uses. Row 5 does
+not apply, and the credit stays, when a test can use the default another way:
+
+- the test names the function anywhere but in such a call (`f = lib.clip`,
+  `partial(lib.clip)`, `getattr(lib, "clip")`), or a call holds `*args` or
+  `**kwargs`;
+- the function calls itself, directly or through its own module, without the
+  parameter;
+- the test, a helper or a fixture names something of the same file that holds
+  a use of the function other than a call passing every changed parameter: a
+  function or method (with its decorators and parameter defaults), a class for
+  its constructor, other protocol methods and class body, or a name a module
+  statement binds or changes (`short = clip`, `FNS = {"c": clip}`,
+  `ROWS.append(clip(X))`). Whatever names one of those counts in turn. A use
+  inside an f-string counts, and so does the quoted name in a file that looks
+  names up (`globals()["clip"]`);
+- the test names something of another file that can run the function. Only the
+  calls and references of that file's functions are known, so each of them
+  counts; every function of a file that imports the function's module as an
+  object counts; and so does a name that is no function, class or import of a
+  file that imports the function, since it may hold a result.
 
 A changed signature default can be a fallback for an indexed lookup
 (#5573). For a single return of `items[i] if i < len(items) else default`
