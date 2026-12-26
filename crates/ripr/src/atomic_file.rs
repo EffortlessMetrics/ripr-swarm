@@ -123,12 +123,16 @@ enum OutputRecovery {
 /// Pilot's relocation, bound to `root` so the example can be pasted from any
 /// directory.
 fn pilot_relocation(root: &Path) -> String {
-    let resolved = root.canonicalize();
-    let root = resolved.as_deref().unwrap_or(root);
-    let root = root.to_str().map_or_else(
-        || "<workspace root>".to_string(),
-        crate::agent::loop_commands::shell_arg,
-    );
+    // The shared display drops the Windows verbatim prefix, which a shell
+    // would not hand back intact.
+    let root = root
+        .canonicalize()
+        .ok()
+        .and_then(|resolved| crate::output::path::command_root_display(root, &resolved).ok())
+        .map_or_else(
+            || "<workspace root>".to_string(),
+            |display| crate::agent::loop_commands::shell_arg(&display),
+        );
     format!(
         "move both outputs by adding RIPR_CACHE_DIR and an --out outside target/ to the command, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --root {root} --out /tmp/ripr-pilot"
     )

@@ -144,6 +144,7 @@ fn feedback_record_refuses_escaping_feedback_link_even_with_cache_dir_set() -> R
     fixture.assert_refused_and_untouched(&output)
 }
 
+#[cfg(feature = "lang-rust")]
 /// A one-function package, so `pilot` has something to inventory.
 fn pilot_fixture(label: &str, link: Option<&str>) -> Result<Fixture, String> {
     let fixture = Fixture::linking(label, link)?;
