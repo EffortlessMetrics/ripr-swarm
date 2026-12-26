@@ -20,7 +20,7 @@ use ra_ap_syntax::{
     AstNode, AstToken,
     ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName},
 };
-use std::{ops::Range, path::PathBuf};
+use std::{collections::BTreeSet, ops::Range, path::PathBuf};
 
 const MAX_ROWS: usize = 64;
 const MAX_LITERAL_BYTES: usize = 512;
@@ -106,22 +106,31 @@ impl LiteralLengthBoundary {
         assertion_admitted: &dyn Fn(&TestSummary, &OracleFact) -> bool,
         owner_pinned: &dyn Fn(&TestSummary, &OracleFact) -> bool,
     ) -> bool {
-        self.valid_for(probe, owner)
-            && self.rows.iter().any(|row| {
-                row.byte_length == row.width
-                    && tests.iter().any(|test| {
-                        test.file == row.test_file
-                            && test.name == row.test_name
-                            && test.start_line == row.test_start
-                            && index.files().get(&test.file).is_some_and(|file| {
-                                test.assertions.iter().any(|assertion| {
-                                    assertion_admitted(test, assertion)
-                                        && owner_pinned(test, assertion)
-                                        && row_is_asserted(row, assertion, &file.source)
-                                })
-                            })
+        if !self.valid_for(probe, owner) {
+            return false;
+        }
+        let admitted = |row: &&LiteralLengthRow| {
+            tests.iter().any(|test| {
+                test.file == row.test_file
+                    && test.name == row.test_name
+                    && test.start_line == row.test_start
+                    && index.files().get(&test.file).is_some_and(|file| {
+                        test.assertions.iter().any(|assertion| {
+                            assertion_admitted(test, assertion)
+                                && owner_pinned(test, assertion)
+                                && row_is_asserted(row, assertion, &file.source)
+                        })
                     })
             })
+        };
+        match self.measure {
+            LengthMeasure::StringBytes => self
+                .rows
+                .iter()
+                .any(|row| row.byte_length == row.width && admitted(&row)),
+            // Every row the reading rests on is admitted, not only one.
+            LengthMeasure::FirstCharBytes => pins_leading_width(self.rows.iter().filter(admitted)),
+        }
     }
 }
 
@@ -359,15 +368,7 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Liter
             }
         }
     }
-    if measure == LengthMeasure::FirstCharBytes
-        && (!rows
-            .iter()
-            .any(|row| row.input.is_empty() && row.width == 0)
-            || !rows
-                .iter()
-                .any(|row| row.byte_length > 1 && row.byte_length == row.width)
-            || !rows.iter().any(|row| row.byte_length != row.width))
-    {
+    if measure == LengthMeasure::FirstCharBytes && !pins_leading_width(rows.iter()) {
         return None;
     }
     let references = context
@@ -406,6 +407,26 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Liter
         measure,
         rows,
     })
+}
+
+/// The rows a leading-character width reading rests on: zero on empty input,
+/// equality at two different nonzero widths (one width alone cannot tell the
+/// width from a constant), and an unequal row (equal rows alone cannot tell
+/// the equality from `true`).
+fn pins_leading_width<'a>(rows: impl Iterator<Item = &'a LiteralLengthRow>) -> bool {
+    let mut empty = false;
+    let mut unequal = false;
+    let mut widths = BTreeSet::new();
+    for row in rows {
+        if row.byte_length != row.width {
+            unequal = true;
+        } else if row.input.is_empty() {
+            empty = true;
+        } else {
+            widths.insert(row.width);
+        }
+    }
+    empty && unequal && widths.len() >= 2
 }
 
 /// Only the closure parameter spelling may vary between the two initializers.

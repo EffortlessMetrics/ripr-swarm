@@ -279,8 +279,11 @@ exercised boundary from a missing one.
   preserves the byte width of the first Unicode scalar (zero for empty input).
   The owner must bind only this value and return its equality with the width
   parameter. Every admitted call must be a direct assertion on string and
-  decimal literals. The assertions must pin zero on empty input, a multibyte
-  leading character's width, and an unequal row. This case
+  decimal literals. The assertions must pin zero on empty input, equality at
+  two different nonzero widths, and an unequal row. One width cannot tell the
+  measure from a constant; equal rows alone cannot tell the equality from
+  `true`. The rows do not have to tell the leading width from the whole
+  string length, or bound the equality from both sides. This case
   uses the closed literal-row and owner checks below. A different closure,
   default, receiver, old initializer or unreadable row keeps the refusal.
 - Literal byte-length boundary (#9637): diff analysis also reads one closed

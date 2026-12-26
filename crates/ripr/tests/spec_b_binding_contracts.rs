@@ -241,6 +241,7 @@ fn leading_character_width_requires_direct_literal_rows_and_matching_transforms(
 -> Result<(), String> {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rust-verdict-corpus");
     let case = read_json(&corpus.join("cases/spec-b-0150-len-utf8-map-or.json"))?;
+    const ROWS_HEAD: &str = "#[test]\n    fn the_leading_width_is_exact_b_utf8() {\n        assert!(first_width_is(\"a\", 1));\n        assert!(first_width_is(\"é\", 2));\n";
     for (from, to, class) in [
         (
             "first_width_is(\"é\", 2)",
@@ -265,6 +266,38 @@ fn leading_character_width_requires_direct_literal_rows_and_matching_transforms(
         (
             "assert!(first_width_is(\"é\", 2));",
             "assert!(first_width_is(\"é\", 2) && true,);",
+            ExposureClass::InfectionUnknown,
+        ),
+        // One nonzero width cannot tell the width from a constant.
+        (
+            "assert!(first_width_is(\"a\", 1));",
+            "",
+            ExposureClass::InfectionUnknown,
+        ),
+        (
+            "assert!(first_width_is(\"a\", 1));",
+            "assert!(first_width_is(\"ü\", 2));",
+            ExposureClass::InfectionUnknown,
+        ),
+        (
+            "assert!(first_width_is(\"é\", 2));",
+            "assert!(!first_width_is(\"é\", 2));",
+            ExposureClass::InfectionUnknown,
+        ),
+        (
+            "assert!(!first_width_is(\"a\", 0));",
+            "assert!(first_width_is(\"a\", 0));",
+            ExposureClass::InfectionUnknown,
+        ),
+        // The multibyte row counts from a second test only when it runs.
+        (
+            ROWS_HEAD,
+            "#[test]\n    fn multibyte_width() {\n        assert!(first_width_is(\"é\", 2));\n    }\n\n    #[test]\n    fn the_leading_width_is_exact_b_utf8() {\n        assert!(first_width_is(\"a\", 1));\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            ROWS_HEAD,
+            "#[test]\n    #[ignore]\n    fn multibyte_width() {\n        assert!(first_width_is(\"é\", 2));\n    }\n\n    #[test]\n    fn the_leading_width_is_exact_b_utf8() {\n        assert!(first_width_is(\"a\", 1));\n",
             ExposureClass::InfectionUnknown,
         ),
         (
