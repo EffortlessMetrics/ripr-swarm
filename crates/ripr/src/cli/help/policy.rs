@@ -143,7 +143,10 @@ Evaluate options:
                                       supplied, gate candidates come from
                                       repairable GapRecord projection targets.
   --sarif-policy PATH                 Optional SARIF policy JSON input.
-  --labels-json PATH                  Optional JSON array or object with labels.
+  --labels-json PATH                  Optional JSON labels: an array, or an
+                                      object with a `labels` array. Each label
+                                      is a string or an object with `name`
+                                      (the `gh pr view --json labels` shape).
   --label LABEL                       Repeatable current PR label input.
   --agent-verify PATH                 Optional agent verify JSON input.
   --agent-receipt PATH                Optional agent receipt JSON input.
