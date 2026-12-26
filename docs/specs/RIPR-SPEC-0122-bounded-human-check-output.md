@@ -148,7 +148,10 @@ separator from a path is percent-encoded inside finding and gap ids (`%0A`), in
 every format, and a printed shell argument spells a line break or tab as an
 escape, so each command is one line. Not covered: a line break in the `--root`
 directory name itself, and U+2028, U+2029 or NEL in paths quoted by repair
-refusals and other prose outside the terminal-escaped reports.
+refusals and other prose outside the terminal-escaped reports. A file whose
+name holds a line break and ends in a file extension can still join two report
+rows where its exact spelling coincides with ripr's own text; it cannot add
+text.
 Limitation lines on this
 surface likewise drop their parenthesized kind/stage and recovery tokens; a
 `language_adapter_unavailable` limitation renders as one `Not analyzed:` pointer

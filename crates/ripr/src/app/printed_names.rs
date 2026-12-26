@@ -4,11 +4,16 @@
 //! that quote file names. Rather than each fragment spelling its own path,
 //! the finished text respells every name in the work tree that holds a line
 //! break, so a fragment added later is covered too.
+//!
+//! A file name is chosen by whoever wrote the repository and can spell ripr's
+//! own wording across two rows, so this is deliberately narrow: only a
+//! spelling that ends in a file extension, and only where it stands as a name.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::output::path::LineBreakNames;
+use crate::output::path::prose_path_text;
 
 /// Bounds on the one file listing this takes.
 const LISTING_DEADLINE: Duration = Duration::from_secs(20);
@@ -25,11 +30,41 @@ pub(crate) fn keep_listed_names_on_one_line(root: &Path, text: String) -> String
     if !text.contains(['\n', '\r']) {
         return text;
     }
-    listed_line_break_names(root).keep_on_one_line(text)
+    // Longest first, so a whole path is respelled before its file name.
+    let mut names: Vec<String> = listed_line_break_names(root).into_iter().collect();
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    names
+        .iter()
+        .fold(text, |text, name| respell_delimited(text, name))
 }
 
-fn listed_line_break_names(root: &Path) -> LineBreakNames {
-    let mut names = LineBreakNames::default();
+/// `text` with `name` kept on one line wherever it is delimited like a name,
+/// so that a match inside a word or a sentence is left alone.
+fn respell_delimited(text: String, name: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (at, found) in text.match_indices(name) {
+        let end = at + found.len();
+        let opens = text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || "`'\"([=:/".contains(c));
+        let closes = text[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || "`'\")],;:".contains(c));
+        if opens && closes {
+            kept.push_str(&text[copied..at]);
+            kept.push_str(&prose_path_text(name));
+            copied = end;
+        }
+    }
+    kept.push_str(&text[copied..]);
+    kept
+}
+
+fn listed_line_break_names(root: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
     // The whole work tree, with names from its top level, even when `root`
     // is a subdirectory.
     let args = [
@@ -74,17 +109,26 @@ fn listed_line_break_names(root: &Path) -> LineBreakNames {
     names
 }
 
-/// Adds `name` unless only whitespace precedes its first line break. Such a
-/// spelling also matches the break between two of ripr's own rows (a name
-/// that is a newline and `- `, say), so it is replaced only with the
-/// directory in front of it; at the top level, the fragment that prints it
-/// spells it.
-fn add_distinct(names: &mut LineBreakNames, name: &str) {
-    let head = name.split(['\n', '\r']).next().unwrap_or_default();
-    if !head.trim().is_empty() {
-        names.add(name);
+/// Adds `name` when it holds a line break and reads as a file: its last line
+/// ends in an extension, and text precedes its first break. A spelling with
+/// only whitespace before that break also matches the break between two of
+/// ripr's own rows (a newline and `- x.rs`, say), so it is replaced only with
+/// the directory in front of it; at the top level, the fragment that prints
+/// it spells it.
+fn add_distinct(names: &mut BTreeSet<String>, name: &str) {
+    let mut lines = name.split(['\n', '\r']);
+    let first = lines.next().unwrap_or_default();
+    let Some(last) = lines.next_back() else {
+        return;
+    };
+    let extension = last.rsplit_once('.').map(|(_, extension)| extension);
+    let file_shaped = extension.is_some_and(|extension| {
+        (1..=8).contains(&extension.len()) && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    if file_shaped && !first.trim().is_empty() {
+        names.insert(name.to_string());
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

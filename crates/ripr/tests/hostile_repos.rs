@@ -4529,11 +4529,12 @@ mod line_break_names {
         Ok(())
     }
 
-    /// Attempt ids and file times differ from run to run; the rest may not.
+    /// Attempt ids, file times and artifact sizes (a recorded duration can
+    /// change one) differ from run to run; the rest may not.
     fn without_run_values(text: &str) -> String {
         let text: Vec<&str> = text
             .split('\n')
-            .filter(|line| !line.contains("_unix_ms\""))
+            .filter(|line| !line.contains("_unix_ms\"") && !line.contains("\"bytes\":"))
             .collect();
         let text = text.join("\n");
         let mut parts = text.split("repair-attempt-");
@@ -4618,8 +4619,28 @@ mod line_break_names {
     fn path_line_breaks_leave_ripr_rows_unchanged() -> Result<(), String> {
         same_with_unrelated_files(
             "linebreak-rows",
-            &["\n#", "\n## ", "\n-", "\n  N"],
-            &[&["repair", "SEAM"], &["status"], &["agent", "status"]],
+            // The second group has text before its break and spells ripr's
+            // own wording across two rows.
+            &[
+                "\n#",
+                "\n## ",
+                "\n-",
+                "\n  N",
+                "test\nNext",
+                "bash\nripr",
+                "here\nRun",
+                "terminally\n  assertion",
+                "seam packet\n\n## ",
+                "Command\n\nrepair",
+                "```\n\n## Limits",
+                "edit: ripr continue\nRepair",
+            ],
+            &[
+                &["repair", "SEAM"],
+                &["status"],
+                &["agent", "status"],
+                &["continue"],
+            ],
         )?;
         Ok(())
     }
