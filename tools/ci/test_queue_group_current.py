@@ -1044,6 +1044,7 @@ class AheadFixture(Fixture):
     def run_row(self, sha, conclusion="failure", run=7001, **changes):
         row = {
             "id": run, "event": "merge_group", "status": "completed", "conclusion": conclusion,
+            "check_suite_id": 9001, "run_attempt": 1,
             "head_sha": sha, "head_branch": "gh-readonly-queue/main/pr-17-" + "b" * 40,
         }
         return row | changes
@@ -1052,6 +1053,7 @@ class AheadFixture(Fixture):
         row = {
             "name": RESULT, "head_sha": sha, "status": "completed", "conclusion": conclusion,
             "app": {"id": 15368, "slug": "github-actions"},
+            "check_suite": {"id": 9001},
             "details_url": "https://github.com/" + REPOSITORY + "/actions/runs/" + str(run) + "/job/1",
         }
         return row | changes
@@ -1204,6 +1206,29 @@ class QueuePredecessorResult(unittest.TestCase):
                 f.set_runs([f.run_row(f.groups[0])])
                 f.set_checks(rows)
                 self.assert_continues(f, f.run_ahead(), "clear", "no_failed_required_result_ahead")
+
+    def test_required_failure_needs_the_selected_suite_and_unambiguous_attempt(self):
+        f = AheadFixture()
+        head = f.groups[0]
+        run, check = f.run_row(head), f.check_row(head)
+        for name, candidate, result, reads in (
+            ("different suite", run, dict(check, check_suite={"id": 9002}), 3),
+            ("absent suite", run, {k: v for k, v in check.items() if k != "check_suite"}, 3),
+            ("invalid suite", run, dict(check, check_suite={"id": 9001.0}), 3),
+            ("missing run suite", {k: v for k, v in run.items() if k != "check_suite_id"}, check, 2),
+            ("invalid run suite", dict(run, check_suite_id=True), check, 2),
+            ("missing attempt", {k: v for k, v in run.items() if k != "run_attempt"}, check, 2),
+            ("invalid attempt", dict(run, run_attempt=True), check, 2),
+            ("rerun shares a URL", dict(run, run_attempt=2), check, 2),
+        ):
+            with self.subTest(name=name):
+                f.set_runs([candidate])
+                f.set_checks([result])
+                self.assert_continues(f, f.run_ahead(), "unknown")
+                self.assertEqual(f.call_count(), reads)
+        f.set_runs([dict(run, check_suite_id=9002)])
+        f.set_checks([dict(check, check_suite={"id": 9002})])
+        self.assert_withheld(f, f.run_ahead(), head)
 
     def test_ambiguous_run_page_cannot_promote_an_old_failure(self):
         f = AheadFixture()

@@ -198,16 +198,19 @@ jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional
 housekeeping, never as proof.
 
-Later checks precede gate setup, repository policy, Clippy, verdict corpora and
-PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
-Clippy. Ordinary test failure still reaches that lint; an earlier guard's
-supersession cannot be cleared by a later unknown read. Each invocation makes
-at most two GETs, each limited to five seconds plus one second of termination
-grace, with no retries. A full two-shard qualification therefore adds at most
-24 reads and 144 raw runner-seconds of API wait including admission.
-Local validation takes additional time. Logs and step summaries report the decision, reason, call count
-and measured API seconds. This is a phase-boundary cost limit; savings require
-native measurement after deployment and are not implied by a passing fixture.
+The gates job checks the queue before setup, repository policy, goldens,
+Clippy, verdict corpora and PR evidence. Each shard checks before its build
+and tests. Shard 1 also checks before the Perl library tests and shard 2 before
+Rust-only Clippy. Ordinary test failure still reaches that lint. A later
+unknown read cannot clear an earlier supersession.
+
+Including two admission checks, full qualification has 14 currentness checks.
+Each allows two GETs without retries, each limited to five seconds plus one
+second of termination grace. That budgets at most 28 reads and 168 aggregate
+runner-seconds of API wait. With a depth-one checkout the first admission
+check has no parent to inspect and only reads the namespace. Logs and step
+summaries report the decision, reason, call count and measured API seconds.
+Local validation takes additional time. Measure actual savings on the native queue.
 
 Result separately distinguishes supersession from genuine exact-tree failure
 (#17183). It reads this run's job/step metadata on merge-group events, counts
@@ -237,8 +240,9 @@ The check requires a complete first page of up to 100 runs with distinct
 numeric IDs. It picks the newest run of each commit and reads the check runs
 of at most two failed or canceled candidates. It stops only for one failed
 `Ripr Rust Small Result` from GitHub Actions (App 15368) on the exact commit
-with a job URL for that run. A short page, repeated JSON key, malformed job
-URL or ambiguous run keeps normal qualification in place.
+with a job URL and check suite matching that run. Reruns share the run URL,
+so only a first attempt can withhold proof. A short page, repeated JSON key,
+malformed job URL or ambiguous identity keeps normal qualification in place.
 A failed or cancelled run whose
 required result is green, cancelled, absent, still running, duplicated or from
 another run does not count, because such a group can still land. A base
@@ -246,9 +250,10 @@ that is not the parent, a `main` that is not among the 257 commits behind the
 head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
-eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 32 reads including admission. The first group adds
-one per checkpoint and a run whose ref check already failed adds none.
+eight seconds plus one second of termination grace. Eight checkpoints including
+admission allow at most 32 additional reads and 288 aggregate runner-seconds
+of API wait. The first group adds one read per checkpoint. A failed ref
+check skips that checkpoint's predecessor read.
 The step reads only, fails its own job and cancels nothing. The stop rests on two facts about the
 queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
 failed group behind a green one, remove the `predecessors` inputs first. And a

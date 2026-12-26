@@ -292,9 +292,14 @@ runs:
                             and r["head_branch"].startswith("gh-readonly-queue/main/pr-")
                             and r["conclusion"] in ("failure", "cancelled"))
             for _, head, key in failed[:2]:
-                print(head, key)
+                # A rerun shares the run URL. The latest check need not belong
+                # to the failed attempt, so keep ordinary proof in that case.
+                run = latest[head]
+                require(number(run["run_attempt"]) and run["run_attempt"] == 1)
+                require(number(run["check_suite_id"]))
+                print(head, key, run["check_suite_id"])
 
-        def failed_result(head, run, name, repo):
+        def failed_result(head, run, suite, name, repo):
             page = rows("check_runs")
             require(all(isinstance(c["name"], str) and c["name"].strip() for c in page))
             matched = [c for c in page if c["name"] == name]
@@ -308,7 +313,11 @@ runs:
             prefix = re.escape("https://github.com/" + repo + "/actions/runs/")
             job = re.fullmatch(prefix + "([1-9][0-9]*)/job/([1-9][0-9]*)", check["details_url"])
             require(job and number(int(job[1])) and number(int(job[2])))
-            return job[1] == run
+            if job[1] != run:
+                return False
+            observed = check["check_suite"]["id"]
+            require(number(observed) and str(observed) == suite)
+            return True
 
         with open(sys.argv[1], encoding="utf-8") as stream:
             data = json.load(stream, object_pairs_hook=unique, parse_constant=lambda _: require(False))
@@ -339,10 +348,10 @@ runs:
         # has no required result yet, and the older failed one would be read.
         # A run can fail or be cancelled while its required result is absent,
         # cancelled or green. Only that result, failed in that run, is conclusive.
-        while read -r sha run; do
-          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$run" =~ ^[1-9][0-9]*$ ]] || unknown invalid_run_collection
+        while read -r sha run suite; do
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$run" =~ ^[1-9][0-9]*$ && "$suite" =~ ^[1-9][0-9]*$ ]] || unknown invalid_run_collection
           read_api "repos/$QUEUE_REPOSITORY/commits/$sha/check-runs?filter=latest&per_page=100" || unknown result_read_failed
-          verdict=$(observe result "$sha" "$run" "$QUEUE_RESULT_NAME" "$QUEUE_REPOSITORY") || unknown invalid_result_collection
+          verdict=$(observe result "$sha" "$run" "$suite" "$QUEUE_RESULT_NAME" "$QUEUE_REPOSITORY") || unknown invalid_result_collection
           if [ "$verdict" = failed ]; then
             report failed "required_result_failed_ahead:$sha:run_$run"
             echo "::error::Group $sha ahead of this composition failed its required result (run $run); this composition cannot land and the next proof phase is withheld." || true
