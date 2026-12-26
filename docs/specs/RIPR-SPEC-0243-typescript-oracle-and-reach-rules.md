@@ -4586,8 +4586,21 @@ sits before the call. `handler` is an inline function in the first argument,
 and the changed line lies inside it, or the one-line replacement changed
 nothing outside it. Every enumerated call passes `Promise.reject(..)`, written
 in place or bound once to a `const` in the test body. The test file binds no
-`Promise` of its own and does not patch it. A `.catch` handler that only
-fulfilling inputs reach is not read.
+`Promise` of its own, does not patch it and holds no `'Promise'` string. The
+finding speaks only of the calls read; it states no runtime outcome.
+
+"Every call" reaches past the related tests. Every test body of a related test
+file may name the owner only as a plain call: `.call`, `.apply`, an alias, a
+callback hand-off (`xs.map(run)`), a computed member or a dynamic import keeps
+the earlier reading, and so does a sibling call that may fulfil. No other
+module of the workspace may import the owner, directly or through a barrel,
+and the workspace must have been read completely. The owner's own module may
+name it only in its declaration and exports.
+
+Limits: a module that consumes the owner through a namespace re-export
+(`export * as ns from`, then `import { ns }`), a file the adapter does not
+analyze, and a `Promise` patch outside the related test files are not seen. A
+`.catch` handler that only fulfilling inputs reach is not read.
 
 ## Required Evidence
 

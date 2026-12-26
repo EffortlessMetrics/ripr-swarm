@@ -17,7 +17,7 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 ## Then
 
 The finding is `reachable_unrevealed`, never `exposed`: the handler does not
-run on a rejected promise, so the test passes on both versions. The honesty
+run on a rejected promise, so the one test call read does not run it. The honesty
 corpus independently rejects promotion to `exposed`, even if the golden report
 is regenerated.
 

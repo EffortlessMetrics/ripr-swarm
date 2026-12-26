@@ -13179,20 +13179,24 @@ fn classify_resolved_owner_once(
         owner,
         related_candidates,
         all_tests,
-        alias_map,
-        workspace_root,
+        super::then_handler_rejected::WorkspaceReach {
+            sources: sources.filter(|_| context.collection_member_scan.workspace_read_complete),
+            reexport_index,
+            alias_map,
+            workspace_root,
+        },
     ) {
         verdict.class = ExposureClass::ReachableUnrevealed;
         verdict.discriminate_state = StageState::Unknown;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside a `.then` fulfilment handler that the related tests never run: every related test call passes `{parameter}` a `Promise.reject(..)`, so the handler is skipped and the assertion passes on both versions. Add a case whose `{parameter}` fulfils, and assert on what the handler produces.",
+            "The change to `{}` sits inside a `.then` fulfilment handler: the related test calls that were read each pass `{parameter}` a `Promise.reject(..)`, so those calls do not run the handler holding this line. Add a case whose `{parameter}` fulfils, and assert on what the handler produces.",
             owner.name
         )];
         infection = Some(TsInfectionVerdict {
             state: StageState::No,
             shape: "branch_not_entered",
             summary: format!(
-                "No related test call runs the `.then` handler: `{parameter}` rejects on every one."
+                "No related test call that was read runs the `.then` handler: each passes `{parameter}` a rejected promise."
             ),
         });
     }

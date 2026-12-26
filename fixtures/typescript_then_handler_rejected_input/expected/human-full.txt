@@ -50,7 +50,7 @@ Static exposure
 
 Evidence
   - reach yes: 1 related test(s) found for owner `run`
-  - infection no: No related test call runs the `.then` handler: `p` rejects on every one
+  - infection no: No related test call that was read runs the `.then` handler: each passes `p` a rejected promise
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)
@@ -58,7 +58,7 @@ Evidence
   - related test test/m.test.ts:3 err uses strong exact value oracle: expect(...).toEqual(...)
 
 Weakness
-  - The change to `run` sits inside a `.then` fulfilment handler that the related tests never run: every related test call passes `p` a `Promise.reject(..)`, so the handler is skipped and the assertion passes on both versions. Add a case whose `p` fulfils, and assert on what the handler produces
+  - The change to `run` sits inside a `.then` fulfilment handler: the related test calls that were read each pass `p` a `Promise.reject(..)`, so those calls do not run the handler holding this line. Add a case whose `p` fulfils, and assert on what the handler produces
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/m.ts:3: `.then(() => undefined)`
   related test: test/m.test.ts:3 err
   oracle: exact_value (strong)
-  suggested assertion shape: No related test call runs the `.then` handler: `p` rejects on every one. Add a test input that exercises the changed behavior.
+  suggested assertion shape: No related test call that was read runs the `.then` handler: each passes `p` a rejected promise. Add a test input that exercises the changed behavior.
   verify: npx --no-install vitest run test/m.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape

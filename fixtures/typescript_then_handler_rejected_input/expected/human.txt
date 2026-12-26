@@ -30,18 +30,17 @@ Start here:
   Language status: preview
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why unrevealed: No related test call runs the `.then` handler: `p` rejects on every one
+  Why unrevealed: No related test call that was read runs the `.then` handler: each passes `p` a rejected promise
   Changed behavior: .then(() => undefined)
-  Missing check: The change to `run` sits inside a `.then` fulfilment handler that the related tests
-    never run: every related test call passes `p` a `Promise.reject(..)`, so the handler is skipped
-    and the assertion passes on both versions. Add a case whose `p` fulfils, and assert on what the
-    handler produces
+  Missing check: The change to `run` sits inside a `.then` fulfilment handler: the related test
+    calls that were read each pass `p` a `Promise.reject(..)`, so those calls do not run the handler
+    holding this line. Add a case whose `p` fulfils, and assert on what the handler produces
   Related test: test/m.test.ts:3 err
   Next step — TypeScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted
   Evidence: reach yes · infection no · propagation unknown · observation yes · assertion unknown
     - reach yes: 1 related test(s) found for owner `run`
-    - infection no: No related test call runs the `.then` handler: `p` rejects on every one
+    - infection no: No related test call that was read runs the `.then` handler: each passes `p` a rejected promise
     - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:

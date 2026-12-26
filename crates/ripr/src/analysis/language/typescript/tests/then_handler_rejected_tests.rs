@@ -37,6 +37,18 @@ fn finding(
     added: &str,
     test: &str,
 ) -> Result<Finding, String> {
+    finding_beside(label, source, removed, added, test, &[])
+}
+
+/// [`finding`] in a workspace that holds `others` too.
+fn finding_beside(
+    label: &str,
+    source: &str,
+    removed: &str,
+    added: &str,
+    test: &str,
+    others: &[(&str, String)],
+) -> Result<Finding, String> {
     let line = source
         .lines()
         .position(|text| text == added)
@@ -45,6 +57,9 @@ fn finding(
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/m.ts"), source)?;
     ts_write_file(&root.join("tests/m.test.ts"), test)?;
+    for (path, text) in others {
+        ts_write_file(&root.join(path), text)?;
+    }
     let changed = ChangedFile {
         path: PathBuf::from("src/m.ts"),
         added_lines: vec![crate::analysis::diff::ChangedLine {
@@ -72,10 +87,9 @@ fn finding(
 }
 
 fn says_unrun(finding: &Finding) -> bool {
-    finding
-        .missing
-        .iter()
-        .any(|missing| missing.contains("`.then` fulfilment handler that the related tests never"))
+    finding.missing.iter().any(|missing| {
+        missing.contains("`.then` fulfilment handler: the related test calls that were read")
+    })
 }
 
 #[test]
@@ -144,8 +158,11 @@ fn an_input_that_may_fulfil_keeps_exposed() -> Result<(), String> {
         ),
         (
             "async function",
-            "async function fail(): Promise<number> {\n  throw 'no';\n}\n",
-            assertion("fail()"),
+            "",
+            format!(
+                "  async function fail(): Promise<number> {{\n    throw 'no';\n  }}\n{}",
+                assertion("fail()")
+            ),
         ),
         (
             "thenable",
@@ -164,8 +181,23 @@ fn an_input_that_may_fulfil_keeps_exposed() -> Result<(), String> {
         ),
         (
             "Promise patched",
-            "Promise.reject = (e: unknown) => Promise.resolve(1) as any;\n",
-            rejected.clone(),
+            "",
+            format!("  Promise.reject = (e: unknown) => Promise.resolve(1) as any;\n{rejected}"),
+        ),
+        (
+            "Promise spied",
+            "",
+            format!("  jest.spyOn(Promise, 'reject').mockResolvedValue(1 as never);\n{rejected}"),
+        ),
+        (
+            "Promise stubbed",
+            "",
+            format!("  vi.stubGlobal('Promise', Fake);\n{rejected}"),
+        ),
+        (
+            "Promise assigned by key",
+            "",
+            format!("  globalThis['Promise'] = Fake;\n{rejected}"),
         ),
     ] {
         let finding = finding(
@@ -182,6 +214,172 @@ fn an_input_that_may_fulfil_keeps_exposed() -> Result<(), String> {
             finding.missing
         );
     }
+    Ok(())
+}
+
+/// A second test beside the rejected one that reaches the owner some other way
+/// than a plain call keeps the earlier reading.
+#[test]
+fn a_sibling_test_that_may_run_the_handler_keeps_exposed() -> Result<(), String> {
+    for (label, head, body) in [
+        ("call", "", "await run.call(null, Promise.resolve(1), f);"),
+        (
+            "apply",
+            "",
+            "await run.apply(null, [Promise.resolve(1), f]);",
+        ),
+        ("map", "", "[Promise.resolve(1)].map(run);"),
+        (
+            "alias",
+            "",
+            "const g = run; await g(Promise.resolve(1), f);",
+        ),
+        ("spaced call", "", "await run (Promise.resolve(1), f);"),
+        (
+            "import alias",
+            "import { run as go } from '../src/m';",
+            "await go.call(null, Promise.resolve(1), f);",
+        ),
+        (
+            "namespace",
+            "import * as m from '../src/m';",
+            "await m.run.call(null, Promise.resolve(1), f);",
+        ),
+        (
+            "namespace key",
+            "import * as m from '../src/m';",
+            "await m['run'](Promise.resolve(1), f);",
+        ),
+        (
+            "dynamic import",
+            "",
+            "const m = await import('../src/m'); await m.run(Promise.resolve(1), f);",
+        ),
+    ] {
+        let test = format!(
+            "{}test('ok', async () => {{\n  const f = () => '';\n  {body}\n}});\n",
+            test_file(head, &assertion("Promise.reject('no')"))
+        );
+        let finding = finding(
+            &format!("then-sibling-{label}"),
+            &chained(NEW),
+            OLD,
+            NEW,
+            &test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn another_module_that_imports_the_owner_keeps_exposed() -> Result<(), String> {
+    let test = test_file("", &assertion("Promise.reject('no')"));
+    let caller =
+        "import { run } from './m';\nexport const ok = () => run(Promise.resolve(1), () => '');\n";
+    for (label, others) in [
+        (
+            "test file using .call",
+            vec![(
+                "tests/other.test.ts",
+                "import { test } from 'vitest';\nimport { run } from '../src/m';\ntest('ok', () => {\n  run.call(null, Promise.resolve(1), () => '');\n});\n".to_string(),
+            )],
+        ),
+        (
+            "production caller",
+            vec![
+                ("src/n.ts", caller.to_string()),
+                (
+                    "tests/n.test.ts",
+                    "import { test } from 'vitest';\nimport { ok } from '../src/n';\ntest('ok', () => {\n  ok();\n});\n".to_string(),
+                ),
+            ],
+        ),
+        (
+            "production caller through a barrel",
+            vec![
+                ("src/index.ts", "export { run as go } from './m';\n".to_string()),
+                (
+                    "src/n.ts",
+                    "import { go } from './index';\nexport const ok = () => go(Promise.resolve(1), () => '');\n".to_string(),
+                ),
+            ],
+        ),
+    ] {
+        let finding = finding_beside(
+            &format!("then-module-{label}"),
+            &chained(NEW),
+            OLD,
+            NEW,
+            &test,
+            &others,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// Sibling tests and modules that cannot run the handler do not restore the
+/// credit.
+#[test]
+fn unrelated_siblings_and_modules_stay_unrevealed() -> Result<(), String> {
+    let test = format!(
+        "{}test('also', async () => {{\n  await expect(run (Promise.reject('x'), () => 'a')).resolves.toBe('a');\n}});\n",
+        test_file("", &assertion("Promise.reject('no')"))
+    );
+    let finding = finding_beside(
+        "then-unrelated",
+        &chained(NEW),
+        OLD,
+        NEW,
+        &test,
+        &[(
+            "src/n.ts",
+            "import { other } from './o';\nexport const run = () => other();\n".to_string(),
+        )],
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+/// Known limit: a namespace re-export consumed by name is not followed.
+#[test]
+fn a_namespace_reexport_consumer_is_not_seen() -> Result<(), String> {
+    let finding = finding_beside(
+        "then-namespace-reexport",
+        &chained(NEW),
+        OLD,
+        NEW,
+        &test_file("", &assertion("Promise.reject('no')")),
+        &[
+            ("src/index.ts", "export * as ns from './m';\n".to_string()),
+            (
+                "src/n.ts",
+                "import { ns } from './index';\nexport const ok = () => ns.run(Promise.resolve(1), () => '');\n".to_string(),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        finding.missing
+    );
     Ok(())
 }
 
@@ -220,6 +418,24 @@ fn other_handlers_and_receivers_keep_exposed() -> Result<(), String> {
             owner(
                 "  return p.then((v) => v, () => 0)\n    .then(() => undefined)\n    .catch((e) => onErr(e));",
             ),
+            OLD,
+            NEW,
+        ),
+        (
+            "awaited first",
+            "export async function run(p: Promise<number>, onErr: (e: unknown) => string) {\n  await p.catch(onErr);\n  return p\n    .then(() => undefined)\n    .catch((e) => onErr(e));\n}\n".to_string(),
+            OLD,
+            NEW,
+        ),
+        (
+            "defaulted parameter",
+            "export function run(p: Promise<number> = Promise.resolve(1), onErr: (e: unknown) => string) {\n  return p\n    .then(() => undefined)\n    .catch((e) => onErr(e));\n}\n".to_string(),
+            OLD,
+            NEW,
+        ),
+        (
+            "handed on by its module",
+            format!("{}export const all = (ps: Promise<number>[]) => ps.map(run);\n", chained(NEW)),
             OLD,
             NEW,
         ),
