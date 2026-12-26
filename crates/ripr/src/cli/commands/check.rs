@@ -2775,6 +2775,20 @@ fn check_inner(
                 err,
             )
         })?;
+    // #20332: code scanning does not read the run properties that record a
+    // byte-bounded results array, so the person running the command is told
+    // too. stderr only; printed under `--quiet` as other completeness
+    // warnings are.
+    if matches!(
+        format,
+        OutputFormat::Sarif
+            | OutputFormat::SarifCompact
+            | OutputFormat::RepoSarif
+            | OutputFormat::RepoSarifCompact
+    ) && let Some(warning) = crate::output::sarif::sarif_results_cut_warning(rendered)
+    {
+        eprintln!("{warning}");
+    }
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write

@@ -45,7 +45,7 @@ Evidence
   - observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)
   - discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape
   - local flow reaches error variant: f"Bad level: {text!r} is longer than {limit}" (line 4)
-  - related test tests/test_levels.py:6 test_parse uses no oracle
+  - related test tests/test_levels.py:6 test_parse uses exact value oracle, not graded against this probe: assert parse(text, 5) == expected; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/test_levels.py:10 test_too_long uses weak broad error oracle: pytest.raises(ValueError); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
