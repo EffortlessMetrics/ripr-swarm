@@ -1490,17 +1490,15 @@ fn gate_keeps_full_lib_tests(workflow: &str) -> bool {
 fn native_policy_and_later_gate_steps_share_the_full_library_build() {
     const SETTING: &str = "      RIPR_LIB_TEST_AREAS: ''\n";
     assert!(gate_keeps_full_lib_tests(WORKFLOW));
+    let policy = "        id: precommit\n        env:\n";
+    let other = "        id: promotion_honesty\n        env:\n";
+    let moved = format!("{policy}          RIPR_LIB_TEST_AREAS: ''\n");
+    let override_area = format!("{other}          RIPR_LIB_TEST_AREAS: cli\n");
     for changed in [
         WORKFLOW.replace(SETTING, ""),
         WORKFLOW.replace(SETTING, "      RIPR_LIB_TEST_AREAS: cli\n"),
-        WORKFLOW.replace(SETTING, "").replace(
-            "        id: precommit\n        env:\n",
-            "        id: precommit\n        env:\n          RIPR_LIB_TEST_AREAS: ''\n",
-        ),
-        WORKFLOW.replace(
-            "        id: promotion_honesty\n        env:\n",
-            "        id: promotion_honesty\n        env:\n          RIPR_LIB_TEST_AREAS: cli\n",
-        ),
+        WORKFLOW.replace(SETTING, "").replace(policy, &moved),
+        WORKFLOW.replace(other, &override_area),
     ] {
         assert_ne!(changed, WORKFLOW);
         assert!(!gate_keeps_full_lib_tests(&changed));
@@ -1550,15 +1548,12 @@ fn packed_steps_are_closed(shards: &str) -> bool {
 
 #[test]
 fn packed_reader_rejects_ambiguous_or_advisory_job() {
-    assert!(!packed_steps_are_closed(&format!(
-        "{SHARDS}\n---\njobs: {{}}\n"
-    )));
+    let second_document = format!("{SHARDS}\n---\njobs: {{}}\n");
+    assert!(!packed_steps_are_closed(&second_document));
+    let prepare = "        id: packed-partitions";
     for (key, extra) in [
         ("  rust-test-shard:", "    continue-on-error: true"),
-        (
-            "        id: packed-partitions",
-            "      - id: packed-partitions",
-        ),
+        (prepare, "      - id: packed-partitions"),
         ("        id: queue-test-current", "        if: false"),
     ] {
         let changed = SHARDS.replace(key, &format!("{key}\n{extra}"));

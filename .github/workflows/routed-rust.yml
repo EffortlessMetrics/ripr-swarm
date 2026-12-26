@@ -194,6 +194,12 @@ jobs:
       constituents: ${{ steps.entry.outputs.constituents }}
       request: ${{ steps.entry.outputs.request }}
     steps:
+      - name: Require the main queue destination
+        if: github.event_name == 'pull_request'
+        env:
+          REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          [[ "$REQUEST_BASE_REF" == main ]] || { echo "::error::Only a main request can qualify for the queue. Retarget and request review on the new base."; exit 1; }
       # One monotonic deadline covers checkout and every constituent's downloads.
       # Keep the last two minutes for exact admission, review and formatting.
       - name: Start native admission clock
@@ -1345,7 +1351,6 @@ jobs:
         timeout-minutes: 2
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha || needs.admission.outputs.trusted_sha }}
-          PR_BASE: ${{ github.event.pull_request.base.ref }}
           CONTROLLER: ${{ needs.admission.outputs.trusted_sha }}
           EXPECTED_G: ${{ github.sha }}
         run: |
@@ -1353,20 +1358,15 @@ jobs:
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_G" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs qualification requires exact event identities"; exit 1; }
           [ "$(git rev-parse --verify HEAD^{commit})" = "$EXPECTED_G" ] || { echo "::error::Docs checkout differs from the event integration"; exit 1; }
           [ "$(git rev-parse --verify "$EXPECTED_G^1")" = "$BASE_SHA" ] || { echo "::error::Docs event base differs from the integration's first parent"; exit 1; }
-          # Check the issued controller against its destination without shrinking the planned scope.
-          case "$GITHUB_EVENT_NAME" in
-            merge_group) destination=refs/heads/main ;;
-            pull_request)
-              [[ "$CONTROLLER" == "$BASE_SHA" ]]
-              destination="refs/heads/${PR_BASE:?}"
-              git check-ref-format "$destination" ;;
-            *) exit 1 ;;
-          esac
-          [[ "$CONTROLLER" =~ ^[0-9a-f]{40}$ ]]
-          git fetch --no-tags --refmap= origin "$destination"
-          git merge-base --is-ancestor "$CONTROLLER" FETCH_HEAD
-          git merge-base --is-ancestor "$CONTROLLER" "$BASE_SHA"
-          printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$CONTROLLER" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
+          # The event base may be provisional. Fetch the protected branch into
+          # FETCH_HEAD only; never rebind origin/main to that speculative base.
+          git fetch --no-tags --refmap= origin refs/heads/main
+          # Keep the protected plan's entire pending history even if main advanced.
+          protected_main="$CONTROLLER"
+          [[ "$protected_main" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$protected_main" FETCH_HEAD
+          git merge-base --is-ancestor "$protected_main" "$BASE_SHA"
+          printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$protected_main" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
@@ -1448,6 +1448,9 @@ jobs:
           cargo policy qualification-scope paths > "$changed"
           unset RIPR_DOCS_QUALIFICATION_SCOPE
           selected=false
+          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+            git diff --merge-base --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --name-only -z "$RIPR_DOCS_EVENT_BASE" "$RIPR_DOCS_EVENT_HEAD^2" -- >> "$changed"
+          fi
           ci_settings=false
           while IFS= read -r -d '' path; do
             case "$path" in
@@ -1495,6 +1498,9 @@ jobs:
           cargo policy qualification-scope paths > "$changed"
           unset RIPR_DOCS_QUALIFICATION_SCOPE
           selected=false
+          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+            git diff --merge-base --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --name-only -z "$RIPR_DOCS_EVENT_BASE" "$RIPR_DOCS_EVENT_HEAD^2" -- >> "$changed"
+          fi
           while IFS= read -r -d '' path; do
             case "$path" in
               docs/status/SUPPORT_TIERS.md|docs/LANGUAGE_ADAPTER_PREVIEW.md|docs/specs/*) selected=true; break ;;
@@ -2061,6 +2067,7 @@ jobs:
           fi
           status=pass message="selected implementation job succeeded"
           if [ "$result_nonrequest" = true ]; then message="not a merge-ready request; named Merge-ready Nonrequest, never the required context"
+          elif [ "$EVENT_NAME" = pull_request ] && [ "$REQUEST_BASE_REF" != main ]; then status=fail; message="a main request is required for queue eligibility"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$WORKFLOW_REF" != "refs/heads/main" ] && [ "$WORKFLOW_REF" != "refs/heads/master" ]; then
             status=fail
             message="branch/tag dispatch is diagnostic-only; PR qualification requires the merge queue or the merge-ready label"

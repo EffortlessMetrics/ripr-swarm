@@ -732,15 +732,11 @@ mod tests {
         let jobs = self_hosted_build_jobs("true", "6")?;
         let policy = portfolio(&source, jobs)?
             .into_iter()
-            .find(|step| step.name == "Repository policy preflight")
+            .find(|step| step.name == POLICY_STEP)
             .ok_or("missing policy step")?;
-        assert_eq!(
-            policy.environment,
-            [(
-                "RIPR_POLICY_PREFLIGHT_RECEIPT".into(),
-                "target/ripr/reports/policy-preflight.json".into()
-            )]
-        );
+        let key = "RIPR_POLICY_PREFLIGHT_RECEIPT";
+        let receipt = "target/ripr/reports/policy-preflight.json";
+        assert_eq!(policy.environment, [(key.into(), receipt.into())]);
         let row = command_row(&policy, 0, 1);
         assert_eq!(row["command"], policy.script);
         // The complete pre-split Bash from c138abcdaa, including the capture
@@ -1345,7 +1341,7 @@ mod linux_shell_tests {
         for (native, capture) in [(0, 0), (37, 0), (0, 29), (37, 29)] {
             let mut policy = portfolio(&source, self_hosted_build_jobs("true", "6")?)?
                 .into_iter()
-                .find(|step| step.name == "Repository policy preflight")
+                .find(|step| step.name == POLICY_STEP)
                 .ok_or("missing policy step")?;
             for key in ["RIPR_PLAN_DIGEST", "PACKED_PRODUCER", "RIPR_LIB_TEST_AREAS"] {
                 policy.environment.push((key.into(), "foreign".into()));

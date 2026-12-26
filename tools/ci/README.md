@@ -1,16 +1,15 @@
 # Required Linux test partitions
 
-`packed-nextest.py produce` binds the graph, binaries, libraries, settings, plan, checkout and attempt.
-Each `read` and `verify-product` checks `PACKED_PRODUCER` without compiling. Only empty, unaliased preparation directories qualify.
-The gate fetches dependencies, runs `cargo build --locked --offline -p ripr --bin ripr` and retains the CLI, library identities and receipt for one day.
-The worker checks source, workspace, receipt, libraries and bytes on one same-attempt download by ID. Result requires both transfers
-and reconstructs the receipt from the worker CLI, Cargo units and linked libraries. Count preparation, compression, upload, wait, download and validation separately.
-SARIF, mixed-language, pilot, report, scoreboard and both portable Guide compiles use this CLI. Outside the job Cargo selects it.
+`packed-nextest.py produce` binds the graph, binaries, libraries, settings, plan, checkout and attempt in a fresh directory.
+`read` and `verify-product` check `PACKED_PRODUCER` without compiling.
+The gate fetches dependencies and runs `cargo build --locked --offline -p ripr --bin ripr`.
+A one-day upload supplies SARIF, mixed-language, pilot, report, scoreboard and both portable Guide compiles with that CLI.
+Result checks both transfers and reconstructs the receipt from the CLI, Cargo units and linked libraries.
+Measure preparation, compression, upload, wait, download and validation separately.
 
-`run-packed-partitions.sh parallel` uses sudo for private PID and mount namespaces with copy-on-write checkout, target and Git paths.
-The parent reaps both unprivileged readers, saves separate receipts and cleans scratch. Only queue failures stop a sibling.
-On a fresh credential-free Linux runner create `target` and run `bash tools/ci/run-packed-partitions.sh probe`
-to check concurrent writes, UID, capabilities, NoNewPrivs and cleanup. Test coverage and cancellation separately.
+`run-packed-partitions.sh parallel` mounts private copies of the checkout, target and Git state in two PID namespaces.
+The parent reaps both unprivileged readers and cleans scratch. Only queue failures stop a sibling.
+On a clean Linux runner with `target` present, run `bash tools/ci/run-packed-partitions.sh probe` to check isolation, privileges and cleanup.
 
 ## Shard verifier executable transport
 
@@ -26,9 +25,8 @@ highest canonical positive attempt at or below its current attempt, then
 re-reads that artifact by exact ID. Ambiguous, future, expired or malformed
 candidates refuse; a bad newest candidate never falls back to an older one.
 
-The launcher checks distinct partition IDs, repository, run, checkout, attempt and names.
-After verification and upload of all four combined files, `verified-v1` binds that identity,
-the plan and producer digests, and all three report IDs.
+After verification and upload, `verified-v1` binds the checked repository, run,
+checkout, attempt, plan and producer digests and all three distinct report IDs.
 
 The ZIP is downloaded by that ID and checked against GitHub's SHA-256 digest.
 Its only members must be regular `xtask` and `identity.json` files. The producer

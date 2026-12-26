@@ -73,6 +73,9 @@ if [[ "${1:-}" == parallel || "${1:-}" == probe ]]; then
   while (( ${#live[@]} )); do
     status=0
     pids=("${!live[@]}")
+    for pid in "${pids[@]}"; do
+      if ! kill -0 "$pid" 2>/dev/null; then pids=("$pid"); break; fi
+    done
     wait -n -p child "${pids[@]}" || status=$?
     # Bash can forget a completed job for wait -n while retaining its PID status.
     if [[ ! -v child ]]; then
