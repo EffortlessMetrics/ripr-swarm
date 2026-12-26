@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an integration test that imports a function by the name the library root re-exports it under (`pub use price as cost;`, then `use demo::cost;` and `cost(3, 3)`) now counts as a call of `price`, so its assertion is read like one written with `price`. A re-export behind `cfg` or another `cost` keeps the earlier reading. A path call (`demo::cost(..)`) and re-exports outside the root package's `src/lib.rs` are not followed yet (#20212).
