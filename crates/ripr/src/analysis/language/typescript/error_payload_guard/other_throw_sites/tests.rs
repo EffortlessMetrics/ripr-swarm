@@ -183,6 +183,16 @@ fn a_reject_call_is_a_site() {
 }
 
 #[test]
+fn a_call_argument_before_a_block_on_the_next_line_stays_a_site() {
+    // `g(reject)` hands the reference on; the `{` that opens a block
+    // statement on the next line does not make `(reject)` a parameter list.
+    let owner = "function f (v) {\n  return new Promise((resolve, reject) => {\n    const g = (h: any) => h(new Error(\"one\")); g(reject)\n    { resolve(v); }\n  })\n}";
+    let sites = other_throw_sites(owner, &[], "nothing").unwrap_or_default();
+    assert_eq!(sites, vec!["reject".to_string()]);
+    assert!(sites.iter().all(|site| site_may_carry(site, "one")));
+}
+
+#[test]
 fn an_executor_parameter_named_reject_is_not_a_site() {
     // #19416: the parameter rejects nothing; only the call below does.
     for head in [
