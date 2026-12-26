@@ -2073,3 +2073,136 @@ fn function_keys_that_differ_only_in_body_stay_distinct_in_a_hash_map() {
     assert_eq!(roles.get(&key("src/lib.rs", "{ 3 }")), None);
     assert_eq!(roles.get(&key("src/main.rs", "{ 1 }")), None);
 }
+
+/// #21723: the diff pipeline extends its admission core with the admitted
+/// dependents and once reran every pass over the already processed index. A test
+/// whose body an earlier run rewrote (a renamed import's call, a credited
+/// assertion macro) must still be listed, as in a fresh build of the same
+/// files.
+#[test]
+fn a_rerun_over_a_processed_index_keeps_tests_whose_bodies_were_rewritten() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("ripr-rerun-test-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| -> Result<(), String> {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"scope_a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(
+        "src/lib.rs",
+        "pub fn gauge(x: u32) -> bool {\n    x > 10\n}\n",
+    )?;
+    write(
+        "tests/renamed.rs",
+        "use scope_a::gauge as g;\n\n#[test]\nfn renamed() {\n    assert_eq!(g(10), false);\n}\n",
+    )?;
+    write(
+        "tests/wrapped.rs",
+        "macro_rules! check {\n    ($a:expr, $b:expr) => {\n        assert_eq!($a, $b)\n    };\n}\n\n#[test]\nfn wrapped() {\n    check!(scope_a::gauge(10), false);\n}\n",
+    )?;
+    write(
+        "tests/plain.rs",
+        "#[test]\nfn plain() {\n    assert!(!scope_a::gauge(1));\n}\n",
+    )?;
+    write("src/leaf.rs", "pub fn leaf() -> u32 {\n    1\n}\n")?;
+    let load = |paths: &[&str]| -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, String> {
+        paths
+            .iter()
+            .map(|path| {
+                std::fs::read(root.join(path))
+                    .map(|bytes| (std::path::PathBuf::from(path), bytes))
+                    .map_err(|error| error.to_string())
+            })
+            .collect()
+    };
+    let core = [
+        "src/lib.rs",
+        "tests/plain.rs",
+        "tests/renamed.rs",
+        "tests/wrapped.rs",
+    ];
+    let all = [
+        "src/leaf.rs",
+        "src/lib.rs",
+        "tests/plain.rs",
+        "tests/renamed.rs",
+        "tests/wrapped.rs",
+    ];
+    let cached = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &load(&core)?,
+        &[],
+    )?;
+    let target = load(&all)?;
+    let (reused, fallbacks) =
+        crate::analysis::facts::index_build_probe::observe_rebase_fallbacks(|| {
+            crate::analysis::facts::reuse_cached_index_with_loaded_files(
+                cached,
+                &root,
+                &target,
+                &[],
+            )
+        });
+    let reused = reused?;
+    assert_eq!(fallbacks, 0, "the core was extended, not rebuilt");
+    let fresh =
+        crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &load(&all)?, &[])?;
+    let listed = |index: &RustIndex| {
+        index
+            .tests()
+            .iter()
+            .map(|test| {
+                (
+                    test.name.clone(),
+                    test.body.to_string(),
+                    test.assertions.len(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let fresh_tests = listed(&fresh.index);
+    // Premises: both rewrites happened, so each test's body differs from its
+    // function's.
+    assert!(
+        fresh_tests
+            .iter()
+            .any(|(name, body, _)| name == "renamed" && body.contains("gauge(10)")),
+        "premise: the renamed import's call was rewritten: {fresh_tests:?}"
+    );
+    assert!(
+        fresh_tests
+            .iter()
+            .any(|(name, _, assertions)| name == "wrapped" && *assertions > 0),
+        "premise: the local macro's assertion was credited: {fresh_tests:?}"
+    );
+    assert_eq!(
+        fresh_tests
+            .iter()
+            .map(|test| test.0.as_str())
+            .collect::<Vec<_>>(),
+        ["plain", "renamed", "wrapped"]
+    );
+    assert_eq!(listed(&reused.index), fresh_tests);
+    // A core without its parsed copy is not extended: fresh build.
+    let mut bare = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &load(&core)?,
+        &[],
+    )?;
+    bare.unprocessed = None;
+    let (rebuilt, fallbacks) =
+        crate::analysis::facts::index_build_probe::observe_rebase_fallbacks(|| {
+            crate::analysis::facts::reuse_cached_index_with_loaded_files(bare, &root, &target, &[])
+        });
+    let rebuilt = rebuilt?;
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(fallbacks, 1);
+    assert_eq!(listed(&rebuilt.index), fresh_tests);
+    Ok(())
+}

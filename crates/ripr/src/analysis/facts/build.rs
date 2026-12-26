@@ -33,6 +33,11 @@ pub(crate) struct CachedRustIndex {
     /// the same bytes, so a caller holding a key from an earlier read can
     /// detect that a file changed before this build read it (#4996).
     pub(crate) files_content_hash: String,
+    /// The index as parsed, before any post-parse pass, kept by
+    /// `build_extensible_analysis_index_from_loaded_files` so a later
+    /// extension post-processes parsed facts once instead of rerunning the
+    /// passes over their own output (#21723). `None` for every other build.
+    pub(crate) unprocessed: Option<Box<RustIndex>>,
 }
 
 /// Whether a cached build names which misses replaced an entry this build
@@ -364,6 +369,7 @@ fn build_index_with_file_fact_cache_batches<B: AsRef<[(PathBuf, Vec<u8>)]>>(
         index,
         file_fact_cache: stats,
         files_content_hash,
+        unprocessed: None,
     })
 }
 

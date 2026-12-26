@@ -1429,7 +1429,7 @@ fn build_index(
     consumed: &mut ConsumedRustSources,
 ) -> Result<crate::analysis::facts::CachedRustIndex, String> {
     let loaded = load(root, files, consumed)?;
-    crate::analysis::rust_index::build_analysis_index_from_loaded_files(
+    crate::analysis::rust_index::build_extensible_analysis_index_from_loaded_files(
         root,
         &loaded,
         test_harnesses,
