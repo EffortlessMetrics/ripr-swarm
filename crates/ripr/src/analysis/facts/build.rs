@@ -36,7 +36,8 @@ pub(crate) struct CachedRustIndex {
     /// The index as parsed, before any post-parse pass, kept by
     /// `build_extensible_analysis_index_from_loaded_files` so a later
     /// extension post-processes parsed facts once instead of rerunning the
-    /// passes over their own output (#21723). `None` for every other build.
+    /// passes over their own output (#21723). `None` for every other build,
+    /// and once a reuse has consumed or discarded it.
     pub(crate) unprocessed: Option<Box<RustIndex>>,
 }
 

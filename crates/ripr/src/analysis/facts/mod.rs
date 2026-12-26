@@ -219,14 +219,12 @@ pub(crate) fn build_analysis_index_from_loaded_files(
     files: &[(PathBuf, Vec<u8>)],
     registrations: &[TestHarnessRegistration],
 ) -> Result<build::CachedRustIndex, String> {
-    // Test builds keep the parsed copy, so a reuse test that built its core
-    // here extends it the way the diff pipeline extends its own (#21723).
     build_cached_index_with_test_harnesses(
         root,
         files,
         registrations,
         MissAttribution::Skipped,
-        cfg!(test),
+        false,
     )
 }
 
@@ -426,9 +424,11 @@ fn reuse_cached_index(
         index_build_probe::record_include_rebase();
         return fresh_build_keeping_run_stats(cached, root, files, registrations, same_run);
     }
-    for path in &dropped {
-        cached.index.remove_file(path);
-    }
+    // From here `dropped` is empty and `extras` is not: every other shape
+    // returned above.
+    // Since #21723 the extension starts from parsed facts, so the fallbacks
+    // below that guard state composed onto retained files (`withheld`,
+    // `unknowable`) are conservative: they cost a rebuild, never a verdict.
     // #12947: composition withholds the tests of a file outside every module
     // tree by clearing them, and a later pass that no longer withholds them
     // rebuilds them from the function facts, which is not the parser's own

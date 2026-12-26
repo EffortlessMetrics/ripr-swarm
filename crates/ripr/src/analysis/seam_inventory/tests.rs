@@ -2778,7 +2778,7 @@ fn reuse_treats_unchanged_bom_and_lossy_files_as_current() -> Result<(), String>
         (PathBuf::from("src/lib.rs"), bom),
         (PathBuf::from("src/b.rs"), lossy),
     ];
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &files, &[])?;
+    let core = rust_index::build_extensible_analysis_index_from_loaded_files(&root, &files, &[])?;
     let before = core.file_fact_cache.hits + core.file_fact_cache.misses;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &files, &[])?;
     let after = reused.file_fact_cache.hits + reused.file_fact_cache.misses;
@@ -2828,9 +2828,11 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     let core_files = loaded(&["src/lib.rs", "src/other.rs"]);
     let all_files = loaded(&["src/lib.rs", "src/other.rs", "tests/it.rs"]);
 
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[])?;
+    let core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])?;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &all_files, &[])?;
-    let fresh = rust_index::build_analysis_index_from_loaded_files(&root, &all_files, &[])?;
+    let fresh =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &all_files, &[])?;
 
     // Full facts, not name lists: calls and assertions are where
     // helper credit and stale flat memberships would inflate or
@@ -2891,7 +2893,8 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     // Dropped file: a core file absent from the main list must
     // disappear from the flat test/function views, not survive as
     // related-test evidence.
-    let dropped_core = rust_index::build_analysis_index_from_loaded_files(&root, &all_files, &[])?;
+    let dropped_core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &all_files, &[])?;
     let dropped_target = loaded(&["src/lib.rs", "src/other.rs"]);
     let dropped_reused = rust_index::reuse_cached_index_with_loaded_files(
         dropped_core,
@@ -2900,7 +2903,7 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
         &[],
     )?;
     let dropped_fresh =
-        rust_index::build_analysis_index_from_loaded_files(&root, &dropped_target, &[])?;
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &dropped_target, &[])?;
     if facts_of(&dropped_reused.index) != facts_of(&dropped_fresh.index) {
         return Err("dropped-file reuse must carry the fresh build's full facts".into());
     }
@@ -2920,7 +2923,8 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     // Changed file: the main list carries new bytes for a core file;
     // its old facts must be replaced, not duplicated next to the new
     // ones in the flat views.
-    let changed_core = rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[])?;
+    let changed_core =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])?;
     let changed_lib_text = std::fs::read_to_string(root.join("src/lib.rs"))
         .map_err(|err| err.to_string())?
         .replace("total >= 100", "total >= 90");
@@ -2941,7 +2945,7 @@ fn reused_core_index_matches_fresh_main_build() -> Result<(), String> {
     let changed_reused =
         rust_index::reuse_cached_index_with_loaded_files(changed_core, &root, &changed_files, &[])?;
     let changed_fresh =
-        rust_index::build_analysis_index_from_loaded_files(&root, &changed_files, &[])?;
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &changed_files, &[])?;
     if facts_of(&changed_reused.index) != facts_of(&changed_fresh.index) {
         return Err("changed-file reuse must carry the fresh build's full facts".into());
     }
@@ -2978,9 +2982,10 @@ fn reuse_equals_fresh(
     core: &[(PathBuf, Vec<u8>)],
     target: &[(PathBuf, Vec<u8>)],
 ) -> Result<(RustIndex, RustIndex), String> {
-    let core_index = rust_index::build_analysis_index_from_loaded_files(root, core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(root, core, &[])?;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core_index, root, target, &[])?;
-    let fresh = rust_index::build_analysis_index_from_loaded_files(root, target, &[])?;
+    let fresh = rust_index::build_extensible_analysis_index_from_loaded_files(root, target, &[])?;
     let reused_json = serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
     let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
     if reused_json != fresh_json {
@@ -3054,7 +3059,8 @@ fn reuse_of_changed_file_removing_include_matches_fresh() -> Result<(), String> 
     ];
     let root = reuse_fixture_root("reuse-include-remove", &before)?;
     let core = bytes_of(&before);
-    let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
     if core_index.index.include_parents.is_empty() {
         let _ = std::fs::remove_dir_all(&root);
         return Err("fixture must produce an include parent".into());
@@ -3084,7 +3090,8 @@ fn reuse_with_added_unknown_path_target_matches_fresh() -> Result<(), String> {
     let target_src = [core_src[0], core_src[1], extra];
     let root = reuse_fixture_root("reuse-unknown-path", &core_src)?;
     let core = bytes_of(&core_src);
-    let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+    let core_index =
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
     let orphan = PathBuf::from("src/orphan.rs");
     let outside = |index: &RustIndex| {
         index
@@ -3132,7 +3139,8 @@ fn reuse_reviving_cargo_test_skipped_tests_matches_fresh() -> Result<(), String>
             "[package]\nname = \"reusefix\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[lib]\ntest = false\n",
         )?;
         let core = bytes_of(&core_src);
-        let core_index = rust_index::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+        let core_index =
+            rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core, &[])?;
         let premise = (
             util_tests(&core_index.index),
             core_index
@@ -3144,7 +3152,8 @@ fn reuse_reviving_cargo_test_skipped_tests_matches_fresh() -> Result<(), String>
         let target = bytes_of(&target_src);
         let reused =
             rust_index::reuse_cached_index_with_loaded_files(core_index, &root, &target, &[])?;
-        let fresh = rust_index::build_analysis_index_from_loaded_files(&root, &target, &[])?;
+        let fresh =
+            rust_index::build_extensible_analysis_index_from_loaded_files(&root, &target, &[])?;
         let reused_json = serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
         let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
         if reused_json != fresh_json {
@@ -3414,7 +3423,8 @@ fn same_run_reuse_extends_past_stable_includes_and_matches_fresh() -> Result<(),
                 .copied()
                 .collect::<Vec<_>>();
             let target = bytes_of(&target_src);
-            let core_index = rust_index::build_analysis_index_from_loaded_files(root, &core, &[])?;
+            let core_index =
+                rust_index::build_extensible_analysis_index_from_loaded_files(root, &core, &[])?;
             if core_index.index.include_parents.is_empty() {
                 return Err(format!("{label}: the core must resolve an include parent"));
             }
@@ -3441,7 +3451,8 @@ fn same_run_reuse_extends_past_stable_includes_and_matches_fresh() -> Result<(),
             {
                 return Err(format!("{label}: every added file must be indexed"));
             }
-            let fresh = rust_index::build_analysis_index_from_loaded_files(root, &target, &[])?;
+            let fresh =
+                rust_index::build_extensible_analysis_index_from_loaded_files(root, &target, &[])?;
             let reused_json =
                 serde_json::to_string(&reused.index).map_err(|err| err.to_string())?;
             let fresh_json = serde_json::to_string(&fresh.index).map_err(|err| err.to_string())?;
@@ -3476,7 +3487,7 @@ fn reuse_treats_bom_only_changed_file_as_current() -> Result<(), String> {
     let mut with_bom = b"\xEF\xBB\xBF".to_vec();
     with_bom.extend_from_slice(text.as_bytes());
     let bom = vec![(PathBuf::from("src/lib.rs"), with_bom)];
-    let core = rust_index::build_analysis_index_from_loaded_files(&root, &plain, &[])?;
+    let core = rust_index::build_extensible_analysis_index_from_loaded_files(&root, &plain, &[])?;
     let before = core.file_fact_cache.hits + core.file_fact_cache.misses;
     let reused = rust_index::reuse_cached_index_with_loaded_files(core, &root, &bom, &[])?;
     let after = reused.file_fact_cache.hits + reused.file_fact_cache.misses;
@@ -4017,8 +4028,9 @@ fn check_shaped_sequence_builds_one_workspace_and_one_route_index() -> Result<()
     let core_files = loaded(&["src/lib.rs"]);
     let all_files = loaded(&["src/lib.rs", "tests/it.rs"]);
 
-    let (core, workspace_builds) =
-        observe(|| rust_index::build_analysis_index_from_loaded_files(&root, &core_files, &[]));
+    let (core, workspace_builds) = observe(|| {
+        rust_index::build_extensible_analysis_index_from_loaded_files(&root, &core_files, &[])
+    });
     let core = core?;
     if workspace_builds != 1 {
         return Err(format!(

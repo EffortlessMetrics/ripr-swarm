@@ -2081,8 +2081,16 @@ fn function_keys_that_differ_only_in_body_stay_distinct_in_a_hash_map() {
 /// files.
 #[test]
 fn a_rerun_over_a_processed_index_keeps_tests_whose_bodies_were_rewritten() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("ripr-rerun-test-order-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "ripr-rerun-test-order-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    let outcome = rerun_over_a_processed_index(&root);
     let _ = std::fs::remove_dir_all(&root);
+    outcome
+}
+
+fn rerun_over_a_processed_index(root: &std::path::Path) -> Result<(), String> {
     let write = |path: &str, text: &str| -> Result<(), String> {
         let path = root.join(path);
         if let Some(parent) = path.parent() {
@@ -2135,24 +2143,19 @@ fn a_rerun_over_a_processed_index_keeps_tests_whose_bodies_were_rewritten() -> R
         "tests/wrapped.rs",
     ];
     let cached = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
-        &root,
+        root,
         &load(&core)?,
         &[],
     )?;
     let target = load(&all)?;
     let (reused, fallbacks) =
         crate::analysis::facts::index_build_probe::observe_rebase_fallbacks(|| {
-            crate::analysis::facts::reuse_cached_index_with_loaded_files(
-                cached,
-                &root,
-                &target,
-                &[],
-            )
+            crate::analysis::facts::reuse_cached_index_in_run(cached, root, &target, &[])
         });
     let reused = reused?;
     assert_eq!(fallbacks, 0, "the core was extended, not rebuilt");
     let fresh =
-        crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &load(&all)?, &[])?;
+        crate::analysis::facts::build_analysis_index_from_loaded_files(root, &load(&all)?, &[])?;
     let listed = |index: &RustIndex| {
         index
             .tests()
@@ -2178,8 +2181,10 @@ fn a_rerun_over_a_processed_index_keeps_tests_whose_bodies_were_rewritten() -> R
     assert!(
         fresh_tests
             .iter()
-            .any(|(name, _, assertions)| name == "wrapped" && *assertions > 0),
-        "premise: the local macro's assertion was credited: {fresh_tests:?}"
+            .any(|(name, body, assertions)| name == "wrapped"
+                && *assertions == 1
+                && body.contains("assert_eq!(scope_a::gauge(10), false)")),
+        "premise: the local macro's call was expanded and credited once: {fresh_tests:?}"
     );
     assert_eq!(
         fresh_tests
@@ -2191,17 +2196,16 @@ fn a_rerun_over_a_processed_index_keeps_tests_whose_bodies_were_rewritten() -> R
     assert_eq!(listed(&reused.index), fresh_tests);
     // A core without its parsed copy is not extended: fresh build.
     let mut bare = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
-        &root,
+        root,
         &load(&core)?,
         &[],
     )?;
     bare.unprocessed = None;
     let (rebuilt, fallbacks) =
         crate::analysis::facts::index_build_probe::observe_rebase_fallbacks(|| {
-            crate::analysis::facts::reuse_cached_index_with_loaded_files(bare, &root, &target, &[])
+            crate::analysis::facts::reuse_cached_index_in_run(bare, root, &target, &[])
         });
     let rebuilt = rebuilt?;
-    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(fallbacks, 1);
     assert_eq!(listed(&rebuilt.index), fresh_tests);
     Ok(())
