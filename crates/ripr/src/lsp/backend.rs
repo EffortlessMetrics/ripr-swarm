@@ -355,6 +355,8 @@ struct DiagnosticsInputWatch {
     /// means there is nothing to watch.
     ref_paths: Option<Vec<super::git_ref_watch::RefWatchPath>>,
     checkout: Option<super::git_ref_watch::Checkout>,
+    /// Files the checkout's index tracked when last compared.
+    tracked_files: Option<u32>,
 }
 
 impl Backend {
@@ -1111,6 +1113,7 @@ impl Backend {
                 watch.ref_paths = None;
                 self.set_registered_git_ref_paths(Vec::new());
                 watch.checkout = None;
+                watch.tracked_files = None;
                 watch.synced_root = root.clone();
             }
         }
@@ -1155,6 +1158,7 @@ impl Backend {
             return;
         }
         let checkout = super::git_ref_watch::checkout(root, config).await;
+        let tracked_files = super::git_ref_watch::tracked_file_count(paths);
         // Published before the round trip: an event the client sends once it
         // has accepted the registration then waits on this lock instead of
         // being dropped, and is compared against the checkout set below.
@@ -1162,6 +1166,7 @@ impl Backend {
         if self.register_input_watch(GIT_REF_WATCH_ID, watchers).await {
             watch.ref_registered = true;
             watch.checkout = checkout;
+            watch.tracked_files = tracked_files;
         } else {
             self.set_registered_git_ref_paths(Vec::new());
         }
@@ -1230,32 +1235,49 @@ impl Backend {
 
     /// A ref-store event refreshes only when the active HEAD name or commit,
     /// or the effective analysis base, moved: a fetch of an unrelated branch
-    /// or a `git gc` that packs refs leaves the checkout where it was.
+    /// or a `git gc` that packs refs leaves the checkout where it was. An
+    /// index event refreshes only when the number of tracked files moved, and
+    /// is settled without starting Git: `git status` writes the index often.
     async fn git_ref_input_changed(&self, events: &[FileEvent]) -> bool {
         let Some(root) = self.effective_root() else {
             return false;
         };
-        let is_ref_event = match self.registered_git_ref_paths.lock() {
-            Ok(paths) => events.iter().any(|event| {
-                path_from_file_uri(&event.uri).is_some_and(|path| {
-                    paths
-                        .iter()
-                        .any(|watched| git_ref_path_matches(watched, &path))
-                })
-            }),
-            Err(_) => false,
-        };
-        if !is_ref_event {
+        let (mut index_event, mut ref_event) = (false, false);
+        if let Ok(paths) = self.registered_git_ref_paths.lock() {
+            for path in events
+                .iter()
+                .filter_map(|event| path_from_file_uri(&event.uri))
+            {
+                for watched in paths
+                    .iter()
+                    .filter(|watched| git_ref_path_matches(watched, &path))
+                {
+                    let index = watched.pattern == super::git_ref_watch::INDEX;
+                    index_event |= index;
+                    ref_event |= !index;
+                }
+            }
+        }
+        if !index_event && !ref_event {
             return false;
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         if !watch.ref_registered || watch.synced_root.as_ref() != Some(&root) {
             return false;
         }
+        let tracked_files = watch
+            .ref_paths
+            .as_deref()
+            .and_then(super::git_ref_watch::tracked_file_count);
+        let tracked_changed = tracked_files != watch.tracked_files;
+        watch.tracked_files = tracked_files;
+        if !ref_event {
+            return tracked_changed;
+        }
         let next =
             super::git_ref_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
         // An unreadable identity cannot establish that the checkout stayed put.
-        let changed = next.is_none() || next != watch.checkout;
+        let changed = tracked_changed || next.is_none() || next != watch.checkout;
         watch.checkout = next;
         changed
     }
