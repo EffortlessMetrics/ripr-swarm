@@ -680,6 +680,42 @@ fn given_opaque_seam_when_packet_is_rendered_then_task_is_inspect_static_limitat
     Ok(())
 }
 
+/// An external observer is shown only when its summary names the bridge and the
+/// test calls the owner with high confidence and a strong oracle. Each refused
+/// row differs from the accepted observer in one member.
+#[test]
+fn an_external_observer_needs_a_bridge_hint_and_strong_direct_evidence() -> Result<(), String> {
+    use crate::analysis::test_grip_evidence::RelationConfidence;
+
+    for hint in ["Configured", "bridge", "binding", "FFI"] {
+        let mut test = external_observer_test();
+        test.evidence_summary = format!("{hint} exact value observer");
+        if navigation_only_external_target_for(&external_entry(test)).is_none() {
+            return Err(format!("the hint {hint:?} alone must show the observer"));
+        }
+    }
+
+    let mut unhinted = external_observer_test();
+    unhinted.evidence_summary = "exact value observer".to_string();
+    let mut weak = external_observer_test();
+    weak.oracle_strength = OracleStrength::Weak;
+    let mut unsure = external_observer_test();
+    unsure.relation_confidence = RelationConfidence::Medium;
+    let mut indirect = external_observer_test();
+    indirect.relation_reason = RelationReason::OwnerNamedTest;
+    for (case, test) in [
+        ("no bridge hint", unhinted),
+        ("weak oracle", weak),
+        ("medium confidence", unsure),
+        ("no owner call", indirect),
+    ] {
+        if navigation_only_external_target_for(&external_entry(test)).is_some() {
+            return Err(format!("{case}: the observer must not be shown"));
+        }
+    }
+    Ok(())
+}
+
 /// The projection side of the routed extension authority: a `.mts`/`.cts`
 /// observer must reach the agent brief as a navigation-only external target
 /// labeled `typescript`, exactly like the `.ts` control, and a near-miss
@@ -5714,6 +5750,169 @@ fn rust_insertion_focus_and_discriminator_lines_fence_backtick_text() -> Result<
             !packet_json.contains(unfenced),
             "unfenced {unfenced:?} in {packet_json}"
         );
+    }
+    Ok(())
+}
+
+fn first_packet(rendered: &str) -> Result<serde_json::Value, String> {
+    let value = serde_json::from_str::<serde_json::Value>(rendered)
+        .map_err(|error| format!("packets should parse: {error}"))?;
+    value["packets"]
+        .get(0)
+        .cloned()
+        .ok_or_else(|| format!("missing packet: {rendered}"))
+}
+
+/// A Rust repair adds one new test function, so the related test is only a
+/// model. Any other target is strengthened in place, and the packet, its queue
+/// row and its prose must all say the same.
+#[test]
+fn only_a_rust_test_file_is_repaired_by_adding_a_new_test() -> Result<(), String> {
+    for (language, target, inserts) in [
+        ("rust", "tests/typed.rs", true),
+        ("rust", "tests/typed.trycmd", false),
+        ("python", "tests/test_typed.py", false),
+    ] {
+        let mut record = typed_gap_record()?;
+        record.language = language.to_string();
+        let route = record.repair_route.as_mut().ok_or("typed route")?;
+        route.route_kind = "StrengthenExistingTest".to_string();
+        route.target_file = Some(target.to_string());
+        let case = format!("{language} {target}");
+
+        let packet = first_packet(&render_agent_gap_record_packet_json(
+            "ledger.json",
+            &record,
+        )?)?;
+        let queued = first_packet(&render_agent_gap_record_queue_json(
+            ".",
+            "ledger.json",
+            &[record],
+            language,
+            1,
+        )?)?;
+        let (task, name, reason) = if inserts {
+            (
+                "write_targeted_test",
+                serde_json::Value::Null,
+                "add one new focused test; leave existing tests unchanged",
+            )
+        } else {
+            (
+                "strengthen_targeted_test",
+                serde_json::json!("typed_boundary"),
+                "strengthen the existing weak related test",
+            )
+        };
+        assert_eq!(packet["task"], task, "{case}");
+        assert_eq!(queued["task"], task, "{case}");
+        assert_eq!(packet["recommended_test"]["file"], target, "{case}");
+        assert_eq!(packet["recommended_test"]["name"], name, "{case}");
+        assert_eq!(packet["recommended_test"]["reason"], reason, "{case}");
+        assert_eq!(queued["suggested_test_file"], target, "{case}");
+        assert_eq!(queued["suggested_test_name"], name, "{case}");
+        let repair = packet["repair_card"]["repair"].to_string();
+        assert_eq!(
+            repair.contains(RUST_INSERTION_ACTION),
+            inserts,
+            "{case}: {repair}"
+        );
+        assert!(
+            repair.contains("assert_eq!(value, expected)"),
+            "{case}: {repair}"
+        );
+        let copyable = packet["llm_guidance"]["copyable_packet"].to_string();
+        assert_eq!(
+            copyable.contains("Related test anchor (leave unchanged)"),
+            inserts,
+            "{case}: {copyable}"
+        );
+        assert_eq!(
+            copyable.contains("Use repair route `StrengthenExistingTest`"),
+            !inserts,
+            "{case}: {copyable}"
+        );
+        assert!(
+            !copyable.contains("Do not write or promote"),
+            "{case}: {copyable}"
+        );
+    }
+    Ok(())
+}
+
+/// A packet whose receipt already moved on must not be handed out again.
+#[test]
+fn a_receipt_movement_that_ends_the_gap_blocks_its_queue_packet() -> Result<(), String> {
+    for (movement, blocked) in [
+        ("unchanged", false),
+        ("closed", true),
+        ("resolved", true),
+        (RECEIPT_STALE, true),
+        (RECEIPT_GAP_MISMATCH, true),
+    ] {
+        let mut record = typed_gap_record()?;
+        record.receipt = Some(crate::output::gap_decision_ledger::GapReceipt {
+            movement: Some(movement.to_string()),
+            ..crate::output::gap_decision_ledger::GapReceipt::default()
+        });
+        let queued = first_packet(&render_agent_gap_record_queue_json(
+            ".",
+            "ledger.json",
+            &[record],
+            "rust",
+            1,
+        )?)?;
+        assert_eq!(
+            queued["queue_state"] == "blocked_stale",
+            blocked,
+            "{movement}"
+        );
+        assert_eq!(queued["staleness_status"] == "stale", blocked, "{movement}");
+    }
+    Ok(())
+}
+
+/// The edit surface is one file inside the workspace, or nothing.
+#[test]
+fn a_route_names_an_edit_surface_only_inside_the_workspace() {
+    for (value, file) in [
+        ("tests/pricing.rs", Some("tests/pricing.rs")),
+        ("tests/pricing.rs::boundary", Some("tests/pricing.rs")),
+        ("build.rs", Some("build.rs")),
+        ("tests/pricing", Some("tests/pricing")),
+        ("", None),
+        ("boundary", None),
+        ("/tmp/pricing.rs", None),
+        ("./tests/pricing.rs", None),
+        ("../other/tests/pricing.rs", None),
+    ] {
+        assert_eq!(gap_route_file_token(value).as_deref(), file, "{value:?}");
+    }
+}
+
+/// An inline test edits the file that holds the owner, so that file cannot be
+/// both allowed and forbidden.
+#[test]
+fn the_owner_file_is_forbidden_unless_it_is_the_edit_surface() -> Result<(), String> {
+    for (target, forbidden) in [
+        ("tests/typed.rs", serde_json::json!(["src/typed.rs"])),
+        ("src/typed.rs", serde_json::json!([])),
+    ] {
+        let mut record = typed_gap_record()?;
+        record
+            .repair_route
+            .as_mut()
+            .ok_or("typed route")?
+            .target_file = Some(target.to_string());
+        let queued = first_packet(&render_agent_gap_record_queue_json(
+            ".",
+            "ledger.json",
+            &[record],
+            "rust",
+            1,
+        )?)?;
+        assert_eq!(queued["allowed_edit_surface"], serde_json::json!([target]));
+        assert_eq!(queued["forbidden_files"], forbidden, "{target}");
     }
     Ok(())
 }

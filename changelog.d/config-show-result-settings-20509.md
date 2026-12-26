@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr config show` now lists the settings that change results and were missing: `analysis.base_ref` (always, with "not set" when absent), `analysis.production_like_targets`, `analysis.test_harnesses`, the `[languages.*]` tables, `[typescript]`, `[perl]`, `[profiles.bun_ub]` and `[[overrides]]`. `--json` carries the same values under `analysis`, `languages.settings`, `typescript`, `perl`, `profiles` and `overrides` (#20509).

@@ -1468,7 +1468,12 @@ fn stub_body(
                     signature.name
                 )
             };
-            match value_traits(&ty, source) {
+            // An unsized `&mut [T]` or `&mut str` target is bound as an owned
+            // `Vec<T>` or `String` above; a bare `let expected: [T]` does not
+            // compile, so the expected value takes the same owned type. The
+            // element type decides whether it can be compared.
+            let (ty, compared) = owned_expected_type(&ty);
+            match value_traits(&compared, source) {
                 ValueTraits::PartialEqAndDebug => {
                     lines.push(format!(
                         "let expected_{binding}: {ty} = todo!(\"{}\");",
@@ -2137,6 +2142,26 @@ fn owned_mut_binding(inner: &str, binding: &str) -> (String, String) {
     (inner.to_string(), format!("&mut {binding}"))
 }
 
+/// The type of the expected value for a `&mut <inner>` target, and the type
+/// whose traits decide whether it can be asserted with `assert_eq!`. A slice
+/// or `str` target is held in the owned stand-in [`owned_mut_binding`] binds
+/// (`Vec<T>`, `String`), which compares as its element type or `str` does;
+/// any other target keeps its own type.
+fn owned_expected_type(inner: &str) -> (String, String) {
+    if let Some(element) = inner
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .filter(|element| !is_array_length_suffix(element))
+    {
+        let element = element.trim();
+        return (format!("std::vec::Vec<{element}>"), element.to_string());
+    }
+    if inner == "str" {
+        return ("std::string::String".to_string(), inner.to_string());
+    }
+    (inner.to_string(), inner.to_string())
+}
+
 /// True when the text between the outer brackets of `[..]` is `T; N`, a
 /// sized array, rather than a slice element that merely contains an array
 /// (`[u8; 4]` inside `[[u8; 4]]`): a `;` at bracket depth zero.
@@ -2198,10 +2223,24 @@ fn variant_pattern(variant: &str, self_type: Option<&str>, scope: PathScope<'_>)
     Some(format!("{path} {{ .. }}"))
 }
 
+/// True when `text` names `binding` as a whole identifier that is not a
+/// field or method after `.` (#20654). A substring test let `n` and `d`
+/// match the word `bound`, and a parameter `limit` match `cfg.limit`, so
+/// inputs that cannot affect the boundary were told to meet it. This reads
+/// text, not syntax: a name inside a string literal, a path segment
+/// (`Kind::n`) or a shadowing local still counts.
+fn names_input(text: &str, binding: &str) -> bool {
+    word_offsets(text, binding).into_iter().any(|at| {
+        let head = &text[..at];
+        // `a.n` is a field, `0..n` is a range end.
+        !head.ends_with('.') || head.ends_with("..")
+    })
+}
+
 fn input_hint(seam: &RepoSeam, binding: &str) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description }
-            if description.contains(binding) && !description.trim().is_empty() =>
+            if names_input(description, binding) =>
         {
             match relational_boundary(seam).or_else(|| logical_split(seam)) {
                 Some(boundary) => format!(" so that {boundary}"),
