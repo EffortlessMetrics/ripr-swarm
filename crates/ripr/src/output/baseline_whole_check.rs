@@ -33,8 +33,8 @@ pub(super) struct WholeCheckFacts {
     files_with_findings: BTreeSet<String>,
     /// Files of baseline entries that are neither in the run nor on disk.
     removed_files: BTreeSet<String>,
-    /// `file:line` of an open gap the baseline has no entry for, which includes
-    /// every gap ripr prints without an id. A rename, a
+    /// `file:line` of an open gap the baseline has no entry for, or one printed
+    /// without an id beyond the number there were at creation. A rename, a
     /// move or a reformat changes a gap's id, so it may be a missing one.
     unrecorded_gap: Option<String>,
     /// The same per file for findings ripr could not classify. The baseline
@@ -78,16 +78,17 @@ pub(crate) fn prepare_current(
     let entries_per_id = baseline_gap_counts(baseline_json);
     let mut unclaimed = entries_per_id.clone();
     let mut open = BTreeSet::new();
+    let mut unlisted_without_id = gaps_without_id_at_creation(baseline_json);
     let mut unrecorded_gap = None;
     for decision in &decisions {
         let id = decision.get("canonical_gap_id").and_then(Value::as_str);
         open.extend(id.map(str::to_string));
-        match id
-            .and_then(|id| unclaimed.get_mut(id))
-            .filter(|count| **count > 0)
-        {
+        let known = match id {
+            Some(id) => unclaimed.get_mut(id),
+            None => Some(&mut unlisted_without_id),
+        };
+        match known.filter(|count| **count > 0) {
             Some(count) => *count -= 1,
-            // An open gap without an id is one the baseline cannot list.
             None if unrecorded_gap.is_none() => {
                 unrecorded_gap = Some(place(
                     decision.pointer("/placement/path").and_then(Value::as_str),
@@ -198,6 +199,16 @@ fn baseline_gap_counts(baseline_json: &str) -> BTreeMap<String, usize> {
         }
     }
     counts
+}
+
+/// How many open gaps had no id when the baseline was made. `create` cannot
+/// list those, so it counts them; only one more than that is a new one.
+fn gaps_without_id_at_creation(baseline_json: &str) -> usize {
+    serde_json::from_str::<Value>(baseline_json)
+        .ok()
+        .and_then(|baseline| baseline.pointer("/summary/skipped/fallback_only")?.as_u64())
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0)
 }
 
 fn baseline_paths(baseline_json: &str) -> BTreeSet<String> {

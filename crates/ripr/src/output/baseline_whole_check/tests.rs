@@ -233,7 +233,7 @@ fn a_missing_id_stays_while_an_unlisted_finding_may_be_the_same_gap() -> Result<
         // The new id may be one the baseline already lists once.
         (gap("gap:old"), twin()),
         // Moved into a macro in another file, where ripr prints no id.
-        (gap("gap:old"), without_id),
+        (gap("gap:old"), without_id.clone()),
     ];
     for (old, successor) in cases {
         let current = check(
@@ -265,6 +265,18 @@ fn a_missing_id_stays_while_an_unlisted_finding_may_be_the_same_gap() -> Result<
         &current,
     )?;
     assert_eq!(shrunk.kept, ["gap:old", "gap:old"]);
+
+    // A gap without an id that was there at creation is not a new one.
+    let current = check(
+        Some("b1"),
+        vec![finding("exposed", "gap:x", FILE, 1), without_id],
+    );
+    let mut counted: Value = serde_json::from_str(&baseline(Some("b1"), vec![gap("gap:old")]))
+        .map_err(|err| err.to_string())?;
+    for (at_creation, kept) in [(1, 0), (0, 1)] {
+        counted["summary"] = json!({"skipped": {"fallback_only": at_creation}});
+        assert_eq!(shrink(&counted.to_string(), &current)?.kept.len(), kept);
+    }
 
     // With every other gap listed, and the unclassified one elsewhere, it is gone.
     let current = check(

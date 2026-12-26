@@ -340,8 +340,9 @@ An entry is removed when the new check:
 The last two need one more condition, because a rename, a move or a reformat
 gives an open gap a new id. The entry stays while the check reports an open gap
 the baseline does not list, or a finding in the same file that ripr could not
-classify. Remove it by hand if its code is gone. One case is not caught: code
-moved to another file and rewritten into a form ripr cannot classify.
+classify. Remove it by hand if its code is gone. One case can be
+missed: code moved to another file and rewritten into a form ripr cannot
+classify or give an id.
 
 Every other entry stays, and the command says why. A baseline from an older
 ripr, or one that records no build, still loses its fixed gaps. Once every entry
