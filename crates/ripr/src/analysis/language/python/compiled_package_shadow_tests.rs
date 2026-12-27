@@ -142,6 +142,48 @@ fn a_non_utf8_directory_entry_shadows_conservatively() -> Result<(), String> {
 }
 
 #[test]
+fn wide_multi_file_workspace_retains_bounded_positive_path_cache() -> Result<(), String> {
+    let root = std::env::temp_dir().join("ripr-cpp-shadow-wide");
+    let _ = std::fs::remove_dir_all(&root);
+    let file_count = 48usize;
+    let mut sources = Vec::new();
+    for index in 0..file_count {
+        let module = format!("pkg{index}/target.py");
+        write_file(&root.join(&module), "VALUE = 1\n")?;
+        write_file(&root.join(format!("pkg{index}/__init__.py")), "")?;
+        sources.push(PathBuf::from(module));
+    }
+    write_file(
+        &root.join("tests/test_all.py"),
+        "def test_a():\n    assert True\n",
+    )?;
+    sources.push(PathBuf::from("tests/test_all.py"));
+    let source_refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
+    let roots = import_roots(&source_refs);
+
+    let mut probe = module_value::CompiledPackageShadowProbe::default();
+    for file in &sources {
+        let _ = module_value::compiled_package_shadow(&mut probe, &root, &roots, file.as_path());
+    }
+
+    let positive_cap = file_count.saturating_mul(4).saturating_add(64);
+    assert!(
+        probe.retained_positive_path_cache_len() <= positive_cap,
+        "positive path cache len {} should stay bounded on a wide diff (cap {positive_cap})",
+        probe.retained_positive_path_cache_len()
+    );
+    let listing_cap = file_count.saturating_mul(3).saturating_add(32);
+    assert!(
+        probe.directory_listing_cache_len() <= listing_cap,
+        "directory listing cache len {} should stay bounded (cap {listing_cap})",
+        probe.directory_listing_cache_len()
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn eighty_nested_packages_finish_with_linear_directory_probes() -> Result<(), String> {
     let root = std::env::temp_dir().join("ripr-cpp-shadow-deep-80");
     let _ = std::fs::remove_dir_all(&root);

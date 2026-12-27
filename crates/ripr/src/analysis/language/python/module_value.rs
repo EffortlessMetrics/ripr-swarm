@@ -1344,34 +1344,79 @@ impl CompiledPackageShadowProbe {
         self.io_probe_count
     }
 
-    fn cached_file_exactly(&mut self, path: &Path) -> bool {
-        if let Some(present) = self.file_exactly.get(path) {
-            return *present;
+    #[cfg(test)]
+    pub(super) fn retained_positive_path_cache_len(&self) -> usize {
+        self.file_exactly.len() + self.dir_exactly.len() + self.plain_dir.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn directory_listing_cache_len(&self) -> usize {
+        self.directory_listings.len()
+    }
+
+    /// Whether the last path component is listed in its parent with exact
+    /// spelling, when the parent's listing is already cached and readable.
+    fn leaf_listed_exactly_cached(&mut self, path: &Path) -> Option<bool> {
+        let parent = path.parent()?;
+        let name = path.file_name()?.to_str()?;
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        self.ensure_directory_listing(parent);
+        match self.directory_listings.get(parent) {
+            Some(DirectoryListing::Readable(names)) => {
+                Some(names.iter().any(|listed| listed == name))
+            }
+            Some(DirectoryListing::Unreadable) => None,
+            None => None,
         }
-        self.record_io_probe();
-        let present = is_file_exactly(path);
-        self.file_exactly.insert(path.to_path_buf(), present);
+    }
+
+    fn cached_file_exactly(&mut self, path: &Path) -> bool {
+        if matches!(self.file_exactly.get(path), Some(&true)) {
+            return true;
+        }
+        let present = match self.leaf_listed_exactly_cached(path) {
+            Some(listed_exactly) => path.is_file() && listed_exactly,
+            None => {
+                self.record_io_probe();
+                is_file_exactly(path)
+            }
+        };
+        if present {
+            self.file_exactly.insert(path.to_path_buf(), true);
+        }
         present
     }
 
     fn cached_dir_exactly(&mut self, path: &Path) -> bool {
-        if let Some(present) = self.dir_exactly.get(path) {
-            return *present;
+        if matches!(self.dir_exactly.get(path), Some(&true)) {
+            return true;
         }
-        self.record_io_probe();
-        let present = is_dir_exactly(path);
-        self.dir_exactly.insert(path.to_path_buf(), present);
+        let present = match self.leaf_listed_exactly_cached(path) {
+            Some(listed_exactly) => path.is_dir() && listed_exactly,
+            None => {
+                self.record_io_probe();
+                is_dir_exactly(path)
+            }
+        };
+        if present {
+            self.dir_exactly.insert(path.to_path_buf(), true);
+        }
         present
     }
 
     fn cached_plain_dir(&mut self, path: &Path) -> bool {
-        if let Some(present) = self.plain_dir.get(path) {
-            return *present;
+        if matches!(self.plain_dir.get(path), Some(&true)) {
+            return true;
         }
-        self.record_io_probe();
-        let present = path.is_dir();
-        self.plain_dir.insert(path.to_path_buf(), present);
-        present
+        if !path.is_dir() {
+            return false;
+        }
+        self.plain_dir.insert(path.to_path_buf(), true);
+        true
     }
 
     fn ensure_directory_listing(&mut self, directory: &Path) {
