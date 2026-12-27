@@ -516,6 +516,18 @@ fn an_integration_test_parsing_a_known_str_reads_as_the_named_from_str_call() ->
 }
 
 #[test]
+fn a_spaced_std_qualified_assert_links_a_bound_parse_result() -> Result<(), String> {
+    let test = integration_test(
+        "",
+        "    let parsed = \"75\".parse::<Size>();\n    :: std :: assert_eq ! (parsed, Ok(Size(150)));",
+    );
+    if !related_directly(&integration_finding("bound_spaced_std_qualified", &test)?) {
+        return Err("bound_spaced_std_qualified: not related by a direct owner call".into());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_parse_whose_result_the_assertion_does_not_compare_is_never_exposed() -> Result<(), String> {
     let discard = "    let _ = input.parse::<Size>();\n";
     let cases = [
@@ -654,6 +666,13 @@ fn an_integration_parse_that_may_not_run_the_owner_stays_unrelated() -> Result<(
             integration_test(
                 "",
                 "    other::std::assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));",
+            ),
+        ),
+        (
+            "local_core_module_rebinds_assert_eq",
+            integration_test(
+                "mod core {\n    pub use ::std::stringify as assert_eq;\n}\n\n",
+                "    core::assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));",
             ),
         ),
     ];

@@ -450,7 +450,7 @@ fn integration_test_binds(
             .insert(test.file.clone(), binds);
         binds
     });
-    file_binds && std_macros_only(scopes)
+    file_binds && std_macros_only(scopes, Some(source))
 }
 
 /// The part of [`integration_test_binds`] that reads only the test's file and
@@ -493,7 +493,11 @@ fn integration_file_binds(
 
 /// Whether `path` names one [`STD_EXPRESSION_MACROS`] macro: bare or under an
 /// unproved `std`/`core` root (`::std::assert_eq!`, `core :: format !`).
-fn is_std_expression_macro_path(path: &ast::Path, call: &ast::MacroCall) -> bool {
+fn is_std_expression_macro_path(
+    path: &ast::Path,
+    call: &ast::MacroCall,
+    file_root: Option<&ra_ap_syntax::SyntaxNode>,
+) -> bool {
     let path_compact: String = path
         .syntax()
         .text()
@@ -511,20 +515,25 @@ fn is_std_expression_macro_path(path: &ast::Path, call: &ast::MacroCall) -> bool
     if path_compact == leaf {
         return true;
     }
-    crate::analysis::syntax::ra::std_macro_root_is_unrebound(&path_compact, call.syntax())
+    let proof_root = file_root.unwrap_or_else(|| call.syntax());
+    crate::analysis::syntax::ra::std_macro_root_is_unrebound(&path_compact, proof_root)
 }
 
 /// Whether the bodies expand only [`STD_EXPRESSION_MACROS`] and import nothing.
 pub(in crate::analysis::classify::related_tests) fn std_macros_only(
     scopes: &[TestSummary],
+    file_source: Option<&str>,
 ) -> bool {
+    let file_root = file_source
+        .and_then(|source| parse_clean_source_file(source))
+        .map(|parsed| parsed.tree().syntax().clone());
     scopes.iter().all(|scope| {
         parse_clean_source_file(&scope.body).is_some_and(|parsed| {
             parsed.tree().syntax().descendants().all(|node| {
                 match ast::MacroCall::cast(node.clone()) {
-                    Some(call) => call
-                        .path()
-                        .is_some_and(|path| is_std_expression_macro_path(&path, &call)),
+                    Some(call) => call.path().is_some_and(|path| {
+                        is_std_expression_macro_path(&path, &call, file_root.as_ref())
+                    }),
                     None => !ast::Use::can_cast(node.kind()),
                 }
             })
@@ -1777,7 +1786,7 @@ fn parse_locals(body: &str, receivers: &[&str], impl_type: &str) -> Vec<String> 
 fn macro_operands(text: &str) -> Option<(String, Vec<String>)> {
     let masked = mask_comments_and_strings(text);
     let bang = masked.find('!')?;
-    let name = masked[..bang].trim();
+    let name: String = masked[..bang].trim().split_whitespace().collect();
     if name.is_empty() || !name.bytes().all(|byte| is_ident_byte(byte) || byte == b':') {
         return None;
     }
@@ -1797,7 +1806,7 @@ fn macro_operands(text: &str) -> Option<(String, Vec<String>)> {
                     if !last.is_empty() {
                         operands.push(last.to_string());
                     }
-                    return Some((name.to_string(), operands));
+                    return Some((name, operands));
                 }
             }
             b'<' if angles > 0 || masked[..at].trim_end().ends_with("::") => angles += 1,
