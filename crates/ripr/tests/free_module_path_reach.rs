@@ -714,6 +714,25 @@ fn a_name_the_diff_gives_to_another_function_stays_undecided() -> Result<(), Str
         )?;
         confirm("the crate's root file", false, read)?;
     }
+    // Only added lines, the first of them above the old manifest.
+    for new_root in [
+        format!("# fx\n{CARGO_TOML}[lib]\npath = \"src/other.rs\"\n"),
+        format!("lib = {{ path = \"src/other.rs\" }}\n{CARGO_TOML}"),
+    ] {
+        let test = test_file("", "fx::scale(2)");
+        let repo = Repo::create(&[
+            ("src/lib.rs", "mod rates;\nmod tw;\npub use tw::scale;\n"),
+            (
+                "src/other.rs",
+                "mod rates;\nmod tw;\npub use rates::scale;\n",
+            ),
+            ("src/tw.rs", TWIN),
+            ("tests/t.rs", &test),
+        ])?;
+        repo.git(&["rm", "-q", "src/lib.rs"])?;
+        repo.write("Cargo.toml", &new_root)?;
+        confirm("a root file named anew", false, repo.exposed()?)?;
+    }
     // The re-export stands in a file of its own.
     let lib = "mod rates;\nmod tw;\npub mod api;\n";
     let api = |module: &str| format!("pub use crate::{module}::scale;\n");

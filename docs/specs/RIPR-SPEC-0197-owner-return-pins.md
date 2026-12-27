@@ -974,7 +974,8 @@ wrong credits.
      not read, or when it sets or drops a `path`, `package`, `name` or
      `edition` key, removes a table header or edits a `[lib]` header in an
      existing `Cargo.toml`, the reading is not taken; a dependency added on
-     one line (`h = { path = "h" }`) is no such edit. A deleted file does
+     one line (`h = { path = "h" }`) is no such edit, unless it has a
+     `package` key or the name of a crate or module on the way. A deleted file does
      not count as an unread part, since a file on the way still exists, and
      neither does a binary file with an extension other than `.rs` or
      `.toml`. An import written without a space after `use`

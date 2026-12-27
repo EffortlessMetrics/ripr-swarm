@@ -35,6 +35,9 @@ pub(in crate::analysis) struct EditedFiles {
     /// Whether a manifest edit may give a crate name or a crate root to
     /// another file.
     manifest_moves_names: bool,
+    /// Dependencies a manifest edit adds. One may stand in a `[patch]` table
+    /// and give a crate of its name to another folder.
+    added_dependencies: Arc<BTreeSet<String>>,
     by_path: Arc<BTreeMap<String, ChangedFile>>,
     /// Files the diff moves here from somewhere that is not the same module's
     /// other file name. What stood at their module path before is not known.
@@ -50,10 +53,18 @@ impl EditedFiles {
         renames: &[(PathBuf, PathBuf)],
     ) -> Self {
         let mut manifest_moves_names = false;
+        let mut added_dependencies = BTreeSet::new();
         let mut by_path = BTreeMap::new();
         for file in files {
             if file.path.ends_with("Cargo.toml") {
                 manifest_moves_names |= manifest_edit_moves_names(file);
+                added_dependencies.extend(
+                    file.added_lines
+                        .iter()
+                        .filter(|line| sets_key(&line.text, "path"))
+                        .filter_map(|line| first_key(&line.text))
+                        .map(|key| key.replace('-', "_")),
+                );
             } else if file
                 .path
                 .extension()
@@ -71,6 +82,7 @@ impl EditedFiles {
         Self {
             complete,
             manifest_moves_names,
+            added_dependencies: Arc::new(added_dependencies),
             by_path: Arc::new(by_path),
             moved_in: new_paths(moved_in),
             respelled: new_paths(respelled),
@@ -92,19 +104,25 @@ fn module_path(file: &Path) -> PathBuf {
 /// moves no name that was there before, and neither does a dependency it adds
 /// on one line, `h = { path = "h" }`.
 fn manifest_edit_moves_names(file: &ChangedFile) -> bool {
-    let added = file.removed_lines.is_empty() && file.added_lines.iter().any(|line| line.line == 1);
+    // A line put above an old manifest is line 1 too, but a second
+    // `[package]` is no manifest.
+    let added = file.removed_lines.is_empty()
+        && file.added_lines.iter().any(|line| line.line == 1)
+        && file
+            .added_lines
+            .iter()
+            .any(|line| line.text.trim() == "[package]");
     let header = |text: &str| text.trim_start().starts_with('[');
     let names = |text: &str| {
         ["path", "package", "name", "edition"]
             .iter()
             .any(|key| sets_key(text, key))
     };
-    let first_key = |text: &str| -> Option<String> {
-        let (key, _) = text.split_once(['=', '.'])?;
-        Some(key.trim().trim_matches(['"', '\'']).to_string())
-    };
     let new_dependency = |text: &str| {
         text.split_once('{').is_some_and(|(key, _)| !names(key))
+            && !sets_key(text, "package")
+            && first_key(text)
+                .is_some_and(|key| !["lib", "patch", "replace"].contains(&key.as_str()))
             && file
                 .removed_lines
                 .iter()
@@ -117,6 +135,12 @@ fn manifest_edit_moves_names(file: &ChangedFile) -> bool {
                 line.text.trim_start().starts_with("[lib")
                     || (names(&line.text) && !new_dependency(&line.text))
             }))
+}
+
+/// The key a manifest line starts with, up to its first dot.
+fn first_key(line: &str) -> Option<String> {
+    let (key, _) = line.split_once(['=', '.'])?;
+    Some(key.trim().trim_matches(['"', '\'']).to_string())
 }
 
 /// Whether `line` holds `key =`, bare, quoted or as the end of a dotted key.
@@ -174,6 +198,9 @@ impl FreeOwnerBinding<'_> {
         let Some(FollowedRoute { modules, names }) = self.lookups(test, index, syntax) else {
             return false;
         };
+        if !names.is_disjoint(&edited.added_dependencies) {
+            return false;
+        }
         let test_root = composed_root(&test.file, index);
         modules.iter().all(|(file, stack)| {
             // A module of an integration test. A module of a binary or of the
