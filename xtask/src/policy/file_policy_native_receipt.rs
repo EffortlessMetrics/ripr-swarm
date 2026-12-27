@@ -91,10 +91,17 @@ fn partition(commands: &[FilePolicyTestCommand]) -> Result<Partition, String> {
                 selector.line
             ));
         }
+        let target = ripr_target(&argv);
+        if target
+            .as_ref()
+            .is_some_and(|(_, name)| name == "portable_consumer_packet")
+        {
+            return Err("obsolete standalone packet target".into());
+        }
         if selector
             .host
             .is_none_or(|h| h.applies_to(FilePolicyHost::Linux))
-            && ripr_target(&argv).is_some()
+            && target.is_some()
         {
             ripr.push(selector.clone());
         } else {
@@ -107,7 +114,11 @@ fn partition(commands: &[FilePolicyTestCommand]) -> Result<Partition, String> {
         (&gate, PACKET_COMMON_COMMAND, None),
         (&ripr, PACKET_NATIVE_COMMAND, Some(FilePolicyHost::Unix)),
     ] {
-        if list.iter().filter(|s| s.command == selector).count() != 1
+        if commands
+            .iter()
+            .filter(|s| super::same_packet_selection(&s.command, selector))
+            .count()
+            != 1
             || !list.iter().any(|s| s.command == selector && s.host == host)
         {
             return Err(format!(
