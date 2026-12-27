@@ -567,7 +567,7 @@ fn no_start_when_no_call_reaches_the_raise() -> Result<(), String> {
         ),
         (
             "every case returns",
-            "def area(w, h):\n    match w:\n        case 0:\n            return 0\n        case _:\n            return w * h\n    ",
+            "def area(w, h):\n    match (w):\n        case 0:\n            return 0\n        case _:\n            return w * h\n    ",
             "\n",
         ),
         (
