@@ -193,7 +193,7 @@ fails any other way, returns several frames or answers with another ref or a
 non-commit leaves that run alone, a refused
 cancel is skipped, and nothing is cancelled unless the run's own live ref first
 reads back exactly. Each case still succeeds. A queue edit rebuilds every later
-composition under new refs, so this stops the old compositions' three hosted
+composition under new refs, so this stops the old compositions' four hosted
 jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional
 housekeeping outside the required checks.
@@ -211,13 +211,13 @@ runner time waiting for the API. Local validation takes extra time.
 
 **Product subtotal excluding admission, goldens and Perl**
 
-The checks precede gate setup, repository policy, Clippy, verdict corpora and
-PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
+The checks precede gate setup, repository policy, Clippy, verdict corpora, the
+setup and the producers of the separate PR evidence job, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
 supersession cannot be cleared by a later unknown read. Each invocation makes
 at most two GETs, each limited to five seconds plus one second of termination
 grace, with no retries. A full two-shard qualification therefore adds at most
-twenty reads and 120 raw runner-seconds of API wait; local validation is
+twenty-two reads and 132 raw runner-seconds of API wait; local validation is
 additional. Logs and step summaries report the decision, reason, call count
 and measured API seconds.
 
@@ -243,9 +243,9 @@ For the predecessor subtotal below, count each product stage once by name.
 Each shard runs both its build and its test check. Admission has its own
 predecessor check after history resolution.
 
-Five of those checkpoints also read the groups ahead (#17438): repository
-policy, goldens and Clippy in the gates job, and the build and the tests in each
-shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+Six of those checkpoints also read the groups ahead (#17438): repository
+policy, goldens and Clippy in the gates job, the producers in the PR evidence
+job, and the build and the tests in each shard. Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
@@ -271,7 +271,7 @@ head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
 eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 28 reads; the first group of a window adds one per
+qualification adds up to 32 reads; the first group of a window adds one per
 checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
 can fail its own job without cancelling other work.
 
@@ -968,7 +968,10 @@ and single-platform CI was the root cause enabling both.
   workspace lint pass checks `xtask` beside it, and the preflight's covered_by
   combined build compiles it beside the `ripr` integration tests; each lost
   the 16 GiB runner mid-step (exit 143) at three build jobs with only the
-  image's 4 GB swap file. The `Record lint memory baseline` step prints
+  image's 4 GB swap file. The `Ripr Docs Gate` job in `routed-rust.yml` adds it
+  before its first build for the same reason: its `ripr` test builds lost the
+  runner three times on 2026-12-25 and 2026-12-26. The
+  `Record lint memory baseline` step prints
   `lint_memory_before_pswpout`
   and `lint_memory_before_oom_kill` from `/proc/vmstat`, and the
   `Report lint memory pressure` step prints the matching `lint_memory_after_`
@@ -1619,6 +1622,36 @@ cold recomputation. #7827 pins these domains and mandatory consumers; #7685 owns
 contamination controls. Hit rates, persistence and cold cost require native proof;
 restore errors remain infrastructure failures.
 
+The diff-scoped PR evidence (`ripr-pr`, review comments, impacted evidence, PR
+summary and annotations, each with its `--check`) runs in the `PR evidence` job
+of `rust-gates.yml`, beside the `Rust gates` job (#20606). At the end of the
+gates job it took 251 to 2,393 s over 30 green merge-queue runs and made that
+job the longest of half of them. The new job has its own checkout, queue guards,
+admitted-subject check and build, validates the `pr-evidence` and
+`review-comments` rows of the schema sweep on the bytes it wrote, and uploads
+them as `<artifact-name>-pr-evidence`. It restores the gates job's cache domain
+and never saves it. It does not use the self-hosted scratch trees, whose names
+and lease belong to one job per run attempt. `routed-rust.yml` reads one
+`rust-github` result for both jobs, so either failing fails `Ripr Rust Small
+Result`. That result exists only when both have ended: a gate failure stops the
+merge group no earlier than the evidence job finishes. The guard directly before
+the producers also reads the groups ahead (#17438), so evidence does not start
+behind an entry whose required result has already failed. Evidence that has
+started runs to its end: an entry ahead that fails later, or a gate failure in
+its own group, does not interrupt it.
+
+`<artifact-name>` keeps its `target/` root (`ripr/reports/`, `ripr/receipts/`).
+The files of `target/ripr/pr/`, `target/ripr/review/`,
+`target/xtask/impacted-evidence/` and
+`target/ripr/reports/pr-evidence-summary.{json,md}` are now in
+`<artifact-name>-pr-evidence`, with the same root. Each artifact has its own
+`ripr/reports/schema-producer-sweep.json`, for the rows that job validated.
+Unless the caller sets `upload-success-artifacts`, the `<artifact-name>` and
+`<artifact-name>-pr-evidence` uploads happen only when their own job fails: an
+evidence-only failure uploads `<artifact-name>-pr-evidence` and not the
+`<artifact-name>` reports. The `-nextest` and `-wildcard-calibration` uploads
+of the gates job keep their own conditions.
+
 Rust qualification runs dependency, process and network checks once. Their
 original diagnostics and exit statuses remain authoritative. Cheap policy
 checks precede native enumeration in the gates job (#17438). Local `precommit`
@@ -1637,7 +1670,12 @@ frozen inventory and runs both golden and live CLI user-text checks (#17709).
 Advisory artifacts remain non-blocking and release packaging stays separate.
 The docs gate job may run for 90 minutes: a merge group restores no cache and
 `precommit` builds with one cargo job on the hosted runner, and the earlier 45
-minute limit cancelled a docs-only entry during Clippy (#19791).
+minute limit cancelled a docs-only entry during Clippy (#19791). Before its
+test builds the job adds the test shards' 8 GiB swap file: five merge-group
+runs on 2026-12-25 lost their runner in the step that compiles the `ripr`
+library unit tests for a `docs/CI.md` change (four with exit 143 during that
+compile, one with lost communication and no log), and running out of memory
+is the likely cause, though no log recorded memory use (#19956).
 
 The docs gate freezes the fetched protected-main commit, event base and
 checked-out integration before selecting work (#14488, #14644). One shared
@@ -1664,6 +1702,10 @@ cargo check -p ripr --features lang-perl
 cargo test -p ripr --features lang-perl --lib analysis::language::perl
 cargo test -p xtask --features perl-identity reports::sarif::identity_tests
 ```
+
+That job and the `msrv` job add the test shards' 8 GiB swap file before they
+build. Both compile the `ripr` lib-test unit, and both have lost the 16 GiB
+hosted runner while doing it (exit 143, no compiler error).
 
 A validated callable selection also runs the release-surface package checks
 below. Plain manual dispatch runs the Perl proof but does not select these
@@ -1791,8 +1833,8 @@ An unchanged base or an unavailable base fetch leaves goldens on the admitted
 checkout. A confirmed merge conflict fails preparation. Exact-subject runs use
 their admitted checkout directly. For a fresh merge, Cargo gives its workspace packages a distinct artifact identity, reuses
 registry dependencies, and writes the fresh executables under that worktree.
-The original admitted checkout and its binaries remain available for capability,
-verdict and PR evidence checks. The gate writes its golden reports and wildcard
+The original admitted checkout and its binaries remain available for capability
+and verdict checks. PR evidence builds its own in its separate job. The gate writes its golden reports and wildcard
 calibration outputs to the usual upload paths.
 It evaluates each selected fixture once and writes both `fixtures.md` and the existing golden
 reports from that in-memory result. It retains preparation, assistant-loop corpus,
@@ -1920,7 +1962,7 @@ RIPR_TEST_BINARY="$PWD/target/llvm-cov-target/debug/ripr" CARGO_PROFILE_TEST_STR
 
 The workflow prepares the diagnostic adapter and locked fixtures before these
 steps. The ordinary build serves fixtures that request `target/debug/ripr`.
-The adapter runs `cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info`.
+The adapter runs `cargo llvm-cov nextest --workspace --all-features --profile ci --lcov --output-path lcov.info`.
 The four analyzer-spawning xtask harnesses select its instrumented normal
 binary through `RIPR_TEST_BINARY`.
 
@@ -2193,7 +2235,8 @@ an H admission Result cannot open or heal the monitor.
 `tools/ci/main-qualification.py` requires exact G=M, one native routed run,
 current attempt, complete jobs, the authenticated Actions Result and local
 workflow sources at M. Result owns applicability; hosted two-shard and docs-only
-layouts are supported. Ambiguous, missing, stale, unreadable, incomplete or
+layouts are supported. A hosted run needs its green `PR evidence` job, or, from
+before #20606, the green `PR evidence` step in its gates job. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
 
@@ -2544,8 +2587,8 @@ For a CI-first user, the useful output is the artifact packet:
 CI prepares the before side of the repair loop only. There is no test edit
 between two snapshots of one CI checkout, so the workflow writes no after
 snapshot, verify JSON, agent receipt, or targeted-test outcome. The
-`ripr agent repair --root . --seam-id <seam-id> --phase before` command the
-summary leads with starts the repair where the test edit happens; the
+`ripr repair <seam-id> --root .` command the summary gives as its next step
+starts the repair where the test edit happens; the
 `ripr continue ... --attempt` command it prints runs verify and writes the
 receipt. The summary labels the low-level verify and receipt commands as steps
 that run after the test edit.
@@ -2636,6 +2679,14 @@ for example `human`, `json`, `sarif` or `github` for file annotations), `base`
 and `cache`. An empty `base` uses the pull request base branch on
 `pull_request` events, the bases above on other events, and ripr's own
 default-branch detection where the event names no default branch.
+`working-directory` (default `.`) is the directory of the repository to check,
+relative to the workspace: set it to the `path:` given to `actions/checkout`.
+The base is picked and fetched there and `ripr check` runs there; without it a
+checkout made with `path:` fails, because the workspace itself is not a
+repository (#20398). It must be the repository root: from a folder inside the
+checkout ripr sees only the changes and tests under that folder (a Cargo
+workspace member loses the tests that live in a sibling crate), and a
+`ripr.toml` `analysis.base_ref` at the root is not read by the base step.
 `cache` (default `true`) restores and saves ripr's analysis cache under the
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file

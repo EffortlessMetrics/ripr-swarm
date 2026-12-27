@@ -249,6 +249,11 @@ opt-level = 2
 [profile.dev.package.smol_str]
 opt-level = 2
 
+# The allocator is C code. Unoptimized, it took about a sixth of a debug
+# `ripr check` of a file with 1,000 tests (#21393).
+[profile.dev.package.libmimalloc-sys]
+opt-level = 3
+
 # Binary identity and cache integrity hash whole debug binaries (about 270 MB
 # for `ripr`); unoptimized SHA-256 spent about 5 s per hash in the sweep-refresh
 # tests, which stage and hash the binary once per subject. Retained fixture

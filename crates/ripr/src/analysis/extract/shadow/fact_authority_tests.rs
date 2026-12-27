@@ -360,7 +360,7 @@ fn scoped_shadow_sees_nested_delimiters_inside_match_arm_patterns() {
 
 #[test]
 fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
-    use crate::analysis::classify::test_body_shadows_owner;
+    use crate::analysis::classify::test_shadows_owner;
     use crate::analysis::facts::{CallFact, SharedFactSlice, TestSummary};
     use std::path::PathBuf;
 
@@ -385,7 +385,7 @@ fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
         generated: None,
     };
     assert!(
-        !test_body_shadows_owner(&test, "kb"),
+        !test_shadows_owner(&test, "kb"),
         "lexical fallback must not treat owner between match blocks as bound"
     );
 
@@ -396,7 +396,7 @@ fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
         ..test
     };
     assert!(
-        test_body_shadows_owner(&shadowed, "kb"),
+        test_shadows_owner(&shadowed, "kb"),
         "negative control: a real match-arm binding must still shadow the whole body"
     );
 }

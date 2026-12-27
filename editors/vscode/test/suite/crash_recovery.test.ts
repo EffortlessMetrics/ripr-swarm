@@ -107,7 +107,7 @@ interface FakeClient {
   setState(next: State): void;
   onNotification(): vscode.Disposable;
   onDidChangeState(listener: (event: { oldState: State; newState: State }) => void): vscode.Disposable;
-  sendRequest(): Promise<unknown>;
+  sendRequest(method?: string): Promise<unknown>;
   setTrace(): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -120,9 +120,14 @@ function controllerStatus(controller: RiprClientController): { kind: string; nex
 function simpleRecoveryHarness(): {
   controller: RiprClientController;
   pendingRetries: Array<() => void>;
+  requests: string[];
+  warnings: string[];
+  stopped(): void;
   closed(): { action: CloseAction; handled?: boolean };
 } {
   const pendingRetries: Array<() => void> = [];
+  const requests: string[] = [];
+  const warnings: string[] = [];
   const scheduler = new CrashRecoveryController((callback) => {
     pendingRetries.push(callback);
     return setTimeout(() => undefined, 0);
@@ -161,7 +166,10 @@ function simpleRecoveryHarness(): {
           stateListeners.push(listener);
           return { dispose: () => undefined };
         },
-        sendRequest: async () => undefined,
+        sendRequest: async (method?: string) => {
+          requests.push(method ?? '');
+          return undefined;
+        },
         setTrace: () => undefined,
         start: async () => {
           fake.setState(State.Running);
@@ -178,7 +186,10 @@ function simpleRecoveryHarness(): {
     writeClipboard: async () => undefined,
     isWorkspaceTrusted: () => true,
     showInformationMessage: async () => undefined,
-    showWarningMessage: async () => undefined,
+    showWarningMessage: async (message: string) => {
+      warnings.push(message);
+      return undefined;
+    },
     showErrorMessage: async () => undefined
   };
   const output = { appendLine: () => undefined, show: () => undefined } as unknown as vscode.LogOutputChannel;
@@ -193,6 +204,12 @@ function simpleRecoveryHarness(): {
   return {
     controller,
     pendingRetries,
+    requests,
+    warnings,
+    // The library's client stays bound to the controller after its server exits.
+    stopped: () => {
+      state = State.Stopped;
+    },
     closed: () => {
       assert.ok(capturedOptions?.errorHandler, 'errorHandler required');
       const result = capturedOptions!.errorHandler!.closed();
@@ -363,5 +380,19 @@ suite('RiprClientController crash recovery (#1744)', () => {
     h.pendingRetries[0]?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.notStrictEqual(controllerStatus(h.controller).kind, 'circuitOpen');
+  });
+
+  test('a refresh after the server stopped names Restart Server (#21109)', async () => {
+    const h = simpleRecoveryHarness();
+    await h.controller.start();
+    await h.controller.refreshDiagnostics();
+    assert.deepStrictEqual(h.requests, ['workspace/executeCommand']);
+    assert.strictEqual(h.warnings.length, 0);
+
+    h.stopped();
+    await h.controller.refreshDiagnostics();
+    assert.strictEqual(h.requests.length, 1, 'a stopped server must get no request');
+    assert.strictEqual(h.warnings.length, 1);
+    assert.ok(h.warnings[0].includes('Run ripr: Restart Server'), h.warnings[0]);
   });
 });

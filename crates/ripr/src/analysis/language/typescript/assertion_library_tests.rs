@@ -755,6 +755,11 @@ fn advice_names_jest_matchers_only_for_jest_style_assertions() {
             true,
         ),
         (
+            "jest awaited rejection matcher",
+            "import { expect, it } from 'vitest'\nit('s', async () => { await expect(score(1)).rejects.toThrow() })\n",
+            true,
+        ),
+        (
             "node:assert",
             "import assert from 'node:assert/strict'\nit('s', () => { assert.notEqual(score(1), 0) })\n",
             false,
@@ -1930,6 +1935,53 @@ test.run();
     for assertion in &assertions[3..] {
         assert_eq!(assertion.oracle_kind, OracleKind::SmokeOnly);
         assert_eq!(assertion.oracle_strength, OracleStrength::Smoke);
+    }
+}
+
+/// The names and assertion counts of a uvu file with `body` below its imports.
+fn uvu_tests(body: &str) -> Vec<(String, usize)> {
+    let source = format!(
+        "import {{ suite, test }} from 'uvu';\nimport * as a from 'uvu/assert';\nimport {{ f }} from '../src';\n{body}\n"
+    );
+    extract_tests(Path::new("test/index.js"), &source)
+        .into_iter()
+        .map(|test| (test.name.clone(), test.assertions.len()))
+        .collect()
+}
+
+#[test]
+fn a_uvu_suite_registers_like_the_test_import() {
+    let tests = uvu_tests(
+        "const same = (x, y) => a.is(f(x), y);\nconst Dates = suite('Date');\nDates('flat', () => { a.is(f(1), 2); });\nDates.run();\nconst Sets = suite('Set');\nSets('flat', () => { a.is(f(2), 4); a.is(f(3), 6); });\nSets.run();\ntest('other', () => { a.is(f(4), 8); });\ntest.run();",
+    );
+    let counts: Vec<usize> = tests.iter().map(|(_, count)| *count).collect();
+    assert_eq!(counts, [1, 2, 1], "{tests:?}");
+}
+
+#[test]
+fn a_uvu_suite_needs_its_own_run_after_the_test() {
+    let check = "Dates('flat', () => { a.is(f(1), 2); });";
+    for body in [
+        format!("const Dates = suite('Date');\n{check}"),
+        format!("const Dates = suite('Date');\nDates.run();\n{check}"),
+        format!("const Dates = suite('Date');\n{check}\ntest.run();"),
+        format!(
+            "const Dates = suite('Date');\n{check}\nDates.only('b', () => {{}});\nDates.run();"
+        ),
+        format!("const Dates = suite('Date');\nif (flag) {{ {check} }}\nDates.run();"),
+        format!(
+            "const make = (n) => (t, fn) => {{}};\nconst Dates = make('Date');\n{check}\nDates.run();"
+        ),
+        format!("let Dates = suite('Date');\n{check}\nDates.run();"),
+        format!(
+            "function late() {{ Dates.only('b', () => {{}}); }}\nconst Dates = suite('Date');\n{check}\nDates.run();"
+        ),
+    ] {
+        let tests = uvu_tests(&body);
+        assert!(
+            tests.iter().all(|(_, count)| *count == 0),
+            "{body} {tests:?}"
+        );
     }
 }
 

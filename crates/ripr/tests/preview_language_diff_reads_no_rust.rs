@@ -280,7 +280,7 @@ fn rust_diff_on_mixed_preview_fixture_still_reaches_the_sentinel() -> Result<(),
     Ok(())
 }
 
-/// Two nested `pyproject.toml` packages under one root with default Rust-only
+/// Two nested `pyproject.toml` packages under one root whose `ripr.toml` is Rust-only
 /// config (#13761 parity with human/JSON/agent/pilot surfaces).
 #[cfg(feature = "lang-python")]
 fn materialize_nested_python_packages_monorepo(
@@ -293,6 +293,7 @@ fn materialize_nested_python_packages_monorepo(
     ));
     let guard = TempDirGuard(root.clone());
     for (path, text) in [
+        ("ripr.toml", "[languages]\nenabled = [\"rust\"]\n"),
         (
             "libs/a/pyproject.toml",
             "[project]\nname = \"liba\"\nversion = \"0.0.0\"\n",
@@ -458,6 +459,7 @@ fn materialize_api_web_many_file_monorepo(label: &str) -> Result<(TempDirGuard, 
     ));
     let guard = TempDirGuard(root.clone());
     for (path, text) in [
+        ("ripr.toml", "[languages]\nenabled = [\"rust\"]\n"),
         (
             "api/pyproject.toml",
             "[project]\nname = \"api\"\nversion = \"0.0.0\"\n",

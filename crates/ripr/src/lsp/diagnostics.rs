@@ -2,8 +2,8 @@ use super::component_outcome::{AnalysisComponent, ComponentOutcome};
 use super::config::LspAnalysisConfig;
 use super::gap_artifacts::{
     GapArtifactKind, GapArtifactRejection, GapArtifactValidationContext, bind_portable_command,
-    editor_command_is_safe, validate_gap_artifact, validate_workspace_gap_artifact_report,
-    workspace_path_is_safe,
+    bound_command_spec, bound_editor_command, validate_gap_artifact,
+    validate_workspace_gap_artifact_report, workspace_path_is_safe,
 };
 use super::state::{
     AnalysisFailureKind, AnalysisSnapshot, CommittedDiagnostics, DocumentStalenessReason,
@@ -29,9 +29,7 @@ use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
 #[cfg(test)]
 use crate::domain::RelatedTest;
-use crate::domain::{
-    CommandSpec, DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus,
-};
+use crate::domain::{DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus};
 use crate::output::gap_decision_ledger::{
     DEFAULT_GAP_DECISION_LEDGER_OUT, GapRecord, projection_eligible,
 };
@@ -1060,15 +1058,19 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
     )
     .unwrap_or_else(|| super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE.to_string());
     // #20388: untracked files are the unread input, so the route stages them.
-    // #16992: a deletion-only saved diff gets no base retry.
-    let recovery = if !snapshot.untracked_routed_paths.is_empty() {
-        super::backend::EMPTY_SCOPE_LSP_UNTRACKED_ROUTE
-    } else if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
-        super::backend::deletion_only_scope_disclosure(outcome, requested_base).is_some()
-    }) {
-        super::backend::EMPTY_SCOPE_LSP_DELETION_ROUTE
+    // #16992, #20489: a scope that no base widens gets no base retry.
+    let recovery = if snapshot.untracked_routed_paths.is_empty() {
+        snapshot
+            .analysis_outcome
+            .as_ref()
+            .and_then(|outcome| {
+                super::backend::base_independent_scope_disclosure(outcome, requested_base)
+            })
+            .map_or(super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE, |(_, route)| {
+                route
+            })
     } else {
-        super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE
+        super::backend::EMPTY_SCOPE_LSP_UNTRACKED_ROUTE
     };
     Diagnostic {
         range: Range::default(),
@@ -1250,6 +1252,7 @@ pub(super) enum AnalysisPendingRecovery {
     AnalysisFailed {
         kind: AnalysisFailureKind,
         detail: String,
+        next_step: Option<String>,
     },
 }
 
@@ -1269,12 +1272,20 @@ impl AnalysisPendingRecovery {
     /// instead of answering `unchanged` with stale reason text.
     pub(super) fn payload_identity(&self) -> String {
         match self {
-            Self::AnalysisFailed { kind, detail } => format!(
+            Self::AnalysisFailed {
+                kind,
+                detail,
+                next_step,
+            } => format!(
                 "{}:{}",
                 self.recovery_id(),
                 stable_diagnostic_id(
                     "ripr-analysis-failed-marker-v1",
-                    [kind.as_str(), detail.as_str()]
+                    [
+                        kind.as_str(),
+                        detail.as_str(),
+                        next_step.as_deref().unwrap_or_default()
+                    ]
                 )
             ),
             _ => self.recovery_id().to_string(),
@@ -1292,16 +1303,25 @@ impl AnalysisPendingRecovery {
             Self::RootBlocked(_) => {
                 "Select a single workspace root and restart the language server."
             }
-            Self::AnalysisFailed { detail, .. } => {
+            Self::AnalysisFailed {
+                detail, next_step, ..
+            } => {
                 let detail = detail.trim_end();
                 let separator = if detail.ends_with(['.', '!', '?']) {
                     " "
                 } else {
                     ". "
                 };
-                return format!(
-                    "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr.refresh` to analyze again."
-                );
+                // The bounded detail can end before its remedy, so a step the
+                // server knows works here replaces "that cause" (#21109).
+                return match next_step {
+                    Some(step) => format!(
+                        "The last analysis attempt failed: {detail}{separator}{step} Then save a file or run `ripr.refresh` to analyze again."
+                    ),
+                    None => format!(
+                        "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr.refresh` to analyze again."
+                    ),
+                };
             }
         };
         route.to_string()
@@ -3048,12 +3068,23 @@ fn workspace_analysis_error_diagnostics(
     } else {
         AnalysisFailureKind::AnalysisError
     };
+    let git_timeout = Some(config.git_timeout);
+    let next_step = if kind == AnalysisFailureKind::BaseUnresolvable {
+        crate::analysis::editor_next_step_for_unresolved_base(
+            root,
+            config.base_ref.as_deref(),
+            git_timeout,
+        )
+    } else {
+        crate::analysis::editor_next_step_outside_git(root, git_timeout)
+    };
     // `ripr lsp` takes its root from `initialize`, so a root remedy names
     // the editor workspace instead of the CLI `--root` flag (#16964).
     let message: String = error.with_context("workspace analysis failed").into();
     Err(WorkspaceAnalysisFailure {
         message: crate::analysis::editor_root_remedies(&message),
         kind,
+        next_step,
     })
 }
 
@@ -3064,6 +3095,18 @@ fn workspace_analysis_error_diagnostics(
 pub(super) struct WorkspaceAnalysisFailure {
     pub(super) message: String,
     pub(super) kind: AnalysisFailureKind,
+    pub(super) next_step: Option<String>,
+}
+
+impl WorkspaceAnalysisFailure {
+    /// A failure whose cause no Git fact explains, so it names no step.
+    pub(super) fn new(kind: AnalysisFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind,
+            next_step: None,
+        }
+    }
 }
 
 impl std::fmt::Display for WorkspaceAnalysisFailure {
@@ -3074,10 +3117,7 @@ impl std::fmt::Display for WorkspaceAnalysisFailure {
 
 impl From<String> for WorkspaceAnalysisFailure {
     fn from(message: String) -> Self {
-        Self {
-            message,
-            kind: AnalysisFailureKind::AnalysisError,
-        }
+        Self::new(AnalysisFailureKind::AnalysisError, message)
     }
 }
 
@@ -4357,30 +4397,6 @@ fn regeneration_specs_payload<S: serde::Serialize>(
     }
 }
 
-/// Bind one regeneration command to the selected root (#4001), or `None` when
-/// it is unsafe or names another root. The binder returns an unsafe payload
-/// unchanged, so safety is checked first.
-fn bound_regeneration_command(root: &Path, command: &str) -> Option<String> {
-    editor_command_is_safe(root, command)
-        .then(|| bind_portable_command(root, command))
-        .flatten()
-}
-
-/// The typed regeneration routes with their displays bound to `root` (#4001).
-/// Only the display changes: the argv, working directory and expected writes
-/// stay portable, so relocated checkouts keep one route identity. A spec whose
-/// display cannot be bound, or no longer validates once bound, is left out.
-fn bound_regeneration_specs(root: &Path, specs: &[CommandSpec]) -> Vec<CommandSpec> {
-    specs
-        .iter()
-        .filter_map(|spec| {
-            let mut bound = spec.clone();
-            bound.display = bound_regeneration_command(root, &spec.display)?;
-            bound.validate().is_ok().then_some(bound)
-        })
-        .collect()
-}
-
 fn gap_record_diagnostic_data_with_causal(
     root: &Path,
     ledger_path: &Path,
@@ -4404,11 +4420,14 @@ fn gap_record_diagnostic_data_with_causal(
         .as_ref()
         .map(|specs| specs.regeneration.as_slice())
         .unwrap_or(&[]);
-    let bound_specs = bound_regeneration_specs(root, recorded_specs);
+    let bound_specs = recorded_specs
+        .iter()
+        .filter_map(|spec| bound_command_spec(root, spec))
+        .collect::<Vec<_>>();
     let regeneration_commands = record
         .regeneration_commands
         .iter()
-        .filter_map(|command| bound_regeneration_command(root, command))
+        .filter_map(|command| bound_editor_command(root, command))
         .collect::<Vec<_>>();
     let regeneration_withheld = bound_specs.len() < recorded_specs.len()
         || regeneration_commands.len() < record.regeneration_commands.len();
@@ -4853,6 +4872,11 @@ fn diagnostic_for_finding_with_causal(
                 "preview_actionability".to_string(),
                 preview_actionability_json_value(&actionability),
             );
+        }
+        // RIPR-SPEC-0088: the repair-instructions code action is built from
+        // this packet. Present only when the shared validator accepts it.
+        if let Some(packet) = crate::output::json::typescript_repair_packet_value(finding) {
+            obj.insert("typescript_repair_packet".to_string(), packet);
         }
         if let Some(witness) = DiagnosticWitness::from_finding(finding)
             && let Ok(value) = serde_json::to_value(&witness)
