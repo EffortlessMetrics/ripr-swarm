@@ -325,6 +325,7 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
         "it('a', () => { const x = 3; const r = area(2, x); { const x = 'q'; expect(r).toBe(1); } });",
         "it('a', () => { let x: any = 3; const r = area(2, x); x = 'q'; expect(r).toBe(1); });",
         "it('a', () => { let x = 3; const r = area(2, x); x++; expect(r).toBe(1); });",
+        "it('a', () => { let x: any = 3; const r = area(2, x); x! = 'q'; expect(r).toBe(1); });",
         "it('a', () => { let x: any = 3; const r = area(2, x); ({ x } = { x: 'q' }); expect(r).toBe(1); });",
         "it('a', () => { let x: any = 3; const r = area(2, x); for (x of ['q']) {} expect(r).toBe(1); });",
     ] {
@@ -332,7 +333,7 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
     }
     assert_eq!(
         area(
-            "it('a', () => { let x = 3; const r = area(2, x); const y = x; expect(r).toBe(1); });"
+            "it('a', () => { let x = 3; const r = area(2, x); const o: any = { y: x }; o.x = 9; expect(r).toBe(1); });"
         )?,
         Some("expect(area(10, x)).toBe(expected)".to_string())
     );
@@ -343,24 +344,50 @@ fn the_repair_fits_the_test_it_targets() -> Result<(), String> {
 /// wrong place, as in `area(/a, 10, 2)`.
 #[test]
 fn a_comma_inside_an_argument_does_not_move_the_boundary() -> Result<(), String> {
-    for (first, ready) in [
-        ("/a,b/", false),
-        ("m as Map<A, B>", false),
-        ("`${`p,q`}`", false),
-        ("'a/b,<c'", true),
-        ("{ url: '/a,b' }", true),
-        ("`p,q`", true),
-    ] {
-        let shape = ready_shape(
-            "export function area(k: unknown, w: number): number {",
+    let shape = |arguments: &str, local: bool| {
+        let check = if local {
+            format!("const r = area({arguments}); expect(r).toBe(1);")
+        } else {
+            format!("expect(area({arguments})).toBe(1);")
+        };
+        ready_shape(
+            "export function area(k: unknown, w: number, z?: unknown): number {",
             "if (w < 10) {",
             "if (w <= 10) {",
-            &format!(
-                "{IMPORT}it('a', () => {{ const r = area({first}, 2); expect(r).toBe(1); }});\n"
-            ),
-        )?;
-        let wanted = ready.then(|| format!("expect(area({first}, 10)).toBe(expected)"));
-        assert_eq!(shape, wanted, "{first}");
+            &format!("{IMPORT}it('a', () => {{ {check} }});\n"),
+        )
+    };
+    for local in [true, false] {
+        for first in ["/a,b/", "m as Map<A, B>", "new Map<A, B>()", "`${`p,q`}`"] {
+            assert_eq!(
+                shape(&format!("{first}, 2"), local)?,
+                None,
+                "{first} {local}"
+            );
+        }
+        assert_eq!(shape("1, 2, /a,b/", local)?, None, "{local}");
+        for first in [
+            "'a/b,<c'",
+            "{ url: '/a,b' }",
+            "`p,q`",
+            "`/users/${id}`",
+            "30 / 3",
+            "1 < 2",
+            "/ab/",
+            "new Set<A>()",
+            "(n) => n / 3",
+        ] {
+            assert_eq!(
+                shape(&format!("{first}, 2"), local)?,
+                Some(format!("expect(area({first}, 10)).toBe(expected)")),
+                "{first} {local}"
+            );
+        }
+        assert_eq!(
+            shape("1, 2, new Map<A, B>()", local)?,
+            Some("expect(area(1, 10, new Map<A, B>())).toBe(expected)".to_string()),
+            "{local}"
+        );
     }
     Ok(())
 }

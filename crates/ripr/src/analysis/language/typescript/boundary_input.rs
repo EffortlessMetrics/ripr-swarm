@@ -35,7 +35,6 @@
 //! keeps the packet non-delegatable.
 
 use super::*;
-use oxc_ast_visit::Visit;
 use oxc_parser::Kind;
 use oxc_parser::config::TokensParserConfig;
 
@@ -446,8 +445,7 @@ fn module_admits(
 }
 
 /// [`module_admits`], where `every_call` also asks that the changed line runs
-/// on every call. Without it, the request is for a keyword value, and a module
-/// that binds the name `undefined` itself is refused.
+/// on every call.
 fn module_reads(
     owner: &TypeScriptOwner,
     source: &str,
@@ -461,9 +459,6 @@ fn module_reads(
             .with_config(TokensParserConfig)
             .parse();
         if ret.panicked || !ret.errors.is_empty() {
-            return None;
-        }
-        if !every_call && binds_undefined(&ret.program) {
             return None;
         }
         let tokens: Vec<Tok> = ret
@@ -493,20 +488,6 @@ fn module_reads(
         .then_some(constant)
     })
     .ok()?
-}
-
-/// Whether the module gives the name `undefined` to a value of its own, as in
-/// `function f(value, undefined)`.
-fn binds_undefined(program: &oxc_ast::ast::Program<'_>) -> bool {
-    struct Bindings(bool);
-    impl<'a> Visit<'a> for Bindings {
-        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
-            self.0 |= id.name == "undefined";
-        }
-    }
-    let mut bindings = Bindings(false);
-    bindings.visit_program(program);
-    bindings.0
 }
 
 /// Line-level punctuators, longest first, for [`comparison_has_whole_sides`].

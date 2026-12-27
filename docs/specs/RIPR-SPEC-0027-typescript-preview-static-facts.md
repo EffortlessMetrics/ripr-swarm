@@ -820,8 +820,7 @@ boundary without changing the guards (#4104 E):
   string literal that `<param>` is compared with by `===` or `!==`,
   and `<param>` meets the same rules, the adapter emits
   `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
-  A module whose line is not the diff's new line, or that binds the name
-  `undefined` itself, emits nothing.
+  A module whose line is not the diff's new line emits nothing.
   It says which argument the comparison reads. It does not say that a call with
   either value reaches the comparison. Where a `const` or `let` directly
   followed by the parameter's name stands in a block, or in the head of a `for`

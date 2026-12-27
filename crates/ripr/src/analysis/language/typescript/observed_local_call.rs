@@ -110,9 +110,17 @@ fn any_may_change(test: &TypeScriptTest, names: HashSet<String>) -> bool {
 
         // `h = 4`, `h++`, `[h] = [4]` and `for (h of rows)`.
         fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
-            self.may_change |= target
-                .get_identifier_name()
-                .is_some_and(|name| self.names.contains(name));
+            let name = match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => Some(id.name.as_str()),
+                // `h! = 4`; a member (`row.h = 4`) is another value.
+                _ => target
+                    .get_expression()
+                    .and_then(|typed| match typed.get_inner_expression() {
+                        Expression::Identifier(id) => Some(id.name.as_str()),
+                        _ => None,
+                    }),
+            };
+            self.may_change |= name.is_some_and(|name| self.names.contains(name));
             walk::walk_simple_assignment_target(self, target);
         }
 

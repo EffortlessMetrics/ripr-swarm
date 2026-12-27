@@ -277,9 +277,10 @@ that ineligibility and remains the sole packet-readiness authority.
   observed integer-literal arguments at those positions decide hit or miss,
   and a missed equality boundary is derived by giving the receiver the
   boundary's argument (`discount(50, 100)` becomes `discount(100, 100)`).
-  No call is derived from one with a spread, an escape, or an argument that
-  holds `/`, `<` or the code of a template outside of plain quotes, because its
-  commas may hide the position (`area(/a,b/, 2)`).
+  No call is derived from one with a spread or an escape. A comma that may
+  separate no arguments, in a regular expression, a comment, a template inside a
+  template or type arguments before the boundary's argument (`area(/a,b/, 2)`),
+  fails the packet closed.
   Without that evidence, or without literal arguments at both positions, the
   packet fails closed with the boundary placeholder.
   A dotted member-path boundary (`pricingConfig.discountThreshold`,
