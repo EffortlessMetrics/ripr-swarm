@@ -1947,6 +1947,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         string_at(finding, &["alignment_reason"]),
         python_card_unread_owner_result_field(finding, card),
         python_card_len_only_append_effect(finding, card),
+        python_card_adds_new_error_test(finding, card),
     );
     insert_projection(
         &mut projection_eligibility,
@@ -2035,6 +2036,26 @@ fn python_card_unread_owner_result_field(finding: &Value, card: &Value) -> bool 
         missing_discriminator,
     )
     .is_some()
+}
+
+/// Why a repair that adds a new test for a changed `raise` may start (#22006).
+pub(crate) const PYTHON_NEW_ERROR_TEST: &str = "python_new_error_test_beside_related_test";
+
+/// Whether the card adds a new test for a changed `raise` beside the related
+/// test the producer named for it (#22006). On Windows the command for a nested
+/// project stays at the root, where the project may not import, so none starts.
+fn python_card_adds_new_error_test(finding: &Value, card: &Value) -> bool {
+    string_at(card, &["repair_action"]) == Some("add_new_test")
+        && !string_array_at(finding, &["evidence"])
+            .iter()
+            .any(|line| line.starts_with(crate::domain::WINDOWS_PYTEST_PROJECT_CWD))
+        && string_at(finding, &["probe", "family"]) == Some("error_path")
+        && string_at(card, &["suggested_location", "test_name"]).is_some_and(|name| {
+            string_array_at(finding, &["evidence"])
+                .iter()
+                .filter_map(|line| line.strip_prefix(crate::domain::PYTHON_NEW_TEST_BESIDE))
+                .eq([name])
+        })
 }
 
 /// Whether the card's selected test observes the mutated container only
@@ -2171,6 +2192,7 @@ fn python_agent_packet_eligibility(
     alignment_reason: Option<&str>,
     unread_owner_result_field: bool,
     len_only_append_effect: bool,
+    new_error_test: bool,
 ) -> (bool, &'static str) {
     let ordinary_requirements = repairability == "repairable"
         && has_repair_route
@@ -2184,6 +2206,13 @@ fn python_agent_packet_eligibility(
         );
     }
     match (oracle_alignment, alignment_reason) {
+        // The repair adds a test instead of editing a related one, so what the
+        // related tests check does not matter: the producer established that
+        // none checks an exception and that the named check fails on the code
+        // before the edit (#22006).
+        (_, Some("no_family_relevant_assertion")) if new_error_test => {
+            (true, PYTHON_NEW_ERROR_TEST)
+        }
         // A related row with no family-relevant assertion, or one that now
         // shows a different assertion than the strength-only pick
         // (RIPR-SPEC-0224, #5572), is not an established bounded repair route: the

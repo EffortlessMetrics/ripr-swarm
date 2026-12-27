@@ -2935,13 +2935,20 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
         return EXPOSED_PREVIEW_SAFE_ACTION.to_string();
     }
     if python_repair_card(finding).is_some() {
+        // #22006: the repair adds a test instead of editing the named one.
+        let apply = match crate::output::python_repair_card::python_new_test_beside(finding) {
+            Some(_) => "add the new test the next step below asks for",
+            None => "apply the next step below to the suggested test",
+        };
         if recommend_repair_start {
             // #10709: one recommended route, the by-hand edit named once.
             return format!(
-                "  Safe next action: preview-language evidence is advisory. Recommended: {GAP_REPAIR_START_RECOMMENDATION}; alternative, by hand: apply the next step below to the suggested test and run its verify command before relying on it\n"
+                "  Safe next action: preview-language evidence is advisory. Recommended: {GAP_REPAIR_START_RECOMMENDATION}; alternative, by hand: {apply} and run its verify command before relying on it\n"
             );
         }
-        return "  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it\n".to_string();
+        return format!(
+            "  Safe next action: preview-language evidence is advisory; {apply} and run its verify command before relying on it\n"
+        );
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
         return format!(

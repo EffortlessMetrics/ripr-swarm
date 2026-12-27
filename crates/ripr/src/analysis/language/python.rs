@@ -412,6 +412,7 @@ mod mixin_run_hooks;
 mod module_constants;
 mod module_parse;
 mod nested_result;
+mod new_error_test;
 mod no_behavior;
 mod operand_activation;
 mod oracles;
@@ -2727,6 +2728,7 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let unnamed_uses = new_error_test::UnnamedUses::default();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;
@@ -3252,6 +3254,28 @@ impl PythonAdapter {
                     &changed_test_files,
                     &doctest_prompts,
                 );
+                let index = changed
+                    .added_lines
+                    .partition_point(|added| added.line < line);
+                if let Some(added) = changed.added_lines.get(index)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
+                {
+                    new_error_test::place_beside_related_test(
+                        &mut finding,
+                        &new_error_test::ChangedRaise {
+                            line,
+                            text: &added.text,
+                            old_text: counterparts.get(&line).map(|removed| removed.text.as_str()),
+                            changed: changed_files,
+                            owner,
+                            tests: &all_tests,
+                            sources: &workspace_read.sources,
+                            root: &options.root,
+                            unnamed_uses: &unnamed_uses,
+                            workspace_incomplete,
+                        },
+                    );
+                }
                 publish_production_finding(&mut findings, finding);
             }
             classify::number_colliding_candidates(
