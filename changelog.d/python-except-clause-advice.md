@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: when an edit changes which exceptions an `except` clause names (`except (ValueError, TypeError):` to `except ValueError:`), the advice names the type that changed and asks for a test that raises it. It used to ask for an assertion on the function's output even when the related test had one. It also says the finding may stay after a good test. The class is unchanged (#20890).

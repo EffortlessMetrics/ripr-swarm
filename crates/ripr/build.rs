@@ -13,6 +13,18 @@
 //!    crate unpacked inside some unrelated repository must not borrow that
 //!    repository's HEAD.
 //!
+//! The checkout commit is the commit the build ran at. A release-profile
+//! build, and any build whose inputs differ from that commit, re-runs when
+//! `HEAD` moves. A clean dev or test build does not (#19433): Cargo recompiles
+//! the whole crate whenever this script re-runs, whatever it prints, so
+//! following `HEAD` there cost a full `ripr` build for every commit that
+//! changed no input. Such a build keeps the commit it was built at until an
+//! input file changes on disk, so the binary's bytes are always that
+//! commit's. After commits that change no input, the inputs at `HEAD` are the
+//! same; after a ref is moved without touching the files (`git reset --soft`,
+//! an amend), `HEAD` may differ and the binary still names where it was
+//! built. Touching `build.rs` re-stamps it.
+//!
 //! Anything else leaves the commit empty: unknown is reported as unknown,
 //! never guessed. Both variables are always emitted so an ambient environment
 //! variable of the same name cannot stand in for the record.
@@ -64,6 +76,7 @@ fn main() {
         compiler_record().unwrap_or_default()
     );
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR");
+    let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
     let identity = manifest_dir.as_deref().map(Path::new).and_then(|dir| {
         let vcs_info = dir.join(".cargo_vcs_info.json");
         if vcs_info.is_file() {
@@ -78,7 +91,7 @@ fn main() {
                 .and_then(|text| parse_cargo_vcs_info(&text))
                 .map(|(commit, dirty)| publish_stage_identity(commit, dirty, marker.as_deref()))
         } else {
-            checkout_identity(dir)
+            checkout_identity(dir, is_release)
         }
     });
     let (commit, dirty) = identity.unwrap_or_default();
@@ -87,7 +100,6 @@ fn main() {
     // never serve one such build's results to another. Skip the 58+ MB source
     // digest on non-release profiles (dev/test), where `build_identity` falls
     // back to a per-process identity.
-    let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
     let source_digest = if is_release && (commit.is_empty() || dirty) {
         manifest_dir
             .as_deref()
@@ -201,45 +213,24 @@ fn source_inputs(dir: &Path) -> Vec<&'static str> {
 /// version, lints and profiles, the lockfile, and Cargo configuration.
 const WORKSPACE_INPUTS: [&str; 3] = ["Cargo.toml", "Cargo.lock", ".cargo"];
 
-fn checkout_identity(dir: &Path) -> Option<(String, bool)> {
+/// Whether a build re-runs when the checkout's `HEAD` moves (#19433).
+///
+/// A release build always does, so a released binary names the commit it was
+/// built at. A build whose inputs differ from the commit does too, so
+/// committing those edits re-stamps it clean instead of leaving it marked
+/// dirty. A clean dev or test build does not: it keeps the commit it was
+/// built at until an input changes.
+fn follows_head(is_release: bool, dirty: bool) -> bool {
+    is_release || dirty
+}
+
+fn checkout_identity(dir: &Path, is_release: bool) -> Option<(String, bool)> {
     git(dir, &["ls-files", "--error-unmatch", "--", "Cargo.toml"])?;
     let commit = git(dir, &["rev-parse", "--verify", "HEAD"])?;
     if !is_full_commit_id(&commit) {
         return None;
     }
-    // Re-run when HEAD moves and when an input the dirty flag covers changes.
-    // A detached commit rewrites HEAD; a branch commit rewrites that branch's
-    // loose ref (created in its directory when the branch was packed-only);
-    // pack-refs rewrites packed-refs; a reftable repository rewrites its
-    // table directory. Other branches are not watched, so creating or
-    // deleting them does not rebuild ripr. Only existing paths are emitted:
-    // Cargo treats a missing path as always changed.
-    let mut watched: Vec<PathBuf> = ["HEAD", "packed-refs", "reftable"]
-        .into_iter()
-        .filter_map(|name| git(dir, &["rev-parse", "--git-path", name]))
-        .map(|path| dir.join(path))
-        .collect();
-    if let Some(branch) = git(dir, &["symbolic-ref", "-q", "HEAD"])
-        && let Some(path) = git(dir, &["rev-parse", "--git-path", &branch])
-    {
-        let path = dir.join(path);
-        watched.extend(if path.exists() {
-            Some(path)
-        } else {
-            path.parent().map(Path::to_path_buf)
-        });
-    }
     let sources = source_inputs(dir);
-    watched.extend(sources.iter().map(|source| dir.join(source)));
-    let top = git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
-    watched.extend(
-        top.iter()
-            .flat_map(|top| WORKSPACE_INPUTS.iter().map(move |input| top.join(input))),
-    );
-    for path in watched.iter().filter(|path| path.exists()) {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
-
     let top_inputs: Vec<String> = WORKSPACE_INPUTS
         .iter()
         .map(|input| format!(":(top){input}"))
@@ -251,10 +242,55 @@ fn checkout_identity(dir: &Path) -> Option<(String, bool)> {
         "--untracked-files=normal",
         "--",
     ];
-    status.extend(sources);
+    status.extend(sources.iter().copied());
     status.extend(top_inputs.iter().map(String::as_str));
-    let dirty = !git(dir, &status)?.is_empty();
-    Some((commit, dirty))
+    // A status that cannot be read leaves the build unidentified. Treat it
+    // as dirty for the watch list, so the refs stay watched and a later
+    // commit retries it.
+    let dirty = git(dir, &status).map(|changes| !changes.is_empty());
+
+    // Always re-run when an input the dirty flag covers changes. Only
+    // existing paths are emitted: Cargo treats a missing path as always
+    // changed.
+    let mut watched: Vec<PathBuf> = sources.iter().map(|source| dir.join(source)).collect();
+    let top = git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
+    watched.extend(
+        top.iter()
+            .flat_map(|top| WORKSPACE_INPUTS.iter().map(move |input| top.join(input))),
+    );
+    if follows_head(is_release, dirty.unwrap_or(true)) {
+        // A detached commit rewrites HEAD; a branch commit rewrites that
+        // branch's loose ref; pack-refs rewrites packed-refs; a reftable
+        // repository rewrites its table directory; every update of HEAD,
+        // through a branch or not, appends to its reflog. Other branches'
+        // refs are not watched, except while this branch has no loose ref:
+        // then its nearest existing directory is, and branch changes under
+        // it re-run the script too.
+        watched.extend(
+            ["HEAD", "logs/HEAD", "packed-refs", "reftable"]
+                .into_iter()
+                .filter_map(|name| git(dir, &["rev-parse", "--git-path", name]))
+                .map(|path| dir.join(path)),
+        );
+        if let Some(branch) = git(dir, &["symbolic-ref", "-q", "HEAD"])
+            && let Some(path) = git(dir, &["rev-parse", "--git-path", &branch])
+        {
+            // A packed-only branch has no loose ref, and one named
+            // `topic/x` may have no `topic` directory either. The next
+            // commit creates them inside the nearest directory that does
+            // exist, so watch that one: the reflog can be turned off.
+            let path = dir.join(path);
+            watched.extend(
+                path.ancestors()
+                    .find(|path| path.exists())
+                    .map(Path::to_path_buf),
+            );
+        }
+    }
+    for path in watched.iter().filter(|path| path.exists()) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    Some((commit, dirty?))
 }
 
 /// Run `git` in `dir` and return its trimmed stdout, or `None` when it cannot
