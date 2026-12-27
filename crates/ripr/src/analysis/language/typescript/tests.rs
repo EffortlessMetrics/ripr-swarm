@@ -22982,6 +22982,7 @@ mod table_loop_tests;
 mod tape_assertion_options_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
+mod type_check_files_tests;
 mod typed_loose_equality_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
