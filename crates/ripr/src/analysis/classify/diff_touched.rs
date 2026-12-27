@@ -101,9 +101,11 @@ impl ChangedLineCounts {
                         continue;
                     }
                     match words.peek() {
-                        // `r#name`: the word after the raw marker.
+                        // `fn r(` or `fn r#name(`: the split drops the `#`,
+                        // so both words count.
                         Some(&"r") => {
                             words.next();
+                            removed_functions.insert("r".to_string());
                             removed_functions.extend(words.peek().map(ToString::to_string));
                         }
                         Some(name) => {

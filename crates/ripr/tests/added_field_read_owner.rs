@@ -260,6 +260,17 @@ fn a_name_that_answered_before_the_diff_is_not_credited() -> Result<(), String> 
     check(
         &[
             // The test passes on both versions of each of these.
+            Row {
+                name: "moved method named like the raw identifier marker",
+                implementor: "Item",
+                owner: "+    pub fn r(&self) -> u64 {\n+        self.size\n+    }",
+                beside: "-impl Item {
+-    pub fn r(&self) -> u64 {
+-        self.cap - 3
+-    }
+-}",
+                test: "assert_eq!(Item { size: 2, cap: 5, name: \"ab\".to_string() }.r(), 2);",
+            },
             row(
                 "changed getter whose fields agree",
                 "Item",
