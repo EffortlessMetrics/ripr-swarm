@@ -679,6 +679,15 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
     let early = raising("with pytest.raises(ValueError):\n    pick([1, 2, 3, 4, 5, \"bad\"])");
     let found = finding(source, "", line, &(five.clone() + &early))?;
     assert_eq!(class(&found), "weakly_exposed");
+    // No test can assert a result on a side that raises, however it raises.
+    for out in ["return abort()", "return xs[10]", "assert False"] {
+        let source = format!(
+            "def pick(xs):\n    print(\"pick\")\n    if len(xs) <= 5:\n        return \"big\"\n    {out}\n"
+        );
+        let six = raising("with pytest.raises(Exception):\n    CALL");
+        let found = finding(&source, "", line, &(five.clone() + &six))?;
+        assert_eq!(class(&found), "exposed", "{out}: {}", missing(&found));
+    }
     // Only the other argument is unread: this call enters.
     let source = "def pick(xs, mode=\"1\"):\n    if len(xs) <= 5:\n        return mode\n    return \"small\"\n";
     let first = asserts(&[(FIVE, "1")]);

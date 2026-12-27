@@ -216,9 +216,9 @@ struct LengthGuard {
     /// A step above the condition may raise (`int(x)`, `n += 1`), so a test
     /// that expects an exception may never get to the condition.
     may_raise_first: bool,
-    /// A `raise` stands below the condition and outside its body, so a call
-    /// that stays out may raise there.
-    raises_when_out: bool,
+    /// Some code below the condition and outside its body may raise, so a call
+    /// that stays out may have no result to assert.
+    out_may_raise: bool,
     /// The diff inserts the whole arm and its comparison is strict, so the
     /// length at the bound runs the old code (`inserted_guard.rs`, #21929).
     entering_is_enough: bool,
@@ -377,12 +377,12 @@ impl LengthGuard {
                     .map(|(first, last)| first.range().start()..last.range().end());
             }
         });
-        let mut raises_when_out = false;
+        let mut out_may_raise = false;
         visit_statements(&function.body, &mut |stmt| {
             let start = stmt.range().start();
-            raises_when_out |= matches!(stmt, Stmt::Raise(_))
-                && start > condition_start
-                && !arm.as_ref().is_some_and(|arm| arm.contains(&start));
+            out_may_raise |= start > condition_start
+                && !arm.as_ref().is_some_and(|arm| arm.contains(&start))
+                && !cannot_raise(stmt);
         });
         Some(Self {
             parameter: parameter.to_string(),
@@ -390,7 +390,7 @@ impl LengthGuard {
             old,
             earlier,
             may_raise_first,
-            raises_when_out,
+            out_may_raise,
             entering_is_enough: false,
             arm_is_new: false,
             settled: Vec::new(),
@@ -594,6 +594,33 @@ fn is_plain_start(value: &Expr) -> bool {
         Expr::List(list) => list.elts.is_empty(),
         Expr::Tuple(tuple) => tuple.elts.is_empty(),
         Expr::Dict(dict) => dict.keys.is_empty() && dict.values.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether a statement, without its nested blocks, plainly cannot raise. False
+/// for anything not listed: a call, an index or arithmetic may.
+fn cannot_raise(stmt: &Stmt) -> bool {
+    fn plain(expr: &Expr) -> bool {
+        match expr {
+            Expr::Constant(_) | Expr::Name(_) => true,
+            Expr::List(list) => list.elts.iter().all(plain),
+            Expr::Tuple(tuple) => tuple.elts.iter().all(plain),
+            _ => false,
+        }
+    }
+    match stmt {
+        Stmt::Pass(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
+        Stmt::Return(result) => result.value.as_deref().is_none_or(plain),
+        Stmt::Expr(alone) => plain(&alone.value),
+        Stmt::Assign(assign) => {
+            plain(&assign.value)
+                && assign
+                    .targets
+                    .iter()
+                    .all(|target| matches!(target, Expr::Name(_)))
+        }
+        Stmt::If(each) => plain(&each.test) || LengthTest::read(&each.test).is_some(),
         _ => false,
     }
 }
@@ -941,10 +968,10 @@ pub(super) fn evidence(
             .iter()
             .filter(|candidate| never_runs(candidate.test).is_none())
         {
-            // The exception may come from above the condition, unless the side
-            // that stays out raises too.
+            // The exception comes from above the condition when the side that
+            // stays out cannot raise. That side then has a result to assert.
             let raises = may_expect_an_exception(candidate.test)
-                && (!guard.may_raise_first || guard.raises_when_out);
+                && (!guard.may_raise_first || guard.out_may_raise);
             let empty = lines_asserted_empty(
                 candidate.test,
                 &candidate_call_names(owner, candidate, method_call),
