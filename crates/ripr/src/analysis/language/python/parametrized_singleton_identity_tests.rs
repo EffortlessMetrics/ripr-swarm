@@ -120,6 +120,21 @@ fn dynamic_argvalues_keep_is_expect_weak() {
 }
 
 #[test]
+fn a_local_name_on_the_value_side_keeps_is_expect_weak() {
+    let strengths = oracle_strengths(
+        DEFAULT_DECORATORS,
+        "    got = parse(value)\n    assert got is expect\n",
+    );
+    assert_eq!(strengths, vec![WEAK]);
+}
+
+#[test]
+fn a_parametrize_name_compared_to_itself_stays_weak() {
+    let strengths = oracle_strengths(DEFAULT_DECORATORS, "    assert expect is expect\n");
+    assert_eq!(strengths, vec![WEAK]);
+}
+
+#[test]
 fn a_rebound_parametrize_name_stays_weak() {
     let strengths = oracle_strengths(
         DEFAULT_DECORATORS,

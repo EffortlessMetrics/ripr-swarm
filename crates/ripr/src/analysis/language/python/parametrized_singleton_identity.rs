@@ -67,22 +67,41 @@ fn parametrized_singleton_param(
     else {
         return None;
     };
-    let param = match (compare.left.as_ref(), right) {
-        (Expr::Name(name), other) | (other, Expr::Name(name))
-            if !is_singleton_literal_expr(other) =>
-        {
-            name.id.as_str()
+    let left = compare.left.as_ref();
+    let left_param = param_name(left)
+        .filter(|name| settled_parametrize_name(name, cases, takes_value, function_text));
+    let right_param = param_name(right)
+        .filter(|name| settled_parametrize_name(name, cases, takes_value, function_text));
+    match (left_param, right_param) {
+        (Some(left), Some(right)) if left == right => None,
+        (Some(_), Some(_)) => None,
+        (Some(param), None) if !is_singleton_literal_expr(right) && param_name(right).is_none() => {
+            Some(param.to_string())
         }
-        _ => return None,
-    };
-    if !cases.binds(param)
-        || !takes_value(param)
-        || binds_by_walrus(function_text, param)
-        || function_text.contains(":=")
-    {
-        return None;
+        (None, Some(param)) if !is_singleton_literal_expr(left) && param_name(left).is_none() => {
+            Some(param.to_string())
+        }
+        _ => None,
     }
-    Some(param.to_string())
+}
+
+fn param_name(expr: &Expr) -> Option<&str> {
+    let Expr::Name(name) = expr else {
+        return None;
+    };
+    Some(name.id.as_str())
+}
+
+fn settled_parametrize_name(
+    name: &str,
+    cases: &PythonParametrizeCases,
+    takes_value: &impl Fn(&str) -> bool,
+    function_text: &str,
+) -> bool {
+    cases.binds(name)
+        && takes_value(name)
+        && !binds_by_walrus(function_text, name)
+        && !function_text.contains(":=")
 }
 
 fn is_singleton_literal_expr(expr: &Expr) -> bool {
