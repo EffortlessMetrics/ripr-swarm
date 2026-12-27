@@ -401,6 +401,7 @@ mod mixin_run_hooks;
 mod module_constants;
 mod module_parse;
 mod nested_result;
+mod new_error_test;
 mod no_behavior;
 mod operand_activation;
 mod oracles;
@@ -3057,6 +3058,23 @@ impl PythonAdapter {
                         &changed_test_files,
                         &doctest_prompts,
                     );
+                    if let Some(owner) =
+                        owner_for_changed_line(&changed.path, added.line, &all_owners)
+                    {
+                        new_error_test::place_beside_related_test(
+                            &mut finding,
+                            &new_error_test::ChangedRaise {
+                                line: added.line,
+                                text: &added.text,
+                                old_text: old_line_text,
+                                changed,
+                                owner,
+                                tests: &all_tests,
+                                sources: &workspace_read.sources,
+                                workspace_incomplete,
+                            },
+                        );
+                    }
                     publish_production_finding(&mut findings, finding);
                 }
             }

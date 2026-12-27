@@ -509,7 +509,11 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     }
     if let Some(placement) = repair_placement_from_evidence(finding) {
         out.push_str(&format!("  Suggested test file: {}\n", placement.test_file));
-        out.push_str(&format!("  Suggested test: {}\n", placement.test_name));
+        let label = match crate::output::python_repair_card::python_new_test_beside(finding) {
+            Some(_) => "Add a new test beside",
+            None => "Suggested test",
+        };
+        out.push_str(&format!("  {label}: {}\n", placement.test_name));
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  Test node: {node_id}\n"));
         }

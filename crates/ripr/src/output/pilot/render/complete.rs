@@ -3891,6 +3891,7 @@ fn capitalized(text: &str) -> String {
 fn repair_action_label(action: &str) -> &'static str {
     match action {
         "strengthen_existing_test" => "strengthen",
+        "add_new_test" => "add a new test beside",
         _ => "add or strengthen",
     }
 }
