@@ -44,6 +44,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Run-scoped #5830 caller-walk memo, shared across all probes;
     /// `None` (unit-test contexts) walks per probe.
     pub owner_caller_names: Option<&'a super::super::classifier::OwnerCallerNames>,
+    /// The production declarations the diff changes (#20854). `None`
+    /// (unit-test contexts) reads every expected side as unmoved.
+    pub moved_expectations: Option<&'a super::MovedExpectations>,
     /// Tests the diff adds or changes (#8387); ranking only. `None`
     /// (unit-test contexts) ranks nothing first.
     pub diff_touched: Option<&'a super::DiffTouchedTests>,
@@ -105,6 +108,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// establishes. Gives the change a return-value sink and decides its
     /// infection; `None` keeps the ordinary reading.
     pub unary_tail: Option<super::UnaryTailChange>,
+    /// #20541: the constant the changed comparison names, when the diff also
+    /// moves its value.
+    pub moved_constant: Option<super::MovedConstant>,
     /// #14816: one `if` condition replaced by a literal `true`/`false`,
     /// with the base-side owner the diff establishes. Decides the
     /// predicate's infection by folding both versions; `None` keeps the
@@ -118,6 +124,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     pub owner_baseline: Option<super::OwnerBaseline>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
+    /// #21357: the test that notices a changed match arm's value.
+    #[cfg(feature = "lang-rust")]
+    pub arm_value_flow: Option<super::ArmValueFlow>,
     /// #14387: the diff's old text of the probe's line when that line is the
     /// owner's only changed line (one replaced line, nothing else added or
     /// removed inside the owner). `None` when the diff is not at hand or
@@ -131,6 +140,10 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// #20375: the diff of the owner's file. `None` when it is not at hand.
+    pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
+    /// #20375: the files the diff changes. `None` when they are not at hand.
+    pub changed_files: Option<&'a super::ChangedRustFiles>,
     /// #19190: the owner's text before the diff up to the probe's line, rebuilt
     /// by putting each added line there back to the removed line it replaces;
     /// later lines keep their new text. `None` when the diff is not at hand,
@@ -141,6 +154,14 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #19572: no diff line after the probe's field line changed inside the
     /// owner, so the rebuilt old owner's suffix matches the new one.
     pub owner_suffix_unchanged: bool,
+    /// #19562: the owner's whole text before the diff, when the diff shows
+    /// all of it: every added line inside the owner replaces one removed line
+    /// (the diff's positional pairing) and no removed line inside it replaces
+    /// nothing. `None` when the diff is not at hand, the probe's line is the
+    /// owner's only change, or the old owner has a different shape. Unlike
+    /// `owner_old_body` it covers lines after the probe's line too, since the
+    /// bare-call closed reader reads guards and the tail.
+    pub owner_old_whole_body: Option<String>,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -197,6 +218,7 @@ impl<'a> ProbeContext<'a> {
             implicit_expansion: None,
             unseen_reach_names: None,
             owner_caller_names: None,
+            moved_expectations: None,
             diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
@@ -212,16 +234,22 @@ impl<'a> ProbeContext<'a> {
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,
+            moved_constant: None,
             literal_condition: None,
             guarded_return_exposed: false,
             owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
+            #[cfg(feature = "lang-rust")]
+            arm_value_flow: None,
             owner_sole_change: None,
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
+            owner_file_diff: None,
+            changed_files: None,
             owner_old_body: None,
             owner_suffix_unchanged: false,
+            owner_old_whole_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             whole_body_tail_unpaired: false,
@@ -282,9 +310,21 @@ impl<'a> ProbeContext<'a> {
 
     pub(in crate::analysis) fn owner_may_be_reached_unseen(&self, owner: &FunctionSummary) -> bool {
         match self.unseen_reach_names {
-            Some(names) => names.may_reach_unseen(owner),
+            Some(names) => names.may_be_entered_unseen(owner, self.index),
             None => super::owner_may_be_reached_unseen(owner, self.index),
         }
+    }
+
+    /// The callers that alone lead to `owner` when no test can run any of
+    /// them, and the owner is not one no source names.
+    pub(in crate::analysis) fn uncalled_callers(
+        &self,
+        owner: &FunctionSummary,
+    ) -> Option<super::UncalledChain> {
+        let names = self.unseen_reach_names?;
+        names
+            .may_reach_unseen(owner)
+            .then(|| names.uncalled_chain(owner, self.index))?
     }
 
     pub(in crate::analysis) fn owner_runs_through_language_dispatch(
@@ -303,6 +343,15 @@ impl<'a> ProbeContext<'a> {
         test_value_facts: &'a TestValueFacts,
     ) -> Self {
         self.test_value_facts = Some(test_value_facts);
+        self
+    }
+
+    /// Share the run's moved production declarations (#20854).
+    pub(in crate::analysis) fn with_moved_expectations(
+        mut self,
+        moved: &'a super::MovedExpectations,
+    ) -> Self {
+        self.moved_expectations = Some(moved);
         self
     }
 

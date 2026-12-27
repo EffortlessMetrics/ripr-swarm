@@ -173,6 +173,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
+        screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
@@ -12862,6 +12863,63 @@ fn ts_input_class_dropped_trim_without_padded_input_downgrades() -> Result<(), S
     Ok(())
 }
 
+/// The literal mask writes one space per character, so a multi-byte
+/// character in a string moved every later offset: `日本` on the changed
+/// line stopped the TypeScript analysis or read the wrong operand. The same
+/// change must read the same with either text.
+#[test]
+fn ts_input_class_reads_past_non_ascii_text_on_the_changed_line() -> Result<(), String> {
+    let class = |owner_line: &str, old: &str, new: &str, call: &str| {
+        let owner_src = format!("{owner_line}\n{new}\n}}\n");
+        let test_src = format!(
+            "import {{ f }} from \"./owner\";\ntest(\"t\", () => {{ expect({call}).toBe(\"x\"); }});\n"
+        );
+        let owners = extract_owners(Path::new("owner.ts"), &owner_src);
+        let tests = extract_tests(Path::new("owner.test.ts"), &test_src);
+        classify_change_with_alias_state(
+            Path::new("owner.ts"),
+            2,
+            new,
+            Some(old),
+            &owners,
+            &tests,
+            None,
+            &ReExportIndex::empty(),
+            None,
+            None,
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("expected a finding for {new}"))
+    };
+    for label in ["ab", "日本", "é", "👩‍👧"] {
+        let nullish = class(
+            "export function f(delimiter?: string): string {",
+            &format!("  return join(\"{label}\", delimiter ?? \" \");"),
+            &format!("  return join(\"{label}\", delimiter || \" \");"),
+            "f(\"-\")",
+        )?;
+        assert!(
+            matches!(nullish, ExposureClass::WeaklyExposed),
+            "`??` to `||` after \"{label}\" got {nullish:?}"
+        );
+        let destructured = class(
+            "export function f(options: Options): string {",
+            &format!(
+                "  const {{ mode = \"{label}\", size = 1 }} = options; return show(mode, size);"
+            ),
+            &format!(
+                "  const {{ mode = \"{label}\", size = 2 }} = options; return show(mode, size);"
+            ),
+            "f({ mode: \"m\", size: 5 })",
+        )?;
+        assert!(
+            matches!(destructured, ExposureClass::WeaklyExposed),
+            "a default after \"{label}\" got {destructured:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #15285 control: a padded input discriminates a dropped `.trim()`.
 #[test]
 fn ts_input_class_dropped_trim_with_padded_input_stays_exposed() -> Result<(), String> {
@@ -22784,6 +22842,7 @@ mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;
+mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
 mod class_receiver_overclaim_tests;
@@ -22811,6 +22870,7 @@ mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
+mod default_object_local_write_tests;
 mod default_object_member_tests;
 mod default_parameter_witness_tests;
 mod derived_operand_tests;
@@ -22870,6 +22930,7 @@ mod module_const_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;
+mod module_value_import_reader_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
@@ -22898,6 +22959,7 @@ mod registration_table_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
+mod result_reach_tests;
 mod rethrow_catch_tests;
 mod returned_closure_count_tests;
 mod returned_dataflow_tests;
@@ -22907,6 +22969,7 @@ mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
 mod runner_test_include_tests;
+mod runtime_skip_tests;
 mod scope_receiver_tests;
 mod self_name_import_static_unknown_tests;
 mod spec0243_owner_tests;
@@ -22916,6 +22979,7 @@ mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
 mod table_loop_tests;
+mod tape_assertion_options_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
 mod typed_loose_equality_tests;
@@ -24017,4 +24081,35 @@ fn verify_route_follows_the_package_that_can_run_the_related_test() -> Result<()
         let _ = std::fs::remove_dir_all(&root);
     }
     Ok(())
+}
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn names_are_read_after_a_wide_character() {
+    let space = '\u{3000}';
+    let text = format!("x{space}limit < n");
+    let at = text.find('<').unwrap_or_default();
+    assert_eq!(
+        super::probe_shape::comparison_operand_before(&text, at),
+        Some("limit".to_string())
+    );
+    assert!(super::module_value_reads::is_member_dot("→other."));
+    assert!(!super::module_value_reads::is_member_dot("→1."));
+    assert!(super::effect_target::own_spy_stays_in_assertions(
+        &format!("const spy = make();{space}expect(spy);"),
+        "spy"
+    ));
+    assert!(!super::module_entries::hands_this_out(&format!(
+        "const handler = this[type];{space}handler.call(this)"
+    )));
+}
+
+/// #17514: a source line is cut to its length limit between two characters.
+#[test]
+fn a_long_source_line_is_cut_between_characters() {
+    for pad in 0..4 {
+        let line = format!("{}{}", "a".repeat(pad), "日".repeat(80));
+        let cut = super::bun_bridge::source_line_at_offset(&line, 0);
+        assert!(cut.ends_with("日...") && cut.len() <= 163, "{cut}");
+    }
 }

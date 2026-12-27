@@ -5,7 +5,8 @@
 //! names `config`, so comparing names cannot see that. This read credits an
 //! owner only when nothing in it, or in the functions of its file that it
 //! names, can leave the file: a call must be of such a function or of a
-//! builtin. An attribute, an imported name, a decorator, a `with`, a nested
+//! builtin, or a method that only the builtin value types have here
+//! (`text.strip()`, #20401). Any other attribute, an imported name, a decorator, a `with`, a nested
 //! definition and any other shape refuse.
 //!
 //! Builtins and operators also run code a value brings along: `map(fs, [x])`
@@ -20,7 +21,7 @@ use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Builtins that can bind or change a name no statement shows.
-const REBINDING_BUILTINS: &[&str] = &[
+pub(super) const REBINDING_BUILTINS: &[&str] = &[
     "__import__",
     "delattr",
     "eval",
@@ -69,6 +70,49 @@ const BUILTINS: &[&str] = &[
     "zip",
 ];
 
+/// Methods of `str`, `list`, `dict` and the other builtin values that call
+/// nothing they are given. Every value here starts as a literal, so the
+/// receiver is one of those types.
+const VALUE_METHODS: &[&str] = &[
+    "append",
+    "capitalize",
+    "casefold",
+    "copy",
+    "count",
+    "endswith",
+    "extend",
+    "find",
+    "get",
+    "index",
+    "isalnum",
+    "isalpha",
+    "isdigit",
+    "islower",
+    "isspace",
+    "isupper",
+    "items",
+    "join",
+    "keys",
+    "lower",
+    "lstrip",
+    "partition",
+    "pop",
+    "replace",
+    "rfind",
+    "rpartition",
+    "rsplit",
+    "rstrip",
+    "split",
+    "splitlines",
+    "startswith",
+    "strip",
+    "swapcase",
+    "title",
+    "upper",
+    "values",
+    "zfill",
+];
+
 /// Whether `owner`, a function at the top level of `source`, runs only code
 /// written in `source` and builtins, on values the file itself writes. A test
 /// file that assigns one of the file's names from outside refuses.
@@ -76,11 +120,28 @@ pub(super) fn stays_in_own_file(owner: &PythonOwner, source: &str, test: &Python
     let Ok(ast::Mod::Module(module)) = parse_module_result(&owner.file, source) else {
         return false;
     };
-    let assigned = &test.constant_rebinding.attributes;
-    File::read(&module.body).is_some_and(|file| {
-        !assigned.iter().any(|name| file.bound.contains_key(name))
-            && file.function_stays(&owner.name, &mut BTreeSet::new())
-    })
+    OwnFile::read(owner, &module.body).is_some_and(|file| file.stays_for(test))
+}
+
+/// What [`stays_in_own_file`] asks of the owner's file, read once for every
+/// test: the names the file binds, when the owner keeps to it.
+pub(super) struct OwnFile {
+    bound: BTreeSet<String>,
+}
+
+impl OwnFile {
+    pub(super) fn read(owner: &PythonOwner, body: &[Stmt]) -> Option<Self> {
+        let file = File::read(body)?;
+        file.function_stays(&owner.name, &mut BTreeSet::new())
+            .then(|| Self {
+                bound: file.bound.into_keys().collect(),
+            })
+    }
+
+    pub(super) fn stays_for(&self, test: &PythonTest) -> bool {
+        let assigned = &test.constant_rebinding.attributes;
+        !assigned.iter().any(|name| self.bound.contains(name))
+    }
 }
 
 /// Whether the test's body calls `owner` by its name, and only with literals:
@@ -295,8 +356,13 @@ impl<'a> File<'a> {
                     let name = func.id.as_str();
                     self.functions.contains_key(name) || self.is_builtin(name)
                 }
+                // Judged as an attribute, below.
+                Expr::Attribute(_) => true,
                 _ => false,
             },
+            Expr::Attribute(node) => {
+                node.ctx == ExprContext::Load && VALUE_METHODS.contains(&node.attr.as_str())
+            }
             Expr::Name(node) if node.ctx == ExprContext::Load => {
                 let name = node.id.as_str();
                 if self.functions.contains_key(name) {
@@ -307,7 +373,7 @@ impl<'a> File<'a> {
                     || self.is_builtin(name)
             }
             Expr::Lambda(node) => defaults(&node.args).all(is_literal),
-            Expr::Attribute(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
+            Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
             _ => true,
         }
     }

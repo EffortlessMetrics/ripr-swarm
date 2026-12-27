@@ -21,16 +21,18 @@
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
 pub(crate) mod adapter;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
 #[cfg(feature = "lang-python")]
 mod python;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-mod read_limit_disclosure;
+use ripr_contract::analysis::read_limit_disclosure;
 pub(crate) mod registered_edge_evidence;
 pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
-mod router;
+use ripr_contract::analysis::router;
 mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
@@ -40,13 +42,17 @@ mod typescript;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod unparsed_test_files;
 #[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::committed_snapshot_strengths;
+#[cfg(all(test, feature = "lang-typescript"))]
 pub(crate) use typescript::{
     BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
     TypeScriptBunBridgeConfidence, TypeScriptBunBridgeHint,
     build_registered_edge_evidence_line_for_profile,
 };
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::{NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call};
+pub(crate) use typescript::{
+    NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
+};
 
 pub(crate) use adapter::{
     LanguageAdapter, LanguageDiffResult, LanguageRepoResult, PreviewFactCacheStats,

@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/tests/uncalled_chain_reach.rs::a_step_behind_an_untested_function_has_no_test_path",
+  "crates/ripr/tests/uncalled_chain_reach.rs::functions_that_only_call_each_other_have_no_test_path",
+  "crates/ripr/tests/uncalled_chain_reach.rs::a_caller_that_something_else_can_run_keeps_reach_undecided",
+]
+code = ["crates/ripr/src/analysis/classify/uncalled_chain.rs"]

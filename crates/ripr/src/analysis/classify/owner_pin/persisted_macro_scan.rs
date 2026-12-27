@@ -1,7 +1,10 @@
 //! Cross-run reuse of one file's workspace macro-site scan (#11613).
 //!
 //! [`scan_macro_sites`](super::scan_macro_sites) asks
-//! [`trusted_macro_binding_site_sets`] for each candidate file on every run.
+//! [`trusted_macro_binding_site_sets`] for each candidate file on every run,
+//! and the narrowed run's withheld-file fold
+//! ([`WithheldMacroBindings::absorb_with_stored_scans`](super::WithheldMacroBindings::absorb_with_stored_scans))
+//! asks it for every file it withholds (#13754), under its own name inputs.
 //! That parse and walk is a pure function of the file text, the name inputs
 //! and the answers of its three context questions: whether a root names a
 //! workspace package, whether a `mod` declaration resolved and whether a
@@ -135,6 +138,32 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
         let _ = cache.store_new(&key, &stored);
     }
     (union, singletons)
+}
+
+/// [`trusted_macro_binding_sites`](crate::analysis::syntax::trusted_macro_binding_sites),
+/// served from `cache` when a stored scan replays exactly. A file that cannot
+/// bind any of `names` is answered without a cache read.
+pub(in crate::analysis::classify) fn stored_macro_binding_sites(
+    cache: Option<&RepoMacroSiteScanCache>,
+    source: &str,
+    packages: &BTreeSet<String>,
+    names: &[&str],
+    module_resolved: &dyn Fn(usize, &str) -> bool,
+    drop_in_verified: &dyn Fn(&str) -> bool,
+) -> Sites {
+    if !crate::analysis::syntax::macro_binding_scan_needed(source, names) {
+        return Sites::new();
+    }
+    trusted_macro_binding_site_sets_reused(
+        cache,
+        source,
+        packages,
+        names,
+        &[],
+        module_resolved,
+        drop_in_verified,
+    )
+    .0
 }
 
 /// Whether every recorded question gets its recorded answer now.

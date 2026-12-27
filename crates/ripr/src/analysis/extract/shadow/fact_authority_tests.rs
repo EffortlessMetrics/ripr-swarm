@@ -7,6 +7,7 @@ fn binding(line: usize, name: &str) -> LetBindingFact {
         line,
         name: name.to_string(),
         shadow_after_offset: 0,
+        scope_end: None,
     }
 }
 
@@ -41,6 +42,7 @@ fn fact_let_shadow_is_first_matching_offset_and_positional() {
             line,
             name: name.to_string(),
             shadow_after_offset,
+            scope_end: None,
         }
     }
     let bindings = vec![
@@ -360,7 +362,7 @@ fn scoped_shadow_sees_nested_delimiters_inside_match_arm_patterns() {
 
 #[test]
 fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
-    use crate::analysis::classify::test_body_shadows_owner;
+    use crate::analysis::classify::test_shadows_owner;
     use crate::analysis::facts::{CallFact, SharedFactSlice, TestSummary};
     use std::path::PathBuf;
 
@@ -385,7 +387,7 @@ fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
         generated: None,
     };
     assert!(
-        !test_body_shadows_owner(&test, "kb"),
+        !test_shadows_owner(&test, "kb"),
         "lexical fallback must not treat owner between match blocks as bound"
     );
 
@@ -396,7 +398,7 @@ fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
         ..test
     };
     assert!(
-        test_body_shadows_owner(&shadowed, "kb"),
+        test_shadows_owner(&shadowed, "kb"),
         "negative control: a real match-arm binding must still shadow the whole body"
     );
 }
@@ -410,6 +412,7 @@ fn an_unrecovered_call_offset_fails_closed_on_the_bindings_own_line() {
         line: 4,
         name: "owner".to_string(),
         shadow_after_offset: 40,
+        scope_end: None,
     }];
     assert!(!fact_body_shadows_callee_at_line(
         &[],
@@ -432,6 +435,7 @@ fn the_body_tells_an_initializer_from_a_call_after_the_let_on_one_line() {
             line: 1,
             name: "owner".to_string(),
             shadow_after_offset: u32::try_from(after).unwrap_or(0),
+            scope_end: None,
         }];
         ShadowAuthority::ParserBodyFacts {
             nested_fn_names: &[],
@@ -486,6 +490,7 @@ fn a_let_that_ends_on_the_call_line_defeats_a_call_known_only_by_line() {
         line: 1,
         name: "score".to_string(),
         shadow_after_offset: u32::try_from(after).unwrap_or(0),
+        scope_end: None,
     }];
     let parsed = ShadowAuthority::ParserBodyFacts {
         nested_fn_names: &[],

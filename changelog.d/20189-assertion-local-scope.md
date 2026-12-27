@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that binds one name twice (a second `let p`, also in a block, a closure or a macro argument) no longer reads `exposed` for a value its assertion does not look at, and a call quoted by `stringify!` no longer counts as an input of the changed function. An assertion on the field or tuple position that holds the call (`let p = (owner(100), 7); assert_eq!(p.0, 90);`) now reads `exposed` (#20189).

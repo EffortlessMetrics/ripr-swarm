@@ -332,6 +332,40 @@ fn cfg_attr_introduced_path_attributes_are_detected() {
     ]));
 }
 
+#[test]
+fn a_test_build_is_not_a_miri_run() {
+    for (text, expected) in [
+        ("#[cfg(miri)]", Some(false)),
+        ("#[cfg(not(miri))]", Some(true)),
+        ("#[cfg(all(test, not(miri)))]", Some(true)),
+        ("#[cfg(any(miri, unix))]", None),
+        ("#[cfg_attr(miri, cfg(any()))]", Some(true)),
+        // Another name keeps its doubt, and so does a value under this one.
+        ("#[cfg(miri_native)]", None),
+        ("#[cfg(miri = \"1\")]", None),
+    ] {
+        assert_eq!(attribute_test_build_availability(text), expected, "{text}");
+    }
+    assert!(!attribute_may_introduce(
+        "#[cfg_attr(miri, ignore)]",
+        "ignore"
+    ));
+    assert!(attribute_may_introduce(
+        "#[cfg_attr(not(miri), ignore)]",
+        "ignore"
+    ));
+    assert!(attribute_may_introduce(
+        "#[cfg_attr(windows, ignore)]",
+        "ignore"
+    ));
+    assert!(attribute_introduces_bare(
+        "#[cfg_attr(not(miri), ignore)]",
+        "ignore"
+    ));
+    // Some build does satisfy it.
+    assert!(!attribute_disables_every_build("#[cfg(miri)]"));
+}
+
 /// Controls: cfg_attr without a `path` introduction, direct `#[path]`,
 /// cfg key-value predicates whose strings mention path, and other
 /// attributes must not be read as conditional module paths.

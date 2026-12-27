@@ -24,6 +24,7 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod python_declaration;
 mod removal_action;
 
 /// A changed Python predicate that holds several relational comparisons, as
@@ -571,17 +572,17 @@ pub(crate) fn render_human_triage(
     // has one authority.
     let check_case = check_case_or_fallback(triage, output, drill_in, provenance);
     let all_noticed = reads_all_clear_for_case(check_case, output);
-    let first_test_owner = triage
-        .selected
-        .filter(|finding| super::no_path_note::offers_first_rust_test(finding))
-        .and_then(|finding| finding.probe.owner.as_ref())
-        .and_then(|owner| owner.0.rsplit("::").next());
+    let first_test_owner = triage.selected.and_then(|finding| {
+        let first = super::no_path_note::first_test(finding)?;
+        let owner = finding.probe.owner.as_ref()?;
+        Some((first, owner.0.rsplit("::").next()?))
+    });
     out.push_str(&format!(
         "  State: {}\n",
         if all_noticed {
             "no test gap found"
-        } else if first_test_owner.is_some() {
-            "ripr found no Rust tests in the analyzed workspace"
+        } else if let Some((first, _)) = first_test_owner {
+            first.no_tests
         } else if triage.selected.is_none()
             && triage.state == HumanTriageState::NoActionableGap
             && removal_action::is_removal_only(&triage.omitted)
@@ -612,11 +613,14 @@ pub(crate) fn render_human_triage(
         .selected
         .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
     match check_case {
-        NextActionCheckCase::TopGap | NextActionCheckCase::StaticLimited
-            if let Some(owner) = first_test_owner =>
+        NextActionCheckCase::TopGap
+        | NextActionCheckCase::StaticLimited
+        | NextActionCheckCase::PreviewAdvisory
+            if let Some((first, owner)) = first_test_owner =>
         {
             out.push_str(&format!(
-                "  Safe next action: write a first Rust test for `{owner}`\n"
+                "  Safe next action: write a first {} test for `{owner}`\n",
+                first.language
             ));
         }
         NextActionCheckCase::TopGap => out.push_str(top_gap_safe_action_line(
@@ -1467,7 +1471,7 @@ fn grouped_hidden_row(
     if members.len() < 2 || (first_line == last_line && kinds.len() == 1) {
         return None;
     }
-    let lines = grouped_line_text(members.iter().map(|f| f.probe.location.line));
+    let lines = grouped_line_text(members.iter().flat_map(|f| finding_lines(f)));
     let currentness = if label_currentness {
         format!(", {}", hidden_bullet_currentness(first))
     } else {
@@ -2291,14 +2295,35 @@ fn no_selection_mix(omitted: &[&Finding]) -> NoSelectionMix {
     }
 }
 
+/// Python's grouped diff probe carries the exact, wholly added source
+/// span. Name its continuation lines even when it moves into Hidden.
+fn finding_lines(finding: &Finding) -> std::ops::RangeInclusive<usize> {
+    let start = finding.probe.location.line;
+    let extra = if crate::output::flow_sink_line::wrapped_python_preview(finding).is_some() {
+        finding.probe.expression.lines().count().saturating_sub(1)
+    } else {
+        0
+    };
+    start..=start.saturating_add(extra)
+}
+
+pub(super) fn finding_line_text(finding: &Finding) -> String {
+    let lines = finding_lines(finding);
+    if lines.start() == lines.end() {
+        lines.start().to_string()
+    } else {
+        format!("{}-{}", lines.start(), lines.end())
+    }
+}
+
 /// #17421: the line part of a single `Hidden:` row. A finding on a removed
 /// line names its old-file line the way the `Removed code` rows do
 /// (#15335), because the head anchor points at code that was never removed;
-/// every other finding keeps `:line`.
+/// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
     match finding.base_line {
         Some(old) => format!(" (old line {old})"),
-        None => format!(":{}", finding.probe.location.line),
+        None => format!(":{}", finding_line_text(finding)),
     }
 }
 
@@ -3105,6 +3130,9 @@ struct TriageRank<'a> {
     /// gap in `provider_contract/`. The class order breaks that tie before
     /// the path does.
     class: u8,
+    /// #21460: 1 for a Python line that declares something. It stands above
+    /// the code it introduces, so without this key it won the path tie below.
+    declares: u8,
     path: &'a std::path::Path,
     line: usize,
 }
@@ -3141,6 +3169,11 @@ fn triage_rank<'a>(
     } else {
         class_rank
     };
+    // #20297: inside one class, a finding with a next step comes first.
+    // `LIMIT = 5` above a changed function led it by line number alone,
+    // although no test can call the constant and ripr had nothing to suggest
+    // for it. The repair tier above keeps the plain class rank.
+    let class_rank = 2 * class_rank + u8::from(finding.recommended_next_step.is_none());
     let role_rank = file_role_rank(finding, root, context);
     // #9346 (same-behavior): an unknown production probe shadowed by a
     // decisive production verdict covering the same changed behavior
@@ -3177,6 +3210,7 @@ fn triage_rank<'a>(
         no_missing_evidence: u8::from(finding.missing.is_empty()),
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
+        declares: u8::from(python_declaration::is_python_declaration(finding)),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }

@@ -517,7 +517,7 @@ fn validate_packet(root: &Path, packet_path: &Path) -> Result<ValidatedPacket, R
 /// the inputs resolve under the root. Passing this does **not** make a route
 /// producer-owned — see [`bind_producer_route`].
 fn validate_packet_route(root: &Path, packet_path: &Path) -> Result<CandidateRoute, Refusal> {
-    let text = fs::read_to_string(packet_path)
+    let text = crate::bounded_input::read_regular_input(packet_path)
         .map_err(|error| rejected(format!("read packet failed: {error}")))?;
     let value: Value = serde_json::from_str(&text)
         .map_err(|error| rejected(format!("parse packet failed: {error}")))?;
@@ -701,7 +701,7 @@ fn validated_artifact(
     path: &Path,
     label: &'static str,
 ) -> Result<ArtifactBinding, Refusal> {
-    let bytes = fs::read(path)
+    let bytes = crate::bounded_input::read_regular_bytes(path)
         .map_err(|error| wrong_root(format!("read {label} input failed: {error}")))?;
     let raw = String::from_utf8(bytes.clone())
         .map_err(|error| rejected(format!("{label} input is not valid UTF-8: {error}")))?;

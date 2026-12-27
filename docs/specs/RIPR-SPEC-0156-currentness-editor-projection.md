@@ -98,6 +98,8 @@ no end-to-end corpus a downstream consumer could run against.
     rule Python reported the comment text as a changed `predicate` and
     could grade it `exposed`, and TypeScript recorded nothing for the
     removed line.
+    A docstring line in Python always leaves removed code unpaired
+    (#21458): it is never an edit of the code whose place it takes.
 
 ## Required Evidence
 
