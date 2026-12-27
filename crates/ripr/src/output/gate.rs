@@ -419,8 +419,10 @@ pub(crate) fn build_gate_decision_report_for(
     };
     // Cap omissions are disclosed from the guidance document itself and must
     // warn even when baseline or other inputs left `config_errors` nonempty
-    // (#21622).
-    if pr_guidance.is_object() {
+    // (#21622). When a gap ledger is present it already supplies gate
+    // candidates; render-cap omissions in the accompanying guidance artifact
+    // are display-only and must not count as unjudged seams (#21622).
+    if gap_ledger.is_none() && pr_guidance.is_object() {
         disclose_cap_omitted_seams_from_guidance_suppressed(&mut analysis_scope, &pr_guidance);
     }
     // #14082: a changed file the parser declined yields no seams, and a seam

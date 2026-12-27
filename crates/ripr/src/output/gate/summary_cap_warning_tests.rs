@@ -214,6 +214,39 @@ fn gate_summary_cap_suppressed_cards_trigger_cap_omitted_warnings() -> Result<()
         calibrated.warnings
     );
 
+    let combined_root = temp_dir("gate-summary-cap-ledger")?;
+    let ledger_rel = "cap-warning-ledger.json";
+    fs::write(combined_root.join(ledger_rel), records_json.clone())
+        .map_err(|err| err.to_string())?;
+    let guidance_rel = "cap-warning-guidance.json";
+    fs::write(combined_root.join(guidance_rel), ledger_rendered.as_bytes())
+        .map_err(|err| err.to_string())?;
+    let combined_input = GateEvaluateInput {
+        root: combined_root.clone(),
+        repo_exposure: None,
+        pr_guidance: Some(PathBuf::from(guidance_rel)),
+        gap_ledger: Some(PathBuf::from(ledger_rel)),
+        sarif_policy: None,
+        labels_json: None,
+        labels: Vec::new(),
+        agent_verify: None,
+        agent_receipt: None,
+        recommendation_calibration: None,
+        mutation_calibration: None,
+        baseline: None,
+        mode: GateMode::Acknowledgeable,
+        acknowledgement_labels: Vec::new(),
+        exception_policy: None,
+        acknowledgements: None,
+    };
+    let combined = build_gate_decision_report(&combined_input)?;
+    assert_eq!(
+        cap_warning_count(&combined),
+        0,
+        "ledger-backed evaluation must not treat render-cap omissions as unjudged: {:?}",
+        combined.warnings
+    );
+
     let mut both = minimal_guidance_document();
     both["analysis_scope"] = json!({
         "scope": "gap_ledger_artifact",

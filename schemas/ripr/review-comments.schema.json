@@ -685,6 +685,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "cap_omitted_seams_may_include_changed_lines": {
+          "description": "Present only when cap_omitted_seams is nonzero (#17806). When true, a dropped seam may be placed on a changed line; when false, the cap cannot have hidden a blocking changed-line candidate.",
+          "type": "boolean"
+        },
         "omitted_by_policy": {
           "description": "Working-set seams dropped by policy (configured off, static limitation, not agent-visible); 0 when none. Same absence semantics as cap_omitted_seams.",
           "type": "integer",
