@@ -368,11 +368,12 @@ fn uncommitted_doctest_settings_stay_out_of_a_committed_check() -> Result<(), St
             "def over(a):\n    \"\"\"\n    >>> over(10)\n    True\n    \"\"\"\n    return a {op} 10\n"
         )
     };
-    let repo = |ini: &str| {
+    let hooked = |ini: &str, hook: &str| {
         TempRepo::create(
             &[
                 PYTHON,
                 ("pytest.ini", ini),
+                ("hooks/conftest.py", hook),
                 ("pkg/__init__.py", ""),
                 ("pkg/core.py", &source(">")),
                 ("tests/test_a.py", "def test_a():\n    assert True\n"),
@@ -380,12 +381,20 @@ fn uncommitted_doctest_settings_stay_out_of_a_committed_check() -> Result<(), St
             ("pkg/core.py", &source(">=")),
         )
     };
+    let repo = |ini: &str| hooked(ini, "");
     repo("[pytest]\n")?.assert_edits_stay_out("no_static_path", &[("pytest.ini", RUN)])?;
     let run = repo(RUN)?;
     let found = run.findings("--committed")?;
     let class = found[0]["classification"].as_str().unwrap_or_default();
     let ignore = ("conftest.py", "collect_ignore = [\"pkg\"]\n");
-    run.assert_edits_stay_out(class, &[("pytest.ini", "[pytest]\n"), ignore])
+    run.assert_edits_stay_out(class, &[("pytest.ini", "[pytest]\n"), ignore])?;
+    // A committed hook still decides once the disk has lost its directory.
+    let hook = "def pytest_collection_modifyitems(items):\n    items.clear()\n";
+    let hooked = hooked(RUN, hook)?;
+    let clean = hooked.clean("no_static_path")?;
+    std::fs::remove_dir_all(hooked.root.join("hooks")).map_err(|error| error.to_string())?;
+    assert_eq!(hooked.findings("--committed")?, clean, "a lost directory");
+    Ok(())
 }
 
 /// An uncommitted file next to the test would shadow the imported module.

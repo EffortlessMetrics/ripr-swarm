@@ -847,8 +847,10 @@ impl WorkspaceMountScan {
             for entry in entries {
                 let entry = entry.ok()?;
                 let path = entry.path();
-                let name = entry.file_name().to_string_lossy();
-                if entry.is_symlink() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let kind = entry.file_type().ok()?;
+                if kind.is_symlink() {
                     // A symlinked source or directory can alias the file
                     // under another name (`src/alias.rs -> ../../a/src/
                     // shared.rs`) that no text scan ties back to it: doubt.
@@ -860,7 +862,7 @@ impl WorkspaceMountScan {
                     {
                         return None;
                     }
-                } else if entry.is_dir() {
+                } else if kind.is_dir() {
                     if name != ".git" && !build_dirs.contains(&path) {
                         pending.push(path);
                     }

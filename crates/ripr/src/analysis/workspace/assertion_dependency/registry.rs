@@ -756,7 +756,7 @@ pub(super) fn json_member_manifests(root: &Path, members: &[String]) -> Option<V
             directories.insert(root.join(member));
             continue;
         };
-        let entries = match std::fs::read_dir(root.join(parent)) {
+        let entries = match crate::analysis::committed_source::read_dir_at(&root.join(parent)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return None,
@@ -766,7 +766,7 @@ pub(super) fn json_member_manifests(root: &Path, members: &[String]) -> Option<V
                 return None;
             }
             let path = entry.ok()?.path();
-            if path.is_dir() {
+            if crate::analysis::committed_source::is_dir_at(&path) {
                 directories.insert(path);
             }
         }

@@ -231,7 +231,7 @@ pub(crate) fn workspace_may_hold_component_sources(root: &Path) -> bool {
     let mut total_entries = 0usize;
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(&dir) else {
             return true;
         };
         for entry in entries {
@@ -363,7 +363,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
             })
             .take(remaining.saturating_add(1))
             .collect();
-        dir_entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+        dir_entries.sort_by_key(|entry| entry.file_name());
         let mut stop = false;
         for entry in dir_entries {
             total_entries += 1;
@@ -386,7 +386,14 @@ pub(crate) fn visit_workspace_with_changed_paths(
             {
                 continue;
             }
-            if entry.is_symlink() {
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => {
+                    unlisted_entries += 1;
+                    continue;
+                }
+            };
+            if file_type.is_symlink() {
                 // Symlinks and NTFS junctions are NOT followed (fail-closed:
                 // following them risks cycles and outside-root reads), but
                 // the skip is counted so the adapter can disclose that
@@ -406,7 +413,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 }
                 continue;
             }
-            if entry.is_dir() {
+            if file_type.is_dir() {
                 // Path-shaped reference-output trees (`baselines/reference`,
                 // `baselines/local`) share `is_detectable_excluded_typescript_path`
                 // with the diff loop (#11984 item 2). Name-table dirs already
@@ -425,7 +432,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 } else {
                     ordinary.push(path);
                 }
-            } else if entry.is_file() && is_candidate_workspace_source(&path) {
+            } else if file_type.is_file() && is_candidate_workspace_source(&path) {
                 candidates += 1;
                 if candidates > max_entries {
                     truncated = true;
@@ -447,7 +454,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 {
                     out.push(relative);
                 }
-            } else if entry.is_file() {
+            } else if file_type.is_file() {
                 // A regular file the filters above refused (a `*.generated.*`
                 // source, a minified bundle, or a non-source asset): excluded
                 // by policy, not a link-hidden entry, so it must not inflate

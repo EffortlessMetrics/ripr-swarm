@@ -832,15 +832,16 @@ fn visit(
         };
         let path = entry.path();
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        // The entry's kind does not follow links. A committed `src/x.rs` symlink
+        // `file_type` does not follow links. A committed `src/x.rs` symlink
         // can name `/dev/zero`, a FIFO or a file outside the checkout, so only
         // regular files are sources, as in the Python and TypeScript reads.
-        if entry.is_dir() {
+        let file_type = entry.file_type().ok();
+        if file_type.is_some_and(|kind| kind.is_dir()) {
             if DEFAULT_IGNORED_DIRS.contains(&name) {
                 continue;
             }
             visit(root, &path, adapter, out, unreadable)?;
-        } else if entry.is_file() && adapter.accepts_path(&path) {
+        } else if file_type.is_some_and(|kind| kind.is_file()) && adapter.accepts_path(&path) {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push(relative);
         }

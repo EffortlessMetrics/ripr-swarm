@@ -646,7 +646,7 @@ fn names_other_runner(workspace_root: &Path, directory: &Path) -> bool {
 /// runner may be installed further up, so no manifest here has to name it. An
 /// unreadable directory counts as holding one.
 fn holds_runner_config(directory: &Path) -> bool {
-    let entries = match std::fs::read_dir(directory) {
+    let entries = match crate::analysis::committed_source::read_dir_at(directory) {
         Ok(entries) => entries,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
     };

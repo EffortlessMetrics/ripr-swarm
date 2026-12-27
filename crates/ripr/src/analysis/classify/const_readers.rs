@@ -194,19 +194,20 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
             if entries > SCAN_MAX_ENTRIES {
                 return None;
             }
+            let kind = entry.file_type().ok()?;
             let name = entry.file_name();
-            let child = relative.join(name);
+            let child = relative.join(&name);
             if name.eq_ignore_ascii_case("Cargo.toml") {
-                if !entry.is_file() || over_size(&root.join(&child)) {
+                if !kind.is_file() || over_size(&root.join(&child)) {
                     return None;
                 }
                 manifests.push(root.join(&child));
             }
-            if entry.is_dir() {
+            if kind.is_dir() {
                 if !(at_root && (name == ".git" || name == "target")) {
                     pending.push(child);
                 }
-            } else if entry.is_file() {
+            } else if kind.is_file() {
                 if child
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
@@ -218,7 +219,7 @@ pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>>
                         crate::analysis::committed_source::read_text_at(&root.join(&child)).ok()?;
                     files.push((child, text));
                 }
-            } else if !(entry.is_symlink() && symlink_carries_no_rust(root, &child)) {
+            } else if !(kind.is_symlink() && symlink_carries_no_rust(root, &child)) {
                 return None;
             }
         }

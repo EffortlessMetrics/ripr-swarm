@@ -1421,7 +1421,7 @@ pub(super) fn initializer_in_package(directory: &Path) -> bool {
 /// Whether `directory` holds a package initializer of any kind (`__init__`
 /// source, bytecode or extension), or cannot be read.
 fn initializer_in(directory: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return true;
     };
     entries.into_iter().any(|entry| {
@@ -1432,8 +1432,7 @@ fn initializer_in(directory: &Path) -> bool {
         let Some(file_name) = file_name.to_str() else {
             return true;
         };
-        !crate::analysis::committed_source::absent_at_head(&entry.path())
-            && file_name.split('.').next() == Some("__init__")
+        file_name.split('.').next() == Some("__init__")
             && [".py", ".pyc", ".so", ".pyd"]
                 .iter()
                 .any(|suffix| file_name.ends_with(suffix))

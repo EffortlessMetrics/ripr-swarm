@@ -433,12 +433,7 @@ fn dirty_paths_read_head_bytes_and_staged_additions_read_absent() -> Result<(), 
     );
     let overlay = Some(Arc::new(overlay));
     with_overlay(overlay, || -> Result<(), String> {
-        let mut listed = read_dir_at(&repo.0.join("src"))
-            .map_err(|error| error.to_string())?
-            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        listed.sort();
+        let listed = names_at(&repo.0.join("src"))?;
         assert_eq!(listed, ["clean.rs", "lib.rs", "moved.rs"]);
         assert_eq!(
             read_source_bytes(&repo.0, Path::new("src/lib.rs")).map_err(|e| e.to_string())?,
@@ -1380,4 +1375,53 @@ fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
     drop(copy);
     assert!(!path.exists(), "the copy is removed with the run");
     Ok(())
+}
+
+fn names_at(directory: &Path) -> Result<Vec<String>, String> {
+    let mut names = read_dir_at(directory)
+        .map_err(|error| error.to_string())?
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    names.sort();
+    Ok(names)
+}
+
+/// A link in a committed directory's place may lead out of the repository.
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_committed_directory_lists_the_commit() -> Result<(), String> {
+    let files = [("src/a.ts", ""), ("src/in/b.ts", ""), ("root.ts", "")];
+    let repo = committed_repo("linked-away", &files)?;
+    let outside = fixture_root("linked-away-outside")?;
+    for path in ["a.ts", "secret.ts", "in/other.ts"] {
+        write(&outside.0, path, "")?;
+    }
+    let source = repo.0.join("src");
+    std::fs::remove_dir_all(&source).map_err(|error| error.to_string())?;
+    std::os::unix::fs::symlink(&outside.0, &source).map_err(|error| error.to_string())?;
+    let overlay = probe(&repo.0, DEADLINE)?.ok_or("the tree is dirty")?;
+    with_overlay(Some(Arc::new(overlay)), || {
+        assert_eq!(names_at(&source)?, ["a.ts", "in"]);
+        assert_eq!(names_at(&source.join("in"))?, ["b.ts"]);
+        assert!(names_at(&repo.0)?.contains(&"src".to_string()));
+        Ok(())
+    })
+}
+
+/// Walks stop at an entry cap, so a listing must not read past what they take.
+#[test]
+fn a_listing_reads_the_disk_only_as_far_as_its_caller() {
+    let read = std::cell::Cell::new(0);
+    let kind = EntryKind::File;
+    let disk = (0..100).map(|index| {
+        read.set(read.get() + 1);
+        let path = PathBuf::from(format!("{index}.ts"));
+        Ok(SnapshotEntry { path, kind })
+    });
+    let committed = BTreeMap::from([("1.ts".to_string(), kind), ("lost.ts".to_string(), kind)]);
+    let mut listing = list_at_head(PathBuf::new(), disk, committed);
+    assert_eq!(listing.by_ref().take(2).count(), 2);
+    assert_eq!(read.get(), 2);
+    assert_eq!(listing.count(), 99, "each name once, the lost one included");
 }

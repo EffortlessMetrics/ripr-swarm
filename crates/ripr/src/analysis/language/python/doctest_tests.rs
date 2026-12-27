@@ -553,7 +553,7 @@ fn conftests_allow_collection(root: &Path, file: &Path) -> bool {
             return false;
         }
     }
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(root) else {
         return true;
     };
     // Directory order is arbitrary, so a cap that stopped early would pick

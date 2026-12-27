@@ -78,16 +78,6 @@ pub(super) fn visit_workspace_with_handwritten(
     let Ok(entries) = crate::analysis::committed_source::read_dir_at(dir) else {
         return;
     };
-    let admits = |relative: &Path| {
-        PythonAdapter.accepts_path(relative)
-            && !is_detectable_generated_python_path(relative)
-            && !crate::config::path_matches_preview_excluded_patterns(
-                excluded_file_patterns,
-                relative,
-            )
-            && (!crate::config::is_detectable_excluded_python_path(relative)
-                || crate::config::is_declared_handwritten_python_path(handwritten, relative))
-    };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = path
@@ -105,7 +95,11 @@ pub(super) fn visit_workspace_with_handwritten(
         {
             continue;
         }
-        if entry.is_dir() {
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        if file_type.is_dir() {
             visit_workspace_with_handwritten(
                 root,
                 &path,
@@ -113,8 +107,19 @@ pub(super) fn visit_workspace_with_handwritten(
                 excluded_file_patterns,
                 sink,
             );
-        } else if entry.is_file() && admits(&relative) {
-            sink(relative);
+        } else if file_type.is_file() {
+            let adapter = PythonAdapter;
+            if adapter.accepts_path(&path)
+                && !is_detectable_generated_python_path(&path)
+                && !crate::config::path_matches_preview_excluded_patterns(
+                    excluded_file_patterns,
+                    &relative,
+                )
+                && (!crate::config::is_detectable_excluded_python_path(&relative)
+                    || crate::config::is_declared_handwritten_python_path(handwritten, &relative))
+            {
+                sink(relative);
+            }
         }
     }
 }

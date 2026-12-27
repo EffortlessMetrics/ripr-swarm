@@ -988,7 +988,9 @@ impl TsAliasMap {
             }
             let mut pending = vec![dir];
             while let Some(current) = pending.pop() {
-                let Ok(entries) = std::fs::read_dir(self.root.join(&current)) else {
+                let Ok(entries) =
+                    crate::analysis::committed_source::read_dir_at(&self.root.join(&current))
+                else {
                     "unlisted".hash(&mut hasher);
                     continue;
                 };

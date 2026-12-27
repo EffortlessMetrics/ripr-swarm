@@ -1370,11 +1370,14 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
             let Ok(entry) = entry else {
                 return false;
             };
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
             let path = lexical(&entry.path());
-            if entry.is_symlink() {
+            if kind.is_symlink() {
                 return false;
             }
-            if entry.is_dir() {
+            if kind.is_dir() {
                 if !(current == directory && entry.file_name() == "target") {
                     pending.push(path);
                 }

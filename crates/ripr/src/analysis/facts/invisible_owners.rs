@@ -365,9 +365,10 @@ fn hidden_entries(workspace_root: &Path, package: &Path) -> Option<Vec<(PathBuf,
     while let Some((directory, depth)) = stack.pop() {
         for entry in committed_source::read_dir_at(&workspace_root.join(&directory)).ok()? {
             let entry = entry.ok()?;
-            let name = entry.file_name().to_str()?.to_string();
+            let name = entry.file_name().into_string().ok()?;
+            let kind = entry.file_type().ok()?;
             let relative = directory.join(&name);
-            if entry.is_dir() {
+            if kind.is_dir() && !kind.is_symlink() {
                 if crate::analysis::workspace::is_ignored_dir_name(&name)
                     || manifest_present(workspace_root, &relative)
                 {
@@ -377,7 +378,7 @@ fn hidden_entries(workspace_root: &Path, package: &Path) -> Option<Vec<(PathBuf,
                 } else {
                     return None;
                 }
-            } else if !entry.is_file() {
+            } else if !kind.is_file() {
                 let stem = name.strip_suffix(".rs").unwrap_or(&name).to_string();
                 hidden.push((directory.clone(), stem));
             }

@@ -25,7 +25,7 @@
 use crate::core_error::CoreError;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -98,10 +98,7 @@ struct IgnoredPaths {
 
 impl IgnoredPaths {
     fn contains(&self, key: &str) -> bool {
-        let inside = |directory: &String| {
-            key.strip_prefix(directory.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
-        };
+        let inside = |directory: &String| is_below(key, directory);
         self.files.contains(key)
             || self.links.contains(key)
             || self.nested_repositories.iter().any(inside)
@@ -278,6 +275,13 @@ impl CommittedSourceOverlay {
             })
     }
 
+    /// Whether the disk holds a link at a directory on the way to `prefix`.
+    fn reached_by_link(&self, prefix: &str) -> bool {
+        prefix
+            .match_indices('/')
+            .any(|(end, _)| self.root.join(&prefix[..end]).is_symlink())
+    }
+
     #[cfg(any(test, feature = "lang-typescript"))]
     fn snapshot_inputs_differ_in(&self, root: &Path, directory: &Path) -> bool {
         if !self.serves(root) {
@@ -396,12 +400,26 @@ pub(crate) fn current_overlay() -> Option<Arc<CommittedSourceOverlay>> {
     CURRENT_OVERLAY.with(|slot| slot.borrow().clone())
 }
 
-/// One entry of a directory at the analysed snapshot.
+/// One entry of a directory at the analysed snapshot, with the methods of
+/// [`std::fs::DirEntry`].
 #[derive(Debug)]
 pub(crate) struct SnapshotEntry {
-    name: OsString,
     path: PathBuf,
     kind: EntryKind,
+}
+
+impl SnapshotEntry {
+    pub(crate) fn file_name(&self) -> OsString {
+        self.path.file_name().unwrap_or_default().to_os_string()
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
+        self.path.clone()
+    }
+
+    pub(crate) fn file_type(&self) -> std::io::Result<EntryKind> {
+        Ok(self.kind)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,35 +431,17 @@ pub(crate) enum EntryKind {
     Other,
 }
 
-impl SnapshotEntry {
-    pub(crate) fn file_name(&self) -> &OsStr {
-        &self.name
+impl EntryKind {
+    pub(crate) fn is_file(self) -> bool {
+        self == Self::File
     }
 
-    /// The listed directory joined with the name, as `DirEntry::path` gives.
-    pub(crate) fn path(&self) -> PathBuf {
-        self.path.clone()
+    pub(crate) fn is_dir(self) -> bool {
+        self == Self::Directory
     }
 
-    pub(crate) fn is_file(&self) -> bool {
-        self.kind == EntryKind::File
-    }
-
-    pub(crate) fn is_dir(&self) -> bool {
-        self.kind == EntryKind::Directory
-    }
-
-    pub(crate) fn is_symlink(&self) -> bool {
-        self.kind == EntryKind::Symlink
-    }
-
-    fn on_disk(entry: std::io::Result<std::fs::DirEntry>) -> std::io::Result<Self> {
-        let entry = entry?;
-        Ok(Self {
-            name: entry.file_name(),
-            path: entry.path(),
-            kind: entry.file_type()?.into(),
-        })
+    pub(crate) fn is_symlink(self) -> bool {
+        self == Self::Symlink
     }
 }
 
@@ -463,67 +463,81 @@ impl From<std::fs::FileType> for EntryKind {
 /// committed-history run lists what `HEAD` holds: uncommitted files and
 /// directories drop out, and a committed file the disk has lost comes back,
 /// with the directories that lead to it. An entry the disk refuses to
-/// describe stays an error in the list. Kinds do not follow links.
+/// describe stays an error in the list. Kinds do not follow links. The disk
+/// is read as the caller advances, so a caller's entry cap bounds the work.
 pub(crate) fn read_dir_at(
     directory: &Path,
 ) -> std::io::Result<Box<dyn Iterator<Item = std::io::Result<SnapshotEntry>>>> {
-    let disk = std::fs::read_dir(directory).map(|entries| entries.map(SnapshotEntry::on_disk));
+    let disk = std::fs::read_dir(directory).map(|entries| {
+        entries.map(|entry| {
+            let entry = entry?;
+            let kind = entry.file_type()?.into();
+            Ok(SnapshotEntry {
+                path: entry.path(),
+                kind,
+            })
+        })
+    });
     let Some(overlay) = current_overlay() else {
         return Ok(Box::new(disk?));
     };
-    let prefix = if overlay.serves(directory) {
-        String::new()
-    } else if let Some(key) = overlay.joined_key(directory) {
-        format!("{key}/")
-    } else {
-        return Ok(Box::new(disk?));
+    let key = overlay.joined_key(directory);
+    let prefix = match &key {
+        _ if overlay.serves(directory) => String::new(),
+        Some(key) => format!("{key}/"),
+        None => return Ok(Box::new(disk?)),
     };
     let mut committed = BTreeMap::new();
     for (path, content) in &overlay.entries {
-        if content.is_none() {
-            continue;
-        }
-        if let Some(below) = path.strip_prefix(prefix.as_str()) {
+        if let (Some(below), true) = (path.strip_prefix(&prefix), content.is_some()) {
             match below.split_once('/') {
-                Some((name, _)) => committed.insert(name, EntryKind::Directory),
-                None => committed.insert(below, EntryKind::File),
+                Some((name, _)) => committed.insert(name.to_string(), EntryKind::Directory),
+                None => committed.insert(below.to_string(), EntryKind::File),
             };
         }
     }
-    let mut entries = Vec::new();
-    match disk {
-        Ok(disk) => entries.extend(disk.filter(|entry| {
-            entry.as_ref().map_or(true, |entry| {
-                !absent_at_head(&entry.path)
-                    && !(entry.is_dir() && directory_absent_at_head(&entry.path))
-                    && entry
-                        .name
-                        .to_str()
-                        .and_then(|name| committed.get(name))
-                        .is_none_or(|kind| *kind == entry.kind)
-            })
-        })),
+    let disk = match disk {
+        // A link took the place of a committed directory: what it leads to is
+        // not in the commit, and every file the directory held is pending.
+        Ok(_) if !committed.is_empty() && overlay.reached_by_link(&prefix) => None,
+        Ok(disk) => Some(disk),
         Err(error) if committed.is_empty() => return Err(error),
-        Err(_) => {}
-    }
-    let listed = entries
-        .iter()
-        .flatten()
-        .filter_map(|entry| entry.name.to_str().map(str::to_string))
-        .collect::<HashSet<_>>();
-    entries.extend(
-        committed
-            .into_iter()
-            .filter(|(name, _)| !listed.contains(*name))
-            .map(|(name, kind)| {
-                Ok(SnapshotEntry {
-                    name: OsString::from(name),
-                    path: directory.join(name),
-                    kind,
-                })
-            }),
-    );
-    Ok(Box::new(entries.into_iter()))
+        Err(_) => None,
+    };
+    let disk = disk.into_iter().flatten();
+    Ok(Box::new(list_at_head(
+        directory.to_path_buf(),
+        disk,
+        committed,
+    )))
+}
+
+/// The entries of `disk` that `HEAD` holds, then what `HEAD` adds: `committed`
+/// has the kind of each name with a committed file the overlay restores.
+fn list_at_head(
+    directory: PathBuf,
+    mut disk: impl Iterator<Item = std::io::Result<SnapshotEntry>>,
+    mut committed: BTreeMap<String, EntryKind>,
+) -> impl Iterator<Item = std::io::Result<SnapshotEntry>> {
+    std::iter::from_fn(move || {
+        for entry in disk.by_ref() {
+            let Ok(mut entry) = entry else {
+                return Some(entry);
+            };
+            let restored = (entry.file_name().to_str()).and_then(|name| committed.remove(name));
+            if let Some(kind) = restored {
+                entry.kind = kind;
+            } else if absent_at_head(&entry.path)
+                || (entry.kind.is_dir() && directory_absent_at_head(&entry.path))
+            {
+                continue;
+            }
+            return Some(Ok(entry));
+        }
+        let (name, kind) = committed.pop_first()?;
+        let path = directory.join(name);
+        Some(Ok(SnapshotEntry { path, kind }))
+    })
 }
 
 /// What a read of `root.join(relative)` should observe under the installed

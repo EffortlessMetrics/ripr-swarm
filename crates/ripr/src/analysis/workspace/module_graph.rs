@@ -826,17 +826,18 @@ fn list_workspace_from(
             }
             let entry = entry.ok()?;
             let path = dir.join(entry.file_name());
-            if entry.is_symlink() {
+            let file_type = entry.file_type().ok()?;
+            if file_type.is_symlink() {
                 // A dangling link aliases nothing.
                 if let Ok(target) = std::fs::canonicalize(&path) {
                     listing.symlink_targets.push(target);
                     listing.symlink_paths.push(lexical(&normalize(&path)));
                 }
-            } else if entry.is_dir() {
+            } else if file_type.is_dir() {
                 if !escaping_scan_skips(&path) || (include_targets && entry.file_name() != ".git") {
                     pending.push(path);
                 }
-            } else if !entry.is_file() {
+            } else if !file_type.is_file() {
                 // A FIFO, socket or device is never read: opening a FIFO
                 // blocks forever (#17443). One named like a source file or
                 // manifest leaves the listing incomplete, because its
@@ -2124,7 +2125,7 @@ fn autodiscovered(dir: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if entry.is_dir() || (entry.is_symlink() && path.is_dir()) {
+        if is_dir_at(&path) {
             roots.push(path.join("main.rs"));
         } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
             roots.push(path);

@@ -753,8 +753,11 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
             return;
         };
         for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
-            if entry.is_dir() {
+            if kind.is_dir() {
                 let skipped = path
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -765,7 +768,7 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
                 if !skipped {
                     walk(&path, names);
                 }
-            } else if entry.is_file()
+            } else if kind.is_file()
                 && path.extension().and_then(|extension| extension.to_str()) == Some("rs")
                 && let Ok(text) = crate::analysis::committed_source::read_text_at(&path)
             {

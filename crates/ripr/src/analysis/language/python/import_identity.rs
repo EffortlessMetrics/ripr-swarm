@@ -324,7 +324,7 @@ fn source_initializer(root: &Path, directory: &Path) -> Option<bool> {
                 .iter()
                 .any(|suffix| name.ends_with(suffix))
         {
-            if name != "__init__.py" || !entry.is_file() || source {
+            if name != "__init__.py" || !entry.file_type().ok()?.is_file() || source {
                 return None;
             }
             source = true;

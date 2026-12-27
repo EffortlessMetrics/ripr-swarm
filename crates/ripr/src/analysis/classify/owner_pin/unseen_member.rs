@@ -229,7 +229,7 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut directories = vec![member_dir.to_path_buf()];
     while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(&directory).ok()? {
+        for entry in crate::analysis::committed_source::read_dir_at(&directory).ok()? {
             let entry = entry.ok()?;
             let kind = entry.file_type().ok()?;
             let path = entry.path();
@@ -246,10 +246,6 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 if !kind.is_file() {
                     return None;
-                }
-                // A file the analysed commit does not hold.
-                if !crate::analysis::committed_source::is_file_at(&path) {
-                    continue;
                 }
                 files.push(path);
                 if files.len() > file_cap {

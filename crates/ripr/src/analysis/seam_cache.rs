@@ -5414,7 +5414,7 @@ fn collect_named_workspace_files_by_name(
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        if entry.is_dir() {
+        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
             if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
                 continue;
             }
@@ -5488,7 +5488,7 @@ pub(super) fn collect_named_workspace_files(
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        if entry.is_dir() {
+        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
             if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
                 continue;
             }
@@ -5525,7 +5525,7 @@ fn collect_manifest_dir_prefixes(root: &Path, directory: &Path, prefixes: &mut V
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        if entry.is_dir() {
+        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
             if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
                 continue;
             }
