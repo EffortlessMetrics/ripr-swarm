@@ -1487,9 +1487,12 @@ all of the following hold:
 
 - below the last unchanged line above the function's end, the first old line
   that Git matched further down starts the rest of the same old function. The
-  same function means that the two have one name, or that the unchanged line
-  above is inside it on both sides and no function of the new file has the old
-  name (a helper pulled out above `scaled` is not `scaled`);
+  same function means that the two have one name and the new file has no more
+  functions of that name than the old one, or that the unchanged line above is
+  inside it on both sides and no function of the new file has the old name. A
+  helper pulled out above `scaled` is not `scaled`, and a second `store` is not
+  the first. Limit: two functions of one name that trade places are not told
+  apart;
 - every old line from there to the old function's end is unchanged text, and the
   new function ends with exactly those lines;
 - both files parse, and the old file can be rebuilt from the diff.

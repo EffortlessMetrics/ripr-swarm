@@ -125,16 +125,17 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
         else {
             continue;
         };
-        // Under another name it is the same function only if nothing else took
-        // the old one: a helper pulled out above `scaled` can share its body
-        // while `scaled` is written anew below (#17366).
-        let renamed = old_above >= old_function.start_line
-            && new_above >= function.start_line
-            && !facts
-                .functions
-                .iter()
-                .any(|other| other.name == old_function.name);
-        let same_function = old_function.name == function.name || renamed;
+        // The old text can also have gone to a function that is new here, while
+        // its own function is written anew below: a helper pulled out above
+        // `scaled` (#17366), or a second `store` for another target or type.
+        let namesake = |other: &&FunctionFact| other.name == old_function.name;
+        let now = facts.functions.iter().filter(namesake).count();
+        let before = old_functions.iter().flatten().filter(namesake).count();
+        let same_function = if old_function.name == function.name {
+            now <= before
+        } else {
+            now == 0 && old_above >= old_function.start_line && new_above >= function.start_line
+        };
         let count = old_function.end_line - first.old + 1;
         let Some(new_start) = (function.end_line + 1).checked_sub(count) else {
             continue;

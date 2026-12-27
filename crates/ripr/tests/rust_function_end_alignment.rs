@@ -406,3 +406,16 @@ fn an_edited_method_with_a_copy_beside_it_keeps_its_match() -> Result<(), String
     }
     Ok(())
 }
+
+/// Control: the old text of `store` went to a second `store`, and the first is
+/// empty now. Its own opening line is the only sign of that.
+#[test]
+fn a_function_emptied_beside_a_new_namesake_is_still_reported() -> Result<(), String> {
+    let store = |target: &str, body: &str| {
+        format!("#[cfg({target})]\npub fn store(c: &std::cell::Cell<u64>, x: u64) {{\n{body}}}\n")
+    };
+    let full = |factor: u8| format!("    let v = x + 1;\n    c.set(v * {factor});\n");
+    let before = store("unix", &full(2));
+    let after = format!("{}{}", store("windows", &full(3)), store("unix", ""));
+    assert_reports(&before, &after, 7)
+}
