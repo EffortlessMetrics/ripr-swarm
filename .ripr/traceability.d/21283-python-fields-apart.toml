@@ -1,0 +1,22 @@
+# RIPR-SPEC-0238: a constructor argument and a field it does not decide (#21283).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/field_apart.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/field_apart/tests.rs::a_field_set_later_or_from_another_argument_is_apart",
+  "crates/ripr/src/analysis/language/python/sink_alignment/field_apart/tests.rs::an_argument_that_may_reach_every_field_leaves_none_apart",
+  "crates/ripr/src/analysis/language/python/sink_alignment/field_apart/tests.rs::an_assertion_on_fields_apart_reads_nothing_of_the_change",
+]
+fixtures = [
+  "fixtures/python_constructor_argument_other_field",
+  "fixtures/python_constructor_argument_own_field",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_constructor_argument_other_field",
+  "fixtures/python_constructor_argument_own_field",
+]

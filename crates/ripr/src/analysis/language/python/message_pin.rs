@@ -90,6 +90,7 @@ use std::path::Path;
 
 pub(super) mod argument_raise;
 pub(super) mod membership;
+pub(super) mod other_raise;
 mod owner_run;
 
 /// Why a message-only change to a `raise` is not discriminated.
@@ -257,16 +258,9 @@ pub(super) fn python_message_pin_gap(
                 })
             {
                 let reaches = *candidate_reaches_raise.get_or_insert_with(|| {
-                    !owner_bound_to_local(owner, &candidate.test.body_text)
-                        && owner_source.is_some_and(|source| {
-                            super::guard_activation::python_line_entered_by_every_call(
-                                owner,
-                                source,
-                                raise_line,
-                                std::slice::from_ref(candidate),
-                                focus,
-                            )
-                        })
+                    owner_source.is_some_and(|source| {
+                        every_call_reaches(owner, source, raise_line, candidate, focus)
+                    })
                 });
                 if reaches {
                     return None;
@@ -603,6 +597,25 @@ fn owner_body<'a>(
         }
     }
     None
+}
+
+/// Whether every owner call of the candidate's strong assertions is established
+/// to reach the `raise` that starts at `raise_line` (#17016).
+fn every_call_reaches(
+    owner: &PythonOwner,
+    source: &str,
+    raise_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    !owner_bound_to_local(owner, &candidate.test.body_text)
+        && super::guard_activation::python_line_entered_by_every_call(
+            owner,
+            source,
+            raise_line,
+            std::slice::from_ref(candidate),
+            focus,
+        )
 }
 
 /// Whether the test text binds the owner function object to a local name.
