@@ -277,7 +277,22 @@ fn nested_owner_records_whether_the_enclosing_body_calls_it() -> Result<(), Stri
     );
     assert!(
         !flag("returns_callable.inner4")?,
-        "returning the nested def without calling it stays fail-closed"
+        "returning the nested def without calling it stays fail-closed for parent-call reach"
+    );
+    let returned = |qualified: &str| -> Result<bool, String> {
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == qualified)
+            .map(|owner| owner.nested_returned_by_parent)
+            .ok_or_else(|| format!("owner {qualified} missing"))
+    };
+    assert!(
+        returned("returns_callable.inner4")?,
+        "returning only the nested def marks nested_returned_by_parent"
+    );
+    assert!(
+        !returned("calls.inner")?,
+        "a nested def the parent calls is not a factory return"
     );
     assert!(
         !flag("unused_sibling.inner5")?,

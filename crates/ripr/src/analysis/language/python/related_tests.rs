@@ -78,6 +78,9 @@ pub(super) enum PythonRelationKind {
     ConstructCall,
     ConstructorCall,
     LocalBinding,
+    /// The test invokes a nested function the enclosing factory returned, by
+    /// calling through the factory result inline (`optional(int)("")`, #21866).
+    InlineFactoryReturn,
     /// The test reads a plain builtin `@property` owner as an attribute of a
     /// construction of its class, or of a local bound once to one
     /// (`property_read.rs`, #15490). Oracle-eligible, but only the strong
@@ -133,6 +136,7 @@ impl PythonRelationKind {
             Self::ConstructCall => 4,
             Self::ConstructorCall => 4,
             Self::LocalBinding => 4,
+            Self::InlineFactoryReturn => 4,
             Self::PropertyRead => 4,
             Self::DunderProtocol => 3,
             Self::ProtocolEntryCall => 4,
@@ -159,6 +163,7 @@ impl PythonRelationKind {
                 | Self::ConstructCall
                 | Self::ConstructorCall
                 | Self::LocalBinding
+                | Self::InlineFactoryReturn
                 | Self::PropertyRead
                 | Self::ProtocolEntryCall
                 | Self::ModuleValueCall
@@ -179,6 +184,7 @@ impl PythonRelationKind {
             Self::ConstructCall => "construct_call",
             Self::ConstructorCall => "constructor_call",
             Self::LocalBinding => "local_binding",
+            Self::InlineFactoryReturn => "inline_factory_return",
             Self::PropertyRead => "property_read",
             Self::DunderProtocol => "dunder_protocol",
             Self::ProtocolEntryCall => "protocol_entry_call",
@@ -2337,6 +2343,7 @@ fn related_test_relation_with(
     if let Some(name) = name_anchor(owner)
         && !mentions(name)
         && !nested_reach_root(owner).is_some_and(|root| mentions(root.name))
+        && !enclosing_factory_return_root(owner).is_some_and(|root| mentions(root.name))
         && !owner
             .cli_subcommand
             .as_ref()
@@ -2579,6 +2586,9 @@ fn related_test_relation_by_name(
     }
     if local_binding_calls_owner(test, owner) {
         return Some(PythonRelationKind::LocalBinding);
+    }
+    if inline_factory_return_calls_owner(test, owner) {
+        return Some(PythonRelationKind::InlineFactoryReturn);
     }
     if super::property_read::property_read_relation(test, owner) {
         return Some(PythonRelationKind::PropertyRead);
@@ -3663,6 +3673,21 @@ pub(super) struct NestedReachRoot<'a> {
 /// `Box.render._name`. `None` when the owner is no nested function, the chain
 /// has an uncalled def, or a class path the qualified name does not follow
 /// (a def nested under a class nested in a function) leaves the root unknown.
+/// The enclosing factory a test calls to reach a nested owner the factory
+/// returns (`optional` for `optional.conv`, #21866).
+pub(super) fn enclosing_factory_return_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
+    if !owner.nested_returned_by_parent
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || owner.qualified_name == owner.name
+    {
+        return None;
+    }
+    let (parent_path, _) = owner.qualified_name.rsplit_once('.')?;
+    let name = nested_parent_bare_name(owner, parent_path)?;
+    Some(NestedReachRoot { name, class: None })
+}
+
 pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
     if owner.owner_kind != Some(OwnerKind::Function)
         || owner.qualified_name == owner.name
@@ -3850,6 +3875,86 @@ pub(super) fn local_binding_calls_owner(test: &PythonTest, owner: &PythonOwner) 
     };
     // Guard E: the bound local is called, and assigned exactly once.
     contains_call_name(body, &local_var) && assignment_count(body, &local_var) == 1
+}
+
+/// Detects `factory(...)(...)` (or `module.factory(...)(...)`) that invokes a
+/// nested function the factory returns by bare name, matching the reach of
+/// `conv = factory(...); conv(...)` when the local shares the nested name
+/// (#21866). Strictly gated so a bare factory call without a chained call on
+/// the result, or a sibling nested function the factory does not return, never
+/// links.
+pub(super) fn inline_factory_return_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if !owner.nested_returned_by_parent
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+    {
+        return false;
+    }
+    let Some((parent_path, _)) = owner.qualified_name.rsplit_once('.') else {
+        return false;
+    };
+    let Some(factory) = nested_parent_bare_name(owner, parent_path) else {
+        return false;
+    };
+    if test_imports_enclosing_factory(test, owner, factory)
+        && body_has_inline_chained_factory_call(&test.body_text, None, factory)
+    {
+        return true;
+    }
+    for alias in module_aliases_importing_owner(test, owner) {
+        if body_has_inline_chained_factory_call(&test.body_text, Some(alias), factory) {
+            return true;
+        }
+    }
+    false
+}
+
+fn test_imports_enclosing_factory(test: &PythonTest, owner: &PythonOwner, factory: &str) -> bool {
+    test.imports.iter().any(|import| {
+        let binds_factory = import_binds_factory_name(import, factory);
+        binds_factory
+            && (imports_owner_module(import, owner)
+                || module_contains_owner(&import.source_module, owner)
+                || (import.imported == factory
+                    && import_source_module_matches_owner(import, owner, &test.file)))
+    })
+}
+
+fn import_binds_factory_name(import: &PythonImport, factory: &str) -> bool {
+    import.imported == factory || import.alias == factory
+}
+
+fn module_aliases_importing_owner<'a>(
+    test: &'a PythonTest,
+    owner: &'a PythonOwner,
+) -> impl Iterator<Item = &'a str> + 'a {
+    test.imports.iter().filter_map(|import| {
+        if imports_owner_module(import, owner)
+            || module_contains_owner(&import.source_module, owner)
+        {
+            Some(if import.alias.is_empty() {
+                import.imported.as_str()
+            } else {
+                import.alias.as_str()
+            })
+        } else {
+            None
+        }
+    })
+}
+
+fn body_has_inline_chained_factory_call(body: &str, receiver: Option<&str>, factory: &str) -> bool {
+    let needle = match receiver {
+        None => format!("{factory}("),
+        Some(recv) => format!("{recv}.{factory}("),
+    };
+    body.match_indices(&needle).any(|(idx, _)| {
+        let open_paren = idx + needle.len() - 1;
+        (receiver.is_none() && is_bare_call_site(body, idx)
+            || receiver.is_some() && python_callee_start_has_boundary(body, idx))
+            && !line_prefix_looks_like_comment_or_string(body, idx)
+            && construct_result_is_called(body, open_paren)
+    })
 }
 
 /// Given the byte index of a `Class(` construction, returns the single local
