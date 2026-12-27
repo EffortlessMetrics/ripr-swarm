@@ -146,22 +146,42 @@ fn calls_callee_in_statements(statements: &[Stmt], callee: &str) -> bool {
         let Expr::Call(call) = expr else {
             return;
         };
-        if expr_full_name(call.func.as_ref()).as_deref() == Some(callee) {
+        if call_matches_callee(call, callee) {
             found = true;
         }
     });
     found
 }
 
+fn call_matches_callee(call: &ast::ExprCall, callee: &str) -> bool {
+    if expr_full_name(call.func.as_ref()).as_deref() == Some(callee) {
+        return true;
+    }
+    match call.func.as_ref() {
+        Expr::Attribute(attribute) if attribute.attr.as_str() == callee => true,
+        Expr::Name(name) if name.id.as_str() == callee => true,
+        _ => false,
+    }
+}
+
 fn observes_token_in_statements(statements: &[Stmt], token: &str) -> bool {
     let mut found = false;
     visit_exprs_in_statements(statements, &mut |expr| {
-        let Expr::Name(name) = expr else {
-            return;
-        };
-        if name.id.as_str() == token {
+        if observes_token_in_expr(expr, token) {
             found = true;
         }
     });
     found
+}
+
+fn observes_token_in_expr(expr: &Expr, token: &str) -> bool {
+    match expr {
+        Expr::Name(name) => name.id.as_str() == token,
+        Expr::Attribute(attribute) => attribute.attr.as_str() == token,
+        Expr::Call(call) => call
+            .keywords
+            .iter()
+            .any(|keyword| keyword.arg.as_deref() == Some(token)),
+        _ => false,
+    }
 }

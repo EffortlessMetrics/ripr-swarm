@@ -318,27 +318,60 @@ fn body_statements_from_gate(
         }
         None => rest,
     };
-    // `text_for_range` can drop the first body line's indent while later
-    // lines keep theirs (#22171). Pad shorter lines so the suite parses.
-    let normalized = normalize_exception_body_indent(rest);
-    let mut lines: Vec<String> = normalized
+    parse_exception_body_rest(rest, false)
+        .or_else(|| {
+            pad_unindented_first_line(rest)
+                .and_then(|fixed| parse_exception_body_rest(&fixed, false))
+        })
+        .or_else(|| parse_exception_body_rest(rest, reindent_first))
+}
+
+/// When `text_for_range` drops indent on the first body line only (#22171).
+fn pad_unindented_first_line(rest: &str) -> Option<String> {
+    let indents: Vec<usize> = rest
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start().len())
+        .collect();
+    let (&first, followers) = indents.split_first()?;
+    let follower_min = *followers.iter().min()?;
+    if first >= follower_min {
+        return None;
+    }
+    let extra = follower_min - first;
+    let mut padded_first = false;
+    let mut out = Vec::new();
+    for line in rest.lines() {
+        if line.trim().is_empty() {
+            out.push(String::new());
+        } else if !padded_first {
+            padded_first = true;
+            out.push(format!("{}{line}", " ".repeat(extra)));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    Some(out.join("\n"))
+}
+
+fn parse_exception_body_rest(rest: &str, reindent_first: bool) -> Option<Vec<Stmt>> {
+    let mut lines: Vec<String> = rest
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(str::to_string)
         .collect();
+    if lines.is_empty() {
+        return Some(Vec::new());
+    }
     if reindent_first && lines.len() > 1 {
         let second_indent = lines[1].len() - lines[1].trim_start().len();
         let first = lines[0].trim_start();
         lines[0] = format!("{}{first}", " ".repeat(second_indent));
     }
-    if lines.is_empty() {
-        return Some(Vec::new());
-    }
     let min_leading = lines
         .iter()
         .map(|line| line.len() - line.trim_start().len())
-        .min()
-        .unwrap_or(0);
+        .min()?;
     let suite: String = lines
         .iter()
         .map(|line| {
@@ -355,26 +388,4 @@ fn body_statements_from_gate(
         return None;
     };
     Some(header.body)
-}
-
-fn normalize_exception_body_indent(body: &str) -> String {
-    let lines: Vec<&str> = body.lines().collect();
-    let max_leading = lines
-        .iter()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start().len())
-        .max()
-        .unwrap_or(0);
-    lines
-        .iter()
-        .map(|line| {
-            if line.trim().is_empty() {
-                String::new()
-            } else {
-                let trimmed = line.trim_start();
-                format!("{}{}", " ".repeat(max_leading), trimmed)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }

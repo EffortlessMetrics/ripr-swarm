@@ -40,6 +40,63 @@ fn expect_class(label: &str, test_source: &str, class: ExposureClass) -> Check {
 }
 
 #[test]
+fn reachable_matches_attribute_calls_and_keyword_names() {
+    use super::exception_body_live::{
+        exception_body_calls_reachable, exception_body_observes_token_reachable,
+    };
+    let item = r#"pytest.raises(ValueError, match="too big")"#;
+    let attribute_gate = format!("{item}\n        shop.total(2)\n");
+    assert_eq!(
+        exception_body_calls_reachable(&attribute_gate, item, Some(attribute_gate.len()), "total"),
+        Some(true)
+    );
+    let keyword_gate = format!("{item}\n        total(limit=2)\n");
+    assert_eq!(
+        exception_body_calls_reachable(&keyword_gate, item, Some(keyword_gate.len()), "total"),
+        Some(true)
+    );
+    assert_eq!(
+        exception_body_observes_token_reachable(
+            &keyword_gate,
+            item,
+            Some(keyword_gate.len()),
+            "limit"
+        ),
+        Some(true)
+    );
+}
+
+#[test]
+fn nested_raises_body_preserves_indentation_for_parse() {
+    let item = r#"pytest.raises(ValueError, match="too big")"#;
+    for body in [
+        "        if True:\n            total(2)\n",
+        "        x = 2\n        if True:\n            total(x)\n",
+    ] {
+        let gate = format!("{item}\n{body}");
+        assert!(
+            super::message_pin::argument_raise::exception_body_statements_from_gate(
+                &gate,
+                item,
+                Some(gate.len()),
+                false,
+            )
+            .is_some(),
+            "failed to parse body: {body:?}"
+        );
+    }
+}
+
+#[test]
+fn keyword_limit_argument_in_raises_stays_exposed() -> Check {
+    expect_class(
+        "keyword limit",
+        "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        total(limit=2)\n",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
 fn parses_misindented_exception_gate_body_from_collected_assertions() {
     use super::exception_body_live::exception_body_calls_reachable;
     let test_source = "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        total(2)\n        total(9)\n";
