@@ -242,7 +242,12 @@ fn classes(case: &Case) -> Result<Vec<Vec<ExposureClass>>, String> {
                 .findings
                 .iter()
                 .filter(|finding| {
-                    finding.probe.location.line == line
+                    // A Python condition over several lines is one finding on
+                    // its first line, with every part in the expression.
+                    let joined = case.corpus == "python-verdict-corpus"
+                        && finding.probe.location.line < line
+                        && finding.probe.expression.contains(case.line);
+                    (finding.probe.location.line == line || joined)
                         && finding.probe.location.file.ends_with(case.file)
                 })
                 .map(|finding| finding.class.clone())

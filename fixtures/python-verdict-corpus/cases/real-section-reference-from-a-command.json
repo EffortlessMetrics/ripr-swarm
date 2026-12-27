@@ -4,7 +4,7 @@
   "diff": "cases/real-section-reference-from-a-command.diff",
   "anchor": {
     "file": "settings_refs/replace.py",
-    "line": 28
+    "line": 23
   },
   "edit_kind": "behavior_preserving_rewrite",
   "behavior_family": "boundary_predicate",
