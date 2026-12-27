@@ -481,7 +481,8 @@ impl<'a> Arm<'a> {
         let within = |start: usize, end: usize| self.source.get(start..end).unwrap_or_default();
         let header = start_of(self.found.test.as_ref());
         let above = within(start_of(self.function), header);
-        let below = within(end_of(self.found), end_of(self.function));
+        let end = self.found.body.last().map_or(header, end_of);
+        let below = within(end, end_of(self.function));
         let body = self.found.body.first().zip(self.found.body.last());
         let body = body.map_or("", |(first, last)| within(start_of(first), end_of(last)));
         calling_tests(row, related).any(|test| {
