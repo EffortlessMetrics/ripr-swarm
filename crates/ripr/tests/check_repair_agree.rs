@@ -318,6 +318,33 @@ fn pilot_offers_no_start_that_repair_refuses_for_an_unreached_called_function() 
     let (code, started) = repo.ripr_status(&args)?;
     assert_eq!(code, Some(0), "{started}");
 
+    // The veto, not the class or the line, decides the order: both gaps are
+    // unreached, and the refused `fee` comes first in the file.
+    let solo = |op: &str| {
+        format!("\npub fn solo(z: u32) -> u32 {{\n    if z {op} 9 {{ 5 }} else {{ 4 }}\n}}\n")
+    };
+    let repo = Repo::create(
+        &format!("{}{caller}{}", fee(">"), solo(">")),
+        &format!("{}{caller}{}", fee(">="), solo(">=")),
+        "#[test]\nfn other() {}\n",
+    )?;
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    let command = start(&pilot).ok_or_else(|| format!("no start: {pilot}"))?;
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let (code, started) = repo.ripr_status(&args)?;
+    assert_eq!(code, Some(0), "{started}");
+    let json = summary(&repo)?;
+    let rows = json["top_actionable_seams"].as_array().ok_or("no rows")?;
+    let order: Vec<_> = rows
+        .iter()
+        .map(|row| (row["line"].as_u64(), row["repair_eligible"].as_bool()))
+        .collect();
+    assert_eq!(
+        order,
+        [(Some(10), Some(true)), (Some(2), Some(false))],
+        "{json:#}"
+    );
+
     // Nothing calls `fee`: the start works and stays.
     let repo = Repo::create(
         &format!("{}{}", discount(">"), fee(">")),

@@ -281,8 +281,9 @@ explicit `--base` pilot runs that default check as well. `configured_off` is ask
 after it, because changing the setting would not make such a start work.
 `repo-exposure.json` and `agent-seam-packets.json` from the same run carry no
 `repair_command` for the seam. The changed line can be another line of the
-function than the seam's own. Pilot runs check for this only when there is a
-change and some unreached seam passes every other gate but configuration. A check that does
+function than the seam's own. Pilot runs check for this only when some unreached
+seam passes every other gate but configuration and, without `--base`, there is a
+change. A check that does
 not finish inside pilot's deadline leaves the offer as it was, and the start's own
 refusal decides.
 
