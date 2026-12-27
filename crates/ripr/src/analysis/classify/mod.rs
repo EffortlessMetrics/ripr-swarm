@@ -292,6 +292,7 @@ pub(in crate::analysis) use propagation_witness::{
 pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
+pub(in crate::analysis) use reach::unchained_language_dispatch_caller;
 pub(in crate::analysis) use reach::{
     UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
     invokes_opaque_macro, is_proximity_only, is_trait_impl_method,
@@ -354,10 +355,6 @@ pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
 pub(in crate::analysis) use unary_tail::{UnaryOperator, UnaryTailChange, unary_tail_change};
 pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
-
-// #20999: the caller the helper chain does not bind, for reach that is otherwise
-// ruled out.
-pub(in crate::analysis) use reach::unchained_language_dispatch_caller;
 // RIPR-SPEC-0106: re-export the variant parsers so test_grip_evidence.rs can
 // apply variant-binding without reaching into the private `text` submodule.
 pub(in crate::analysis) use text::{
