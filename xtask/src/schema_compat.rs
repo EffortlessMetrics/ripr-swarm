@@ -24,7 +24,6 @@ const ANNOTATIONS: &[&str] = &[
     "default",
     "deprecated",
     "$schema",
-    "$id",
     "readOnly",
     "writeOnly",
 ];
@@ -1550,6 +1549,62 @@ mod tests {
             assess_with_sensitive_paths(&target_old, &target_new, &sensitive_paths),
             Compat::Violations(_)
         ));
+    }
+
+    /// `$id` establishes the base URI for relative references. Changing only
+    /// that base can retarget an unchanged relative `oneOf` reference to an
+    /// overlapping resource, so it is never an annotation-only edit.
+    #[test]
+    fn id_only_retargeting_of_relative_one_of_refs_fails_closed() -> Result<(), String> {
+        let old = json!({
+            "$id":"https://schemas.example.test/dir1/consumer.schema.json",
+            "oneOf":[
+                {"$ref":"target.schema.json#/$defs/a"},
+                {"$ref":"target.schema.json#/$defs/sibling"}
+            ]
+        });
+        let mut new = old.clone();
+        new["$id"] = json!("https://schemas.example.test/dir2/consumer.schema.json");
+        let outcome = assess(&old, &new);
+        let Compat::Violations(found) = outcome else {
+            return Err(format!(
+                "$id-only retargeting was not reported as breaking: {outcome:?}"
+            ));
+        };
+        assert!(
+            found
+                .iter()
+                .any(|line| line == "#: `$id` changed or removed"),
+            "missing exact `$id` failure in {found:?}"
+        );
+
+        // Model the two resource resolutions the unchanged relative reference
+        // selects before and after the base-URI edit. The instance matches only
+        // the sibling before, but both arms once `a` resolves to the overlapping
+        // resource.
+        let strict_a = json!({
+            "type":"object",
+            "required":["kind"],
+            "properties":{"kind":{"const":"a"}}
+        });
+        let overlapping_a = json!({"type":"object","required":["kind"]});
+        let sibling = json!({
+            "type":"object",
+            "required":["kind"],
+            "properties":{"kind":{"const":"b"}}
+        });
+        let resolved_old = json!({"oneOf":[strict_a,sibling.clone()]});
+        let resolved_new = json!({"oneOf":[overlapping_a,sibling]});
+        let instance = json!({"kind":"b"});
+        assert!(
+            validation_errors(&resolved_old, &instance).is_empty(),
+            "counterexample instance was not valid before retargeting"
+        );
+        assert!(
+            !validation_errors(&resolved_new, &instance).is_empty(),
+            "counterexample instance still matched exactly one arm after retargeting"
+        );
+        Ok(())
     }
 
     #[test]

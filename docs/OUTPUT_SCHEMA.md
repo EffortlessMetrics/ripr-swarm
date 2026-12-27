@@ -234,7 +234,7 @@ changed `pattern`, or `uniqueItems`; closing or constraining
 `additionalProperties`, or adding a constrained property to an object that
 accepted extra properties; a changed `const`; fewer `anyOf`/`oneOf`
 alternatives (compared by position, so reordering counts), an added `oneOf`
-alternative (it may overlap an existing one), or more `allOf` conjuncts; and any other keyword whose non-annotation content changed.
+alternative (it may overlap an existing one), or more `allOf` conjuncts; a changed, added or removed `$id` (it establishes the base URI for relative references); and any other keyword whose non-annotation content changed.
 Widening edits pass (an `anyOf` that keeps the old schema as one alternative is one outside an enclosing `oneOf`; inside `oneOf`, or in a same-document or repository-relative schema reached by reference from one, the gate fails closed on substantive arm edits because the widened arm may overlap a sibling), as does a new property on an object with
 `additionalProperties: false`, `const` widening to an `enum` that contains it,
 a dropped `pattern`, and annotation-only edits (`description`, `title`,
