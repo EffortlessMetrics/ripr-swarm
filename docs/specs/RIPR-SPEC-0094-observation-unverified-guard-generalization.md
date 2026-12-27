@@ -859,6 +859,30 @@ operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
 inside a comparison keep the earlier token credit. Other routes, such as the
 owner-return and reached-tail pins, still credit an assertion they establish.
 
+What a test passes the owner is not a read of what the owner returns
+(#21840). A called function, type, field name or string that the assertion
+spells only in the receiver, the arguments or the path of an owner call does
+not confirm: `V::new` in `assert_eq!(V::new(1, u64::MAX).next(), None)` is
+the test's own input beside a changed `Some(V::new(self.a, b))`. The same
+holds for a number or constant that is the whole changed value (`Some(100)`);
+one operand of a larger value (`subtotal * RATE`) still confirms as an input.
+Outside those inputs, such as on the expected side, the name confirms as
+before. When the changed text compares (`x > LIMIT`), what the test passes the
+owner still confirms, because it names the boundary. The owner's parameter and
+local names keep the rule above. The rule needs an owner that may return
+without the changed line: another exit, a branch or a short-circuit operator
+around or below the line, or a macro ripr does not know. Every call of any
+other owner runs the change, so an input name confirms there. When all the
+other exits give `None` or `Err` (`?`, `return None`), an assertion that
+unwraps the result, or expects `Some(..)` or `Ok(..)` of it, shows that the
+line ran, and an input name confirms too. Limit: when another exit returns a
+plain value (`if n == 0 { return Deg(0); }`), a test that reaches the line
+and names it only in its input (`Deg::new(370).0`) reads `weakly_exposed`.
+Proof: `a_line_is_reached_unless_the_owner_can_leave_without_it`,
+`only_an_unwrap_or_an_expected_some_shows_a_filled_result`,
+`a_constructor_in_the_owner_call_input_does_not_observe_the_tail` and
+`a_test_that_reaches_the_tail_and_pins_it_stays_exposed`.
+
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
 `discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion`.

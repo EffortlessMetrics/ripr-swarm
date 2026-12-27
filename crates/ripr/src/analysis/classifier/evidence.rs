@@ -2492,6 +2492,15 @@ impl ClassifiedProbeEvidence {
                 owner_is_free_function: context.owner_fn.is_some_and(|owner| {
                     owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
                 }),
+                changed_line_reach: context.owner_fn.map_or(
+                    crate::analysis::classify::LineReach::Always,
+                    |owner| {
+                        crate::analysis::classify::line_reach(
+                            &owner.body,
+                            context.probe.location.line.saturating_sub(owner.start_line),
+                        )
+                    },
+                ),
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
