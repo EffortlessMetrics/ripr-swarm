@@ -178,15 +178,7 @@ impl<'a> Text<'a> {
         let code = self.code();
         let word_before = |at: usize| {
             let before = code.get(..at).unwrap_or_default().trim_end();
-            let start = before
-                .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-                .map_or(0, |last| {
-                    last + before
-                        .get(last..)
-                        .and_then(|text| text.chars().next())
-                        .map_or(1, char::len_utf8)
-                });
-            (before, before.get(start..).unwrap_or_default())
+            (before, last_word(before))
         };
         let fails = ["throw", "new", "in", "instanceof"];
         !identifiers(code).any(|word| fails.contains(&word))
@@ -556,10 +548,7 @@ impl HandedFile {
         let Some(receiver) = before.strip_suffix('.') else {
             return false;
         };
-        let start = receiver
-            .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-            .map_or(0, |at| at + 1);
-        let word = receiver.get(start..).unwrap_or_default();
+        let word = last_word(receiver);
         modules.is_empty()
             && !word.is_empty()
             && !matches!(word, "exports" | "this" | "globalThis")
@@ -1020,6 +1009,15 @@ impl LocalPackages<'_> {
         self.known.borrow_mut().insert(key, target.clone());
         target
     }
+}
+
+/// The identifier that `text` ends in, empty when it ends in something else.
+fn last_word(text: &str) -> &str {
+    let start = text
+        .char_indices()
+        .rfind(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    text.get(start..).unwrap_or_default()
 }
 
 /// `before` ends in `function g<T, U>`.

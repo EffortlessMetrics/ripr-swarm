@@ -597,6 +597,7 @@ fn ends_its_expression(after: &str) -> bool {
         let Some(member) = rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) else {
             break;
         };
+        let member = member.trim_start();
         let Some(word) = first_word(member) else {
             return false;
         };
