@@ -2908,10 +2908,17 @@ fn apply_rust_transitive_reach_limit(
     finding
         .evidence
         .push(classify::transitive_reach_witness_pointer(witness));
+    let failing_edge = finding
+        .probe
+        .owner
+        .as_ref()
+        .and_then(|owner| transitive_reach.first_failing_edge(owner, &witness.entry_symbol));
     finding
         .evidence
         .extend(classify::transitive_reach_limitation_detail_lines(
-            witness, owner_name,
+            witness,
+            owner_name,
+            failing_edge.as_deref(),
         ));
     // #18998: a test in the owner's own file can call the owner directly,
     // whatever its visibility. A derive witness names no such test call.
@@ -4268,6 +4275,9 @@ impl RustAdapter {
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_moved_expectations(moved_expectations.clone())
                 .with_diff_touched(diff_touched.clone())
+                .with_changed_files(classify::ChangedRustFiles::from_changed_files(
+                    changed_files,
+                ))
                 // #18826: every changed file, for the Display rendering gate.
                 // `None` when the pipeline set a section aside before this
                 // adapter ran: its per-file counts would read that file as

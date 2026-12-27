@@ -21,12 +21,11 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
     parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
-    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
-    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    pushed_collection_compared_whole, pushed_literal_path, removed_exit_guard,
+    returned_array_construction_plain, returned_comparison_view, returned_tuple_holding_predicate,
+    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -430,10 +429,16 @@ impl ClassifiedProbeEvidence {
         // Without a resolved owner (a line in a `macro_rules!` template, an
         // impl the index did not attribute) there is no name to search for,
         // so nothing rules reach out.
-        let reach = reach_evidence_with_diff(
+        // A literal built-in (`cfg!`) or listed test macro in a proximity
+        // test is transparent only where the workspace does not rebind it
+        // (#20861).
+        let rebound =
+            |name: &str| crate::analysis::classify::macro_names_rebound(context.index, &[name]);
+        let reach = crate::analysis::classify::reach_evidence_reading_macros(
             &context.related_tests,
             context.owner_fn,
             context.diff_touched,
+            crate::analysis::classify::ProximityMacros(&rebound),
             || {
                 context
                     .owner_fn
@@ -755,6 +760,13 @@ impl ClassifiedProbeEvidence {
             context.workspace_complete,
             context.test_value_facts,
         );
+        crate::analysis::classify::drop_receivers_built_by_changed_code(
+            context.boundary_probe(),
+            context.owner_fn,
+            context.owner_file_diff.zip(context.changed_files),
+            context.index,
+            &mut gathered.activation,
+        );
         crate::analysis::classify::refine_slice_boundary(
             context,
             pin_syntax,
@@ -1003,6 +1015,28 @@ impl ClassifiedProbeEvidence {
                 .unwrap_or(infect)
             }
             _ => infect,
+        };
+        // #20541: the diff moves the constant the comparison names as well as
+        // the comparison, and at every tested input the old pair and the new
+        // pair give the same answer.
+        let infect = if infect.state == StageState::Yes
+            && !owner_has_other_callers
+            && let Some(owner) = context.owner_fn
+            && context
+                .moved_constant
+                .as_ref()
+                .is_some_and(|moved| moved.no_row_separates(context.probe, owner, &test_summaries))
+        {
+            StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                format!(
+                    "The change also moves the constant that `{}` compares with, and at every related test input the old comparison with the old value and the new comparison with the new value give the same result; activation/infection is unknown",
+                    context.probe.expression.trim()
+                ),
+            )
+        } else {
+            infect
         };
         // Pure additions and deletions retain their independent push-presence
         // witness. A paired replacement needs both old and new payloads. An
@@ -1605,6 +1639,18 @@ impl ClassifiedProbeEvidence {
                     context.owner_suffix_unchanged,
                 )
             })
+            // A bare-call closed reading takes the owner's other lines from
+            // the old owner, not the new one.
+            .map(|pin| match context.owner_fn {
+                Some(owner) => pin.reading_closed_old_owner(
+                    context.owner_sole_change.is_some(),
+                    context.owner_old_whole_body.as_deref(),
+                    context.probe.before.is_some(),
+                    owner,
+                    context.index,
+                ),
+                None => pin,
+            })
             // #18826: a Display rendering reads the same swapped-back owner.
             .map(|pin| {
                 pin.confirm_display_sole_change(
@@ -1748,6 +1794,15 @@ impl ClassifiedProbeEvidence {
                 )
             })
         });
+        let directly_written_field = context.owner_fn.and_then(|owner| {
+            EffectStateCarrier::directly_written_field(
+                context.probe,
+                owner,
+                context.index,
+                context.workspace_complete,
+                &proximity_reach.effect_methods,
+            )
+        });
         let package_defeats_by_file = FileDefeatMemo::default();
         // The run-level graph is lazy and shared with reach-limit disclosure
         // (#6778). Keep this owner walk local to the probe; unused proximity
@@ -1755,6 +1810,7 @@ impl ClassifiedProbeEvidence {
         let owner_reach = std::cell::OnceCell::new();
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
+        let written_field = std::cell::OnceCell::new();
         let owner_locals = context
             .owner_fn
             .map(owner_local_binding_names)
@@ -1972,7 +2028,12 @@ impl ClassifiedProbeEvidence {
         // returns the same `Err(E::V)`, so the pin passes on both versions.
         // Where the gates hold, the earlier reading stays.
         let early_err_pin_required = context.owner_fn.is_some_and(|owner| {
-            crate::analysis::classify::early_err_may_share_its_value(context.probe, owner)
+            crate::analysis::classify::early_err_may_share_its_value(
+                context.probe,
+                owner,
+                context.index,
+                context.owner_file_changed_lines.as_deref(),
+            )
         });
         let map_callback_pin_required = context.whole_function_arm.is_some()
             || inline_tail_if_arm_pin_required
@@ -2597,6 +2658,17 @@ impl ClassifiedProbeEvidence {
                     let Some(owner) = context.owner_fn else {
                         return false;
                     };
+                    // #20712: any family, both sides read one owner value.
+                    if crate::analysis::classify::both_sides_read_one_owner_value(
+                        &assertion.text,
+                        owner,
+                        context.index,
+                    ) {
+                        return true;
+                    }
+                    if !matches!(context.probe.family, ProbeFamily::Predicate) {
+                        return false;
+                    }
                     let change = context
                         .probe
                         .before
@@ -2705,10 +2777,29 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    effect_carrier.as_ref().map_or(
+                    let observation = effect_carrier.as_ref().map_or(
                         crate::analysis::classify::EffectObservation::Possible,
                         |carrier| carrier.observation(test, assertion, context.index, pin_syntax),
-                    )
+                    );
+                    let is_absent = || {
+                        context.owner_fn.is_some_and(|owner| {
+                            crate::analysis::classify::ChangedWrite {
+                                probe: context.probe,
+                                owner,
+                                index: context.index,
+                                field: directly_written_field.as_deref(),
+                            }
+                            .is_absent_from(test, assertion)
+                        })
+                    };
+                    if observation == crate::analysis::classify::EffectObservation::Possible
+                        && is_absent()
+                    {
+                        // #20707, #20713: neither side can show the write.
+                        crate::analysis::classify::EffectObservation::Unconfirmed
+                    } else {
+                        observation
+                    }
                 },
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
@@ -2777,6 +2868,19 @@ impl ClassifiedProbeEvidence {
                                     context.index,
                                 )
                             })
+                    })
+                },
+                written_field_missed: &|test, assertion| {
+                    let written = crate::analysis::classify::field_assignment_target(
+                        &context.probe.expression,
+                    );
+                    context.owner_fn.zip(written).is_some_and(|(owner, path)| {
+                        let written = written_field.get_or_init(|| {
+                            crate::analysis::classify::WrittenField::of(owner, path, context.index)
+                        });
+                        crate::analysis::classify::assertion_misses_written_field(
+                            test, assertion, written,
+                        )
                     })
                 },
                 assigned_field_observed: &|test, assertion| {

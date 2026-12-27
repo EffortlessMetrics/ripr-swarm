@@ -1284,6 +1284,35 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
 }
 
 #[test]
+fn a_changed_line_no_test_reaches_asks_for_a_first_test_in_the_headline() -> TestResult {
+    // #20297
+    let mut unreached = card();
+    unreached["gap_state"] = json!("static_limitation");
+    unreached["grip_class"] = json!("ungripped");
+    let fixture = Fixture::new("headline-unreached")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "summary": {"comments": 1, "summary_only": 0},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [unreached],
+            "summary_only": [],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**RIPR found no test that reaches 1 changed-behavior spot.**"),
+        "{head}"
+    );
+    assert!(
+        head.contains("- Next step: add a test that runs `discounted_total`, or check by hand that one already does."),
+        "{head}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_card_with_no_test_to_suggest_is_not_a_weak_spot_in_the_headline() -> TestResult {
     // #20318: a static-limitation card is counted apart from the weak spots.
     let mut limitation = card();

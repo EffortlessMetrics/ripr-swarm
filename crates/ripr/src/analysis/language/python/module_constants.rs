@@ -657,6 +657,7 @@ pub(super) struct ModuleBindingFacts {
     counts: std::collections::HashMap<String, usize>,
     rebound: std::collections::HashSet<String>,
     attributes: std::collections::HashSet<String>,
+    star_import: bool,
     opaque: bool,
 }
 
@@ -678,6 +679,7 @@ impl ModuleBindingFacts {
                 .chain(walrus_target_names(source).into_iter().map(str::to_string))
                 .collect(),
             attributes: assigned_attribute_names(statements).into_iter().collect(),
+            star_import: bindings.opaque,
             opaque: bindings.opaque || writes_namespace_dynamically(source),
         }
     }
@@ -697,6 +699,20 @@ impl ModuleBindingFacts {
             && !self.rebound.contains(name)
             && !self.may_assign_attribute(name)
             && !self.counts.contains_key(name)
+    }
+
+    /// Whether a builtin name stays the builtin even in a module that may write
+    /// its namespace: such a write has to spell the name as data. `source` is
+    /// the text these facts were read from.
+    pub(super) fn never_replaces(&self, source: &str, name: &str) -> bool {
+        !self.star_import
+            && !self.rebound.contains(name)
+            && !self.attributes.contains(name)
+            && !self.attributes.contains("*")
+            && !self.counts.contains_key(name)
+            && !names_spelled_as_data(source)
+                .iter()
+                .any(|spelled| spelled == name)
     }
 
     /// Whether an attribute may be replaced, even with its receiver still bound.
@@ -857,6 +873,10 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
+    /// The attribute stores around the test (`attribute_store.rs`, #20401).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) around_stores: super::attribute_store::AroundStores,
     /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
     // Always recomputed from the workspace after loading per-file facts.
     #[serde(skip)]
@@ -1002,6 +1022,7 @@ pub(super) fn python_test_rebinding(
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
+        around_stores: Default::default(),
         builtin_monkeypatch: false,
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
