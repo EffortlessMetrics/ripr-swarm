@@ -15,6 +15,7 @@ use super::related_tests::{
 };
 use super::source_facts::extract_source_facts;
 use super::term_activation::code_mention_count;
+use super::{PrefixScan, python_prefix_hides_code};
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -271,5 +272,88 @@ fn fstring_code_mask_matches_per_offset_scan() -> Result<(), String> {
             }
         }
     }
+    Ok(())
+}
+
+fn every_offset_resumed_matches_fresh(line: &str) -> Result<(), String> {
+    let mut scan = PythonHiddenCode::new(line);
+    for (idx, _) in line.char_indices() {
+        let resumed = scan.hides(idx);
+        let fresh = python_text_hides_code(line, idx);
+        if resumed != fresh {
+            return Err(format!(
+                "resumed/fresh hide mismatch at {idx} in {line:?}: {resumed} vs {fresh}"
+            ));
+        }
+    }
+    let resumed_end = scan.hides(line.len());
+    let fresh_end = python_text_hides_code(line, line.len());
+    if resumed_end != fresh_end {
+        return Err(format!(
+            "resumed/fresh hide mismatch at end of {line:?}: {resumed_end} vs {fresh_end}"
+        ));
+    }
+    Ok(())
+}
+
+fn growing_prefix_matches_fresh(line: &str) -> Result<(), String> {
+    let mut scan = PrefixScan::default();
+    for (idx, _) in line.char_indices() {
+        let prefix = &line[..idx];
+        let resumed = scan.hides(prefix);
+        let fresh = python_prefix_hides_code(prefix);
+        if resumed != fresh {
+            return Err(format!(
+                "PrefixScan resumed/fresh mismatch at {idx} of {line:?}: {resumed} vs {fresh}"
+            ));
+        }
+    }
+    let resumed_end = scan.hides(line);
+    let fresh_end = python_prefix_hides_code(line);
+    if resumed_end != fresh_end {
+        return Err(format!(
+            "PrefixScan resumed/fresh mismatch at end of {line:?}: {resumed_end} vs {fresh_end}"
+        ));
+    }
+    Ok(())
+}
+
+/// A format-spec fill quote is not a nested string; the later tuple item
+/// `xs.append(9)` stays code. Gating same-quote `HidesRest` on the opening
+/// pairing rule keeps this visible instead of hiding from the later `"` in
+/// `"'\"` (#20753 review).
+#[test]
+fn format_spec_fill_quote_does_not_hide_later_append() -> Result<(), String> {
+    let line = r#"    audit = f"{0:'>2}", "'\"", xs.append(9)"#;
+    every_offset_resumed_matches_fresh(line)?;
+    growing_prefix_matches_fresh(line)?;
+    let mentions = code_mention_count(line, "append");
+    if mentions != 1 {
+        return Err(format!(
+            "append after a format-spec fill quote should stay visible, got {mentions}"
+        ));
+    }
+    Ok(())
+}
+
+/// `is_ambiguous` counts `{` inside `'{'`, so a fresh opening-quote query of
+/// `f"{'{'}{x}"` hides. Re-running that rule when the f-string closes keeps
+/// the resumed scan on the same answer, including the trailing `, x` (#14195).
+#[test]
+fn brace_inside_nested_field_string_resumed_matches_fresh() -> Result<(), String> {
+    let line = r#"    return f"{'{'}{x}", x"#;
+    every_offset_resumed_matches_fresh(line)?;
+    growing_prefix_matches_fresh(line)?;
+    Ok(())
+}
+
+/// The outer f-string's own quote can sit inside a nested string; a fresh
+/// opening-quote query hides, so the resumed scan must hide at that quote
+/// too (`f'{ff"{'x'}"`, #14195).
+#[test]
+fn outer_fstring_quote_inside_nested_string_resumed_matches_fresh() -> Result<(), String> {
+    let line = r#"f'{ff"{'x'}"aaaaaaa"#;
+    every_offset_resumed_matches_fresh(line)?;
+    growing_prefix_matches_fresh(line)?;
     Ok(())
 }
