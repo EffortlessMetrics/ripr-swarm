@@ -96,6 +96,7 @@ fn with_candidates<'a>(
 ) -> OwnerLineContext<'a> {
     OwnerLineContext {
         related_candidates,
+        several_owner_lines_changed: context.several_owner_lines_changed,
         mock_paths: Vec::new(),
         named_limitations_from_ownership: context.named_limitations_from_ownership.clone(),
         named_limitations_from_spy: context.named_limitations_from_spy.clone(),

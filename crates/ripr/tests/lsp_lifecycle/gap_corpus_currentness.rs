@@ -3,11 +3,12 @@
 
 use super::{
     ANALYSIS_TIMEOUT, CompatFixtureRoot, LspSession, compat_file_uri, execute_compat_command,
-    expect_result, ripr_binary_probe, shutdown_exit_and_wait, unique_compat_fixture_root,
+    expect_result, fire, ripr_binary_probe, shutdown_exit_and_wait, unique_compat_fixture_root,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crate::common::fixture_git;
 
@@ -1682,6 +1683,185 @@ fn scoped_gap_command(session: &mut LspSession, command: &str) -> ProofResult<Va
         ANALYSIS_TIMEOUT,
     )?;
     Ok(expect_result(&response, command)?.clone())
+}
+
+/// A refreshed session that can copy packets, with the ledger gap's own
+/// published diagnostic and its document.
+fn refreshed_gap_diagnostic(root: &Path) -> ProofResult<(LspSession, Value, Value)> {
+    let uri = compat_file_uri(&consumer_root(root)?)?;
+    let mut session = LspSession::spawn()?;
+    let initialized = session.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": uri,
+            "initializationOptions": {
+                "baseRef": "HEAD", "checkMode": "instant", "diagnosticProfile": "full"
+            },
+            "capabilities": {
+                "textDocument": {"codeAction": {
+                    "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}
+                }},
+                "experimental": {"riprEditor": {
+                    "version": "0.10.0",
+                    "commands": ["ripr.copyContext"],
+                    "guardedTestEdit": false
+                }}
+            }
+        }),
+    )?;
+    expect_result(&initialized, "initialize")?;
+    session.notify("initialized", Some(json!({})))?;
+    let refresh_id = fire(
+        &mut session,
+        "workspace/executeCommand",
+        json!({"command": "ripr.refresh", "arguments": []}),
+    )?;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    let mut published = None;
+    loop {
+        let message = session.await_message(deadline, "ripr.refresh response")?;
+        if message["method"] == "textDocument/publishDiagnostics" {
+            let gap = message["params"]["diagnostics"]
+                .as_array()
+                .and_then(|items| {
+                    items.iter().find(|item| {
+                        item["data"]["source"] == "gap_decision_ledger"
+                            && item["data"]["canonical_gap_id"] == GAP
+                    })
+                });
+            if let Some(gap) = gap {
+                published = Some((message["params"]["uri"].clone(), gap.clone()));
+            }
+        }
+        if message["id"].as_u64() == Some(refresh_id) {
+            expect_result(&message, "ripr.refresh")?;
+            break;
+        }
+    }
+    let (uri, gap) = published.ok_or("the refresh published no ledger gap diagnostic")?;
+    Ok((session, uri, gap))
+}
+
+/// The one spec of `role` in a `command_specs` object, which holds either a
+/// single object or an array.
+fn only_spec<'a>(specs: &'a Value, role: &str) -> ProofResult<&'a Value> {
+    let spec = match specs[role].as_array() {
+        Some(items) if items.len() == 1 => &items[0],
+        Some(_) => return Err(format!("expected one {role} spec: {specs}")),
+        None => &specs[role],
+    };
+    require(spec["role"] == role, || {
+        format!("missing {role} spec: {specs}")
+    })?;
+    Ok(spec)
+}
+
+/// Route identity: the typed spec without its human display (#3999).
+fn typed_route(spec: &Value) -> Value {
+    let mut route = spec.clone();
+    if let Some(object) = route.as_object_mut() {
+        object.remove("human_display");
+    }
+    route
+}
+
+/// #4001 control 10: the diagnostic, its hover, its code action and the
+/// execute-command packet agree on the command they show and on the typed
+/// route behind it. The shown command names the selected workspace, while the
+/// server runs from another directory, and the typed route stays the portable
+/// one the ledger recorded.
+#[test]
+fn gap_surfaces_agree_on_one_bound_command_and_one_portable_route() -> ProofResult {
+    let fixture = CorpusFixture::new("corpus-one command")?;
+    let root = fixture.root();
+    let ledger = derive(root, &capture(root)?, "original")?;
+    install(root, &ledger)?;
+    let recorded = &ledger["records"][0];
+    let (mut session, uri, diagnostic) = refreshed_gap_diagnostic(root)?;
+    let outcome: ProofResult = (|| {
+        let data = &diagnostic["data"];
+        let verify = data["verification_commands"][0]
+            .as_str()
+            .ok_or("the gap diagnostic has no verify command")?;
+        let receipt = data["receipt_command"]
+            .as_str()
+            .ok_or("the gap diagnostic has no receipt command")?;
+        let recorded_verify = recorded["verification_commands"][0]
+            .as_str()
+            .ok_or("the ledger has no verify command")?;
+        let (head, tail) = recorded_verify
+            .split_once(" --root . ")
+            .ok_or("the ledger verify command must be portable")?;
+        let named_root = verify
+            .strip_prefix(&format!("{head} --root "))
+            .and_then(|rest| rest.strip_suffix(&format!(" {tail}")))
+            .map(|root| Path::new(root.trim_matches(['\'', '"'])))
+            .ok_or_else(|| format!("only the root may change: {verify}"))?;
+        require(
+            named_root.is_absolute()
+                && std::fs::canonicalize(named_root).map_err(|error| error.to_string())?
+                    == std::fs::canonicalize(root).map_err(|error| error.to_string())?,
+            || format!("the shown command must name the selected workspace: {verify}"),
+        )?;
+
+        let hover = session.request(
+            "textDocument/hover",
+            json!({"textDocument": {"uri": uri}, "position": diagnostic["range"]["start"]}),
+        )?;
+        let hover = expect_result(&hover, "textDocument/hover")?.to_string();
+        // The seam on this line answers the hover. Its verify step is the same
+        // command plus a redirect to the file its own receipt step reads, so
+        // only the verify command is shared.
+        let quoted = Value::from(verify).to_string();
+        require(hover.contains(quoted.trim_matches('"')), || {
+            format!("the hover must show {verify}: {hover}")
+        })?;
+
+        let actions = session.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": {"uri": uri},
+                "range": diagnostic["range"],
+                "context": {"diagnostics": [diagnostic]},
+            }),
+        )?;
+        let actions = expect_result(&actions, "textDocument/codeAction")?;
+        let action = actions
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|action| &action["command"]["arguments"][0])
+            .find(|target| target["label"] == "gap_repair_packet")
+            .ok_or_else(|| format!("no gap repair packet action: {actions}"))?;
+        let context = scoped_gap_command(&mut session, "ripr.collectContext")?;
+        let packet = &context["packets"][0];
+
+        for (surface, shown) in [("code action", action), ("context packet", packet)] {
+            require(
+                shown["verification_commands"][0] == verify && shown["receipt_command"] == receipt,
+                || format!("the {surface} shows another command than the diagnostic: {shown}"),
+            )?;
+        }
+        for (surface, specs) in [
+            ("code action", &action["command_specs"]),
+            ("context packet", &packet["repair_card"]["command_specs"]),
+        ] {
+            for (role, command) in [("verify", verify), ("receipt", receipt)] {
+                let spec = only_spec(specs, role)?;
+                require(spec["human_display"] == command, || {
+                    format!("the {surface} {role} spec shows another command: {spec}")
+                })?;
+                let route = only_spec(&recorded["command_specs"], role)?;
+                require(typed_route(spec) == typed_route(route), || {
+                    format!("the {surface} changed the typed {role} route: {spec}")
+                })?;
+            }
+        }
+        Ok(())
+    })();
+    let closed = shutdown_exit_and_wait(&mut session);
+    outcome.and(closed.map(|_| ()))
 }
 
 #[test]
