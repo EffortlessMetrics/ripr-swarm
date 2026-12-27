@@ -1461,7 +1461,14 @@ impl MemberCrates {
         let doctest_on = lib
             .get("doctest")
             .is_none_or(|value| value.as_bool() == Some(true));
-        let linkable = lib.get("crate-type").is_none_or(|kinds| {
+        // Cargo still reads the underscore spellings.
+        let key = |dashed: &str, underscored: &str| {
+            [dashed, underscored]
+                .into_iter()
+                .filter_map(|name| lib.get(name))
+                .collect::<Vec<_>>()
+        };
+        let linkable = key("crate-type", "crate_type").into_iter().all(|kinds| {
             kinds.as_array().is_some_and(|kinds| {
                 kinds.iter().any(|kind| {
                     kind.as_str()
@@ -1471,9 +1478,9 @@ impl MemberCrates {
         });
         // A proc-macro crate exports no plain `pub fn` an example could
         // call, so it registers nothing.
-        let not_proc_macro = lib
-            .get("proc-macro")
-            .is_none_or(|value| value.as_bool() == Some(false));
+        let not_proc_macro = key("proc-macro", "proc_macro")
+            .into_iter()
+            .all(|value| value.as_bool() == Some(false));
         doctest_on && linkable && not_proc_macro
     }
 }
@@ -2516,7 +2523,7 @@ fn custom_lib_path_root_in(root: &Path, directory: &Path) -> Option<CustomLibRoo
                 .and_then(|table| table.get("autolib"))
                 .and_then(toml::Value::as_bool)
                 == Some(false);
-            if autolib_off {
+            if autolib_off && !package.manifest.contains_key("lib") {
                 return None;
             }
             Path::new("src").join("lib.rs")
@@ -2718,30 +2725,6 @@ fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
             crate::analysis::committed_source::CommittedSourceRead::Committed(_) => true,
         }
     })
-}
-
-/// Whether `owner_root` is the package's library target: the default
-/// `src/lib.rs`, with no `[lib] path` moving the target and `autolib` on. A
-/// module of `src/main.rs` or of a `src/bin/` target sits under `src/` too,
-/// but no other crate can import it.
-fn is_default_library_root(package: &Package, owner_root: &Path) -> bool {
-    let manifest = &package.manifest;
-    // An explicit `[lib] path` that still names the default root is not a
-    // move (#7097): fixtures and real manifests spell `src/lib.rs` out.
-    // Anything else — or an unreadable value — keeps refusing.
-    let moved = manifest
-        .get("lib")
-        .and_then(|lib| lib.get("path"))
-        .is_some_and(|path| {
-            path.as_str()
-                .is_none_or(|text| lexical(Path::new(text)) != Path::new("src").join("lib.rs"))
-        });
-    let autolib_off = manifest
-        .get("package")
-        .and_then(|package| package.get("autolib"))
-        .and_then(toml::Value::as_bool)
-        == Some(false);
-    !moved && !autolib_off && owner_root == package.directory.join("src").join("lib.rs")
 }
 
 /// Whether `owner_root` is the root file of `package`'s library: the file
