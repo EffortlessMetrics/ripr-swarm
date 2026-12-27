@@ -844,7 +844,7 @@ fn no_start_when_something_else_runs_the_function() -> Result<(), String> {
                 ),
                 (
                     "tests/test_low.py",
-                    "import subprocess\n\n\ndef test_low():\n    assert subprocess.run([\"bin/size\", \"-1\"]).returncode == 1\n",
+                    "from subprocess import run\n\n\ndef test_low():\n    assert run([\"bin/size\", \"-1\"]).returncode == 1\n",
                 ),
             ],
         ),
