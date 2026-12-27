@@ -635,6 +635,32 @@ call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
 
+Amended 2026-12-24 (#17885): either side of the comparison may be a plain
+number or a bare name (`v <= t || "no"`, `18 <= a`, `a >= LIMIT`), with a name
+on at least one side. A name takes its number from the tested call when it is
+an owner parameter. Otherwise it must be an integer `const` declared once at
+the top of the owner's module, not redeclared or written in the owner, in a
+diff that changes nothing else in the file. An omitted argument (a default
+value) or any other name keeps the ladder result. When both sides are names
+and only the operator changes, the missing line says how they must relate
+(`value` equals `threshold`). The comparison may also follow an arrow's `=>`,
+on its line or the line above. A comparison that runs to the end of a line it
+does not open (`return ok && a >= 18` without a semicolon) is read when the
+line below opens with one of the #19444 closers, or the owner ends there.
+Restating one comparison is not such an edit and keeps the ladder result:
+its sides swapped (`age >= 18` to `18 <= age`), or its number replaced by a
+module constant that holds the same number.
+
+The same amendment covers what every rule that closes the test file accepts:
+a `describe` title that is the owner's name, as a string, `owner.name` or
+`owner`, is not a reference to the owner. The observed-call reading fails open
+when another test of the same file names the owner but is not related to it,
+since that test may pass an input through an alias. An inline literal
+`it.each` table gives one call per row. A method is read through `C`,
+`new C(..)`, or a local that is only `const c = new C(..)` and the receiver of
+member reads; any other receiver or a computed member call keeps the ladder
+result. Still not read: a comparison on a callback parameter.
+
 **Rule 12. A closure the owner only hands to another call needs a test in
 which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
 function around the changed line's last character is a closure that opens
@@ -660,6 +686,42 @@ that always calls its argument or a bare imported iterator (`map(xs, f)`)
 still demotes (a false gap, never false credit). A computed or call-result
 callee (an indexed function value, `getFn()(cb)`) has no name to show, so
 the rule does not apply and the ladder result stands.
+
+**Rule 13. An effect on one member of the owner's result needs a test that
+reads that member.** (Added 2026-12-25, #20694.) An `exposed` ladder result
+reads `weakly_exposed` when the owner's file proves that the changed line can
+only show in one of three places:
+
+- a closure the owner does nothing with except return it under a key;
+- one owner-local array, `Map`, `Set` or React `useState` value that the
+  changed statement writes (a mutator call or the state setter, its value
+  dropped), and that the owner does nothing with except return it under a key,
+  directly or inside a returned closure;
+- for a deleted line only, the callback handed to Vue's `onBeforeUnmount`,
+  `onUnmounted`, `onScopeDispose` or `onDeactivated`.
+
+and every related test that holds an exact, mock or snapshot assertion leaves
+that place alone. For the first two, the test reads the owner's result only
+through named members and names none of those keys. For the third, the test
+file has no assertion after an unmount and no other way to take a component
+away. The missing line names the closure, the member or the hook.
+
+A React state write also renders again. The rule applies to one only when the
+hook itself cannot tell (no ref or other mutable value read during render, no
+effect without a dependency list or listing the state, no hook the reader does
+not know) and the test neither counts renders nor reads the console.
+
+The rule fails open. A result that is spread, passed on, compared whole or
+read by a computed key, a member the owner reads itself, an alias, a mutator
+whose value is used, a helper imported by the test from another project file,
+a setup hook that names the owner, and a file the reader cannot parse or whose
+line differs from disk all keep the ladder result. Rule 13 runs after rule 12
+and removes credit only.
+
+Known limits: a state value handed to another project hook
+(`useInterval(cb, running ? 1000 : null)`) and a callback handed to an unknown
+function (`register(cb)`) still read as before, because the effect may flow
+back into an asserted member.
 
 ### Decisions
 
@@ -868,6 +930,12 @@ and the rejected alternative.
     `xs.map`, `Array.from`, or `new Promise`, or with the change on the line
     that opens the closure: `exposed`. Passed as `map`'s `thisArg`
     (`xs.map((x) => x, add)`): `weakly_exposed`.
+21. A hook returns `{ count, locked, bump }` and `bump` calls
+    `setLocked(true)` and `setCount(count + 1)`. Deleting `setLocked(true)`
+    with test `result.current.bump(); expect(result.current.count).toBe(1)`:
+    `weakly_exposed`, naming `locked`. The same with
+    `expect(result.current.locked).toBe(true)`, or with an effect that lists
+    `locked`: `exposed`.
 
 ## Test Mapping
 
@@ -896,10 +964,17 @@ and the rejected alternative.
 - `crates/ripr/tests/typescript_operand_comparison_far_input.rs` pins the
   rule 11 operand amendment through the built binary; fixture
   `typescript_field_comparison_far_input` and its honesty-corpus case pin
-  the field form.
+  the field form. `typescript_parameter_comparison_far_input` and
+  `typescript_parameter_comparison_at_boundary`, each with its honesty-corpus
+  case, pin the two-parameter form in a suite titled with the owner's name.
 - `crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs`
   pins rule 12 (example 20): the classifier verdicts, the reader's callee
   naming, the stale-line refusal and the wrapper-owner refusal.
+- `crates/ripr/tests/typescript_returned_member_effect.rs` pins rule 13
+  (example 21) through the built binary, with the shapes that must keep
+  credit; fixtures `typescript_returned_member_unread` and
+  `typescript_returned_member_read` and their honesty-corpus cases pin the
+  pair.
 
 ## Implementation Mapping
 
@@ -932,6 +1007,9 @@ and the rejected alternative.
 - `crates/ripr/src/analysis/language/typescript/passed_closure_guard.rs`:
   `changed_line_in_passed_closure`; `classifier.rs`: `ts_passed_closure`
   (rule 12).
+- `crates/ripr/src/analysis/language/typescript/returned_member_effect.rs`:
+  `effect_scopes`, `tested_members`, `may_observe_teardown`; `classifier.rs`:
+  `ts_unread_returned_member` (rule 13).
 - `crates/ripr/src/analysis/language/typescript/table_rows.rs`:
   `callback_case_assertions`, shared with RIPR-SPEC-0243 rule 11.
 - `crates/ripr/src/analysis/language/typescript/literal_matcher_guard.rs`:

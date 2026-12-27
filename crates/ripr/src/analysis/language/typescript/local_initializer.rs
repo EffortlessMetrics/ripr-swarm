@@ -15,19 +15,26 @@
 
 use super::{TypeScriptTest, parse::parse_on_worker, source_type_for};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BindingPattern, Expression, VariableDeclarator};
+use oxc_ast::ast::{Argument, BindingPattern, Expression, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 
 use std::collections::{HashMap, HashSet};
 
-type InitializerEnds = HashMap<usize, usize>;
+#[derive(Clone, Copy)]
+pub(super) struct LocalInitializer {
+    pub(super) end: usize,
+    /// Relative offsets of a sole direct `expect` and its local argument.
+    pub(super) observer: Option<(usize, usize)>,
+}
+
+type InitializersByOffset = HashMap<usize, LocalInitializer>;
 
 struct CachedBody {
     file: std::path::PathBuf,
     source: String,
-    ends: InitializerEnds,
+    ends: InitializersByOffset,
 }
 
 thread_local! {
@@ -37,7 +44,7 @@ thread_local! {
 
 /// The name offset binds the caller's declaration to the initializer
 /// in the parsed test. No match means the caller must withhold credit.
-pub(super) fn initializer_end(test: &TypeScriptTest, name_start: usize) -> Option<usize> {
+pub(super) fn initializer(test: &TypeScriptTest, name_start: usize) -> Option<LocalInitializer> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (&test.file, &test.body_text).hash(&mut hasher);
@@ -59,7 +66,7 @@ pub(super) fn initializer_end(test: &TypeScriptTest, name_start: usize) -> Optio
         let mut finder = Initializers::default();
         finder.visit_program(&parsed.program);
         let writes = super::module_entries::reassigned_names(&parsed.program.body);
-        let mut ends = InitializerEnds::new();
+        let mut ends = InitializersByOffset::new();
         for (name, start, end, mutable) in finder.values {
             if finder.duplicates.contains(name)
                 || writes.contains(name)
@@ -67,7 +74,11 @@ pub(super) fn initializer_end(test: &TypeScriptTest, name_start: usize) -> Optio
             {
                 continue;
             }
-            ends.insert(start, end);
+            let observer = finder
+                .direct_observation
+                .filter(|(observed, _, _)| finder.expect_count == 1 && *observed == name)
+                .map(|(_, call, arg)| (call, arg));
+            ends.insert(start, LocalInitializer { end, observer });
         }
         Some(ends)
     })
@@ -100,6 +111,8 @@ struct Initializers<'a> {
     bindings: HashSet<&'a str>,
     duplicates: HashSet<&'a str>,
     direct_eval: bool,
+    expect_count: usize,
+    direct_observation: Option<(&'a str, usize, usize)>,
 }
 
 impl<'a> Visit<'a> for Initializers<'a> {
@@ -127,6 +140,20 @@ impl<'a> Visit<'a> for Initializers<'a> {
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        // Keep the actual read, even when comments or a line break
+        // separate the argument from the start of the assertion.
+        if matches!(&call.callee, Expression::Identifier(id) if id.name == "expect") {
+            self.expect_count += 1;
+            if let [Argument::Identifier(id)] = call.arguments.as_slice()
+                && !call.optional
+            {
+                self.direct_observation = Some((
+                    id.name.as_str(),
+                    call.span.start as usize,
+                    id.span.start as usize,
+                ));
+            }
+        }
         // Direct eval can replace a local without a write in this tree.
         self.direct_eval |= !call.optional
             && matches!(
@@ -164,4 +191,89 @@ pub(super) fn without_redundant_parentheses(argument: String) -> String {
     trimmed
         .get(span.start as usize..span.end as usize)
         .map_or(argument.clone(), |text| text.trim().to_string())
+}
+
+/// A TypeScript assertion erases at runtime. Only the literal supplies
+/// the value. A type assertion cannot turn a string or a call into a number.
+fn asserted_integer(argument: &Argument<'_>, source: &str) -> Option<i64> {
+    let Expression::TSAsExpression(assertion) = argument.as_expression()?.without_parentheses()
+    else {
+        return None;
+    };
+    if !matches!(
+        assertion.type_annotation,
+        oxc_ast::ast::TSType::TSNumberKeyword(_)
+    ) {
+        return None;
+    }
+    decimal_integer(&assertion.expression, source)
+}
+
+fn decimal_integer(expression: &Expression<'_>, source: &str) -> Option<i64> {
+    let Expression::NumericLiteral(number) = expression.without_parentheses() else {
+        return None;
+    };
+    super::boundary_input::integer_literal(number.span.source_text(source))
+        .filter(|value| super::boundary_input::is_safe_number_integer(*value))
+}
+
+/// Read through grouping or a call's single numeric input.
+/// A comma expression can run the owner and return a different value.
+/// A continuation can transform it. Parse the entire initializer first.
+pub(super) fn normalized_call(test: &TypeScriptTest, value: &str) -> Option<String> {
+    let value = value.trim();
+    let grouped = value.starts_with('(');
+    let numeric_input = value.contains("number")
+        && (value.contains("as") || (value.contains('<') && value.contains('\n')));
+    if !value.ends_with(')') || !(grouped || numeric_input) {
+        return None;
+    }
+    parse_on_worker(&test.file, value, move |file, source, allocator| {
+        let expression = Parser::new(allocator, source, source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        if expression.span().end as usize != source.len() {
+            return None;
+        }
+        let Expression::CallExpression(call) = expression.without_parentheses() else {
+            return None;
+        };
+        if call.optional {
+            return None;
+        }
+        let Expression::Identifier(name) = call.callee.without_parentheses() else {
+            return None;
+        };
+        let name = name.span.source_text(source);
+        let suffix = if let Some(types) = &call.type_arguments {
+            // Erase only the types of a direct call. The bounded scan and
+            // the parser must agree on where its value arguments start.
+            let text = call.span.source_text(source);
+            let args = source
+                .get(types.span.end as usize..call.span.end as usize)?
+                .trim_start();
+            if super::related_tests::split_number_prefix(text, name, args) {
+                let [argument] = call.arguments.as_slice() else {
+                    return None;
+                };
+                let value = decimal_integer(argument.as_expression()?, source)
+                    .or_else(|| asserted_integer(argument, source))?;
+                return Some(format!("{name}({value})"));
+            }
+            let list = super::related_tests::same_line_generic_arguments(text, name)?;
+            if list.len() != args.len() {
+                return None;
+            }
+            args
+        } else {
+            source.get(call.callee.span().end as usize..call.span.end as usize)?
+        };
+        if let [argument] = call.arguments.as_slice()
+            && let Some(value) = asserted_integer(argument, source)
+        {
+            return Some(format!("{name}({value})"));
+        }
+        grouped.then(|| format!("{name}{suffix}"))
+    })
+    .ok()?
 }

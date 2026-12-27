@@ -309,3 +309,18 @@ fn a_module_listed_for_lazy_import_is_not_a_finding() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// packaging #1611: `__dir__` lists the same names again, so it does not act
+/// on a new one. Any other reader keeps the finding.
+#[test]
+fn a_dir_function_that_returns_the_list_does_not_make_an_entry_a_finding() -> Result<(), String> {
+    let with = |list: &str, reader: &str| format!("{list}\n\n{reader}\n");
+    let dir = "def __dir__() -> list[str]:\n    return __all__";
+    assert_eq!(
+        edit(&with(ONE, dir), &with(TWO, dir))?,
+        Vec::<String>::new()
+    );
+    let other = "def __dir__() -> list[str]:\n    return __all__ + [\"x\"]";
+    assert_eq!(edit(&with(ONE, other), &with(TWO, other))?.len(), 1);
+    Ok(())
+}

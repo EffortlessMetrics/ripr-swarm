@@ -1179,38 +1179,38 @@ fn an_owner_file_reached_only_through_include_is_not_exposed() -> Result<(), Str
 }
 
 /// Controls (#14952 pos_plain, pos_unrelated_mod, pos_unrelated_gated): an
-/// ungated re-export, an unrelated gated module or re-export keep
-/// `weakly_exposed` with propagation credited; the test module's own private
-/// import keeps `exposed`.
+/// ungated re-export beside an unrelated gated module or re-export reads
+/// `exposed` (#21161: `pub use real::f;` names the module `mod real;`
+/// declares), and so does the test module's own private import.
 #[test]
 fn ungated_or_unrelated_reexports_keep_their_credit() -> Result<(), String> {
     let mut wrong = Vec::new();
     for (inline, items, expected) in [
-        (true, "pub use real::f;\n", ExposureClass::WeaklyExposed),
+        (true, "pub use real::f;\n", ExposureClass::Exposed),
         (
             true,
             "pub use real::f;\n#[cfg(test)]\nmod other;\n",
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
         ),
         (
             true,
             "pub use real::f;\nmod other;\n#[cfg(not(test))]\npub use other::g;\n",
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
         ),
         (
             false,
             "mod real;\npub use real::f;\n",
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
         ),
         (
             false,
             "mod real;\npub use real::f;\n#[cfg(test)]\nmod other;\n",
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
         ),
         (
             false,
             "mod real;\npub use real::f;\nmod other;\n#[cfg(not(test))]\npub use other::g;\n",
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
         ),
     ] {
         let (class, finding) = real_f_class(inline, items)?;

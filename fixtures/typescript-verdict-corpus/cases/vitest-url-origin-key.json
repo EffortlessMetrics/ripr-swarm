@@ -14,7 +14,7 @@
     "state": "not_discriminated",
     "method": "runtime_mutant_kill",
     "test_command": "npx vitest run",
-    "toolchain": "Node.js 24.22.1, Vitest 4.0.8, Linux x86_64. Ran the whole package on both versions.",
+    "toolchain": "Node.js 22.24.0, Vitest 4.1.11, Linux x86_64. Ran the whole package on both versions.",
     "mutants": [
       {
         "replacement": "return \"https://\" + this.host;",

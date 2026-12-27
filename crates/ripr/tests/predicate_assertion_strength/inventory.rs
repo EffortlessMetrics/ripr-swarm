@@ -40,6 +40,13 @@ fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::E
 fn native_inventory_matches_baseline() -> Result<(), Box<dyn std::error::Error>> {
     let mut expected = ORIGINAL_CASES.to_vec();
     expected.push("inventory::native_inventory_matches_baseline");
+    // Added after the baseline (#21376).
+    expected.push(
+        "whole_struct_equality_match::a_second_assertion_keeps_the_credit_of_a_whole_struct_boundary_test",
+    );
+    expected.push(
+        "whole_struct_equality_match::whole_struct_assertions_that_pass_on_both_versions_are_not_credited",
+    );
     expected.sort_unstable();
     assert_eq!(native_cases(false)?, expected);
     assert_eq!(native_cases(true)?, Vec::<String>::new());

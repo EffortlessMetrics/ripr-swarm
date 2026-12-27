@@ -672,7 +672,7 @@ enum RowRead<'a> {
 /// when the row cannot be read; `Skipped` or `ExpectedFailure` when it is a
 /// `pytest.param` whose `marks=` always skips it or expects it to fail
 /// (#17845), so it never runs as a passing case. Any other `marks=` (a
-/// `skipif` or `xfail` condition, `xfail(raises=...)`, an unrecognized mark)
+/// dynamic condition, `xfail(raises=...)`, an unrecognized mark)
 /// or keyword but `id=` may or may not run, so the row is unread.
 fn row_values<'a>(
     row: &'a Expr,
@@ -719,12 +719,23 @@ fn row_values<'a>(
 }
 
 /// How a `pytest.param(..., marks=...)` value always keeps the case from
-/// passing on its assertions: a bare or reason-only `pytest.mark.skip`, or a
-/// condition-free `pytest.mark.xfail` without `raises=` (its failures are
+/// passing on its assertions: a bare or reason-only `pytest.mark.skip`, an
+/// inline or assigned constant-true `skipif`, or a condition-free
+/// `pytest.mark.xfail` without `raises=` (its failures are
 /// tolerated, or under `strict` only an unexpected pass fails). One such mark
 /// in a list decides the row, and a skip wins over an xfail because the body
 /// never runs. None when no mark is one of them.
 fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
+    // Read a called mark directly or inside a literal sequence.
+    // A named list can be mutated before the decorator runs.
+    let skipped = match value {
+        Expr::List(list) => list.elts.iter().any(|item| called_skip(item, scope)),
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|item| called_skip(item, scope)),
+        other => called_skip(other, scope),
+    };
+    if skipped {
+        return Some(RowFate::Skipped);
+    }
     let marks: Vec<&Expr> = match scope.resolve(value) {
         Expr::List(list) => list.elts.iter().collect(),
         Expr::Tuple(tuple) => tuple.elts.iter().collect(),
@@ -745,6 +756,47 @@ fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
 enum RowFate {
     Skipped,
     ExpectedFailure,
+}
+
+/// Both inline and assigned skipif calls need a real pytest import (#17963).
+/// A nonzero integer is truthy. Pytest evaluates string conditions as
+/// Python expressions, so only the exact token "True" is admitted here.
+fn called_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    let resolved @ Expr::Call(call) = scope.resolve(mark) else {
+        return false;
+    };
+    let Some(name) = expr_full_name(&call.func) else {
+        return false;
+    };
+    let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
+    if !scope.imports.iter().any(|import| import.alias == root) {
+        return false;
+    }
+    // Ordinary inline skip and xfail calls still use mark_fate below.
+    if matches!(mark, Expr::Name(_)) && mark_fate(resolved, scope) == Some(RowFate::Skipped) {
+        return true;
+    }
+    let ([condition], [reason]) = (call.args.as_slice(), call.keywords.as_slice()) else {
+        return false;
+    };
+    // Resolve at each argument's own offset. An assigned mark captures
+    // its inputs when the call runs, before the decorator uses the mark.
+    let (Expr::Constant(condition), Expr::Constant(value)) =
+        (scope.resolve(condition), scope.resolve(&reason.value))
+    else {
+        return false;
+    };
+    let always_skips = match &condition.value {
+        ast::Constant::Bool(value) => *value,
+        ast::Constant::Int(value) => value != &0.into(),
+        ast::Constant::Str(expr) => expr == "True",
+        _ => false,
+    };
+    always_skips
+        && reason.arg.as_ref().map(|arg| arg.as_str()) == Some("reason")
+        && matches!(value.value, ast::Constant::Str(_))
+        && scope.pytest_kind(&call.func, "pytest.mark.skipif", "mark.skipif")
+            == Some(MarkKind::Pytest)
 }
 
 fn mark_fate(mark: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {

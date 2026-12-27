@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/overwritten_field_tests.rs::a_replaced_object_field_is_not_the_boundary_input",
+  "crates/ripr/src/analysis/language/typescript/tests/overwritten_field_tests.rs::the_last_plain_object_field_keeps_the_boundary_input",
+]

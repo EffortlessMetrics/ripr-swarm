@@ -9,7 +9,9 @@
 //! top-level literal list or tuple of strings (or a `+=` of one) on lines of
 //! its own, no old name may be missing from the new list, an annotation must
 //! stay as it was, and the file may not mention `__all__` anywhere else,
-//! because code that reads the list can act on a new entry. A file that gains
+//! because code that reads the list can act on a new entry. One reader is
+//! allowed: a module-level `def __dir__(): return __all__`, which only lists
+//! the names again for `dir()` (#21212). A file that gains
 //! its first `__all__` keeps its finding unless the file itself is new: the
 //! list can hide names that a star import used to bind.
 //!
@@ -121,7 +123,7 @@ fn export_list(file: &Path, source: &str) -> Option<ExportList> {
         return None;
     };
     let (statements, names) = literal_export_statements(&module.body)?;
-    if mentions(source, "__all__") != statements.len() {
+    if mentions(source, "__all__") != statements.len() + dir_listings(&module.body) {
         return None;
     }
     let text = SourceText::new(source);
@@ -146,6 +148,20 @@ fn export_list(file: &Path, source: &str) -> Option<ExportList> {
         list.lines.push(lines);
     }
     Some(list)
+}
+
+/// How many module-level `__dir__` functions do nothing but return `__all__`.
+fn dir_listings(body: &[Stmt]) -> usize {
+    body.iter()
+        .filter(|statement| {
+            matches!(statement, Stmt::FunctionDef(f)
+                if f.name.as_str() == "__dir__"
+                    && f.decorator_list.is_empty()
+                    && matches!(f.body.as_slice(), [Stmt::Return(returned)]
+                        if matches!(returned.value.as_deref(), Some(Expr::Name(name))
+                            if name.id.as_str() == "__all__")))
+        })
+        .count()
 }
 
 /// How often the source names `word`, comments and strings included.
