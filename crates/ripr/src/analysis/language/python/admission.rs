@@ -2572,12 +2572,13 @@ fn has_runner_called_method(statements: &[Stmt]) -> bool {
 pub(super) fn module_helper_callees(
     statements: &[Stmt],
 ) -> std::collections::HashMap<String, Vec<String>> {
+    use super::exception_body_live::live_body_prefix;
     use super::module_constants::visit_exprs_in_statements;
     use std::collections::{BTreeSet, HashMap};
     let helpers: BTreeSet<String> = module_helper_names(statements).into_iter().collect();
     let mut callees_of = |body: &[Stmt]| {
         let mut callees = BTreeSet::new();
-        visit_exprs_in_statements(body, &mut |expr| {
+        visit_exprs_in_statements(live_body_prefix(body), &mut |expr| {
             let Expr::Call(call) = expr else {
                 return;
             };
@@ -2605,21 +2606,16 @@ pub(super) fn module_helper_callees(
                 Stmt::FunctionDef(function) if helpers.contains(function.name.as_str()) => {
                     out.insert(function.name.to_string(), callees_of(&function.body));
                 }
-                Stmt::AsyncFunctionDef(function) if helpers.contains(function.name.as_str()) => {
-                    out.insert(function.name.to_string(), callees_of(&function.body));
-                }
                 Stmt::ClassDef(class) => {
                     for stmt in &class.body {
                         match stmt {
                             Stmt::FunctionDef(function)
                                 if !function.name.as_str().starts_with("test") =>
                             {
-                                out.insert(function.name.to_string(), callees_of(&function.body));
-                            }
-                            Stmt::AsyncFunctionDef(function)
-                                if !function.name.as_str().starts_with("test") =>
-                            {
-                                out.insert(function.name.to_string(), callees_of(&function.body));
+                                out.insert(
+                                    format!("self.{}", function.name),
+                                    callees_of(&function.body),
+                                );
                             }
                             _ => {}
                         }

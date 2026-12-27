@@ -16,7 +16,9 @@
 //! Any other condition is not evaluated, so a branch that may run keeps its
 //! calls. Nested function and class bodies are left alone.
 
-use super::exception_body_live::{live_body_prefix, raises_with_truncating_body};
+use super::exception_body_live::{
+    live_body_prefix, raises_with_truncating_body, statement_is_compound,
+};
 use super::expr_full_name;
 use super::oracles::constant_truth;
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
@@ -52,9 +54,23 @@ fn walk_raises_or_full(
 
 fn walk_raises_live(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
     let prefix = live_body_prefix(stmts);
-    walk(prefix, base, out, true);
+    if !prefix.is_empty() {
+        walk(prefix, base, out, true);
+    }
     if prefix.len() < stmts.len() {
-        push_block(&stmts[prefix.len()..], base, out);
+        let tail = &stmts[prefix.len()..];
+        if prefix.is_empty()
+            && let Some(first) = tail.first()
+            && statement_is_compound(first)
+            && match first {
+                Stmt::If(if_stmt) => constant_truth(&if_stmt.test).is_none(),
+                _ => false,
+            }
+        {
+            walk(tail, base, out, false);
+        } else {
+            push_block(tail, base, out);
+        }
     }
 }
 

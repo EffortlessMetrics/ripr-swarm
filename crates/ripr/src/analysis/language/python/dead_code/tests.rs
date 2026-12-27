@@ -23,6 +23,17 @@ fn dead_text(source: &str) -> Vec<String> {
 }
 
 #[test]
+fn given_raises_body_with_unknown_if_then_branch_calls_stay_live() {
+    let dead = dead_text(
+        "def test_a():\n    with pytest.raises(ValueError):\n        if flag:\n            f(2)\n        f(9)\n",
+    );
+    assert!(
+        !dead.iter().any(|chunk| chunk.contains("f(2)")),
+        "unknown if arm must not be dead: {dead:?}"
+    );
+}
+
+#[test]
 fn given_falsy_literal_branches_then_their_bodies_are_dead() {
     assert_eq!(
         dead_text("def test_x():\n    f(5)\n    if False:\n        f(0)\n"),

@@ -10,7 +10,7 @@ use super::message_pin::argument_raise::exception_body_statements_from_gate;
 use super::module_constants::visit_exprs_in_statements;
 use super::oracles::constant_truth;
 use super::related_tests::{exception_body, exception_body_defers};
-use rustpython_parser::ast::{self, Expr, Stmt, UnaryOp};
+use rustpython_parser::ast::{self, Constant, Expr, Stmt, UnaryOp};
 use std::collections::HashMap;
 
 fn is_unittest_raises_receiver(full_name: &str) -> bool {
@@ -54,11 +54,20 @@ pub(super) fn raises_with_truncating_body(items: &[ast::WithItem]) -> bool {
 /// raise, so neither counts.
 pub(super) fn statement_cannot_raise(stmt: &Stmt) -> bool {
     fn literal(value: &Expr) -> bool {
+        fn numeric_constant(expr: &Expr) -> bool {
+            matches!(
+                expr,
+                Expr::Constant(ast::ExprConstant { value, .. }) if matches!(
+                    value,
+                    Constant::Int(_) | Constant::Float(_) | Constant::Complex { .. }
+                )
+            )
+        }
         match value {
             Expr::Constant(_) => true,
             Expr::UnaryOp(unary) => {
                 matches!(unary.op, UnaryOp::USub | UnaryOp::UAdd)
-                    && matches!(unary.operand.as_ref(), Expr::Constant(_))
+                    && numeric_constant(unary.operand.as_ref())
             }
             _ => false,
         }
@@ -124,6 +133,9 @@ fn live_body_prefix_with_mode(body: &[Stmt], mode: LivePrefixMode) -> &[Stmt] {
         if statement_cannot_raise(stmt) {
             continue;
         }
+        if literal_false_inert_if(stmt) {
+            continue;
+        }
         if let Some(if_body) = literal_true_if_body(stmt) {
             if body_cannot_raise(if_body) {
                 continue;
@@ -172,6 +184,18 @@ fn literal_true_if_body(stmt: &Stmt) -> Option<&[Stmt]> {
         return Some(&if_stmt.body);
     }
     None
+}
+
+/// An `if False:` (or other falsy literal) whose taken branch cannot raise and
+/// whose `else` arm is empty or inert, so execution continues with the rest of
+/// the raises body.
+fn literal_false_inert_if(stmt: &Stmt) -> bool {
+    let Stmt::If(if_stmt) = stmt else {
+        return false;
+    };
+    constant_truth(&if_stmt.test) == Some(false)
+        && body_cannot_raise(&if_stmt.body)
+        && (if_stmt.orelse.is_empty() || if_stmt.orelse.iter().all(statement_cannot_raise))
 }
 
 /// Whether every statement in `body` is known not to raise, including through
@@ -243,13 +267,11 @@ fn calls_callee_through_helpers(
             let Expr::Call(call) = expr else {
                 return;
             };
-            let helper = match call.func.as_ref() {
-                Expr::Name(name) => name.id.as_str(),
-                Expr::Attribute(attribute) => attribute.attr.as_str(),
-                _ => return,
+            let Some(helper_key) = helper_lookup_key(call.func.as_ref()) else {
+                return;
             };
             if helper_callees
-                .get(helper)
+                .get(&helper_key)
                 .is_some_and(|callees| callees.iter().any(|c| c == callee))
             {
                 found = true;
@@ -278,10 +300,22 @@ fn call_matches_callee(call: &ast::ExprCall, callee: &str) -> bool {
     if expr_full_name(call.func.as_ref()).as_deref() == Some(callee) {
         return true;
     }
-    match call.func.as_ref() {
-        Expr::Attribute(attribute) if attribute.attr.as_str() == callee => true,
-        Expr::Name(name) if name.id.as_str() == callee => true,
-        _ => false,
+    matches!(
+        call.func.as_ref(),
+        Expr::Name(name) if name.id.as_str() == callee
+    )
+}
+
+fn helper_lookup_key(func: &Expr) -> Option<String> {
+    match func {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => match attribute.value.as_ref() {
+            Expr::Name(self_name) if self_name.id.as_str() == "self" => {
+                Some(format!("self.{}", attribute.attr))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 

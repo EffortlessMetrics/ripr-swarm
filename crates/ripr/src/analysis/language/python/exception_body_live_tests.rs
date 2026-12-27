@@ -47,7 +47,12 @@ fn reachable_matches_attribute_calls_and_keyword_names() {
     let item = r#"pytest.raises(ValueError, match="too big")"#;
     let attribute_gate = format!("{item}\n        shop.total(2)\n");
     assert_eq!(
-        exception_body_calls_reachable(&attribute_gate, item, Some(attribute_gate.len()), "total"),
+        exception_body_calls_reachable(
+            &attribute_gate,
+            item,
+            Some(attribute_gate.len()),
+            "shop.total",
+        ),
         Some(true)
     );
     let keyword_gate = format!("{item}\n        total(limit=2)\n");
@@ -168,6 +173,26 @@ fn owner_call_after_literal_true_if_with_only_pass_stays_exposed() -> Check {
 }
 
 #[test]
+fn owner_call_after_literal_false_if_with_only_pass_stays_exposed() -> Check {
+    expect_class(
+        "if False pass then call",
+        "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        if False:\n            pass\n        total(2)\n",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
+fn unrelated_receiver_attribute_does_not_match_bare_callee_name() {
+    use super::exception_body_live::exception_body_calls_reachable;
+    let item = r#"pytest.raises(ValueError, match="too big")"#;
+    let gate = format!("{item}\n        other.total(2)\n");
+    assert_eq!(
+        exception_body_calls_reachable(&gate, item, Some(gate.len()), "total"),
+        Some(false),
+    );
+}
+
+#[test]
 fn owner_call_first_in_body_stays_exposed_when_later_call_would_not_run() -> Check {
     expect_class(
         "reversed order",
@@ -206,6 +231,17 @@ fn dead_code_marks_unreachable_raises_body_lines() {
     assert!(
         !dead.iter().any(|chunk| chunk.contains("total(9)")),
         "first call must stay live: {dead:?}"
+    );
+}
+
+#[test]
+fn dead_code_does_not_mark_unknown_if_body_dead_at_raises_prefix_start() {
+    let dead = dead_text::dead_text(
+        "def test_a():\n    with pytest.raises(ValueError):\n        if flag:\n            total(2)\n        total(9)\n",
+    );
+    assert!(
+        !dead.iter().any(|chunk| chunk.contains("total(2)")),
+        "unknown if branch must stay live: {dead:?}"
     );
 }
 
