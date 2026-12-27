@@ -18,10 +18,10 @@ Start here:
 
 Hidden:
   All 1 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence (TypeScript preview: 1).
-    - src/useSidebar.ts (old line 14) (weak); kind: field_construction; reason: The changed line in `useSidebar` only writes `sidebar`. No related test with an exact assertion calls `toggle` and then reads `sidebar`, so those assertions pass on both versions.…
+    - src/useSidebar.ts (old line 14) (weak); kind: field_construction; reason: The changed line in `useSidebar` only writes `sidebar`. No related test calls `toggle` and then reads `sidebar`, so their assertions pass on both versions. Assert `sidebar` after…
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
