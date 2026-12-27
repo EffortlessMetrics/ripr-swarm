@@ -23,6 +23,7 @@
 //! message from a plain attribute read or arithmetic is not seen.
 
 use super::source_facts::parse_module_result;
+use super::source_utils::SourceText;
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 use std::path::Path;
 
@@ -32,7 +33,8 @@ pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<later-raise>"), source) else {
         return false;
     };
-    let Some((start, end)) = scan_span(&module.body, source, line, None) else {
+    let indexed = SourceText::new(source);
+    let Some((start, end)) = scan_span(&module.body, &indexed, line, None) else {
         return false;
     };
     source
@@ -46,25 +48,25 @@ pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
 /// and the last line of the innermost function around it.
 fn scan_span(
     body: &[Stmt],
-    source: &str,
+    source: &SourceText<'_>,
     line: usize,
     function_end: Option<usize>,
 ) -> Option<(usize, usize)> {
     let stmt = body.iter().find(|stmt| {
-        (line_of(source, stmt.start().to_usize())..=end_line(source, stmt)).contains(&line)
+        (stmt_start_line(source, stmt)..=stmt_end_line(source, stmt)).contains(&line)
     })?;
-    let first = line_of(source, stmt.start().to_usize());
+    let first = stmt_start_line(source, stmt);
     let inner = |body: &[Stmt]| -> bool {
         body.first().zip(body.last()).is_some_and(|(head, tail)| {
-            (line_of(source, head.start().to_usize())..=end_line(source, tail)).contains(&line)
+            (stmt_start_line(source, head)..=stmt_end_line(source, tail)).contains(&line)
         })
     };
     match stmt {
         Stmt::FunctionDef(def) if inner(&def.body) => {
-            scan_span(&def.body, source, line, Some(end_line(source, stmt)))
+            scan_span(&def.body, source, line, Some(stmt_end_line(source, stmt)))
         }
         Stmt::AsyncFunctionDef(def) if inner(&def.body) => {
-            scan_span(&def.body, source, line, Some(end_line(source, stmt)))
+            scan_span(&def.body, source, line, Some(stmt_end_line(source, stmt)))
         }
         // A method: the class body is not a function, its methods are.
         Stmt::ClassDef(def) if inner(&def.body) => scan_span(&def.body, source, line, None),
@@ -172,17 +174,16 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-fn end_line(source: &str, stmt: &Stmt) -> usize {
-    line_of(source, stmt.end().to_usize().saturating_sub(1))
+fn stmt_start_line(source: &SourceText<'_>, stmt: &Stmt) -> usize {
+    source.line_for_offset(usize::from(stmt.start()))
 }
 
-/// The 1-based line of byte `offset` in `source`.
-fn line_of(source: &str, offset: usize) -> usize {
-    source
-        .get(..offset)
-        .map_or(0, |head| head.matches('\n').count())
-        + 1
+fn stmt_end_line(source: &SourceText<'_>, stmt: &Stmt) -> usize {
+    source.line_for_offset(stmt.end().to_usize().saturating_sub(1))
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod line_index_tests;
