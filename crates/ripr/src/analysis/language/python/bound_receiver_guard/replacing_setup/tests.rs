@@ -104,6 +104,14 @@ fn code_that_replaces_the_method_before_the_test_withholds() -> Result<(), Strin
             "@pytest.fixture\ndef changed():\n    {alias}\n@pytest.fixture(autouse=True)\ndef ready(request):\n    request.getfixturevalue(\"changed\")\n\n{TEST}"
         ),
         format!("def swap_it():\n    Stats.record = fake\n    return True\n\nif swap_it():\n    pass\n\n{TEST}"),
+        // A helper object, a context manager and an enclosing class.
+        format!("class Kit:\n    def go(self):\n        self.swap()\n\n    def swap(self):\n        Stats.record = fake\n\nkit = Kit()\nkit.go()\n\n{TEST}"),
+        format!("class Swapped:\n    def __enter__(self):\n        Stats.record = fake\n\n@pytest.fixture(autouse=True)\ndef ready():\n    with Swapped():\n        yield\n\n{TEST}"),
+        in_class("    def setup_method(self):\n        for cls in (Other, Stats):\n            cls.record = fake\n"),
+        format!("@pytest.fixture(name=NAME)\ndef ready():\n    {alias}\n{TEST}"),
+        format!("@install(Stats)\n{TEST}"),
+        in_class("    def setup_method(self):\n        self.target = Stats\n        install(self.target)\n"),
+        format!("mock.patch.object(Stats, NAME, fake).start()\n\n{TEST}"),
         format!("for Stats.record in [fake]:\n    pass\n\n{TEST}"),
     ] {
         assert!(replaced(&rest)?, "{rest}");
@@ -129,18 +137,12 @@ fn setup_that_leaves_the_method_alone_keeps_the_credit() -> Result<(), String> {
             "    def setup_method(self):\n        self.kit = Stats(5)\n        for name in (\"a\", \"b\"):\n            setattr(self, name, 1)\n",
         ),
         "class TestStats(Case):\n    def setUp(self):\n        self.assertIsInstance(Stats(1), Stats)\n\n    def test_record(self):\n        stats = Stats(1)\n        assert stats.record(3) == 4\n".to_string(),
-        // A fixture and a setup hook the test does not run under.
+        // A fixture this test does not name, and another test.
         format!(
-            "@pytest.fixture\ndef swapped():\n    target = Stats\n    target.record = fake\n\n{TEST}"
-        ),
-        format!(
-            "@pytest.fixture\ndef changed():\n    target = Stats\n    target.record = fake\n\n@pytest.mark.usefixtures(\"changed\")\ndef test_other():\n    pass\n\n{TEST}"
+            "@pytest.fixture\ndef swapped():\n    target = Stats\n    target.record = fake\n\n@pytest.mark.usefixtures(\"swapped\")\ndef test_other():\n    pass\n\n{TEST}"
         ),
         format!(
             "if True:\n    class TestOther:\n        def test_other(self):\n            target = Stats\n            target.record = fake\n\n{TEST}"
-        ),
-        format!(
-            "class TestOther:\n    def setup_method(self):\n        target = Stats\n        target.record = fake\n\n    def test_other(self):\n        pass\n\n{TEST}"
         ),
     ] {
         assert!(!replaced(&rest)?, "{rest}");

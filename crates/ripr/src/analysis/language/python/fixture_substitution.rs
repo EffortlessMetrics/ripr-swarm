@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 pub(super) const ANY_FIXTURE: &str = "*";
 
 /// Setup hooks a class runs around each test (`unittest` and xunit styles).
-pub(super) const CLASS_SETUP_HOOKS: [&str; 8] = [
+const CLASS_SETUP_HOOKS: [&str; 8] = [
     "setUp",
     "setUpClass",
     "asyncSetUp",
@@ -65,7 +65,7 @@ pub(super) const CLASS_SETUP_HOOKS: [&str; 8] = [
 ];
 
 /// Setup hooks a module runs around its tests.
-pub(super) const MODULE_SETUP_HOOKS: [&str; 5] = [
+const MODULE_SETUP_HOOKS: [&str; 5] = [
     "setup_module",
     "setUpModule",
     "setup_function",
@@ -441,7 +441,7 @@ fn read_function(
     }
 }
 
-pub(super) fn parameter_names(args: &rustpython_parser::ast::Arguments) -> Vec<String> {
+fn parameter_names(args: &rustpython_parser::ast::Arguments) -> Vec<String> {
     args.posonlyargs
         .iter()
         .chain(args.args.iter())
@@ -459,7 +459,10 @@ fn decorators_text(source: &str, decorators: &[Expr]) -> String {
         .join("\n")
 }
 
-pub(super) fn fixture_decorator<'a>(decorators: &'a [Expr], aliases: &[String]) -> Option<&'a Expr> {
+pub(super) fn fixture_decorator<'a>(
+    decorators: &'a [Expr],
+    aliases: &[String],
+) -> Option<&'a Expr> {
     decorators.iter().find(|decorator| {
         decorator_names(std::slice::from_ref(*decorator))
             .iter()
@@ -504,7 +507,7 @@ pub(super) fn renamed_to(decorator: &Expr) -> Option<String> {
 
 /// Names the `usefixtures` marks among `decorators` request; a non-literal
 /// argument requests [`ANY_FIXTURE`].
-pub(super) fn usefixtures_names(decorators: &[Expr], source: &str) -> Vec<String> {
+fn usefixtures_names(decorators: &[Expr], source: &str) -> Vec<String> {
     let mut names = Vec::new();
     for decorator in decorators {
         names.extend(usefixtures_names_in_text(&text_for_range(
@@ -515,7 +518,7 @@ pub(super) fn usefixtures_names(decorators: &[Expr], source: &str) -> Vec<String
     names
 }
 
-pub(super) fn usefixtures_names_in_text(text: &str) -> Vec<String> {
+fn usefixtures_names_in_text(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find("usefixtures(") {

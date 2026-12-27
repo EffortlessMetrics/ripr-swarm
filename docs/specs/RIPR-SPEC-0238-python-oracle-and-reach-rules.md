@@ -1853,31 +1853,35 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    defined name counts. The method-result credit
    (`strong_oracle_observes_owner_method_result`) uses the same reading
    (#19495). A helper imported from another module that the test body calls is
-   not followed. A write under `__class__`, `__code__` or `__getattribute__`
+   not followed. A `patch(...)` whose target, or a `patch.object(...)` whose
+   name, is not spelled out may write the method. A write under `__class__`, `__code__` or `__getattribute__`
    counts as a write of every method.
-   Code of the test's own file that runs before the test is read by the same
-   rules, for both credits and for the operator and built-in calls that run a
-   dunder method (#22176): module-level statements and the statements of every
-   class body, module setup hooks, the setup hooks of the test's class and of
-   its bases in that file, autouse fixtures, the fixtures that the test, such a
-   fixture or a `usefixtures` mark on the test, its class or its module
-   requests, and the functions and methods of the file that these call. A write
-   on `self` or `cls` itself in a method changes the test object and does not
-   count. A function of another test file is not followed; handing it the
-   owner's class withholds: bare, under an alias, in a literal container,
-   through a parameter of a helper in the file or, in a call made only for its
-   effect, named in a string. Such a call counts as a whole statement
-   (`install(Stats, record=fake)`), a `with` item, or the whole value of an
-   assignment, `return` or `yield`, unless its name starts with a capital
-   (`Client(Stats)`) or with `assert`. A function of another test file is one
-   imported from a module that is neither on the list of known libraries
-   (`functools`, `pytest`, `django`, ...) nor in the top-level package that the
-   class is imported from; a module of that package with `test` in its path
-   still counts. Not read: a call inside another expression, a function of
-   another file that is not handed the class (`install("src.stats",
-   record=fake)`), a function handed over to be called later (`map(swap, xs)`),
-   a fixture of a `conftest.py` that replaces the method through a local alias,
-   and what another class's setup leaves behind. Other fixture replacements are decided
+   Code of the test's own file outside its tests is read by the same rules, for
+   both credits and for the operator and built-in calls that run a dunder
+   method (#22176). Whether a given hook, helper or context manager runs before
+   the test is not decided: a write anywhere outside the tests (module level,
+   class bodies, hooks, helpers, autouse fixtures) counts for every test of the
+   file. Two things do not count: a write in a method on its own first
+   parameter (`self.record = 3`), unless the method binds that name again, and
+   a fixture that runs on request, when neither the test nor code outside the
+   tests spells its name. A function of another test file is not read; handing it
+   the owner's class withholds: bare, under an alias, in a literal container,
+   through a parameter of a helper in the file or, in a call that is a whole
+   statement, `with` item or decorator, named in a string
+   (`install(Stats, record=fake)`, `with swapped(Stats):`). A call whose name
+   starts with `assert` does not count, nor one inside an expression whose name
+   starts with a capital (`CLIENT = Client(Stats)`). A module counts as another
+   test file when it is imported relative to the test or its dotted path has a
+   word of test support in it (`test`, `helper`, `fixture`, `support`, `stub`,
+   `fake`, `mock`, `double`, or a top-level `util...`) and it is not a known
+   library (`unittest`, `pytest`, `django`, ...); so does a function a fixture
+   or helper receives as a parameter. Not read: a function of another file that
+   is not handed the class (`install("src.stats", record=fake)` names only the
+   module), a test support module without such a name, an object of another
+   file kept in a variable (`kit = Kit(); kit.install(Stats)`), a class that
+   reaches the call through a helper object or an expression
+   (`install(type(Stats(1)))`), a fixture of a `conftest.py` that replaces the method through a local alias, and what
+   another test's body or decorators leave behind. Other fixture replacements are decided
    by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store

@@ -1166,7 +1166,7 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
         return true;
     };
     let mut replaced = Replaced::default();
-    replaced.read(&body, false);
+    replaced.read(&body, None);
     replaced.may_name(method)
 }
 
@@ -1174,8 +1174,9 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
 /// object (`s.__class__ = Fake`, `Stats.record.__code__ = ..`).
 const REDIRECTING_NAMES: [&str; 3] = ["__class__", "__code__", "__getattribute__"];
 
-fn is_self_or_class(expr: &Expr) -> bool {
-    matches!(expr, Expr::Name(name) if matches!(name.id.as_str(), "self" | "cls"))
+/// Whether `expr` is `receiver`, the test object a method runs on.
+fn is_receiver(expr: &Expr, receiver: Option<&str>) -> bool {
+    matches!(expr, Expr::Name(name) if receiver == Some(name.id.as_str()))
 }
 
 /// The attribute names a piece of code writes on some object.
@@ -1200,77 +1201,87 @@ impl Replaced {
         self.unreadable |= other.unreadable;
     }
 
-    /// Read `body`. In a method (`in_method`), a write on `self` or `cls`
-    /// itself changes the test class and not the owner's.
-    fn read(&mut self, body: &[Stmt], in_method: bool) {
+    /// Read `body`. A write on `receiver` itself changes the test object and
+    /// not the owner's class.
+    fn read(&mut self, body: &[Stmt], receiver: Option<&str>) {
         super::module_constants::visit_statements(body, &mut |statement| match statement {
             Stmt::Assign(stmt) => {
                 for target in &stmt.targets {
-                    self.read_target(target, in_method);
+                    self.read_target(target, receiver);
                 }
             }
-            Stmt::AugAssign(stmt) => self.read_target(&stmt.target, in_method),
-            Stmt::AnnAssign(stmt) => self.read_target(&stmt.target, in_method),
-            Stmt::For(stmt) => self.read_target(&stmt.target, in_method),
+            Stmt::AugAssign(stmt) => self.read_target(&stmt.target, receiver),
+            Stmt::AnnAssign(stmt) => self.read_target(&stmt.target, receiver),
+            Stmt::For(stmt) => self.read_target(&stmt.target, receiver),
             Stmt::With(stmt) => {
                 for target in stmt
                     .items
                     .iter()
                     .filter_map(|item| item.optional_vars.as_ref())
                 {
-                    self.read_target(target, in_method);
+                    self.read_target(target, receiver);
                 }
             }
             _ => {}
         });
         super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
-            let Expr::Call(call) = expr else {
-                return;
-            };
-            self.read_instance_dict_call(call);
-            let Some(callee) = callee_text(&call.func).filter(|callee| names_patch_api(callee))
-            else {
-                return;
-            };
-            // #19495 item 3: `patch.multiple(c, add=...)` names the method as
-            // a keyword (other patch keywords such as `patch.dict(d,
-            // clear=True)` are options), and `setattr(c, name, f)` hides it
-            // behind a name ripr cannot read.
-            if callee.rsplit('.').next() == Some("multiple") {
-                self.names.extend(
-                    call.keywords
-                        .iter()
-                        .filter_map(|keyword| keyword.arg.as_ref())
-                        .map(ToString::to_string),
-                );
-            }
-            if in_method && call.args.first().is_some_and(is_self_or_class) {
-                return;
-            }
-            self.unreadable |= unreadable_setattr_name(&callee, &call.args, &call.keywords);
-            for argument in call
-                .args
-                .iter()
-                .chain(call.keywords.iter().map(|k| &k.value))
-            {
-                walk_expr(argument, &mut |inner| {
-                    if let Expr::Constant(constant) = inner
-                        && let Constant::Str(text) = &constant.value
-                    {
-                        self.names
-                            .extend(text.rsplit('.').next().map(str::to_string));
-                    }
-                });
-            }
+            self.read_expr(expr, receiver);
         });
+    }
+
+    fn read_expr(&mut self, expr: &Expr, receiver: Option<&str>) {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        self.read_instance_dict_call(call);
+        let Some(callee) = callee_text(&call.func).filter(|callee| names_patch_api(callee)) else {
+            return;
+        };
+        if call
+            .args
+            .first()
+            .is_some_and(|first| is_receiver(first, receiver))
+        {
+            return;
+        }
+        // #19495 item 3: `patch.multiple(c, add=...)` names the method as a
+        // keyword (other patch keywords such as `patch.dict(d, clear=True)`
+        // are options), and `setattr(c, name, f)` hides it behind a name ripr
+        // cannot read, as `patch(TARGET)` does.
+        if callee.rsplit('.').next() == Some("multiple") {
+            for keyword in &call.keywords {
+                match &keyword.arg {
+                    Some(name) => {
+                        self.names.insert(name.to_string());
+                    }
+                    None => self.unreadable = true,
+                }
+            }
+        }
+        self.unreadable |= unreadable_setattr_name(&callee, &call.args, &call.keywords)
+            || unreadable_patch_target(&callee, call);
+        for argument in call
+            .args
+            .iter()
+            .chain(call.keywords.iter().map(|k| &k.value))
+        {
+            walk_expr(argument, &mut |inner| {
+                if let Expr::Constant(constant) = inner
+                    && let Constant::Str(text) = &constant.value
+                {
+                    self.names
+                        .extend(text.rsplit('.').next().map(str::to_string));
+                }
+            });
+        }
     }
 
     /// Read a target tree: `<anything>.<name>` as an assigned name, or a write
     /// of an instance dict (`c.__dict__[..]`, `vars(c)[..]`) under a key
     /// (#19495 item 3).
-    fn read_target(&mut self, target: &Expr, in_method: bool) {
+    fn read_target(&mut self, target: &Expr, receiver: Option<&str>) {
         match target {
-            Expr::Attribute(attribute) if in_method && is_self_or_class(&attribute.value) => {}
+            Expr::Attribute(attribute) if is_receiver(&attribute.value, receiver) => {}
             Expr::Attribute(attribute) => {
                 self.names.insert(attribute.attr.to_string());
             }
@@ -1280,12 +1291,12 @@ impl Replaced {
             Expr::Tuple(tuple) => tuple
                 .elts
                 .iter()
-                .for_each(|elt| self.read_target(elt, in_method)),
+                .for_each(|elt| self.read_target(elt, receiver)),
             Expr::List(list) => list
                 .elts
                 .iter()
-                .for_each(|elt| self.read_target(elt, in_method)),
-            Expr::Starred(starred) => self.read_target(&starred.value, in_method),
+                .for_each(|elt| self.read_target(elt, receiver)),
+            Expr::Starred(starred) => self.read_target(&starred.value, receiver),
             _ => {}
         }
     }
@@ -1521,6 +1532,31 @@ fn unreadable_setattr_name(callee: &str, args: &[Expr], keywords: &[ast::Keyword
         ([_, name, ..], None) => !is_str(name),
         _ => true,
     }
+}
+
+/// Whether `patch(target)` or `patch.object(c, name)` is given a target or a
+/// name whose last segment is not spelled out.
+fn unreadable_patch_target(callee: &str, call: &ast::ExprCall) -> bool {
+    let (position, keyword) = match callee.rsplit('.').next() {
+        Some("patch") => (0, "target"),
+        Some("object") => (1, "attribute"),
+        _ => return false,
+    };
+    let given = call.args.get(position).or_else(|| {
+        call.keywords
+            .iter()
+            .find(|given| given.arg.as_deref() == Some(keyword))
+            .map(|given| &given.value)
+    });
+    let is_str = |expr: &Expr| matches!(expr, Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)));
+    !given.is_some_and(|given| match given {
+        // `f"{MODULE}.sleep"` spells the name it writes.
+        Expr::JoinedStr(joined) => joined.values.last().is_some_and(|last| {
+            matches!(last, Expr::Constant(constant)
+                if matches!(&constant.value, Constant::Str(text) if text.contains('.')))
+        }),
+        given => is_str(given),
+    })
 }
 
 /// Whether text names a patching API as a whole identifier (`setattr`,
