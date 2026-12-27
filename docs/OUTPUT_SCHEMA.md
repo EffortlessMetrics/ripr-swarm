@@ -732,8 +732,9 @@ refusal (exit `3`, reason as prose).
 
 With `--was CONDITION` (#21814) a refusal can also be `same_condition` (the
 old and new conditions agree for every value) or `same_old_output` (the owner
-returns the same value either way for every input tried). They take the same
-next step as `same_boundary_output` below. Without `--was`, a
+returns the same value either way for every input tried). When the selected
+comparison is one part of a longer condition, `warnings` names it, because
+another part may be what changed. Without `--was`, a
 predicate-boundary document's `warnings` says that its `derived_inputs` sit on
 the new condition's boundary, which may not separate the two versions.
 

@@ -35,16 +35,22 @@ fn stub_detail_lines_escape_repository_controls() {
 
 #[test]
 fn human_refusal_carries_the_at_substitution_note() {
-    let plain = refusal_message("seam:1", "observer_required", "needs an observer", None);
+    let plain = refusal_message(
+        "seam:1",
+        "observer_required",
+        "needs an observer",
+        [&None, &None],
+    );
     assert_eq!(
         plain,
         "agent stub: no test stub for seam seam:1 (observer_required): needs an observer"
     );
+    let note = Some("note: src/lib.rs:8 has no stubbable gap".to_string());
     let noted = refusal_message(
         "seam:1",
         "observer_required",
         "needs an observer",
-        Some("note: src/lib.rs:8 has no stubbable gap"),
+        [&note, &None],
     );
     assert_eq!(
         noted,

@@ -169,8 +169,7 @@ pub(crate) enum TestStubRefusal {
 }
 
 impl TestStubRefusal {
-    /// The changed comparison itself is why no input helps, so the next step
-    /// is [`SAME_BOUNDARY_OUTPUT_GUIDANCE`], not a test written by hand.
+    /// The changed comparison itself is why no input helps.
     pub(crate) const INDISTINGUISHABLE: [Self; 3] = [
         Self::SameBoundaryOutput,
         Self::SameOldOutput,
@@ -216,7 +215,7 @@ impl TestStubRefusal {
                 "the function returns the same value with the old and the new condition for every input ripr tried, so none of them tells the two apart"
             }
             Self::SameCondition => {
-                "the old and the new condition give the same answer for every input, so no test can distinguish them"
+                "the comparison here gives the same answer as the old condition for every input, so no test of it can tell the two apart"
             }
             Self::CrossLanguage => "the test target is in another language",
             Self::NotRustSource => "the owner is not a Rust source file",
@@ -3140,8 +3139,8 @@ pub(in crate::analysis) mod match_inputs;
 mod receiver;
 mod reused_inputs;
 mod separating;
-pub(crate) use separating::is_condition;
 use separating::{Condition, Separation};
+pub(crate) use separating::{is_condition, was_scope};
 
 #[cfg(test)]
 mod separating_tests;

@@ -943,7 +943,9 @@ new limit keeps the text described above. Otherwise:
 
 Without `--was`, a predicate-boundary stub's `warnings` (and human output) say
 that its inputs sit on the new boundary and how to name the old condition. A
-`--was` that leaves the stub unchanged is disclosed the same way.
+`--was` that leaves the stub unchanged is disclosed the same way. So is one
+compared with a single part of a longer `&&`/`||` condition, and a `true` or
+`false` for a whole one, since another part may be what changed.
 
 Direct JSON stub refusals distinguish an absent selector (`seam_not_found`)
 from a suffix naming several files or disjoint same-kind seams that tie

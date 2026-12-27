@@ -21,7 +21,7 @@ use crate::analysis::seams::{
 use crate::analysis::test_stub::{
     RustTestStub, TestStubPlacement, TestStubRefusal, normalize_components, package_edition,
     rust_test_stub, rust_test_stub_for_classified_seam,
-    rust_test_stub_for_selected_classified_seam, rust_test_stub_replacing,
+    rust_test_stub_for_selected_classified_seam, rust_test_stub_replacing, was_scope,
 };
 use crate::app::CheckOutput;
 use crate::app::agent_brief::AgentBriefPolicy;
@@ -131,6 +131,8 @@ pub(crate) struct TestStubResolution {
     /// #21814: the stub's inputs sit on the new boundary because the old
     /// condition was not stated, so they may not tell the two versions apart.
     pub(crate) old_condition_unknown: bool,
+    /// What `--was` was compared with, when that may not be what changed.
+    pub(crate) was_scope: Option<String>,
 }
 
 /// The repair journey one generated stub feeds (#8727). Both placements are
@@ -434,6 +436,7 @@ impl<'a> AtCandidate<'a> {
         match self {
             Self::Shape(seam) => {
                 let outcome = rust_test_stub_replacing(seam, None, &source, Some(root), was);
+                let was_scope = was.and_then(|was| was_scope(seam, &source, was));
                 TestStubResolution {
                     seam_id: seam.id().as_str().to_string(),
                     owner: seam.owner().to_string(),
@@ -449,6 +452,7 @@ impl<'a> AtCandidate<'a> {
                     weak_oracle_guidance: None,
                     old_condition_unknown: was.is_none()
                         && seam.kind() == SeamKind::PredicateBoundary,
+                    was_scope,
                 }
             }
             Self::Classified(entry) => resolution_for(root, config, entry, source, was),
@@ -584,7 +588,7 @@ fn withheld_ambiguity(reason: &str) -> StubRouteDecision {
     }
 }
 
-/// What `ripr agent stub --seam-id <id>` does for one seam. This is the resolution `resolve_test_stub` runs for a seam
+/// What `ripr agent stub --seam-id <id>` does for one seam. This is the resolution `agent stub` runs for a seam
 /// ID (`resolution_for` over the classified inventory), not a second
 /// validator, so a command printed on `Ok` is a command that succeeds.
 fn seam_stub_outcome(root: &Path, config: &RiprConfig, entry: &ClassifiedSeam) -> SeamStubOutcome {
@@ -1601,6 +1605,7 @@ fn return_value_direct_at_probe_line(
         seam_line: line,
         weak_oracle_guidance: None,
         old_condition_unknown: false,
+        was_scope: None,
     })
 }
 
@@ -1788,7 +1793,7 @@ fn resolve_at(
         // would discard that answer and write a test for a different predicate.
         if resolution.outcome.is_ok()
             || (kind.is_some()
-                && (seam_line == line || contains_named_line(&candidate))
+                && (seam_line == line || (was.is_some() && contains_named_line(&candidate)))
                 && resolution
                     .outcome
                     .as_ref()
@@ -1874,6 +1879,7 @@ fn resolution_for(
     was: Option<&str>,
 ) -> TestStubResolution {
     let outcome = rust_test_stub_for_classified_seam(root, entry, &source, was);
+    let was_scope = was.and_then(|was| was_scope(&entry.seam, &source, was));
     let next_repair = outcome
         .as_ref()
         .ok()
@@ -1889,6 +1895,7 @@ fn resolution_for(
         seam_line: entry.seam.display_line(),
         weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
         old_condition_unknown: was.is_none() && entry.seam.kind() == SeamKind::PredicateBoundary,
+        was_scope,
     }
 }
 

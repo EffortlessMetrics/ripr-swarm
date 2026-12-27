@@ -124,6 +124,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     disclosure
         .warnings
         .extend(old_condition_note(&resolution, options.was.as_deref()));
+    disclosure.warnings.extend(resolution.was_scope.clone());
     // #10683: a related test already reaches the boundary and only its
     // assertion is weak. A second skeleton test would not fix that; point at
     // the existing test with `check`'s wording instead.
@@ -159,7 +160,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             &resolution.seam_id,
             kind,
             reason,
-            resolution.at_note.as_deref(),
+            [&resolution.at_note, &resolution.was_scope],
         )));
     }
     let Ok(stub) = &resolution.outcome else {
@@ -485,7 +486,7 @@ fn old_condition_note(resolution: &TestStubResolution, was: Option<&str>) -> Opt
         );
     }
     (was.is_some() && stub.replaced_condition.is_none())
-        .then(|| "note: --was did not change this stub".to_string())
+        .then(|| "note: --was did not change this stub: its input is on the new boundary, which already tells the two conditions apart, or it depends on no condition".to_string())
 }
 
 fn render(document: &serde_json::Value) -> Result<String, CommandError> {
@@ -542,9 +543,9 @@ struct StubGripDisclosure {
 /// The human refusal text. A refused nearest gap still names the seam, so the
 /// `--at` substitution note must travel with it or the line the user named
 /// is swapped for another silently (#6298).
-fn refusal_message(seam_id: &str, kind: &str, reason: &str, at_note: Option<&str>) -> String {
+fn refusal_message(seam_id: &str, kind: &str, reason: &str, notes: [&Option<String>; 2]) -> String {
     let mut message = format!("agent stub: no test stub for seam {seam_id} ({kind}): {reason}");
-    if let Some(note) = at_note {
+    for note in notes.into_iter().flatten() {
         message.push_str(&format!(". {note}"));
     }
     message

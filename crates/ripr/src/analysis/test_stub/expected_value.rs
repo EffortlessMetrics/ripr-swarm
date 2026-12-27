@@ -345,24 +345,11 @@ pub(super) fn expected_value(
         negate: None,
         compares: None,
     };
-    // The seam's own comparison starts at its offset; an enclosing comparison
-    // may start there too, so the one the seam's text ends with is the seam's.
-    let seam_comparison = || {
-        let changed_text = one_spaced(seam.expression());
-        body.syntax()
-            .descendants()
-            .filter_map(ast::BinExpr::cast)
-            .filter(|bin| bin.syntax().text_range().contains(offset))
-            .filter(|bin| {
-                matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_)))
-                    && changed_text.ends_with(&one_spaced(&bin.syntax().text().to_string()))
-            })
-            .max_by_key(|bin| bin.syntax().text_range().len())
-            .map(|bin| bin.syntax().text_range())
-    };
     let own = match old {
         Replaced::Unknown => None,
-        Replaced::AtBoundary | Replaced::By(_) => seam_comparison(),
+        Replaced::AtBoundary | Replaced::By(_) => {
+            seam_comparison(body.syntax(), seam, offset).map(|own| own.syntax().text_range())
+        }
     };
     if let Some(own) = own {
         context.compares = Some(own);
@@ -446,6 +433,45 @@ pub(super) fn siblings(
     read_siblings(seam, signature, source, inputs).unwrap_or(Siblings::Leave)
 }
 
+/// The seam's own comparison under `within`. It starts at the seam's offset;
+/// an enclosing comparison may start there too, so the one the seam's text
+/// ends with is the seam's.
+fn seam_comparison(
+    within: &ra_ap_syntax::SyntaxNode,
+    seam: &RepoSeam,
+    offset: TextSize,
+) -> Option<ast::BinExpr> {
+    let changed_text = one_spaced(seam.expression());
+    within
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|bin| bin.syntax().text_range().contains(offset))
+        .filter(|bin| {
+            matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_)))
+                && changed_text.ends_with(&one_spaced(&bin.syntax().text().to_string()))
+        })
+        .max_by_key(|bin| bin.syntax().text_range().len())
+}
+
+/// Whether the seam's comparison is one part of a longer `&&`/`||` condition.
+pub(super) fn is_part_of_condition(seam: &RepoSeam, source: &str) -> bool {
+    let part = || {
+        let indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
+        let file = parse_clean_source_file(indexed.text.as_ref())?.tree();
+        let offset = TextSize::try_from(seam.byte_offset()).ok()?;
+        let own = seam_comparison(file.syntax(), seam, offset)?;
+        own.syntax()
+            .ancestors()
+            .skip(1)
+            .find(|node| {
+                !ast::ParenExpr::can_cast(node.kind()) && !ast::PrefixExpr::can_cast(node.kind())
+            })
+            .and_then(ast::BinExpr::cast)
+            .map(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+    };
+    part().unwrap_or(false)
+}
+
 fn read_siblings(
     seam: &RepoSeam,
     signature: &OwnerSignature,
@@ -461,17 +487,7 @@ fn read_siblings(
         .filter_map(ast::Fn::cast)
         .filter(|function| function.syntax().text_range().contains(offset))
         .max_by_key(|function| function.syntax().text_range().start())?;
-    let changed_text = one_spaced(seam.expression());
-    let own = owner
-        .syntax()
-        .descendants()
-        .filter_map(ast::BinExpr::cast)
-        .filter(|bin| bin.syntax().text_range().contains(offset))
-        .filter(|bin| {
-            matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_)))
-                && changed_text.ends_with(&one_spaced(&bin.syntax().text().to_string()))
-        })
-        .max_by_key(|bin| bin.syntax().text_range().len())?;
+    let own = seam_comparison(owner.syntax(), seam, offset)?;
     let context = Context {
         file: &file,
         owner: Some((&owner, signature)),

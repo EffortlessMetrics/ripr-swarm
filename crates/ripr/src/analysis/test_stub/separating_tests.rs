@@ -237,6 +237,14 @@ fn a_label_states_the_condition_when_no_value_can_be_written() -> Result<(), Str
     Ok(())
 }
 
+fn returns_bool(body: &str) -> String {
+    format!("pub fn owner(v: i64, t: &str, a: bool, b: bool) -> bool {{\n    {body}\n}}\n")
+}
+
+fn returns_int(body: &str) -> String {
+    format!("pub fn owner(v: i64) -> i64 {{\n{body}\n}}\n")
+}
+
 /// The conditions differ at the boundary or beside it, but the results do not.
 #[test]
 fn an_input_where_both_versions_return_the_same_is_not_suggested() -> Result<(), String> {
@@ -568,5 +576,22 @@ fn a_type_or_constant_out_of_sight_is_never_refused_as_the_same_condition() -> R
             "{condition}"
         );
     }
+    Ok(())
+}
+
+/// `--was` speaks of one spot, which need not be the part that changed.
+#[test]
+fn a_part_of_a_longer_condition_says_what_the_old_condition_was_compared_with() -> Result<(), String>
+{
+    let source = "pub fn owner(n: i64, big: bool) -> i64 {\n    if n > 5 && big {\n        return 1;\n    }\n    if n > 9 {\n        return 3;\n    }\n    2\n}\n";
+    let scope = |condition: &str, was: &str| -> Result<Option<String>, String> {
+        Ok(was_scope(&seam(source, condition)?, source, was))
+    };
+    let part = scope("n > 5", "true")?.unwrap_or_default();
+    assert!(part.contains("compared with `n > 5` only"), "{part}");
+    let whole = scope("n > 5 && big", "true")?.unwrap_or_default();
+    assert!(whole.contains("all of `n > 5 && big` is new"), "{whole}");
+    assert_eq!(scope("n > 5 && big", "big")?, None);
+    assert_eq!(scope("n > 9", "n > 8")?, None);
     Ok(())
 }

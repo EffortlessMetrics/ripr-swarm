@@ -280,6 +280,28 @@ fn seam_condition(seam: &RepoSeam) -> &str {
     text.strip_prefix("if ").unwrap_or(text).trim()
 }
 
+/// What `was` was compared with, when that need not be what changed: one part
+/// of a longer condition, or the whole of one that only gained a part.
+pub(crate) fn was_scope(seam: &RepoSeam, source: &str, was: &str) -> Option<String> {
+    if seam.kind() != SeamKind::PredicateBoundary {
+        return None;
+    }
+    let code = one_line(seam_condition(seam));
+    if single_logical(seam.expression()).is_some() {
+        return matches!(was.trim(), "true" | "false").then(|| {
+            format!(
+                "note: --was {} says that all of `{code}` is new. If the change added only a part of it, pass the old condition itself",
+                was.trim()
+            )
+        });
+    }
+    super::expected_value::is_part_of_condition(seam, source).then(|| {
+        format!(
+            "note: --was was compared with `{code}` only, one part of a longer condition. If another part changed, select that part with --seam-id"
+        )
+    })
+}
+
 /// The seam and the condition it replaced stated without a value, for inputs
 /// that something else in the condition reads as well.
 pub(super) fn stated(seam: &RepoSeam, was: &str) -> Separation {
@@ -704,8 +726,6 @@ impl Question<'_> {
         };
         let mut points = Vec::new();
         let mut seen = Vec::new();
-        // The old limit goes second: `ripr check` names it on its own
-        // `Missing check` line whenever it separates a moved limit.
         let limits = [Some(limit), old_limit];
         // Two steps away helps where the results meet beside the limit:
         // `v` and `v * v` are the same at 1 and at 0.

@@ -2124,6 +2124,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         seam_line: 1,
         weak_oracle_guidance: None,
         old_condition_unknown: false,
+        was_scope: None,
     };
     std::os::unix::fs::symlink(&outside, ws.join("tests")).map_err(|e| e.to_string())?;
     let refused = write_test_stub(&ws, &resolution, &stub);

@@ -193,10 +193,10 @@ Options:
                    function. Pass --kind FAMILY or --seam-id ID instead.
   --was CONDITION  The old condition a changed comparison replaced, such as
                    'value >= 10', so the inputs tell the two apart. Pass
-                   `false` when the change added the condition, and `true`
-                   when it added an `&&` operand. Without it the inputs sit on
-                   the new condition's boundary, which can pass on both
-                   versions.
+                   `false` when the change added the comparison as a guard
+                   or `||` operand, and `true` for an `&&` operand.
+                   Without it the inputs sit on the new condition's
+                   boundary, which can pass on both versions.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed

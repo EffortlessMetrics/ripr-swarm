@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0122"
 code = ["crates/ripr/src/analysis/test_stub/separating.rs"]
 tests = [
+  "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_part_of_a_longer_condition_says_what_the_old_condition_was_compared_with",
   "crates/ripr/tests/agent_stub_at_disclosure.rs::a_stated_old_condition_moves_the_suggested_input",
   "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_written_input_separates_the_conditions_whenever_one_exists",
   "crates/ripr/src/analysis/test_stub/separating_tests.rs::a_moved_limit_or_added_guard_changes_the_suggested_input",
