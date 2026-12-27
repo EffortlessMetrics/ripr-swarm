@@ -304,9 +304,10 @@ pub(in crate::analysis) fn variant_carries_payload(text: &str, variant_path: &st
 
 /// The error variant an `Option` conversion supplies (#6695, #21893):
 /// `<receiver>.ok_or(Type::Variant)?`, `<receiver>.ok_or_else(|| ..)?`, or
-/// a tail `<receiver>.ok_or(Type::Variant)` / `ok_or_else` without `?`.
-/// Optionally bound (`let d = ..;`). On `None` the conversion error is the
-/// changed identity.
+/// a tail `<receiver>.ok_or(Type::Variant)` / `ok_or_else` without `?` (not a
+/// `let` binding). A semicolon-terminated statement without `?` binds or
+/// discards the `Result` and is rejected. On `None` the conversion error is
+/// the changed identity.
 ///
 /// Fail-closed (`None`) unless every condition holds:
 /// - exactly one `.ok_or(`/`.ok_or_else(` call in the text, at delimiter
@@ -324,9 +325,17 @@ pub(in crate::analysis) fn variant_carries_payload(text: &str, variant_path: &st
 /// owner is a body-level question the caller decides (see
 /// `flow::question_mark_returns_from_owner`).
 pub(in crate::analysis) fn question_mark_error_variant(text: &str) -> Option<String> {
-    let text = text.trim();
-    let statement = text.strip_suffix(';').unwrap_or(text).trim_end();
+    let trimmed = text.trim();
+    let had_trailing_semicolon = trimmed.ends_with(';');
+    let statement = trimmed.strip_suffix(';').unwrap_or(trimmed).trim_end();
+    let had_question_mark = statement.ends_with('?');
+    if had_trailing_semicolon && !had_question_mark {
+        return None;
+    }
     let body = statement.strip_suffix('?').unwrap_or(statement);
+    if !had_question_mark && !had_trailing_semicolon && body.trim_start().starts_with("let ") {
+        return None;
+    }
     let names = [".ok_or_else(", ".ok_or("];
     let (call_at, name) = names
         .iter()

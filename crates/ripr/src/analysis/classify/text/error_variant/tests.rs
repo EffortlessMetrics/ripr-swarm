@@ -309,7 +309,7 @@ fn assertion_ignores_error_variant_payload_reads_wildcard_shapes() {
     for oracle in [
         "assert_eq!(parse(1), Err(ParseError::Syntax(1)));",
         "assert!(matches!(parse(1), Err(ParseError::Syntax(1))));",
-        "assert_eq!(parse(-1), Err(E::Parse(\"bad input\")));",
+        "assert_eq!(parse(-1), Err(ParseError::Syntax(\"bad input\")));",
         "assert!(matches!(e, ParseError::Other));",
         concat!(
             "assert!(matches!(parse(1), Err(ParseError::Syntax(_)))",
