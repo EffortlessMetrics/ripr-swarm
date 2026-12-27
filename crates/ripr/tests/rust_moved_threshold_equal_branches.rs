@@ -183,9 +183,14 @@ fn a_move_no_input_tells_apart_credits_no_test() -> Result<(), String> {
                 &cap(new, taken, other, guard),
                 assertion,
             )?;
+            // A tail whose arms are the same text stops one stage earlier.
+            let expected = if taken == other && !guard {
+                ExposureClass::PropagationUnknown
+            } else {
+                ExposureClass::WeaklyExposed
+            };
             assert_eq!(
-                class,
-                ExposureClass::WeaklyExposed,
+                class, expected,
                 "`{old}` to `{new}`, guard {guard}: {assertion}"
             );
         }
