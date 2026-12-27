@@ -293,9 +293,10 @@ fn may_be(value: &str, expected: &str) -> bool {
     let is_literal = matches!(value, "true" | "false" | "null" | "undefined")
         || value.parse::<f64>().is_ok()
         || (value.starts_with(['"', '\''])
+            // The mask keeps the quotes and blanks the text between them.
             && ts_mask_literals_and_comments(value)
-                .trim_matches(['"', '\'', ' '])
-                .is_empty());
+                .chars()
+                .all(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'')));
     let value = if value.is_empty() { "undefined" } else { value };
     value == expected || !(is_literal || value == "undefined")
 }
