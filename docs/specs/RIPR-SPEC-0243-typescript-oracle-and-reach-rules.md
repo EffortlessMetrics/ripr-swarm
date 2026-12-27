@@ -753,7 +753,7 @@ because the walk reads no conditions.
 So does a function that returns an object, whichever member the test calls.
 
 Some code is not followed, and its function keeps `no_static_path`: a member
-picked by a computed name (`formatters[kind](n)`), an object used whole
+picked by a computed name (`formatters[kind]`), an object used whole
 (`{ ...base }`), what a module assigns to `module.exports` or `exports`, a
 method that React calls on a component class, a dynamic `import()`, a statement of a source
 module that declares nothing (`app.get("/", ..)`), a `require` inside a hook,
