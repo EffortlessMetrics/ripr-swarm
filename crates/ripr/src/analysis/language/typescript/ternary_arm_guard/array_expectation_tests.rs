@@ -9,6 +9,7 @@ fn arm_change(old: ArmConstant, new: ArmConstant) -> TernaryArmChange {
         arm_runs_when: true,
         old_arm: Some(old),
         new_arm: Some(new),
+        loop_exits: LoopExits::Read(Vec::new()),
     }
 }
 
@@ -33,6 +34,7 @@ fn array_expectation_is_dead_against_scalar_arms_only() {
         new: ArmConstant::Number(25.0),
         when_true: ArmConstant::Number(900.0),
         when_false: ArmConstant::Number(400.0),
+        loop_exits: LoopExits::Read(Vec::new()),
     };
     assert!(moved.expected_is_dead("[900]"));
     assert!(!moved.expected_is_dead("900"));

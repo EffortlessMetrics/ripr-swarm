@@ -15,3 +15,13 @@ fixtures = [
   "fixtures/typescript_loop_before_comparison_far_input",
   "fixtures/typescript_loop_before_comparison_boundary_control",
 ]
+
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/loop_exit_tests.rs::a_loop_exit_with_the_pinned_value_withholds_the_threshold_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/loop_exit_tests.rs::a_loop_exit_with_another_value_keeps_the_threshold_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/loop_exit_tests.rs::a_loop_exit_with_the_pinned_value_withholds_the_arm_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/loop_exit_tests.rs::a_loop_exit_withholds_the_length_credit",
+]
+code = ["crates/ripr/src/analysis/language/typescript/loop_exit_guard.rs"]
