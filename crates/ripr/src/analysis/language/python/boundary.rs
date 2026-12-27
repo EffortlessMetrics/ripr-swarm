@@ -2526,6 +2526,23 @@ fn strong_candidates<'c, 'a>(
         .collect()
 }
 
+/// Whether the owner is called on a receiver, and how many leading parameters
+/// that receiver fills. None for an owner no test calls by name.
+fn call_form(owner: &PythonOwner) -> Option<(bool, usize)> {
+    match owner.owner_kind {
+        Some(OwnerKind::Method) => Some((true, 1)),
+        Some(OwnerKind::ClassMethod) => {
+            let is_static = owner
+                .decorators
+                .iter()
+                .any(|decorator| decorator.ends_with("staticmethod"));
+            Some((true, usize::from(!is_static)))
+        }
+        Some(OwnerKind::Function) => Some((false, 0)),
+        _ => None,
+    }
+}
+
 fn strong_owner_call_rows_detail(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2533,25 +2550,12 @@ fn strong_owner_call_rows_detail(
     focus: &PythonAssertionFocus,
     expand_loops: bool,
 ) -> StrongOwnerCallRows {
-    let (method_call, skip) = match owner.owner_kind {
-        Some(OwnerKind::Method) => (true, 1),
-        Some(OwnerKind::ClassMethod) => (
-            true,
-            usize::from(
-                !owner
-                    .decorators
-                    .iter()
-                    .any(|decorator| decorator.ends_with("staticmethod")),
-            ),
-        ),
-        Some(OwnerKind::Function) => (false, 0),
-        _ => {
-            return StrongOwnerCallRows {
-                rows: Vec::new(),
-                gaps: true,
-                unread_inputs: false,
-            };
-        }
+    let Some((method_call, skip)) = call_form(owner) else {
+        return StrongOwnerCallRows {
+            rows: Vec::new(),
+            gaps: true,
+            unread_inputs: false,
+        };
     };
     let mut rows = Vec::new();
     let mut gaps = false;

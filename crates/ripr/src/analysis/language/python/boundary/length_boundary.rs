@@ -37,7 +37,7 @@
 use super::guarded_rebinding::owner_function;
 use super::inserted_guard::EnteringLength;
 use super::{
-    AddedCode, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence,
+    AddedCode, BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, call_form,
     candidate_call_rows, discarded_call, predicate_condition, setup_side,
     strong_owner_call_rows_detail, test_body_after_header, unrebound_constants,
 };
@@ -52,7 +52,7 @@ use crate::analysis::language::python::related_tests::{
 };
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::SourceText;
-use crate::analysis::language::python::{OwnerKind, PythonOwner};
+use crate::analysis::language::python::{OwnerKind, PythonOwner, PythonTest};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt};
@@ -225,6 +225,8 @@ struct LengthGuard {
     /// code may be behind the condition. What such a test pins is not read, and
     /// a length that raises has no other test, so it is not asked for again.
     raising: Vec<usize>,
+    /// Such a call passes a length the reader cannot see.
+    raising_unread: bool,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -366,6 +368,7 @@ impl LengthGuard {
             entering_is_enough: false,
             arm_is_new: false,
             raising: Vec::new(),
+            raising_unread: false,
         })
     }
 
@@ -445,6 +448,7 @@ impl LengthGuard {
                     lacking.push(enters);
                 }
                 if !self.arm_is_new
+                    && !self.raising_unread
                     && !seen
                         .iter()
                         .chain(&lacking)
@@ -616,17 +620,18 @@ pub(super) fn expects_an_exception(
             test.file == row.file
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
-        .any(|test| {
-            test.body_text.contains("raises")
-                || test.body_text.contains("Raises")
-                || test.body_text.lines().any(|line| {
-                    let line = line.trim_start();
-                    ["with", "async", "try"].iter().any(|word| {
-                        line.strip_prefix(word).is_some_and(|rest| {
-                            !rest.starts_with(|ch: char| is_python_identifier_char(ch))
-                        })
-                    }) && !line.starts_with("async def")
-                })
+        .any(may_expect_an_exception)
+}
+
+fn may_expect_an_exception(test: &PythonTest) -> bool {
+    test.body_text.contains("raises")
+        || test.body_text.contains("Raises")
+        || test.body_text.lines().any(|line| {
+            let line = line.trim_start();
+            ["with", "async", "try"].iter().any(|word| {
+                line.strip_prefix(word)
+                    .is_some_and(|rest| !rest.starts_with(|ch: char| is_python_identifier_char(ch)))
+            }) && !line.starts_with("async def")
         })
 }
 
@@ -813,15 +818,23 @@ pub(super) fn evidence(
             (row, length)
         })
         .collect();
-    if !guard.arm_is_new {
-        guard.raising = related_candidates
-            .iter()
-            .flat_map(|candidate| {
-                candidate_call_rows(owner, &constants, candidate, false, 0, false).0
-            })
-            .filter(|row| expects_an_exception(row, related_candidates))
-            .filter_map(|row| row_length(&row, &guard.parameter))
-            .collect();
+    if !guard.arm_is_new
+        && let Some((method_call, skip)) = call_form(owner)
+    {
+        for candidate in related_candidates {
+            if !may_expect_an_exception(candidate.test) {
+                continue;
+            }
+            let (rows, _, unread) =
+                candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
+            guard.raising_unread |= unread;
+            for row in &rows {
+                match row_length(row, &guard.parameter) {
+                    Some(length) => guard.raising.push(length),
+                    None => guard.raising_unread = true,
+                }
+            }
+        }
     }
     // A call that enters the added arm and gets the old value, or whose test
     // cannot see the body, tells nothing.

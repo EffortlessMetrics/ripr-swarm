@@ -581,9 +581,26 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
             );
         }
     }
+    // The length is not a literal at the call.
+    let source = format!("def pick(xs):\n{RAISES}");
+    for unread in ["pick(items)", "pick(list(range(6)))"] {
+        let body =
+            format!("items = [1, 2, 3, 4, 5, 6]\nwith pytest.raises(ValueError):\n    {unread}");
+        let found = finding(&source, "", line, &(five.clone() + &raising(&body)))?;
+        assert_eq!(class(&found), "exposed", "{unread}: {}", missing(&found));
+    }
+    // A step that may raise leaves the bound of `<` unsettled.
+    let early = format!("def pick(xs):\n    total = int(\"1\")\n{RAISES}").replace("<= 5", "< 6");
+    let bare = "with pytest.raises(ValueError):\n    CALL";
+    let found = finding(
+        &early,
+        "",
+        "    if len(xs) < 6:",
+        &(five.clone() + &raising(bare)),
+    )?;
+    assert_eq!(class(&found), "weakly_exposed");
     // The bound of `<` stays out, and raises here.
     let strict = format!("def pick(xs):\n{RAISES}").replace("<= 5", "< 6");
-    let bare = "with pytest.raises(ValueError):\n    CALL";
     let found = finding(
         &strict,
         "",
@@ -599,6 +616,40 @@ fn a_length_that_stays_out_and_raises_is_not_asked_for_again() -> Result<(), Str
     let other = "def test_other():\n    with pytest.raises(ValueError):\n        int(\"x\")\n\n\n";
     let found = finding(&source, "", line, &(five + other))?;
     assert_eq!(class(&found), "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_method_whose_length_raises_is_read_like_a_function() -> Result<(), String> {
+    for (decorator, receiver) in [
+        ("", "self, "),
+        ("    @staticmethod\n", ""),
+        ("    @classmethod\n", "cls, "),
+    ] {
+        let source = format!(
+            "class Box:\n{decorator}    def pick({receiver}xs):\n        if len(xs) <= 5:\n            return \"big\"\n        raise ValueError(\"too many\")\n"
+        );
+        let five = format!("def test_five():\n    assert Box().pick({FIVE}) == \"big\"\n\n\n");
+        let six = format!(
+            "def test_six():\n    with pytest.raises(ValueError):\n        Box().pick({SIX})\n\n\n"
+        );
+        let read = |tests: &str| {
+            finding(
+                &source,
+                "",
+                "        if len(xs) <= 5:",
+                &format!("from size import Box\n\n\n{tests}"),
+            )
+        };
+        let found = read(&five)?;
+        assert!(
+            missing(&found).contains("`len(xs) == 6`"),
+            "{receiver}: {}",
+            missing(&found)
+        );
+        let found = read(&(five + &six))?;
+        assert_eq!(class(&found), "exposed", "{receiver}: {}", missing(&found));
+    }
     Ok(())
 }
 

@@ -2216,12 +2216,13 @@ before, so it also needs a length that reaches the condition and does not enter
 (the bound of `<` and `>` is one). That last length is not asked for in a new
 function, when no length stays out, or when a call already passes one in a test
 that may expect an exception (a `with` or `try` block, or a `raises` check):
-what that test pins is not read. The bound itself is waived that way only when
+what that test pins is not read. A call there whose length is not read counts
+as one. The bound itself is waived that way only when
 the call passes the bound and nothing above the condition can raise. A condition is
 added when its line is new or replaces `else:` or a line with no comparison,
 colon, conditional expression, `len` or boolean operator (`return total`). Every length still
-missing is named at once, so a test that supplies what the finding names closes
-it (#21998): `len(items) == 5`, or, when both are missing,
+missing is named at once, so a strong assertion for each named length closes the
+finding (#21998): `len(items) == 5`, or, when both are missing,
 `len(items) == 5 and 6, one assertion each`. None is named when a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
