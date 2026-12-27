@@ -167,7 +167,7 @@ impl BuildScripts {
                             (false, Reach::Anywhere)
                         }
                         // A bundling script counts though nothing runs it.
-                        Effect::Unknown(Some(file)) if !is_build => {
+                        Effect::Unknown(Some(file)) if !is_build && script.contains("bundle") => {
                             named_bundle = script_text(workspace, &join(directory, &file))
                                 .is_some_and(|text| {
                                     names_any(&text, &BUNDLERS.map(|tool| tool.0))
@@ -260,12 +260,16 @@ fn shown(words: &[&str]) -> String {
 /// The commands of a script line, each as its words.
 pub(super) fn steps(command: &str) -> impl Iterator<Item = Vec<&str>> {
     let mut quote = None;
+    let mut last = ' ';
     command
         .split(move |c| {
+            // `2>&1` is one redirect.
+            let redirects = std::mem::replace(&mut last, c) == '>' && c == '&';
             match quote {
                 Some(open) if c == open => quote = None,
                 Some(_) => {}
                 None if matches!(c, '"' | '\'') => quote = Some(c),
+                None if redirects => {}
                 None => return matches!(c, '&' | '|' | ';' | '(' | ')' | '`' | '\n'),
             }
             false
@@ -348,7 +352,8 @@ fn effects(
         } else {
             target
         };
-        if !words[at].starts_with('2') && !target.starts_with("/dev/") {
+        let logs = target.starts_with('&') || target.starts_with("/dev/");
+        if !words[at].starts_with('2') && !logs {
             found.push(writes(literal(target).map_or(Reach::Anywhere, Reach::File)));
         }
         if at == 0 {
@@ -379,9 +384,11 @@ fn effects(
     }
     if listed(PACKAGE_MANAGERS, first) {
         // Another package's script, whatever it is called here.
-        if words.iter().any(|word| {
+        // A last `-w` is the script's own watch option.
+        let own = words.split(|word| *word == "--").next().unwrap_or(words);
+        if own.iter().enumerate().any(|(at, word)| {
             let option = word.split('=').next().unwrap_or(word);
-            listed(OTHER_PACKAGE_OPTIONS, option)
+            listed(OTHER_PACKAGE_OPTIONS, option) && (option.len() > 2 || at + 1 < own.len())
         }) {
             found.push(Effect::Unknown(None));
             return found;
@@ -444,8 +451,12 @@ fn effects(
 
 /// `node --test`, as opposed to a script that takes `--test`.
 fn tests_with_node(arguments: &[&str]) -> bool {
-    let is_file = |word: &str| !word.starts_with('-') && word.contains(['/', '.']);
-    let mut options = arguments.iter().take_while(|word| !is_file(word));
+    let mut loads = false;
+    let mut options = arguments.iter().take_while(|word| {
+        let is_file = !loads && !word.starts_with('-') && word.contains(['/', '.']);
+        loads = listed("-r --require --import --loader --experimental-loader", word);
+        !is_file
+    });
     options.any(|word| *word == "--test")
 }
 
@@ -582,10 +593,10 @@ fn copy_effect(tool: &str, arguments: &[&str], compiled: bool) -> Option<Effect>
         .filter(|word| !word.starts_with('-') && word.parse::<u8>().is_err())
         .collect();
     let (target, sources) = paths.split_last()?;
-    if arguments
-        .iter()
-        .any(|word| word.starts_with("-t") || word.starts_with("--target"))
-    {
+    if arguments.iter().any(|word| {
+        word.starts_with("--target")
+            || (word.starts_with('-') && !word.starts_with("--") && word.contains('t'))
+    }) {
         return Some(writes(Reach::Anywhere));
     }
     let is_data = |source: &&str| match base_name(source).rsplit_once('.') {
