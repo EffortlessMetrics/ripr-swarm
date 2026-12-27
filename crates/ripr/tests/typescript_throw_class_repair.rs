@@ -573,6 +573,13 @@ fn a_second_check_has_to_fit_into_the_test() -> Result<(), String> {
         },
     )?;
     refuses(
+        "a returned throw behind a comment",
+        &Case {
+            tests: TESTS.replace("  expect(() =>", "  return /* one */ expect(() =>"),
+            ..Case::default()
+        },
+    )?;
+    refuses(
         "a counted rejection",
         &waiting(
             "async () => {\n  expect.assertions(1);\n  await expect(area(-1, 2)).rejects.toThrow(\"width is below zero\");",
@@ -653,13 +660,14 @@ fn no_start_when_a_name_meant_something_else_before() -> Result<(), String> {
     Ok(())
 }
 
-/// Through the index file, a boundary check starts a repair only where the
-/// call is not a promise: the assertion ripr prints would compare the promise.
+/// Through the index file, a value check starts a repair only where the call
+/// is not a promise, which the printed assertion would compare, and where the
+/// test goes on after it.
 #[test]
-fn no_start_through_the_index_file_for_a_promise() -> Result<(), String> {
-    let boundary = |operator: &str, promise: bool| {
+fn no_start_through_the_index_file_where_the_repair_cannot_hold() -> Result<(), String> {
+    let guard = |condition: &str, promise: bool| {
         let source = format!(
-            "export function area(w: number, h: number): number {{\n  if (w {operator} 10) {{\n    return 1;\n  }}\n  return w * h;\n}}\n"
+            "export function area(w: unknown, h: number): number {{\n  if ({condition}) {{\n    return 1;\n  }}\n  return h;\n}}\n"
         );
         if promise {
             source
@@ -674,25 +682,40 @@ fn no_start_through_the_index_file_for_a_promise() -> Result<(), String> {
             "import {{ expect, test }} from \"vitest\";\nimport {{ area }} from \"../src\";\n\ntest(\"small\", {body}\n}});\n"
         )
     };
-    for (promise, body) in [
-        (false, "() => {\n  expect(area(2, 3)).toBe(1);"),
+    let small = ["w < 10", "w <= 10"];
+    let text = ["typeof w === \"string\"", "typeof w === \"number\""];
+    for (starts, [old, new], body) in [
+        (true, small, "() => {\n  expect(area(2, 3)).toBe(1);"),
         (
-            true,
+            false,
+            small,
+            "() => {\n  return expect(area(2, 3)).toBe(1);",
+        ),
+        (
+            false,
+            small,
             "async () => {\n  await expect(area(2, 3)).resolves.toBe(1);",
         ),
         (
-            true,
+            false,
+            small,
             "async () => {\n  await expect(area(2, 3), \"why\").resolves.toEqual(1);",
         ),
+        (
+            false,
+            text,
+            "async () => {\n  const r = await area(true, 3);\n  expect(r).toBe(3);",
+        ),
     ] {
-        let guard = repository(&Case {
-            base: boundary("<", promise),
-            head: boundary("<=", promise),
+        let promise = body.starts_with("async");
+        let root = repository(&Case {
+            base: guard(old, promise),
+            head: guard(new, promise),
             tests: tests(body),
             ..Case::default()
         })?;
-        let (gap, human) = printed_start(&guard.0)?;
-        if gap.is_some() == promise {
+        let (gap, human) = printed_start(&root.0)?;
+        if gap.is_some() != starts {
             return Err(format!("{body}: start {gap:?}:\n{human}"));
         }
     }

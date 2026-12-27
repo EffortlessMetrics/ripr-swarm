@@ -8,7 +8,7 @@
 //! guard conditions runs before the `throw`, so neither a stub, nor a helper,
 //! nor what an earlier call left behind can change the answer.
 
-use super::classifier::ts_mask_literals_and_comments;
+use super::classifier::{ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments};
 use super::error_payload_guard::SIBLING_CLASSES;
 use super::source_type_for;
 use super::types::{TypeScriptAssertion, TypeScriptErrorPayloadKind};
@@ -139,9 +139,11 @@ pub(super) fn takes_a_second_check(check: &TypeScriptAssertion, test_source: &st
     let Some(start) = check.observed_start else {
         return !rejects && !test_source.contains("return expect");
     };
+    // Without comments, which may stand between the words.
+    let code = ts_mask_keeping_byte_offsets(test_source);
     let Some(before) = usize::try_from(start)
         .ok()
-        .and_then(|start| test_source.get(..start))
+        .and_then(|start| code.get(..start))
         .and_then(|before| before.trim_end().strip_suffix('('))
         .and_then(|before| {
             let before = before.trim_end();
@@ -184,7 +186,8 @@ pub(super) fn removed_lines_keep_names(owner: &str, removed: &[ChangedLine]) -> 
         ]
         .iter()
         .any(|start| words.starts_with(start))
-            || words.contains("exports");
+            || words.contains("exports")
+            || words.contains(" as default");
         !hands_on
             && std::iter::once(owner)
                 .chain(SIBLING_CLASSES)

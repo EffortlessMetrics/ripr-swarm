@@ -275,6 +275,12 @@ that ineligibility and remains the sole packet-readiness authority.
 
   The packet keeps the message check: a stop condition asks for a second
   assertion, not a replacement.
+- **Import through an index file (#22006).** A test that imports the owner under
+  its own name from a module that hands it on unchanged (`export * from
+  "./area"`) completes a repair as a direct import does. It does not when the
+  test waits for a promise (`await`, `.resolves`, `.rejects`, `.then(`) and its
+  check names no thrown error, because the repair would compare the promise,
+  nor when the test returns its check, because nothing after it runs.
 - **G-D. Oracle-eligible, token-aware relation.**
   `has_oracle_eligible_relation == true` — the related test is linked by
   owner-call / import-aware / receiver-aware evidence, not heuristic-only.
