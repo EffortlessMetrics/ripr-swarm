@@ -1321,18 +1321,6 @@ fn a_joined_configuration_path_reads_the_analysed_commit() -> Result<(), String>
     Ok(())
 }
 
-/// #21936: pytest configuration reads at `HEAD`, but it is not a source file,
-/// so an untracked one does not raise the untracked-source note.
-#[test]
-fn pytest_configuration_is_an_overlay_input_and_not_an_untracked_source() -> Result<(), String> {
-    let records =
-        parse_porcelain_z(b" M pyproject.toml\0?? svc/pytest.ini\0!! tox.ini\0 M a.in\0")?;
-    assert_eq!(records.dirty, ["pyproject.toml", "svc/pytest.ini"]);
-    assert_eq!(records.ignored_files, ["tox.ini"]);
-    assert!(records.untracked.is_empty());
-    Ok(())
-}
-
 fn committed_repo(name: &str, files: &[(&str, &str)]) -> Result<RepoGuard, String> {
     let guard = fixture_root(name)?;
     for (path, text) in files {

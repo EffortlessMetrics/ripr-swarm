@@ -76,7 +76,7 @@ pub(crate) struct CommittedSourceOverlay {
     head_regular_files: OnceLock<Option<HashSet<String>>>,
     /// The committed Cargo inputs laid out for `cargo metadata` (#21936), made
     /// on first use. `None` inside the cell means they could not be.
-    head_cargo_root: OnceLock<Option<Arc<head_cargo_root::HeadCargoRoot>>>,
+    head_cargo_root: OnceLock<Option<Arc<HeadCargoRoot>>>,
 }
 
 #[derive(Debug, Default)]
@@ -1793,7 +1793,7 @@ fn utf8_path(bytes: &[u8]) -> Result<String, String> {
 }
 
 mod head_cargo_root;
-pub(crate) use head_cargo_root::{CargoMetadataRoot, cargo_metadata_root};
+pub(crate) use head_cargo_root::{CargoMetadataRoot, HeadCargoRoot, cargo_metadata_root};
 mod undeclared_rust_module;
 
 #[cfg(test)]

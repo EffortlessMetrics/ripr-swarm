@@ -10712,9 +10712,7 @@ tests = [
   "crates/ripr/tests/committed_config_reads.rs::a_deleted_module_still_shadows_pytest_in_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::a_new_directory_under_a_member_glob_is_no_member_of_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::uncommitted_sources_do_not_put_a_skipped_target_in_doubt",
-  "crates/ripr/src/analysis/committed_source/tests.rs::a_joined_configuration_path_reads_the_analysed_commit",
   "crates/ripr/src/analysis/committed_source/tests.rs::cargo_metadata_runs_beside_the_committed_manifests",
-  "crates/ripr/src/analysis/committed_source/tests.rs::an_uncommitted_file_and_its_directory_are_absent_from_the_commit",
 ]
 fixtures = []
 code = [

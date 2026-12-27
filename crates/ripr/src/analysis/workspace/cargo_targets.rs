@@ -843,20 +843,32 @@ fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> 
     use crate::analysis::committed_source::{CargoMetadataRoot, cargo_metadata_root};
     #[cfg(test)]
     METADATA_PROBE_RUNS.with(|runs| runs.set(runs.get() + 1));
-    let head = match cargo_metadata_root(workspace_root) {
-        // A repository toolchain `path` would make rustup run the repository's
-        // own `cargo`; fail closed like any other unavailable metadata. An
-        // unknown target keeps its tests' credit, so where the committed
+    let CargoMetadataRoot::Head(head) = cargo_metadata_root(workspace_root) else {
+        // An unknown target keeps its tests' credit, so where the committed
         // manifests cannot be laid out the ones on disk are the better answer.
-        CargoMetadataRoot::Worktree | CargoMetadataRoot::Unknown
-            if crate::config::repository_toolchain_path_pin(workspace_root).is_some() =>
-        {
-            return None;
-        }
-        CargoMetadataRoot::Worktree | CargoMetadataRoot::Unknown => None,
-        CargoMetadataRoot::Head(head) => Some(head),
+        return probe_cargo_metadata(workspace_root, None);
     };
-    let probed = head.as_ref().map_or(workspace_root, |head| head.path());
+    let answer = probe_cargo_metadata(workspace_root, Some(&head));
+    if answer.is_none() && !head.manifests_differ {
+        // The copy sits elsewhere, so a toolchain chosen for this directory
+        // does not reach it.
+        return probe_cargo_metadata(workspace_root, None);
+    }
+    answer
+}
+
+/// The probe behind [`run_workspace_cargo_metadata`], in the copy `head` or in
+/// the working tree.
+fn probe_cargo_metadata(
+    workspace_root: &Path,
+    head: Option<&crate::analysis::committed_source::HeadCargoRoot>,
+) -> Option<MetadataState> {
+    // A repository toolchain `path` would make rustup run the repository's own
+    // `cargo`; fail closed like any other unavailable metadata.
+    if head.is_none() && crate::config::repository_toolchain_path_pin(workspace_root).is_some() {
+        return None;
+    }
+    let probed = head.map_or(workspace_root, |head| head.path());
     let manifest_path = probed.join("Cargo.toml");
     if !manifest_path.is_file() {
         return None;
@@ -895,7 +907,7 @@ fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> 
                         .ok()
                         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
                         .map(|mut value| {
-                            if let Some(head) = &head {
+                            if let Some(head) = head {
                                 head.relocate(&mut value);
                             }
                             let mut inventory = workspace_target_inventory(&value);

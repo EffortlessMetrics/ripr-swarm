@@ -165,7 +165,9 @@ source or a directory that could hold a target was added or removed, or a
 the committed Cargo files, with an empty file for each Rust source. The copy is
 removed when the run ends. Cargo obeys configuration in any parent directory,
 so the copy goes to the temporary directory only when no other user can write
-above it and no Cargo or toolchain file is there, and otherwise to `~/.cache`.
+to a directory above it and no Cargo or toolchain file is there, and otherwise
+to `~/.cache` on the same terms. When Cargo refuses the copy and no Cargo file
+is uncommitted, it is asked in the working tree.
 
 Limits. In these cases a finding can differ from a clean checkout's, in either
 direction, and can credit a test the commit does not run:
@@ -173,13 +175,16 @@ direction, and can credit a test the commit does not run:
 - `cargo metadata` runs in the working tree when the copy would be incomplete:
   the workspace is declared above the analysis root, a manifest or source is a
   link, a link leads to a directory outside the tree, a submodule is checked
-  out, a manifest or configuration names a path outside the root, a Cargo
+  out, a manifest or configuration names a path outside the root or the root's
+  own absolute path, a Cargo
   configuration includes another, the toolchain file names a toolchain by path,
   there are more than 20,000 files, or no private directory is writable. On
   Windows any committed link has this effect.
 - Cargo and toolchain files above the analysis root are read from the disk, and
   do not apply to the copy. A configuration file that a Cargo configuration
   includes, and files inside a checked-out submodule, are read from the disk.
+- The copy has no directory for a committed one without a Cargo or Rust file.
+  Cargo refuses such a directory under a `members` glob in a clean checkout.
 - An edit hidden with `git update-index --skip-worktree` or
   `--assume-unchanged` is read from the disk, since Git reports no change.
 - An `include!`d file whose name routes to no language is read from the disk
