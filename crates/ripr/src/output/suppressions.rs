@@ -1047,7 +1047,9 @@ impl CheckSuppressionCandidate {
                 let legacy_finding_id = if wants_legacy && finding.id == finding.probe.id.0 {
                     sources
                         .entry(file)
-                        .or_insert_with(|| std::fs::read_to_string(file).ok())
+                        .or_insert_with(|| {
+                            crate::bounded_input::read_repository_artifact(file).ok()
+                        })
                         .as_deref()
                         .and_then(|source| {
                             crate::analysis::legacy_whole_line_diff_probe_id(

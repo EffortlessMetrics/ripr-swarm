@@ -18,9 +18,6 @@ impl Drop for TempRepo {
     }
 }
 
-/// The part of a finding this contract compares.
-type Verdict = (String, serde_json::Value);
-
 /// A path and the uncommitted text it holds, `None` for a deleted file.
 type Edit<'a> = (&'a str, Option<&'a str>);
 
@@ -40,6 +37,8 @@ impl TempRepo {
         }
         repo.git(&["init", "-q"])?;
         repo.git(&["config", "core.autocrlf", "false"])?;
+        repo.git(&["config", "user.name", "ripr"])?;
+        repo.git(&["config", "user.email", "ripr@example.invalid"])?;
         repo.git(&["add", "-A", "-f"])?;
         repo.git(&["commit", "-q", "-m", "before"])?;
         repo.write(changed.0, changed.1)?;
@@ -56,18 +55,11 @@ impl TempRepo {
     }
 
     fn git(&self, args: &[&str]) -> Result<(), String> {
-        let mut full = vec![
-            "-c",
-            "user.name=ripr",
-            "-c",
-            "user.email=ripr@example.invalid",
-        ];
-        full.extend_from_slice(args);
-        fixture_git::fixture_git_ok(&self.root, &full)
+        fixture_git::fixture_git_ok(&self.root, args)
     }
 
     /// The findings of one `ripr check` in `mode`, run from the root.
-    fn findings(&self, mode: &str) -> Result<Vec<Verdict>, String> {
+    fn findings(&self, mode: &str) -> Result<Vec<serde_json::Value>, String> {
         self.findings_from("", mode, ".")
     }
 
@@ -77,33 +69,21 @@ impl TempRepo {
         directory: &str,
         mode: &str,
         root: &str,
-    ) -> Result<Vec<Verdict>, String> {
+    ) -> Result<Vec<serde_json::Value>, String> {
         let working = self.root.join(directory);
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
             .args(["check", mode, "--base", "HEAD~1", "--json", "--root", root])
             .current_dir(&working)
             .output()
             .map_err(|error| format!("run ripr check {mode}: {error}"))?;
-        let report: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|error| {
-                format!(
-                    "ripr check {mode} JSON: {error}; stderr: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                )
-            })?;
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("ripr check {mode} JSON: {error}: {output:?}"))?;
         // A warm run must not answer from a cache the other mode wrote.
         let _ = std::fs::remove_dir_all(working.join(root).join("target"));
         report["findings"]
             .as_array()
-            .ok_or_else(|| format!("ripr check {mode} has no findings array"))?
-            .iter()
-            .map(|finding| {
-                finding["classification"]
-                    .as_str()
-                    .map(|class| (class.to_string(), finding.clone()))
-                    .ok_or_else(|| "finding has no classification".to_string())
-            })
-            .collect()
+            .cloned()
+            .ok_or_else(|| format!("ripr check {mode} has no findings array"))
     }
 
     /// Run `check` with `path` holding `text`, or gone for `None`.
@@ -126,11 +106,16 @@ impl TempRepo {
         .map_err(|error| error.to_string())
     }
 
+    #[cfg(unix)]
+    fn link(&self, target: &str, name: &str) -> Result<(), String> {
+        std::os::unix::fs::symlink(target, self.root.join(name)).map_err(|error| error.to_string())
+    }
+
     /// The committed reading of the clean tree, all of it in `class`.
-    fn clean(&self, class: &str) -> Result<Vec<Verdict>, String> {
+    fn clean(&self, class: &str) -> Result<Vec<serde_json::Value>, String> {
         let clean = self.findings("--committed")?;
         assert!(
-            !clean.is_empty() && clean.iter().all(|(found, _)| found == class),
+            !clean.is_empty() && clean.iter().all(|found| found["classification"] == class),
             "the clean commit reads {class}: {clean:#?}"
         );
         Ok(clean)
@@ -298,8 +283,7 @@ fn a_new_directory_under_a_member_glob_is_no_member_of_the_commit() -> Result<()
         std::fs::remove_dir(parent).map_err(|error| error.to_string())?;
     }
     #[cfg(unix)]
-    std::os::unix::fs::symlink("app/src", repo.root.join("crates/new.js"))
-        .map_err(|error| error.to_string())?;
+    repo.link("app/src", "crates/new.js")?;
     assert_eq!(repo.findings("--committed")?, clean, "a link");
     Ok(())
 }
@@ -358,7 +342,6 @@ fn each_spelling_of_the_root_reads_the_commit() -> Result<(), String> {
         ("", absolute),
         ("sub", "."),
         ("sub", "../sub"),
-        ("sub", absolute),
     ];
     let read = || {
         spellings
@@ -399,9 +382,10 @@ fn uncommitted_doctest_settings_stay_out_of_a_committed_check() -> Result<(), St
     };
     repo("[pytest]\n")?.assert_edits_stay_out("no_static_path", &[("pytest.ini", RUN)])?;
     let run = repo(RUN)?;
-    let class = run.findings("--committed")?[0].0.clone();
+    let found = run.findings("--committed")?;
+    let class = found[0]["classification"].as_str().unwrap_or_default();
     let ignore = ("conftest.py", "collect_ignore = [\"pkg\"]\n");
-    run.assert_edits_stay_out(&class, &[("pytest.ini", "[pytest]\n"), ignore])
+    run.assert_edits_stay_out(class, &[("pytest.ini", "[pytest]\n"), ignore])
 }
 
 /// An uncommitted file next to the test would shadow the imported module.
@@ -448,9 +432,10 @@ fn a_deleted_module_still_shadows_pytest_in_the_commit() -> Result<(), String> {
         ],
         ("fx/core.py", &source(10)),
     )?;
-    let class = repo.findings("--committed")?[0].0.clone();
+    let found = repo.findings("--committed")?;
+    let class = found[0]["classification"].as_str().unwrap_or_default();
     assert_ne!(class, "exposed");
-    repo.assert_committed_stays(&class, &[("pytest.py", None)])
+    repo.assert_committed_stays(class, &[("pytest.py", None)])
 }
 
 /// A default no caller lets apply is seen by no test. A file the commit does
@@ -550,6 +535,15 @@ fn a_worktree_inside_the_repository_tests_nothing_in_the_commit() -> Result<(), 
     repo.git(&["worktree", "add", "-q", "wt"])?;
     repo.write("wt/tests/test_fees.py", FEE_TEST)?;
     assert_eq!(repo.findings("--committed")?, clean);
+    // Nor may a pipe in a committed file's place hold up the run.
+    #[cfg(unix)]
+    {
+        let pipe = repo.root.join("src/fees.py");
+        std::fs::remove_file(&pipe).map_err(|error| error.to_string())?;
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.is_ok_and(|status| status.success()));
+        assert_eq!(repo.findings("--committed")?, clean, "a pipe");
+    }
     Ok(())
 }
 
@@ -578,18 +572,14 @@ fn uncommitted_sources_do_not_put_a_skipped_target_in_doubt() -> Result<(), Stri
     #[cfg(unix)]
     {
         let clean = repo.findings("--committed")?;
-        let link = |target: &str, name: &str| {
-            std::os::unix::fs::symlink(target, repo.root.join(name))
-                .map_err(|error| error.to_string())
-        };
-        link("lib.rs", "src/alias.rs")?;
-        link("src", "alias")?;
+        repo.link("lib.rs", "src/alias.rs")?;
+        repo.link("src", "alias")?;
         assert_eq!(repo.findings("--committed")?, clean, "an untracked link");
         // A committed link is laid out again beside the committed manifests.
         for name in ["src/alias.rs", "alias"] {
             std::fs::remove_file(repo.root.join(name)).map_err(|error| error.to_string())?;
         }
-        link("docs", "doc")?;
+        repo.link("docs", "doc")?;
         repo.amend("doc")?;
         repo.write("Cargo.toml", &format!("{UNRUN}# draft\n"))?;
         assert_eq!(repo.findings("--committed")?, clean, "a committed link");

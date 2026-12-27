@@ -178,7 +178,8 @@ direction, and can credit a test the commit does not run:
   toolchain file names a toolchain by path, there are more than 20,000 files, or
   no private directory is writable. On Windows any committed link has this
   effect. It also runs there when Cargo refuses the copy, as it can when the
-  toolchain is chosen for the directory (a `rustup` override).
+  toolchain is chosen for the directory (a `rustup` override). The second probe,
+  which identifies an assertion crate such as `anyhow`, withholds credit instead.
 - Cargo and toolchain files above the analysis root are read from the disk, and
   do not apply to the copy. A configuration file that a Cargo configuration
   includes, and files inside a checked-out submodule, are read from the disk.
