@@ -466,7 +466,9 @@ fn paths_enumerated(
     }) {
         return false;
     }
-    if apart.owner_reenters {
+    // A module's own `__getattr__` runs for a name no definition shows:
+    // `from m import lazy`.
+    if apart.owner_reenters || apart.leading.iter().any(|name| name == "__getattr__") {
         return false;
     }
     // Code outside the test functions runs too: a module-level

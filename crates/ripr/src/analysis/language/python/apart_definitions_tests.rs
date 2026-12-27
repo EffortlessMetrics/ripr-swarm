@@ -90,6 +90,20 @@ fn a_class_that_reaches_the_function_keeps_credit() -> Result<(), String> {
         &[("check", BLIND), ("Runner", other)],
         ExposureClass::Exposed,
     )?;
+    // The same through a star import, with or without a class (#21863).
+    let star = "    assert (-Runner()).run_it(5) is False\n";
+    let alias = "    judge = check\n    assert judge(0, 5) is False\n";
+    for (module, other) in [(module.as_str(), star), (CHECK, alias)] {
+        assert_class(
+            module,
+            &[("check", BLIND), ("*", other)],
+            ExposureClass::Exposed,
+        )?;
+    }
+    // A name only the module's `__getattr__` answers for.
+    let lazy = format!("{CHECK}\n\ndef __getattr__(name):\n    return check(0, 5)\n");
+    let through = format!("{BLIND}    assert lazy is False\n");
+    assert_class(&lazy, &[("check, lazy", &through)], ExposureClass::Exposed)?;
     // Built while the module loads: a call, a decorator, a base class.
     let module = format!("{CHECK}{RUNNER}\n\nrunner = Runner()\n");
     let through = format!("{BLIND}    assert runner.run_it(5) is False\n");

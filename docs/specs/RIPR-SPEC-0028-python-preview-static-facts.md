@@ -3377,8 +3377,8 @@ to the owner whose inputs are not shown (a helper, an alias, `map`, a mention
 without a call) leaves the reading alone. So does a related test file that
 imports anything besides the owner's module, the standard library and pytest,
 or that a fixture serves, since that code may pass an input too. So does a test
-in another file that imports the owner's module as a whole, or any module whose
-imports lead to it, since a method or a table there may call the owner. A path
+in another file that imports the owner's module as a whole or with `*`, or any
+module whose imports lead to it, since a method or a table there may call the owner. A path
 that no plain import shows (an import under a module-level `try`,
 `pytest.importorskip`, a subprocess) is not seen (#22016). A class of the module
 hides nothing when it is only defined and no test names it (#22099): it has no

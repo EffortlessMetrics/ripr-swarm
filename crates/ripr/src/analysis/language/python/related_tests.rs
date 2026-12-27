@@ -1834,11 +1834,15 @@ pub(super) fn unread_test_may_reach_owner(
                     && target.reexport_modules.contains(&import.source_module))
         })
     };
+    // `from m import *` binds the owner and all else the module defines (#21863).
     if unread.iter().any(|test| {
         let modules = owner_import_modules_for(owner, &test.file);
         test.imports.iter().any(|import| {
+            let source = &import.source_module;
             binds_module(import, &modules)
-                || (import.imported == owner.name && modules.contains(&import.source_module))
+                || (import.imported == owner.name && modules.contains(source))
+                || (import.imported == "*"
+                    && (modules.contains(source) || owner.reexport_modules.contains(source)))
         })
     }) {
         return true;
