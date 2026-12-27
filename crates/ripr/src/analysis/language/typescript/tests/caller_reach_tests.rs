@@ -129,7 +129,7 @@ fn a_test_of_code_that_leads_to_the_function_is_named() -> Result<(), String> {
 /// A test takes the method from an object that the code around it makes.
 #[test]
 fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
-    let source = "import { width } from \"./width\";\nexport class Service {\n  persist(n: number) { return [n].map(width)[0]; }\n  plain(n: number) { return n; }\n  calledCount(n: number) { return [n].map(width)[0]; }\n  get ready() { return [1].map(width)[0] > 0; }\n  checked(n: number) { assert(this.ready); return n; }\n}\nexport const api = { persist: (n: number) => [n].map(width)[0] };\n";
+    let source = "import { width } from \"./width\";\nexport class Service {\n  persist(n: number) { return [n].map(width)[0]; }\n  plain(n: number) { return n; }\n  #own(n: number) { return [n].map(width)[0]; }\n  big(n: number) { return this.#own(n); }\n  calledCount(n: number) { return [n].map(width)[0]; }\n  get ready() { return [1].map(width)[0] > 0; }\n  checked(n: number) { assert(this.ready); return n; }\n}\nexport const api = { persist: (n: number) => [n].map(width)[0] };\n";
     let called = [
         "let s: Service;\nbeforeEach(() => { s = new Service(); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
         "const s = new Service();\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
@@ -140,6 +140,7 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         "let s: Service;\nbeforeEach(async () => { const m = await Test.create({ providers: [Service] }).compile(); s = m.get(Service); });\nit(\"a\", () => { expect(s.persist(1)).toBe(2); });",
         "it(\"a\", () => { const at = { s: new Service() }; expect(at.s.calledCount(1)).toBe(2); });",
         "it(\"a\", () => { expect(new Service().checked(1)).toBe(1); });",
+        "it(\"a\", () => { expect(new Service().big(1)).toBe(2); });",
         "it(\"a\", () => { expect(inject(Service).persist(1)).toBe(2); });",
         "beforeEach(function () { this.s = new Service(); });\nit(\"a\", function () { expect(this.s.persist(1)).toBe(2); });",
         "it.each([[\"a\", api]])(\"%s\", (_, it) => { expect(it.persist(1)).toBe(2); });",
@@ -175,6 +176,28 @@ fn a_method_of_an_object_made_around_the_tests_counts() -> Result<(), String> {
         let finding = finding(&format!("made-{at}"), "src/width.ts", &files)?;
         assert_eq!(&finding.class, expected, "{tests}");
     }
+    Ok(())
+}
+
+/// An import of the function itself that does not resolve has its own message
+/// and next step, which name what to add to `tsconfig.json`.
+#[test]
+fn an_unresolved_import_of_the_function_keeps_its_own_message() -> Result<(), String> {
+    let test = format!(
+        "import {{ width }} from \"~lib/width\";\n{TEST_PERSIST}it(\"w\", () => {{ expect(width(1)).toBe(2); }});\n"
+    );
+    let files = [
+        ("src/width.ts", CHANGED),
+        (
+            "src/persist.ts",
+            "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\n",
+        ),
+        ("test/persist.test.ts", &test),
+    ];
+    let finding = finding("reach-alias", "src/width.ts", &files)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    let missing = finding.missing.first().cloned().unwrap_or_default();
+    assert!(missing.contains("~lib/width"), "{missing}");
     Ok(())
 }
 
@@ -328,8 +351,9 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
 /// A test that never runs, or that only looks at the caller, runs none of its
 /// code: the function keeps its gap (#21293).
 #[test]
+#[rustfmt::skip] // one row per line
 fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
-    let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\n";
+    let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\nexport const api = { persist: (n: number) => [n].map(width)[0], plain };\nexport const named = { persist };\nexport const value = { persist: persist(1) };\n";
     let other = "it(\"is plain\", () => {\n  expect(plain(1)).toBe(1);\n});\n";
     let unknown = ExposureClass::StaticUnknown;
     let gap = ExposureClass::NoStaticPath;
@@ -362,8 +386,7 @@ fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
         ("looks-suite-helper", "describe(\"s\", () => { const same = (n: number, m: number) => { expect(n).toBe(m); };\n it(\"a\", () => { same(persist(1), 2); }); });", &unknown),
         ("looks-context", "it(\"a\", (t) => { t.is(persist(1), 2); });", &unknown),
         ("looks-throws-itself", "it(\"a\", () => { if (persist(1) !== 2) throw new Error(\"bad\"); });", &unknown),
-        ("looks-literal", "const ONE = 1;
-it(\"a\", () => { persist(ONE); });", &gap),
+        ("looks-literal", "const ONE = 1;\nit(\"a\", () => { persist(ONE); });", &gap),
         ("looks-suite-literal", "describe(\"s\", () => { const one = 1; it(\"a\", () => { persist(one); }); });", &gap),
         ("looks-specify", "specify(\"a\", () => { persist(1); });", &gap),
         ("looks-specify-asserts", "specify(\"a\", () => { expect(persist(1)).toBe(2); });", &unknown),
@@ -371,13 +394,20 @@ it(\"a\", () => { persist(ONE); });", &gap),
         ("looks-skip-context", "it(\"a\", (t) => { t.skip(); expect(persist(1)).toBe(2); });", &gap),
         ("looks-skip-context-if", "it(\"a\", (t) => { t.skip(process.env.CI); expect(persist(1)).toBe(2); });", &unknown),
         ("looks-xspecify", "xspecify(\"a\", () => { expect(persist(1)).toBe(2); });", &gap),
-        ("looks-namespace", "import * as api from \"../src/persist\";
-it(\"a\", () => { expect(api.persist).toBeDefined(); expect(typeof api.persist).toBe(\"function\"); });", &gap),
-        ("looks-namespace-called", "import * as api from \"../src/persist\";
-it(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe(2); });", &unknown),
+        ("looks-namespace", "import * as api from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeDefined(); expect(typeof api.persist).toBe(\"function\"); });", &gap),
+        ("looks-namespace-called", "import * as api from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe(2); });", &unknown),
         ("looks-soft", "it(\"a\", () => { expect.soft(persist, \"exported\").toBeDefined(); expect(!!persist).toBe(true); });", &gap),
         ("looks-chai", "it(\"a\", () => { expect(persist).to.exist; expect(persist).to.be.a(\"function\"); });", &gap),
         ("looks-length", "it(\"a\", () => { expect(persist.length).toBe(1); });", &gap),
+        ("looks-member", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(api.persist).toBeTypeOf(\"function\"); expect(api.plain(1)).toBe(1); });", &gap),
+        ("looks-member-by-name", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(named.persist).toBeDefined(); });", &gap),
+        ("looks-member-value", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(value.persist).toBe(2); });", &unknown),
+        ("looks-member-called", "import { api, named, value } from \"../src/persist\";\nit(\"a\", () => { expect(named.persist(1)).toBe(2); });", &unknown),
+        ("looks-template", "it.each`n\n${1}`(\"a\", ({ n }) => { expect(persist(n)).toBe(2); });", &unknown),
+        ("looks-template-asserts-nothing", "it.each`n\n${1}`(\"a\", ({ n }) => { persist(n); });", &gap),
+        ("looks-template-skip", "it.skip.each`n\n${1}`(\"a\", ({ n }) => { expect(persist(n)).toBe(2); });", &gap),
+        ("looks-template-skip-suite", "describe.skip.each`n\n${1}`(\"s\", ({ n }) => { it(\"a\", () => { expect(persist(n)).toBe(2); }); });", &gap),
+        ("looks-each-asserts-nothing", "it.each([1])(\"a\", (n) => { persist(n); });", &gap),
         ("looks-static-type", "it(\"a\", () => { expectTypeOf(persist(1)).toBeNumber(); });", &gap),
     ] {
         let test = format!(
@@ -390,50 +420,6 @@ it(\"a\", () => { expect(api.persist).toBeDefined(); expect(api.persist(1)).toBe
                 ("src/width.ts", CHANGED),
                 ("src/persist.ts", caller),
                 ("test/persist.test.ts", &test),
-            ],
-        )?;
-        assert_eq!(&finding.class, expected, "{label}");
-    }
-    // The same for a member of an object, spelled out or by name.
-    for (label, object, statement, expected) in [
-        (
-            "looks-member",
-            "{ persist: (n: number) => [n].map(width)[0], plain: (n: number) => n }",
-            "expect(api.persist).toBeTypeOf(\"function\"); expect(api.plain(1)).toBe(1);",
-            &gap,
-        ),
-        (
-            "looks-member-by-name",
-            "{ persist }",
-            "expect(api.persist).toBeDefined();",
-            &gap,
-        ),
-        (
-            "looks-member-value",
-            "{ persist: persist(1) }",
-            "expect(api.persist).toBe(2);",
-            &unknown,
-        ),
-        (
-            "looks-member-called",
-            "{ persist }",
-            "expect(api.persist(1)).toBe(2);",
-            &unknown,
-        ),
-    ] {
-        let api = format!(
-            "import {{ width }} from \"./width\";\nconst persist = (n: number) => [n].map(width)[0];\nexport const api = {object};\n"
-        );
-        let test = format!(
-            "import {{ expect, it }} from \"vitest\";\nimport {{ api }} from \"../src/api\";\nit(\"a\", () => {{ {statement} }});\n"
-        );
-        let finding = finding(
-            label,
-            "src/width.ts",
-            &[
-                ("src/width.ts", CHANGED),
-                ("src/api.ts", api.as_str()),
-                ("test/api.test.ts", &test),
             ],
         )?;
         assert_eq!(&finding.class, expected, "{label}");

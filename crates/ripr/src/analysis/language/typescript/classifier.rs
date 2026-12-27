@@ -13144,6 +13144,7 @@ fn classify_resolved_owner_once(
             vec![missing.clone()],
         )
     } else if related.is_empty()
+        && alias_gap.is_none()
         && let Some(reach) = &context.caller_reach
     {
         // #21293: a test uses something whose code leads to the owner. Which
@@ -13517,6 +13518,7 @@ fn classify_resolved_owner_once(
         && side_effect_module_load.is_none()
         && !computed_load_unknown
         && related.is_empty()
+        && alias_gap.is_none()
         && context.caller_reach.is_some();
     // #16962: the unrecognised-runner arm, the last empty-relation unknown.
     let unrecognized_runner_unknown = ladder_unresolved_unknown
@@ -19738,9 +19740,13 @@ fn caller_reach_missing(
             owner.name,
         );
     }
+    let caller = match reach.caller.strip_prefix("the default export of ") {
+        Some(module) => format!("the default export of `{module}`"),
+        None => format!("`{}`", reach.caller),
+    };
     format!(
-        "No test calls `{}` directly, but `{test}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change.",
-        owner.name, reach.caller,
+        "No test calls `{}` directly, but `{test}` uses {caller}, whose code leads to it. ripr cannot tell whether that test would notice this change.",
+        owner.name,
     )
 }
 

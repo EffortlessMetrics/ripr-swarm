@@ -1288,12 +1288,12 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
     for element in &class.body.body {
         let key = match element {
             ClassElement::MethodDefinition(method) if !method.kind.is_constructor() => {
-                method.key.static_name()
+                member_key(&method.key)
             }
             ClassElement::PropertyDefinition(field)
                 if field.value.as_ref().is_some_and(is_function) =>
             {
-                field.key.static_name()
+                member_key(&field.key)
             }
             _ => None,
         };
@@ -1303,9 +1303,9 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
                 let accessor = matches!(element, ClassElement::MethodDefinition(method)
                     if method.kind.is_accessor());
                 if !accessor {
-                    functions.insert(key.to_string(), true);
+                    functions.insert(key.clone(), true);
                 }
-                members.entry(key.to_string()).or_default().add(uses);
+                members.entry(key).or_default().add(uses);
             }
             None => rest.add(uses),
         }
@@ -1318,6 +1318,14 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         extends,
         function: false,
         throws: false,
+    }
+}
+
+/// `a`, or `#a` for a private member.
+fn member_key(key: &PropertyKey<'_>) -> Option<String> {
+    match key {
+        PropertyKey::PrivateIdentifier(private) => Some(format!("#{}", private.name)),
+        key => key.static_name().map(|name| name.to_string()),
     }
 }
 
@@ -1715,6 +1723,8 @@ fn callee_chain<'e, 'a>(
                 arguments = Some(call.arguments.as_slice());
                 at = call.callee.get_inner_expression();
             }
+            // it.each`n ..`("a", ..)
+            Expression::TaggedTemplateExpression(rows) => at = rows.tag.get_inner_expression(),
             at_member => {
                 let member = at_member.as_member_expression()?;
                 names.push(member.static_property_name()?);
@@ -1787,7 +1797,8 @@ fn test_body_kind(names: &[&str], body: &Argument<'_>) -> Option<bool> {
         return None;
     }
     let (params, _) = function_of(body)?;
-    Some(!params.items.is_empty() || params.rest.is_some())
+    // `each` hands over a row of its table, nothing to assert with.
+    Some(!how.contains(&"each") && (!params.items.is_empty() || params.rest.is_some()))
 }
 
 fn function_of<'e, 'a>(
@@ -2066,7 +2077,11 @@ impl<'a> Visit<'a> for Uses {
     }
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
-        let property = member.static_property_name();
+        let private = match member {
+            MemberExpression::PrivateFieldExpression(at) => Some(format!("#{}", at.field.name)),
+            _ => None,
+        };
+        let property = member.static_property_name().or(private.as_deref());
         // `expect(f).to.exist`, `expect(f).to.be.ok`.
         if property.is_some_and(|name| {
             matches!(name, "exist" | "function" | "null" | "ok" | "undefined") || of_mock(name)
