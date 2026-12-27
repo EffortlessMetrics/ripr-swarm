@@ -545,6 +545,10 @@ fn a_pinned_throw_packet_is_spelled_for_the_related_tests_library() -> Result<()
             "expect(...).rejects.toBe(...)",
             "await expect(() => parse(-1)).rejects.toThrow(expected)",
         ),
+        (
+            "await expect(...).rejects.toThrow()",
+            "await expect(() => parse(-1)).rejects.toThrow(expected)",
+        ),
     ] {
         let mut finding = bare_throw_finding("throws TypeError matching 'neg'");
         for line in finding.evidence.iter_mut() {
