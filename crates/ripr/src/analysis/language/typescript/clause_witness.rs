@@ -586,6 +586,14 @@ enum Literal {
     Bool(bool),
     Number(f64),
     Text(String),
+    Null,
+    Undefined,
+}
+
+impl Literal {
+    fn is_nullish(&self) -> bool {
+        matches!(self, Self::Null | Self::Undefined)
+    }
 }
 
 impl CallFacts<'_> {
@@ -661,6 +669,8 @@ impl CallFacts<'_> {
                 Literal::Bool(_) => "boolean",
                 Literal::Number(_) => "number",
                 Literal::Text(_) => "string",
+                Literal::Null => "object",
+                Literal::Undefined => "undefined",
             };
             return Some(Literal::Text(kind.to_string()));
         }
@@ -697,13 +707,16 @@ impl CallFacts<'_> {
 }
 
 fn is_identifier(text: &str) -> bool {
-    oxc_syntax::identifier::is_identifier_name(text) && !matches!(text, "true" | "false")
+    oxc_syntax::identifier::is_identifier_name(text)
+        && !matches!(text, "true" | "false" | "null" | "undefined")
 }
 
 fn parse_literal(text: &str) -> Option<Literal> {
     match text {
         "true" => return Some(Literal::Bool(true)),
         "false" => return Some(Literal::Bool(false)),
+        "null" => return Some(Literal::Null),
+        "undefined" => return Some(Literal::Undefined),
         _ => {}
     }
     let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
@@ -721,8 +734,23 @@ fn parse_literal(text: &str) -> Option<Literal> {
 }
 
 /// Compare an argument with a clause literal. Mixed kinds are unknown (loose
-/// equality coerces them), and so are ordering comparisons of strings.
+/// equality coerces them), and so are ordering comparisons of strings. `null`
+/// and `undefined` are the exception: they loosely equal only each other.
 fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool> {
+    if argument.is_nullish() || literal.is_nullish() {
+        let loosely = argument.is_nullish() && literal.is_nullish();
+        let strictly = matches!(
+            (argument, literal),
+            (Literal::Null, Literal::Null) | (Literal::Undefined, Literal::Undefined)
+        );
+        return match operator {
+            "===" => Some(strictly),
+            "!==" => Some(!strictly),
+            "==" => Some(loosely),
+            "!=" => Some(!loosely),
+            _ => None,
+        };
+    }
     match (argument, literal) {
         (Literal::Number(left), Literal::Number(right)) => {
             let order = left.partial_cmp(right)?;

@@ -5898,10 +5898,20 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 continue;
             }
             // #19510: another clause may keep the changed one from deciding.
+            // The clause is found by the operands it is written with, which
+            // a strictness edit does not name as its boundary (#20481).
+            let written = match typescript_boundary_comparison_parts(line_text) {
+                Some(TsBoundaryComparison::Operands { left, right, .. }) => Some((left, right)),
+                _ => None,
+            };
+            let (clause_left, clause_right) =
+                written.as_ref().map_or((left, right), |(left, right)| {
+                    (left.as_str(), right.as_str())
+                });
             if !super::clause_witness::other_clauses_permit(
                 source_line,
-                left,
-                right,
+                clause_left,
+                clause_right,
                 &arguments,
                 &owner.params,
                 owner.source_text.as_deref(),
@@ -9877,6 +9887,26 @@ fn boundary_literal_reaches_read_argument(
     } else {
         right
     };
+    // A call that omits the argument passes `undefined`, and a default
+    // replaces either spelling of it before the comparison runs (#20481).
+    if literal == "undefined"
+        && let Some(index) = owner.params.iter().position(|name| name == operand)
+        && let Some(has_default) = owner
+            .source_text
+            .as_deref()
+            .and_then(|source| super::guard_entry_guard::parameter_defaults(source, &owner.params))
+            .and_then(|defaults| defaults.get(index).copied())
+    {
+        if has_default {
+            return false;
+        }
+        let spread = arguments
+            .iter()
+            .any(|argument| argument.trim_start().starts_with("..."));
+        if arguments.len() <= index && !spread {
+            return true;
+        }
+    }
     if let Some((base, field)) = operand.split_once('.') {
         // #18978: a plain array literal pins its own element count.
         if field == "length" && array_argument_pins_length(owner, base, arguments, literal) {
@@ -9892,6 +9922,7 @@ fn boundary_literal_reaches_read_argument(
                 .and_then(|index| arguments.get(index))
                 .is_some_and(|argument| {
                     object_argument_pins_literal(argument, field, literal, strict_numeric_kind)
+                        || (literal == "undefined" && empty_object_leaves_out(argument, field))
                         || (field == "length"
                             && argument_pins_length(owner, base, argument, literal))
                 });
@@ -9911,6 +9942,27 @@ fn boundary_literal_reaches_read_argument(
             && (argument_stands_alone_as_literal(argument, literal, strict_numeric_kind)
                 || object_argument_pins_literal(argument, operand, literal, strict_numeric_kind))
     })
+}
+
+/// Whether `{}` gives `undefined` for `field`: any name that a plain object
+/// does not inherit (#20481).
+fn empty_object_leaves_out(argument: &str, field: &str) -> bool {
+    argument
+        .trim()
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .is_some_and(|inner| inner.trim().is_empty())
+        && !field.starts_with("__")
+        && !matches!(
+            field,
+            "constructor"
+                | "hasOwnProperty"
+                | "isPrototypeOf"
+                | "propertyIsEnumerable"
+                | "toLocaleString"
+                | "toString"
+                | "valueOf"
+        )
 }
 
 /// A string built only from literals carries its JavaScript length in UTF-16
@@ -12685,7 +12737,7 @@ fn classify_resolved_owner_once(
     )
     .map(|change| {
         if context.single_line_replacement {
-            change
+            change.within_declared_type(owner)
         } else {
             TsChangedConstant::Underived
         }
@@ -14804,6 +14856,13 @@ fn classify_resolved_owner_once(
         )
     {
         evidence.push(keyword);
+    }
+    if !missing_discriminators.is_empty()
+        && let Some(strictness) = changed_constant
+            .as_ref()
+            .and_then(|change| change.strictness_evidence(owner))
+    {
+        evidence.push(strictness);
     }
     if let Some(oracle) = &mock_payload_oracle {
         evidence.push(format!("mock_payload_evidence: {oracle}"));

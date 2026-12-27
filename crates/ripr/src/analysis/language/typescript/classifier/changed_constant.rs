@@ -10,6 +10,9 @@
 
 use super::*;
 
+/// Evidence prefix of [`TsChangedConstant::strictness_evidence`].
+const TYPESCRIPT_BOUNDARY_STRICTNESS_PREFIX: &str = "typescript_boundary_strictness: ";
+
 /// How a constant-only comparison edit changes the boundary the classifier
 /// reads.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +32,10 @@ pub(crate) enum TsChangedConstant {
         /// boundary input, and a fact naming one would read a test at
         /// another discriminating input as off the boundary.
         fact_value: Option<i64>,
+        /// The edit only makes the equality strict or loose (#20481), so the
+        /// written constant is no witness and `witness_literals` are the
+        /// only plain inputs that are.
+        strictness: bool,
     },
     /// The constant changed but no discriminating input can be named (a
     /// non-numeric ordering constant, a signed or computed literal form the
@@ -53,6 +60,78 @@ impl TsChangedConstant {
             } => Some(witness_literals),
             Self::Underived => None,
         }
+    }
+
+    /// The edit without the inputs the owner's own signature rules out: for
+    /// `n: number`, `n == 0` to `n === 0` decides alike on every number, so
+    /// asking for `"0"` would ask for a call the compiler rejects (#20481).
+    /// `null` and `undefined` stay, because only `strictNullChecks` keeps
+    /// them out of `n`, and that setting is not read here.
+    pub(crate) fn within_declared_type(self, owner: &TypeScriptOwner) -> Self {
+        let Self::Discriminated {
+            boundary_text,
+            mut witness_literals,
+            fact_value,
+            strictness,
+        } = self
+        else {
+            return Self::Underived;
+        };
+        let Some((subject, named)) = boundary_text.split_once(" == ") else {
+            return Self::Underived;
+        };
+        // A default replaces `undefined` before the comparison runs.
+        if strictness && named == "undefined" && parameter_has_default(owner, subject) {
+            return Self::Underived;
+        }
+        let Some(kinds) = declared_primitive_kinds(owner, subject) else {
+            return Self::Discriminated {
+                boundary_text,
+                witness_literals,
+                fact_value,
+                strictness,
+            };
+        };
+        let admitted =
+            |literal: &str| literal_kind(literal).is_none_or(|kind| kinds.contains(&kind));
+        witness_literals.retain(|literal| admitted(literal));
+        let named = if admitted(named) {
+            Some(named.to_string())
+        } else {
+            witness_literals.first().cloned()
+        };
+        match named {
+            Some(named) => Self::Discriminated {
+                boundary_text: format!("{subject} == {named}"),
+                witness_literals,
+                fact_value,
+                strictness,
+            },
+            None => Self::Underived,
+        }
+    }
+
+    /// The evidence line that names the only plain inputs that tell a strict
+    /// from a loose comparison, with the owner parameter that takes them when
+    /// the comparison reads one. The repair-packet projection refuses to
+    /// repeat a call that passes none of them.
+    pub(crate) fn strictness_evidence(&self, owner: &TypeScriptOwner) -> Option<String> {
+        let Self::Discriminated {
+            boundary_text,
+            witness_literals,
+            strictness: true,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let (subject, _) = boundary_text.split_once(" == ")?;
+        let position = owner.params.iter().position(|param| param == subject);
+        let index = position.map_or("none".to_string(), |index| index.to_string());
+        Some(format!(
+            "{TYPESCRIPT_BOUNDARY_STRICTNESS_PREFIX}index={index};inputs={}",
+            witness_literals.join(" ")
+        ))
     }
 
     /// The module boundary-input fact for this edit: the fact re-pointed at
@@ -111,6 +190,14 @@ pub(crate) fn typescript_changed_constant(
         let old = comparison_operands(old_line)?;
         return changed_constant_between(old, new).map(|_| TsChangedConstant::Underived);
     };
+    if let Some(change) = strictness_change(&old, &new, new_line) {
+        // The operator must be the only edit of the line, as for a constant.
+        return Some(if only_constant_differs(old_line, new_line, old.1, new.1) {
+            change
+        } else {
+            TsChangedConstant::Underived
+        });
+    }
     let (change, old_constant, new_constant) = changed_constant_between(old, new)?;
     // The rest of the line must be unchanged: `if (x > 5) return true;` to
     // `if (x > 4) return false;` also changes the arm, so the input between
@@ -120,6 +207,157 @@ pub(crate) fn typescript_changed_constant(
     } else {
         Some(TsChangedConstant::Underived)
     }
+}
+
+/// An edit that only makes an equality strict or loose (`x == null` to
+/// `x === null`, #20481). Both versions agree at the written constant: only a
+/// value that is loosely but not strictly equal to it tells them apart.
+/// `None` when the operators or operands differ in any other way.
+fn strictness_change(
+    old: &(String, &'static str, String),
+    new: &(String, &'static str, String),
+    line: &str,
+) -> Option<TsChangedConstant> {
+    let strictness_only = matches!(
+        (old.1, new.1),
+        ("==", "===") | ("===", "==") | ("!=", "!==") | ("!==", "!=")
+    );
+    if !strictness_only || old.0 != new.0 || old.2 != new.2 {
+        return None;
+    }
+    let (subject, constant) = match (is_constant_literal(&new.0), is_constant_literal(&new.2)) {
+        (false, true) => (&new.0, &new.2),
+        (true, false) => (&new.2, &new.0),
+        // Two values the test supplies, or two constants: no single input.
+        _ => return Some(TsChangedConstant::Underived),
+    };
+    let mut witness_literals = loosely_equal_values(constant);
+    // Another clause that compares the same value with the input
+    // (`x === null || x == undefined`) answers for it on both versions.
+    witness_literals.retain(|input| !line_compares(line, subject, input));
+    // An array or string length is always a number.
+    if subject.ends_with(".length") {
+        return Some(TsChangedConstant::Underived);
+    }
+    Some(match witness_literals.first() {
+        Some(first) => TsChangedConstant::Discriminated {
+            boundary_text: format!("{subject} == {first}"),
+            witness_literals,
+            fact_value: None,
+            strictness: true,
+        },
+        None => TsChangedConstant::Underived,
+    })
+}
+
+/// Whether `line` compares exactly `subject` with `input` for equality, in
+/// either order and with either quote.
+fn line_compares(line: &str, subject: &str, input: &str) -> bool {
+    let squash = |text: &str| -> String {
+        text.split_whitespace()
+            .collect::<String>()
+            .replace('\'', "\"")
+    };
+    let (line, subject) = (squash(line), squash(subject));
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+    ["===", "!==", "==", "!="].iter().any(|operator| {
+        [
+            format!("{subject}{operator}{input}"),
+            format!("{input}{operator}{subject}"),
+        ]
+        .iter()
+        .any(|clause| {
+            line.match_indices(clause.as_str()).any(|(at, _)| {
+                !line[..at].ends_with(part) && !line[at + clause.len()..].starts_with(part)
+            })
+        })
+    })
+}
+
+/// Whether the owner's signature gives parameter `name` a default.
+fn parameter_has_default(owner: &TypeScriptOwner, name: &str) -> bool {
+    owner
+        .params
+        .iter()
+        .position(|param| param == name)
+        .zip(owner.source_text.as_deref())
+        .and_then(|(index, source)| {
+            super::guard_entry_guard::parameter_defaults(source, &owner.params)?
+                .get(index)
+                .copied()
+        })
+        .unwrap_or(false)
+}
+
+/// The primitive kinds the owner's signature declares for parameter `name`,
+/// or `None` when it declares none or names a type this reader does not know.
+fn declared_primitive_kinds(owner: &TypeScriptOwner, name: &str) -> Option<Vec<&'static str>> {
+    let index = owner.params.iter().position(|param| param == name)?;
+    let source = owner.source_text.as_deref()?;
+    let annotation = super::guard_entry_guard::parameter_annotations(source, &owner.params)?
+        .into_iter()
+        .nth(index)??;
+    let mut kinds = Vec::new();
+    for word in annotation.split('|') {
+        kinds.push(match word.trim() {
+            "number" => "number",
+            "string" => "string",
+            "boolean" => "boolean",
+            "null" | "undefined" => continue,
+            _ => return None,
+        });
+    }
+    (!kinds.is_empty()).then_some(kinds)
+}
+
+/// The primitive kind of a plain literal; `None` for `null`, `undefined` and
+/// any spelling that is not one of the three kinds.
+fn literal_kind(literal: &str) -> Option<&'static str> {
+    if matches!(literal, "true" | "false") {
+        Some("boolean")
+    } else if literal.starts_with(['"', '\'', '`']) {
+        Some("string")
+    } else if ordered_number(literal).is_some() {
+        Some("number")
+    } else {
+        None
+    }
+}
+
+/// The plain literals that `==` but not `===` equates with `constant`, the
+/// clearest one first. Empty when only an object would do (`"a"`), or for a
+/// spelling this reader does not convert.
+fn loosely_equal_values(constant: &str) -> Vec<String> {
+    let constant = constant.trim();
+    let values: &[&str] = match constant {
+        "null" => &["undefined"],
+        "undefined" => &["null"],
+        "true" => &["1", "\"1\""],
+        "false" => &["0", "\"\"", "\"0\""],
+        "0" => &["\"0\"", "\"\"", "false"],
+        "1" => &["\"1\"", "true"],
+        "\"\"" | "''" => &["0", "false"],
+        "\"0\"" | "'0'" => &["0", "false"],
+        "\"1\"" | "'1'" => &["1", "true"],
+        _ => {
+            let quoted = ['"', '\''].iter().find_map(|quote| {
+                constant
+                    .strip_prefix(*quote)
+                    .and_then(|rest| rest.strip_suffix(*quote))
+            });
+            // `7` and `"7"`; `07`, `7.0` and `7_0` convert in ways not read here.
+            let digits = quoted.unwrap_or(constant);
+            let canonical = plain_integer(digits)
+                .filter(|value| is_safe_number_integer(*value))
+                .is_some_and(|value| value.to_string() == digits);
+            return match (canonical, quoted) {
+                (true, Some(digits)) => vec![digits.to_string()],
+                (true, None) => vec![format!("\"{digits}\"")],
+                (false, _) => Vec::new(),
+            };
+        }
+    };
+    values.iter().map(|value| value.to_string()).collect()
 }
 
 /// In a larger condition (`x > 4 && enabled`) another clause can keep both
@@ -137,6 +375,7 @@ fn without_clause_witnesses(change: TsChangedConstant, line: &str) -> TsChangedC
                 boundary_text,
                 witness_literals: Vec::new(),
                 fact_value: None,
+                strictness: false,
             }
         }
         change => change,
@@ -232,6 +471,7 @@ fn changed_constant_kind(
             boundary_text: format!("{subject} == {new_constant}"),
             witness_literals: vec![new_constant, old_constant],
             fact_value: None,
+            strictness: false,
         });
     }
     let (Some(old_value), Some(new_value)) =
@@ -287,6 +527,7 @@ fn changed_constant_kind(
         boundary_text: format!("{subject} == {end}"),
         witness_literals: vec![end],
         fact_value,
+        strictness: false,
     })
 }
 

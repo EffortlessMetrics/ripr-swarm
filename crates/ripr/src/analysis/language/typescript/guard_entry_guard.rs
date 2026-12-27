@@ -1038,6 +1038,48 @@ fn opens_body_after_paren(chars: &[char], next: usize) -> bool {
 /// What the owner's parameter list shows: per parameter, whether it has a
 /// default. `None` when the list cannot be read against `params`.
 pub(crate) fn parameter_defaults(owner_source: &str, params: &[String]) -> Option<Vec<bool>> {
+    let parts = parameter_texts(owner_source, params)?;
+    Some(
+        parts
+            .iter()
+            .map(|part| default_offset(part).is_some())
+            .collect(),
+    )
+}
+
+/// Per parameter, the type its signature declares (`d?: string | null` reads
+/// `string | null`), with literals and comments blanked. `None` when the list
+/// cannot be read against `params`.
+pub(crate) fn parameter_annotations(
+    owner_source: &str,
+    params: &[String],
+) -> Option<Vec<Option<String>>> {
+    let parts = parameter_texts(owner_source, params)?;
+    Some(
+        parts
+            .iter()
+            .zip(params)
+            .map(|(part, name)| {
+                let head = &part[..default_offset(part).unwrap_or(part.len())];
+                let rest = head.get(name.len()..)?.trim_start();
+                let rest = rest.strip_prefix('?').unwrap_or(rest).trim_start();
+                Some(rest.strip_prefix(':')?.trim().to_string())
+            })
+            .collect(),
+    )
+}
+
+/// Where a parameter's default `= v` starts; `=>` inside a type is not one.
+fn default_offset(part: &str) -> Option<usize> {
+    part.match_indices('=').map(|(at, _)| at).find(|at| {
+        let after = &part[at + 1..];
+        !after.starts_with(['>', '=']) && !part[..*at].ends_with(['=', '!'])
+    })
+}
+
+/// The text of each parameter in the owner's list, trimmed, with literals and
+/// comments blanked. `None` when the names are not `params` in order.
+fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<String>> {
     let masked = ts_mask_literals_and_comments(owner_source);
     let open = masked.find('(')?;
     let mut depth = 0usize;
@@ -1076,7 +1118,7 @@ pub(crate) fn parameter_defaults(owner_source: &str, params: &[String]) -> Optio
     if parts.len() != params.len() {
         return None;
     }
-    let mut defaults = Vec::new();
+    let mut texts = Vec::new();
     for (part, name) in parts.iter().zip(params) {
         let part = part.trim();
         let ident: String = part
@@ -1086,15 +1128,9 @@ pub(crate) fn parameter_defaults(owner_source: &str, params: &[String]) -> Optio
         if ident != *name {
             return None;
         }
-        // A default `= v` after the optional annotation; `=>` inside a type
-        // is not one.
-        let has_default = part.match_indices('=').any(|(at, _)| {
-            let after = &part[at + 1..];
-            !after.starts_with(['>', '=']) && !part[..at].ends_with(['=', '!'])
-        });
-        defaults.push(has_default);
+        texts.push(part.to_string());
     }
-    Some(defaults)
+    Some(texts)
 }
 
 /// How a destructured property gets its value when the call omits it.

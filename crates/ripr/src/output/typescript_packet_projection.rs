@@ -249,6 +249,56 @@ fn typescript_boundary_parameters_fact(
         .and_then(TypeScriptBoundaryParametersFact::parse)
 }
 
+/// #20481: for an edit of `==` to `===`, a complete packet would repeat
+/// `isBlank("a")` where the missing check is `value == null`, a call that both
+/// versions answer alike. The shape is kept only when the observed call passes
+/// one of the named inputs and its assertion is not exact yet, so that making
+/// it exact is the repair (`typescript_boundary_strictness: index=0;inputs=null`).
+fn refuse_call_both_equalities_answer_alike(
+    finding: &Finding,
+    shape: TargetAssertionShape,
+    observed: &str,
+    missing_discriminator: Option<&str>,
+    callable: Option<&str>,
+    oracle_strength: &OracleStrength,
+) -> TargetAssertionShape {
+    let Some((index, inputs)) = single_evidence_line(finding, "typescript_boundary_strictness: ")
+        .and_then(|line| line.split_once("index=")?.1.split_once(";inputs="))
+    else {
+        return shape;
+    };
+    let (Some(discriminator), Some(callable)) = (missing_discriminator, callable) else {
+        return shape;
+    };
+    if shape.packet_ineligibility_reason().is_some() {
+        return shape;
+    }
+    let passes_named_input = index.parse::<usize>().is_ok_and(|index| {
+        let ObservedOwnerValue::Text(text) = observed_owner_value(observed, Some(callable)) else {
+            return false;
+        };
+        value_preserving_core(&text)
+            .and_then(parse_static_call_expression)
+            .filter(call_positions_are_stable)
+            .is_some_and(|call| {
+                call.args.get(index).is_some_and(|argument| {
+                    let argument = argument.trim().replace('\'', "\"");
+                    inputs.split(' ').any(|input| input == argument)
+                })
+            })
+    });
+    if passes_named_input && *oracle_strength != OracleStrength::Strong {
+        return shape;
+    }
+    TargetAssertionShape::Unreachable {
+        shape: format!(
+            "expect({callable}(/* boundary input for {discriminator} */)).toBe(expected)"
+        ),
+        observed_call: observed.to_string(),
+        discriminator: discriminator.to_string(),
+    }
+}
+
 /// #20482: the owner computes the compared value itself, so a call argument
 /// that equals the boundary literal is not shown to hit it. A shape that would
 /// be ready becomes an unbound operand; a shape already refused keeps its own
@@ -1875,6 +1925,14 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         observed,
         missing_discriminator.as_deref(),
         callable,
+    );
+    let target_shape = refuse_call_both_equalities_answer_alike(
+        finding,
+        target_shape,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
+        &related_test.oracle_strength,
     );
     // #21888: a complete packet would ask for `ser("a")` where the missing check
     // is `value == null`, a call that both versions answer alike.

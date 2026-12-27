@@ -680,6 +680,32 @@ the other constant, when another line of the file was also edited
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).
 
+A strictness-only edit (#20481) makes the selected equality strict or loose
+(`==` to `===`, `!=` to `!==`, or back) and changes nothing else on the line.
+Both versions agree at the written constant, so a test there earns no credit.
+Only a value that is loosely but not strictly equal to it tells them apart:
+`undefined` for `null` and `null` for `undefined`; `"0"`, `""` or `false` for
+`0`; `"1"` or `true` for `1`; `"7"` for `7` and `7` for `"7"`; `1` or `"1"` for
+`true`; `0`, `""` or `"0"` for `false`; `0` or `false` for `""`. The first of
+them is the named boundary (`value == undefined`) and each of them witnesses
+the edit. In a joined condition the other clauses must permit the witness, as
+for any other clause (#19510); there a `null` or `undefined` argument loosely
+equals only `null` and `undefined`. A call that leaves the argument out, and
+`{}` for a compared field, count as `undefined`; a parameter default replaces
+`undefined`, so it does not witness then. An input that the parameter's
+declared primitive types rule out (`"0"` for `n: number`) is neither named nor
+credited. `null` and `undefined` are always named, because the setting that
+keeps them out (`strictNullChecks`) is not read.
+An input that another clause of the line already compares with the same value
+(`value === null || value == undefined`) is dropped too, because that clause
+answers for it on both versions.
+The boundary is withheld, and the change reads weak, when only an object would
+do (`== "a"`), for a `.length`, for two values that both come from the call,
+for any other spelling of the constant, and when another line of the file was
+also edited. A `typeof` comparison and a returned equality (`return a == null`)
+keep the reading they have without this rule.
+`crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
+
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
 must start with the changed guard and return its first argument. All edits
