@@ -69,6 +69,7 @@ pub const ripr::output::start_here_state::START_HERE_ADAPTER_UNAVAILABLE # unsta
 pub const ripr::output::start_here_state::START_HERE_CLEAN # unstable
 pub const ripr::output::start_here_state::START_HERE_LANGUAGE_DISABLED # unstable
 pub const ripr::output::start_here_state::START_HERE_MALFORMED_ARTIFACT # unstable
+pub const ripr::output::start_here_state::START_HERE_MANUAL_REVIEW_NEEDED # unstable
 pub const ripr::output::start_here_state::START_HERE_MISSING_ARTIFACTS # unstable
 pub const ripr::output::start_here_state::START_HERE_NO_ACTIONABLE_GAP # unstable
 pub const ripr::output::start_here_state::START_HERE_OUTPUT_STATES # unstable

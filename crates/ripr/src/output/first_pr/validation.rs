@@ -92,7 +92,7 @@ pub(super) fn validate_start_here_packet(
     expect_string(&packet, "tool", "ripr", &mut violations);
     expect_string(&packet, "kind", "first_pr_start_here", &mut violations);
     match packet.get("status").and_then(Value::as_str) {
-        Some("actionable" | "blocked" | "no_action") => {}
+        Some("actionable" | "blocked" | "no_action" | "manual_review") => {}
         Some(status) => violations.push(format!("status {status:?} is not contract-valid")),
         None => violations.push("status is missing or not a string".to_string()),
     }
@@ -224,6 +224,7 @@ pub(super) fn validate_selected_state(
     }
     let expected_status = match state {
         "top_gap" => "actionable",
+        "manual_review" => "manual_review",
         "missing_artifact" | "malformed_artifact" | "stale_artifact" | "wrong_root"
         | "blocked_artifact" | "timeout" => "blocked",
         "empty_diff" | "no_action" => "no_action",

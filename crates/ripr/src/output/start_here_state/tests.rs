@@ -20,6 +20,7 @@ fn normalizes_no_output_and_fail_closed_states() {
         ("unsupported_schema", START_HERE_UNSUPPORTED_SCHEMA),
         ("unsafe_path", START_HERE_UNSAFE_PATH),
         ("unsafe_command", START_HERE_UNSAFE_COMMAND),
+        ("manual_review", START_HERE_MANUAL_REVIEW_NEEDED),
     ] {
         assert_eq!(normalize_start_here_output_state(raw), expected);
         assert!(start_here_output_state_is_known(expected));
