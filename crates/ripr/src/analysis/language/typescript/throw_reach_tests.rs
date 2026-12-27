@@ -144,7 +144,12 @@ fn the_class_must_be_the_built_in_one_in_both_files() {
 
 #[test]
 fn the_message_must_be_plain_on_the_values_of_the_call() {
-    let with = |message: &str| guarded("!h").replacen("`bad ${typeof w}`", message, 1);
+    let with = |message: &str| {
+        let source = guarded("!h").replacen("`bad ${typeof w}`", message, 1);
+        format!(
+            "{source}const MESSAGE = 'bad';\nconst options = {{ cause: 1 }};\nlet label = 'bad';\n"
+        )
+    };
     for (message, call) in [
         ("`bad ${w}`", "() => area([1, null], 0)"),
         ("`bad ${typeof w}`", "() => area({}, 0)"),
@@ -165,6 +170,9 @@ fn the_message_must_be_plain_on_the_values_of_the_call() {
         ("formatError(w)", "() => area('a', 0)"),
         ("new RangeError('bad')", "() => area('a', 0)"),
         ("w.name", "() => area('a', 0)"),
+        ("MESSAGE, options", "() => area('a', 0)"),
+        ("label", "() => area('a', 0)"),
+        ("UNDECLARED", "() => area('a', 0)"),
     ] {
         assert!(!runs(&with(message), call), "{message} with {call}");
     }
