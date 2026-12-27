@@ -625,8 +625,8 @@ fn takes_the_whole_module(source: &str, module: &ExportingModule) -> bool {
             "export *",
             "require(",
             "import(",
-            "importActual(",
-            "requireActual(",
+            "importActual",
+            "requireActual",
         ]
         .iter()
         .any(|taking| source.split(taking).skip(1).any(names_module))

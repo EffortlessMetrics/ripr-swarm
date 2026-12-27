@@ -303,6 +303,7 @@ fn a_body_read_through_an_index_file_keeps_the_reading() -> Result<(), String> {
         "import * as api from '../src/index';",
         "import * as api from '../src';",
         "const api = await import('../src/index.js');",
+        "import { vi } from 'vitest'; const api = await vi.importActual<any>('../src/index');",
         "import * as api from 'demo';",
         "import * as api from '@app';",
         "import * as api from '@/';",
