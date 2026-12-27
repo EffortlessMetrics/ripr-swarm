@@ -87,6 +87,19 @@ fn an_unrebound_class_name_keeps_the_receiver_bound() -> Result<(), String> {
     // writes some namespace (#21329).
     let docstring = "import sys\n\nsetattr(sys, \"flag\", 1)\n\n\ndef helper():\n    \"\"\"The Version is built here.\"\"\"  # noqa\n";
     assert_eq!(bound_locals_after(docstring)?, vec!["v".to_string()]);
+    // An expected repr or an error message that names the class is no write
+    // either (#22161).
+    for mention in [
+        "def check_repr():\n    assert repr(Version(1)) == \"Version(major=1, minor=0)\"\n",
+        "def check_error():\n    with raises(TypeError, match=\"Version is frozen\"):\n        Version()\n",
+    ] {
+        let prelude = format!("import sys\n\nsetattr(sys, \"flag\", 1)\n\n\n{mention}");
+        assert_eq!(
+            bound_locals_after(&prelude)?,
+            vec!["v".to_string()],
+            "{mention}"
+        );
+    }
     Ok(())
 }
 
@@ -134,6 +147,8 @@ fn a_rebound_class_name_binds_no_receiver() -> Result<(), String> {
         "globals()[\"Version\"] = dict\n",
         "import sys\n\nsetattr(\n    sys.modules[__name__],\n    \"Version\",\n    dict,\n)\n",
         "exec(\n    \"Version = dict\"\n)\n",
+        "from unittest.mock import patch\n\npatch(\"src.ver.Version\", dict).start()\n",
+        "for name in \"Other Version\".split():\n    globals()[name] = dict\n",
         "ver.Version = dict\n",
         "from os.path import *\n",
         "class Other:\n    pass\n\n(Version := Other)\n",

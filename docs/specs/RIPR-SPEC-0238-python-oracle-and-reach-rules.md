@@ -1739,7 +1739,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `class Cls` or `def Cls`, a `global` write, a star import,
    `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
    name) binds no receiver, so the assertion is not credited `direct`
-   through this branch, #19072), through `changed_sink_token` as today, or
+   through this branch, #19072; a string spells the name for such a write
+   when the name or a dotted path to it is the whole string, is quoted
+   inside it or is alone on a line of it, when the string is a list of
+   words in a file that splits strings, or anywhere in a file that runs
+   text as code, so an expected repr (`"Cls(total=1)"`), an error message
+   or a sentence does not, #22161), through `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
