@@ -235,7 +235,7 @@ changed `pattern`, or `uniqueItems`; closing or constraining
 accepted extra properties; a changed `const`; fewer `anyOf`/`oneOf`
 alternatives (compared by position, so reordering counts), an added `oneOf`
 alternative (it may overlap an existing one), or more `allOf` conjuncts; and any other keyword whose non-annotation content changed.
-Widening edits pass, as does a new property on an object with
+Widening edits pass (an `anyOf` that keeps the old schema as one alternative is one), as does a new property on an object with
 `additionalProperties: false`, `const` widening to an `enum` that contains it,
 a dropped `pattern`, and annotation-only edits (`description`, `title`,
 `examples`, ...) at any depth. A new root `anyOf` also passes when one properties-only alternative

@@ -163,6 +163,22 @@ fn accepts_everything(value: Option<&Value>) -> bool {
     }
 }
 
+/// `new` is `{"anyOf": [old, ..]}`: every document `old` accepted still passes
+/// through the arm that repeats it, whatever the other arms ask (#13673).
+fn adds_any_of_alternatives(old: &Value, new: &Value) -> bool {
+    let new = strip_annotations(new);
+    let Some(arms) = new
+        .as_object()
+        .filter(|map| map.len() == 1)
+        .and_then(|map| map.get("anyOf"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    arms.iter().all(|arm| arm.is_object() || arm.is_boolean())
+        && arms.contains(&strip_annotations(old))
+}
+
 fn number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64)
 }
@@ -249,6 +265,9 @@ fn compare(old: &Value, new: &Value, path: &str, out: &mut Vec<String>) {
             out.push(format!("{path}: schema shape changed"));
             return;
         }
+    }
+    if adds_any_of_alternatives(old, new) {
+        return;
     }
     let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
         return;
@@ -702,6 +721,33 @@ mod tests {
             assess(&base(), &wider),
             Compat::Compatible { breaking: 0, .. }
         ));
+    }
+
+    /// A row that may also be written as an index still accepts the row.
+    #[test]
+    fn an_alternative_beside_the_old_schema_is_a_widening() {
+        let row = json!({"$ref": "#/$defs/row"});
+        let index = json!({"type": "integer", "minimum": 0});
+        let array = |items: Value| json!({"type": "array", "items": items});
+        let compare = |old: &Value, new: Value| {
+            let mut out = Vec::new();
+            super::compare(&array(old.clone()), &array(new), "#", &mut out);
+            out
+        };
+        let either = json!({"anyOf": [row, index], "description": "a row or its index"});
+        assert_eq!(compare(&row, either), Vec::<String>::new());
+        for narrowed in [
+            // The old schema is not among the alternatives.
+            json!({"anyOf": [index, {"$ref": "#/$defs/other"}]}),
+            json!({"anyOf": [{"$ref": "#/$defs/row", "maxProperties": 2}, index]}),
+            // A second keyword still applies to every document.
+            json!({"anyOf": [row, index], "maxProperties": 2}),
+            // A document that matches two alternatives is refused.
+            json!({"oneOf": [row, index]}),
+            json!({"allOf": [row, index]}),
+        ] {
+            assert!(!compare(&row, narrowed.clone()).is_empty(), "{narrowed}");
+        }
     }
 
     #[test]
