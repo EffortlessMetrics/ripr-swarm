@@ -6334,6 +6334,10 @@ enum ReturnPathGate {
         /// #15274: the remaining exits that end in `map_err`, `ok_or` or
         /// `ok_or_else` ([`converting_exit`]).
         converters: Vec<converting_exit::ConvertedExit>,
+        /// #21848: the operand of some `?` spells `Type` differently from
+        /// the changed return (`crate::Type::..` beside `Type::..`). `?` may
+        /// convert between two enums of that name ([`one_type_has_the_name`]).
+        respelled: bool,
         qualifier: String,
         variant: String,
         siblings: Vec<String>,
@@ -6828,6 +6832,7 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
             variant,
             siblings,
             converters,
+            respelled,
             ..
         }) => {
             has_exit_beside_the_plain_ones(&owner.body)
@@ -6836,7 +6841,8 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
                     owner,
                     owner_file_changed_lines,
                     index,
-                ) || !siblings_are_other_variants(&qualifier, &variant, &siblings, index))
+                ) || respelled && !one_type_has_the_name(&qualifier, index)
+                    || !siblings_are_other_variants(&qualifier, &variant, &siblings, index))
         }
         Some(_) => false,
     }
@@ -6854,6 +6860,73 @@ fn has_exit_beside_the_plain_ones(body: &str) -> bool {
                 let rest = &masked[offset + "return".len()..];
                 returned_value_len(rest) != rest.find(';')
             })
+}
+
+/// #21848: whether `name` and `crate::name` are one type wherever the
+/// workspace spells them: a single declaration has the name, no alias or `as`
+/// rename gives it to another, no macro is handed it to declare one, and no
+/// `use` outside the tests may bring one in from another crate. An error type
+/// `Error` in each module is common, and `?` turns one into another through
+/// `From`.
+fn one_type_has_the_name(name: &str, index: &RustIndex) -> bool {
+    let declarations: usize = index
+        .files()
+        .values()
+        .map(|facts| source_type_declaration_count(&facts.source, name))
+        .sum();
+    declarations == 1
+        && index
+            .files()
+            .iter()
+            .filter(|(path, _)| path.components().any(|part| part.as_os_str() == "src"))
+            .all(|(_, facts)| {
+                let source: &str = &facts.source;
+                imports_keep_to_the_crate(source, name) && !macro_is_handed_the_name(source, name)
+            })
+}
+
+/// Whether every `use` in `source` that names `name`, or globs, starts at
+/// `crate`, `self`, `super` or a module the file declares.
+fn imports_keep_to_the_crate(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    file_use_statements(source)
+        .into_iter()
+        .filter(|statement| contains_as_whole_word(statement, name) || statement.contains('*'))
+        .all(|statement| {
+            let path = whole_word_offsets(&statement, "use")
+                .first()
+                .map_or("", |offset| statement[offset + "use".len()..].trim_start());
+            let root = path.split("::").next().unwrap_or("").trim();
+            matches!(root, "crate" | "self" | "super")
+                || is_plain_identifier(root)
+                    && whole_word_offsets(&masked, "mod")
+                        .into_iter()
+                        .any(|at| starts_with_word(masked[at + "mod".len()..].trim_start(), root))
+        })
+}
+
+/// Whether a macro call in `source` has `name` among its tokens other than as
+/// the head of a path (`errors!(Error)`, not `matches!(e, Error::Empty)`): the
+/// macro may declare a type of that name. `true` for a file with no clean parse.
+fn macro_is_handed_the_name(source: &str, name: &str) -> bool {
+    if !contains_as_whole_word(source, name) {
+        return false;
+    }
+    let Some(parse) = parse_clean_source_file(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter_map(|call| call.token_tree())
+        .any(|tokens| {
+            let text = mask_comments_and_strings(&tokens.syntax().text().to_string());
+            whole_word_offsets(&text, name)
+                .into_iter()
+                .any(|at| !text[at + name.len()..].trim_start().starts_with("::"))
+        })
 }
 
 /// Whether no path `qualifier::sibling` can hold `qualifier::variant`. Each
@@ -7676,6 +7749,7 @@ impl OwnerReturnPin {
             }) {
                 Some((qualifier, variant)) => ReturnPathGate::ErrVariant {
                     converters: Vec::new(),
+                    respelled: false,
                     qualifier,
                     variant,
                     siblings: Vec::new(),
@@ -7687,12 +7761,14 @@ impl OwnerReturnPin {
         };
         if let ReturnPathGate::ErrVariant {
             converters,
+            respelled,
             qualifier,
             variant,
             siblings,
             ..
         } = &path
             && (!error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
+                || *respelled && !one_type_has_the_name(qualifier, index)
                 || !converting_exit::exits_established(
                     converters,
                     owner,
@@ -8227,17 +8303,19 @@ impl OwnerReturnPin {
         if !names_field {
             return None;
         }
-        let (siblings, converters) =
+        let (siblings, converters, respelled) =
             match return_path_gate_from(&owner.body, statement, None, changed_line)? {
-                ReturnPathGate::Head("Err") => (Vec::new(), Vec::new()),
+                ReturnPathGate::Head("Err") => (Vec::new(), Vec::new(), false),
                 ReturnPathGate::ErrVariant {
                     siblings,
                     converters,
+                    respelled,
                     ..
-                } => (siblings, converters),
+                } => (siblings, converters, respelled),
                 _ => return None,
             };
         if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index)
+            || respelled && !one_type_has_the_name(&qualifier, index)
             || !converting_exit::exits_established(
                 &converters,
                 owner,
@@ -8253,6 +8331,7 @@ impl OwnerReturnPin {
             variant,
             siblings,
             converters,
+            respelled,
         };
         if path.prelude_names().iter().any(|name| {
             index
@@ -13617,10 +13696,26 @@ fn err_variant_gate(
     };
     // #21848: `x.map_err(|_| Type::Sibling)?` leaves with that one sibling.
     // A `?` whose error is not spelled so may convert to any variant.
+    let rooted = |text: &str| {
+        let masked = mask_comments_and_strings(text);
+        whole_word_offsets(&masked, &qualifier)
+            .into_iter()
+            .find(|offset| {
+                masked[offset + qualifier.len()..]
+                    .trim_start()
+                    .starts_with("::")
+            })
+            .is_some_and(|offset| masked[..offset].trim_end().ends_with("::"))
+    };
+    let mut respelled = false;
     for (start, end) in question_mark_operands(inner, inner_text)? {
-        if !other_exit(one_line(&inner_text[start..end]).trim(), (start, end)) {
+        let operand = one_line(&inner_text[start..end]);
+        if !other_exit(operand.trim(), (start, end)) {
             return None;
         }
+        // `Ok(..)?` names no error.
+        respelled |= constructor_call_span(operand.trim(), "Ok").is_none()
+            && rooted(&operand) != rooted(changed);
     }
     let mut changed_returns = 0usize;
     for offset in whole_word_offsets(inner, "return") {
@@ -13669,6 +13764,7 @@ fn err_variant_gate(
     };
     exits_agree.then(|| ReturnPathGate::ErrVariant {
         selected_change: None,
+        respelled,
         qualifier,
         variant,
         siblings: siblings.into_inner().into_iter().collect(),

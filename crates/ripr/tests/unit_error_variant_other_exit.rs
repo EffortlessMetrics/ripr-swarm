@@ -40,6 +40,16 @@ fn findings(
     after: &str,
     test: &str,
 ) -> Result<Vec<(String, String, String)>, String> {
+    findings_of(&lib(variant, tail, after), &diff(variant), test, 6)
+}
+
+/// The findings on `line` of `src/lib.rs`, which `diff` changed.
+fn findings_of(
+    lib: &str,
+    diff: &str,
+    test: &str,
+    line: u64,
+) -> Result<Vec<(String, String, String)>, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
         "ripr-unit-error-variant-{}-{}",
@@ -52,11 +62,10 @@ fn findings(
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::create_dir(root.join("tests")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
-    std::fs::write(root.join("src/lib.rs"), lib(variant, tail, after))
-        .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
     std::fs::write(root.join("tests/t.rs"), test).map_err(|error| error.to_string())?;
     let diff_file = root.join("change.diff");
-    std::fs::write(&diff_file, diff(variant)).map_err(|error| error.to_string())?;
+    std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
         root: root.clone(),
         diff_file: Some(diff_file),
@@ -71,7 +80,7 @@ fn findings(
         .as_array()
         .ok_or("missing findings")?
         .iter()
-        .filter(|finding| finding["probe"]["line"].as_u64() == Some(6))
+        .filter(|finding| finding["probe"]["line"].as_u64() == Some(line))
         .map(|finding| {
             (
                 finding["probe"]["family"]
@@ -299,6 +308,61 @@ fn an_exit_whose_names_are_rebound_keeps_the_doubt() -> Result<(), String> {
     )?;
     if got.len() != 2 || !got.iter().all(|class| class.ends_with(" exposed")) {
         return Err(format!("namesake enum: expected both exposed, got {got:?}"));
+    }
+    Ok(())
+}
+
+/// Two enums may share a last name, and `?` converts one into the other: here
+/// `crate::E::Other` leaves `parse` as `E::Minus`, so the test passes without
+/// the guard. The same two spellings of one enum are no reason for doubt.
+#[test]
+fn an_exit_that_names_another_enum_of_the_same_name_keeps_the_doubt() -> Result<(), String> {
+    const ROOT: &str = "#[derive(Debug, PartialEq)]\npub enum E { Minus, Other }\n";
+    let twin = "    #[derive(Debug, PartialEq)]\n    pub enum E { Minus, Other }\n    impl From<crate::E> for E { fn from(_: crate::E) -> E { E::Minus } }\n";
+    let low = "pub mod low { pub enum E { Minus, Other } }\nimpl From<low::E> for E { fn from(_: low::E) -> E { E::Minus } }\n";
+    let made = "macro_rules! errors { ($name:ident) => { pub enum $name { Minus, Other } } }\npub mod made { errors!(E); }\nimpl From<made::E> for E { fn from(_: made::E) -> E { E::Minus } }\n";
+    // The file's other items, the module's own, the changed return's enum, the
+    // other exit's, and whether they are one type.
+    for (root, own, returned, other, exposed) in [
+        ("", twin, "E", "crate::E", false),
+        (low, "    use crate::low::E;\n", "crate::E", "E", false),
+        (low, "    type E = crate::low::E;\n", "crate::E", "E", false),
+        (made, "    use crate::made::E;\n", "crate::E", "E", false),
+        ("", "    use crate::E;\n", "E", "crate::E", true),
+        ("", "    use crate::E;\n", "crate::E", "E", true),
+        ("", twin, "E", "E", true),
+    ] {
+        for exit in [
+            "s.parse::<u32>().map_err(|_| @::Other)?",
+            "s.parse::<u32>().ok().ok_or(@::Other)?",
+            "if s.len() < 3 { Err(@::Other)? } else { 1 }",
+        ] {
+            let head = format!(
+                "{ROOT}{root}pub mod a {{\n{own}    pub fn parse(s: &str) -> Result<u32, {returned}> {{\n"
+            );
+            let guard = format!(
+                "        if s.starts_with('-') {{\n            return Err({returned}::Minus);\n        }}\n"
+            );
+            let exit = exit.replace('@', other);
+            let lib = format!("{head}{guard}        let n = {exit};\n        Ok(n)\n    }}\n}}\n");
+            let at = head.lines().count();
+            let added: String = guard.lines().map(|line| format!("+{line}\n")).collect();
+            let diff = format!(
+                "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{at},1 +{at},4 @@\n     pub fn parse(s: &str) -> Result<u32, {returned}> {{\n{added}"
+            );
+            let enum_path = if own == twin { "demo::a::E" } else { "demo::E" };
+            let test = format!(
+                "use demo::a::parse;\nuse {enum_path};\n\n#[test]\nfn minus() {{\n    assert_eq!(parse(\"-1\"), Err(E::Minus));\n}}\n"
+            );
+            let got = findings_of(&lib, &diff, &test, at as u64 + 2)?;
+            if got.is_empty()
+                || got
+                    .iter()
+                    .any(|(_, class, _)| (class == "exposed") != exposed)
+            {
+                return Err(format!("{lib}\nexpected exposed {exposed}, got {got:?}"));
+            }
+        }
     }
     Ok(())
 }

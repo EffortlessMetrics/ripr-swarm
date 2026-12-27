@@ -3136,7 +3136,13 @@ can build. An exit is read where it is written:
   also refuses when the parameter's name is bound again anywhere in the owner,
   when the owner has a `?` and declares an item of its own (`use low::E;` can
   give the enum's name to a type that `From` converts), and when the diff
-  changes the exit's lines.
+  changes the exit's lines. Where the changed return and the operand spell the
+  enum differently (`E::..` beside `crate::E::..`), two enums may have the name
+  and `From` may turn one into the other. The exit then counts only when the
+  workspace declares one type of that name, renames nothing to it, hands the
+  bare name to no macro, and its sources hold no `use` of the name, and no
+  glob, that starts outside `crate`, `self`, `super` and the modules the file
+  declares.
 - A `return` runs to the first `;` or `,` outside brackets, or to the bracket
   that closes what it stands in, so `else { return Err(E::Other) };` and a
   one-line `match` arm read as their forms on several lines do.
