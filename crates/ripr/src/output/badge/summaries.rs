@@ -4,11 +4,11 @@ use crate::analysis::SeamGripClassCounts;
 use crate::analysis::canonical_gap::canonical_gap_identities;
 #[cfg(test)]
 use crate::analysis::seams::SeamGripClass;
-use crate::analysis_outcome::{AnalysisOutcome, AnalysisOutcomeKind};
+use crate::analysis_outcome::{AnalysisLimitationKind, AnalysisOutcome, AnalysisOutcomeKind};
 use crate::app::CheckOutput;
 #[cfg(test)]
 use crate::config::{ConfigSeverity, RiprConfig};
-use crate::domain::{ExposureClass, Finding, LanguageStatus};
+use crate::domain::{ExposureClass, Finding, LanguageId, LanguageStatus};
 use crate::output::evidence_record::evidence_record_for;
 use crate::output::gap_decision_ledger;
 use crate::output::suppressions::{
@@ -105,11 +105,55 @@ fn preview_skip_status_color_message(
     (BadgeStatus::Warn, "yellow", message)
 }
 
+/// Whether the only reason this run is incomplete is that changed
+/// preview-language files were not analyzed because their adapter is off.
+/// The badge then names those languages (`preview-skipped: <language>`),
+/// which says what to enable. Any other limitation keeps the
+/// `analysis-incomplete` headline, and so does a changed file of a language
+/// this binary was built without: such a preview language gets no advisory
+/// and no limitation, so naming only the other one would hide it.
+pub(super) fn preview_skip_is_only_gap(output: &CheckOutput) -> bool {
+    let Some(outcome) = output.analysis_outcome.as_ref() else {
+        return false;
+    };
+    let skip_details: BTreeSet<String> = output
+        .preview_language_advisories
+        .iter()
+        .filter(|advisory| !advisory.enabled)
+        .map(|advisory| advisory.not_enabled_limitation_detail())
+        .collect();
+    // Perl is exempt: it advises whether or not its adapter is compiled in,
+    // so the limitation match below already covers it.
+    let unadvised_unread_language = output
+        .summary
+        .changed_files_by_language
+        .iter()
+        .filter_map(|count| LanguageId::from_wire(&count.language))
+        .any(|language| language != LanguageId::Perl && !language.is_available());
+    outcome.kind == AnalysisOutcomeKind::PartialWithLimitations
+        && !unadvised_unread_language
+        && !skip_details.is_empty()
+        && outcome
+            .limitations
+            .iter()
+            .filter(|limitation| !limitation.kind.is_advisory_disclosure())
+            .all(|limitation| {
+                limitation.kind == AnalysisLimitationKind::LanguageAdapterUnavailable
+                    && limitation
+                        .bounded_detail
+                        .as_ref()
+                        .is_some_and(|detail| skip_details.contains(detail))
+            })
+}
+
+/// `preview_skip_is_only_gap` keeps the incoming `preview-skipped` message;
+/// status and color are downgraded exactly as for any incomplete outcome.
 pub(super) fn apply_analysis_outcome_disclosure(
     source: Option<&AnalysisOutcome>,
     status: BadgeStatus,
     color: &'static str,
     message: String,
+    preview_skip_is_only_gap: bool,
 ) -> (BadgeStatus, &'static str, String, Option<AnalysisOutcome>) {
     let analysis_outcome = source.cloned();
     let Some(outcome) = analysis_outcome.as_ref() else {
@@ -149,7 +193,11 @@ pub(super) fn apply_analysis_outcome_disclosure(
             BadgeStatus::Warn
         },
         final_color,
-        format!("analysis-incomplete: {}", outcome.kind.as_str()),
+        if preview_skip_is_only_gap {
+            message
+        } else {
+            format!("analysis-incomplete: {}", outcome.kind.as_str())
+        },
         analysis_outcome,
     )
 }
@@ -371,7 +419,13 @@ pub fn ripr_badge_summary_with_suppressions(
         (status, color, headline.to_string())
     };
     let (final_status, final_color, final_message, analysis_outcome) =
-        apply_analysis_outcome_disclosure(output.analysis_outcome.as_ref(), status, color, message);
+        apply_analysis_outcome_disclosure(
+            output.analysis_outcome.as_ref(),
+            status,
+            color,
+            message,
+            preview_skip_is_only_gap(output),
+        );
 
     BadgeSummary {
         kind: BadgeKind::Ripr,

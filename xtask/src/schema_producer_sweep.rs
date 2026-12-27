@@ -257,6 +257,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         edge_fixtures: &[
             "tests/fixtures/verification/ripr/badge-diff.valid.json",
             "tests/fixtures/verification/ripr/badge-diff-incomplete.valid.json",
+            "tests/fixtures/verification/ripr/badge-diff-preview-skipped.valid.json",
             "tests/fixtures/verification/ripr/badge-gap-ledger.valid.json",
             "tests/fixtures/verification/ripr/badge-plus-missing-report.valid.json",
             "tests/fixtures/verification/ripr/badge-refusal.valid.json",
