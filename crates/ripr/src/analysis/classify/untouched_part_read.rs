@@ -124,8 +124,8 @@ pub(in crate::analysis) struct PartReadWorkspace {
     runs_unseen: bool,
     /// `+` or `*` may panic on everyday inputs or run a workspace operator.
     has_small_numbers_or_operators: bool,
-    /// The files that declare a type of this name or import one under it, one
-    /// entry for each time.
+    /// The files that declare a type of this name or import any item under it,
+    /// one entry for each time.
     declared: BTreeMap<String, Vec<PathBuf>>,
 }
 
@@ -195,6 +195,10 @@ impl PartReadWorkspace {
     }
 }
 
+/// The locals of a test that hold the owner's result, or `None` when the test
+/// takes more from it than untouched parts.
+type Holders = Option<Rc<BTreeSet<String>>>;
+
 /// The parts of a value the changed owner returns, and whether the changed
 /// text feeds each one.
 pub(in crate::analysis) struct ReturnedParts<'a> {
@@ -203,9 +207,8 @@ pub(in crate::analysis) struct ReturnedParts<'a> {
     /// The returned type's name, when it is a struct.
     type_name: Option<String>,
     fed_by_change: BTreeMap<String, bool>,
-    /// For each test seen, the locals that hold the owner's result, or `None`
-    /// when the test takes more from it than untouched parts.
-    tests: RefCell<HashMap<(PathBuf, usize), Option<Rc<BTreeSet<String>>>>>,
+    /// What each test seen so far holds of the owner's result.
+    tests: RefCell<HashMap<(PathBuf, usize), Holders>>,
     /// The changed line, as a range of the owner's text.
     line: TextRange,
     /// Whether the changed value may be a sum or product, which overflows on
@@ -643,7 +646,7 @@ impl<'a> ReturnedParts<'a> {
         pattern
             .name()
             .zip(closure.body())
-            .is_some_and(|(name, body)| self.reads_only_untouched(body.syntax(), &name.text()))
+            .is_some_and(|(name, body)| self.reads_only_untouched(body.syntax(), name.text()))
     }
 
     /// Whether `code` uses the value `name` only through untouched parts.
@@ -699,7 +702,7 @@ fn stored_or_dropped(index: &RustIndex, node: &SyntaxNode) -> Option<Option<Stri
             SyntaxKind::METHOD_CALL_EXPR => {
                 let call = ast::MethodCallExpr::cast(parent.clone())?;
                 if call.receiver()?.syntax() != &at
-                    || !hands_on_value(index, &call.name_ref()?.text())
+                    || !hands_on_value(index, call.name_ref()?.text())
                 {
                     return None;
                 }
@@ -993,8 +996,7 @@ fn reads_plainly(index: &RustIndex, code: &ast::Expr) -> bool {
         }
         ast::Expr::MethodCallExpr(call) => {
             call.name_ref().is_some_and(|name| {
-                PLAIN_METHODS.contains(&&*name.text())
-                    && named(index, &name.text()).next().is_none()
+                PLAIN_METHODS.contains(&name.text()) && named(index, name.text()).next().is_none()
             }) && is_read(call.receiver())
                 && all_read(call.arg_list())
         }
@@ -1327,7 +1329,7 @@ fn feed(
             apply_setter(
                 index,
                 type_name.as_deref()?,
-                &call.name_ref()?.text(),
+                call.name_ref()?.text(),
                 &given,
                 &mut fed,
             )?;
