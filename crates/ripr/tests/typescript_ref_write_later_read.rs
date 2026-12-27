@@ -425,9 +425,16 @@ exposed | nuxt.config.ts src/composables/use-total.ts | const total = useTotal()
 exposed | nuxt.config.ts src/plugins/total.ts | const page = '{{ $total }}'
 exposed | src/pages/users.vue | import { routes } from 'vue-router/auto-routes'
 exposed | src/testSetup.ts |
-exposed | vitest.config.ts src/start.ts |
+exposed | vitest.config.bound.ts src/start.ts |
 exposed | src/Panel.stories.ts |
 exposed | nuxt.config.ts src/layouts/admin.vue | const page = '<NuxtLayout name="admin" />'
+exposed | nuxt.config.ts src/plugins/register.ts src/components/Panel.vue | const page = '<FancyCounter />'
+exposed | nuxt.config.ts middleware/first-visit.ts src/pages/visit.vue | import '../src/pages/visit.vue'
+exposed | vite.config.ts src/help.ts | expect(tally()).toBe(2)
+exposed | packages/acme-vitest-preset/package.json packages/acme-vitest-preset/index.ts vite.config.mts src/help.ts | expect(presetTally()).toBe(2)
+exposed | src/api.ts src/__mocks__/api.ts | vi.mock('../src/api')
+exposed | src/My Panel.vue | import Panel from '../src/My Panel.vue'
+exposed | test/a.spec.js |
 "#;
 
 /// Another test file sees the write through code no related test shows.
@@ -441,18 +448,55 @@ fn a_test_that_reaches_the_owner_through_other_code_keeps_the_credit() -> Result
         );
         match path.rsplit('/').next() {
             Some("nuxt.config.ts") => "export default defineNuxtConfig({})\n".to_string(),
+            Some("package.json") if path.contains("acme-vitest-preset") => {
+                r#"{"name":"acme-vitest-preset","type":"module"}"#.to_string()
+            }
             Some("package.json") => {
                 r#"{"name":"lib","exports":{".":"./lib.js"},"dependencies":{"lib":"*","dep":"*"}}"#
                     .to_string()
             }
+            Some("vite.config.mts") => {
+                "import preset from 'acme-vitest-preset'\nexport default { ...preset }\n".to_string()
+            }
             Some("vite.config.ts") => {
-                "export default { resolve: { alias: { '@app/kit': '/src/help.ts', dep: '/src/help.ts' } } }\n"
+                "import AutoImport from 'unplugin-auto-import/vite'\nexport default { resolve: { alias: { '@app/kit': '/src/help.ts', dep: '/src/help.ts' } }, plugins: [AutoImport({ imports: [{ from: './src/help', imports: [['tally', 'bumped']] }] })] }\n"
                     .to_string()
             }
             Some("vitest.config.ts") => {
                 "export default { test: { setupFiles: [\n// don't: aliases\n`${dir}/src/start.ts`,\n],\ncoverage: { exclude: ['src/help.ts'] } } }\n".to_string()
             }
             Some("two.ts") => call.replace("const bumped", "const one = 0, useTwo"),
+            Some("vitest.config.bound.ts") => {
+                "const files = ['./src/start.ts'];\nexport default { test: { setupFiles: files } }\n".to_string()
+            }
+            Some("index.ts") if path.contains("acme-vitest-preset") => {
+                "export default { plugins: [] }\nimports: [{ from: './src/help', imports: [['presetTally', 'bumped']] }]\n"
+                    .to_string()
+            }
+            Some("register.ts") => {
+                format!(
+                    "import Panel from '../components/Panel.vue'\nexport default defineNuxtPlugin((nuxtApp) => {{\n  nuxtApp.vueApp.component('FancyCounter', Panel)\n}})\n"
+                )
+            }
+            Some("first-visit.ts") => call,
+            Some("api.ts") if path.contains("__mocks__") => call,
+            Some("api.ts") => "export const api = () => 1\n".to_string(),
+            Some("a.spec.js") => {
+                format!(
+                    "import {{ expect, test }} from 'vitest'\n{call}\n\ntest('other', () => {{\n  expect(bumped()).toBe(2)\n}})\n"
+                )
+            }
+            Some("My Panel.vue") => {
+                format!(
+                    "<script setup lang=\"ts\">\n{}</script>\n",
+                    call.replace("export ", "")
+                )
+            }
+            Some("visit.vue") => {
+                format!(
+                    "<script setup lang=\"ts\">\ndefinePageMeta({{ middleware: 'first-visit' }})\n</script>\n"
+                )
+            }
             Some("use-total.ts") => call.replace("const bumped =", "default"),
             Some("Panel.stories.ts") => format!("{call}export const One = {{ play: bumped }}\n"),
             Some("kit.ts" | "one.ts") => "export const one = 1\n".to_string(),
