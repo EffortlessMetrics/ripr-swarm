@@ -1,0 +1,9 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,4 +1,4 @@
+ def with_total(first, second):
+-    row = [first, second]
++    row = [first, second + 1]
+     row.append(first)
+     return row

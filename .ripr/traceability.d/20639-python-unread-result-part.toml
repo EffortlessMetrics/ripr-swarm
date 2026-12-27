@@ -1,0 +1,22 @@
+# RIPR-SPEC-0238 rule 39: a test that reads a part both versions share (#20639).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers.rs",
+  "crates/ripr/src/analysis/language/python/version_run/witness.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_part_that_both_versions_share_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::an_unread_part_asks_for_the_whole_result",
+]
+fixtures = [
+  "fixtures/python_unread_result_part",
+  "fixtures/python_unread_result_part_told_apart",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_unread_result_part",
+  "fixtures/python_unread_result_part_told_apart",
+]

@@ -1,0 +1,20 @@
+{
+  "id": "python_unread_result_part_told_apart",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_unread_result_part_told_apart",
+  "vector": "one_assertion_reads_the_changed_part",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
