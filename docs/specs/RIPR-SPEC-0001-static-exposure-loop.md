@@ -1448,10 +1448,12 @@ probed as new code. When a statement was deleted just before the end and the
 appended test repeats it, Git shows no removed line, so the second condition
 fails and the function's end keeps its probe as the only sign of the deletion.
 
-A removed line inside a function whose last line is unchanged is never read as
-replaced by an added line below that last line. A value deleted at the end of
-one function therefore keeps its probe when the next function uses the same
-name (`self`).
+A removed line inside a function whose last line is unchanged is not paired, by
+a shared word or by equal characters, with an added line below that last line.
+A value deleted at the end of one function therefore keeps its probe when the
+next function uses the same name (`self`), and so does a statement moved into a
+helper right below the function. A tail expression replaced by a call to a new
+helper that holds it keeps its own rule (#17432).
 
 A changed line that opens with the `impl` keyword (optionally `unsafe`) and holds
 no body brace, `;` or `fn ` is the first line of a rustfmt-wrapped `impl` header
