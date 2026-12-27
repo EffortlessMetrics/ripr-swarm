@@ -1,9 +1,5 @@
-//! The next step for a changed rejection asks for an error assertion
-//! (#21337, RIPR-SPEC-0243).
-//!
-//! `toBe` / `toEqual` check a returned value. A changed `throw` or
-//! `Promise.reject(..)` returns none, so that advice cannot be followed: the
-//! zustand case of #21212 needs `rejects.toThrow(..)`.
+//! Advice for the observable outcome of an error path (#21337, #22005,
+//! RIPR-SPEC-0243). A handler can turn a throw into a returned value.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -29,6 +25,30 @@ const SOURCE: &str = "export function load(read: () => string): Promise<string> 
 /// The class and next step of the changed `Promise.reject(error)` line when
 /// the only test file is `imports` plus one test with `body`.
 fn next_step(imports: &str, body: &str) -> Result<(ExposureClass, String), String> {
+    advice(
+        SOURCE,
+        "    return Promise.resolve('')",
+        "    return Promise.reject(error)",
+        imports,
+        body,
+    )
+}
+
+fn advice(
+    source: &str,
+    before: &str,
+    after: &str,
+    imports: &str,
+    body: &str,
+) -> Result<(ExposureClass, String), String> {
+    let line = source
+        .lines()
+        .position(|text| text == after)
+        .ok_or("missing changed line")?
+        + 1;
+    let diff = format!(
+        "diff --git a/src/load.ts b/src/load.ts\n--- a/src/load.ts\n+++ b/src/load.ts\n@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n"
+    );
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let repo = TempRepo {
         root: std::env::temp_dir().join(format!(
@@ -46,12 +66,9 @@ fn next_step(imports: &str, body: &str) -> Result<(ExposureClass, String), Strin
     );
     for (path, text) in [
         ("package.json", "{\"name\":\"w\"}\n"),
-        ("src/load.ts", SOURCE),
+        ("src/load.ts", source),
         ("tests/load.test.ts", test.as_str()),
-        (
-            "diff.patch",
-            "diff --git a/src/load.ts b/src/load.ts\nindex 1111111..2222222 100644\n--- a/src/load.ts\n+++ b/src/load.ts\n@@ -5,1 +5,1 @@\n-    return Promise.resolve('')\n+    return Promise.reject(error)\n",
-        ),
+        ("diff.patch", diff.as_str()),
     ] {
         std::fs::write(repo.root.join(path), text)
             .map_err(|error| format!("write {path} failed: {error}"))?;
@@ -71,10 +88,15 @@ fn next_step(imports: &str, body: &str) -> Result<(ExposureClass, String), Strin
         &config,
     )?;
     match output.findings.as_slice() {
-        [finding] => Ok((
-            finding.class.clone(),
-            finding.recommended_next_step.clone().unwrap_or_default(),
-        )),
+        [finding] => {
+            assert_eq!(finding.probe.family, ripr::domain::ProbeFamily::ErrorPath);
+            assert_eq!(finding.probe.location.line, line);
+            assert!(finding.activation.missing_discriminators.is_empty());
+            Ok((
+                finding.class.clone(),
+                finding.recommended_next_step.clone().unwrap_or_default(),
+            ))
+        }
         findings => Err(format!("expected one finding, got {}", findings.len())),
     }
 }
@@ -115,6 +137,102 @@ fn a_related_error_assertion_is_checked_before_another_test_is_asked_for() -> Re
         );
         assert!(step.contains(form), "{body}: {step}");
         assert!(!step.contains("toEqual"), "{body}: {step}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_handler_can_change_what_reaches_the_caller() -> Result<(), String> {
+    let caught = "return (e as Error).message";
+    for (edit, handler, local) in [
+        ("throw mk('new')", caught, true),
+        ("return await Promise.reject(mk('new'))", caught, true),
+        ("return Promise.reject(mk('new'))", caught, false),
+        ("throw mk('new')", "throw e", false),
+    ] {
+        let modifier = if edit.starts_with("return") {
+            "async "
+        } else {
+            ""
+        };
+        let after = format!("      {edit}");
+        let source = format!(
+            r#"function mk(message: string) {{ return new Error(message) }}
+export {modifier}function load(x: number) {{
+  try {{
+    if (x < 0) {{
+{after}
+    }}
+    return "ok"
+  }} catch (e) {{ {handler} }}
+}}
+"#
+        );
+        let (class, step) = advice(
+            &source,
+            &after.replace("new", "old"),
+            &after,
+            VITEST,
+            if local {
+                "expect(await load(-1)).toBeTruthy()"
+            } else {
+                "try { await load(-1) } catch (e) { expect(e).toBeTruthy() }"
+            },
+        )?;
+        assert_eq!(class, ExposureClass::WeaklyExposed);
+        assert_eq!(step.contains("return value"), local, "{edit}: {step}");
+        assert_eq!(
+            step.contains("asserts the exact error"),
+            !local,
+            "{edit}: {step}"
+        );
+        assert!(!local || !step.contains("toThrow"), "{step}");
+        assert!(step.contains("fails on the old version"), "{step}");
+    }
+    Ok(())
+}
+
+#[test]
+fn check_the_error_property_that_changed() -> Result<(), String> {
+    for (old, new, property) in [
+        ("'bad input here'", "'bad input'", "full message"),
+        ("'bad', 400", "'bad', 422", "code"),
+        (
+            "'bad', 400, TypeError",
+            "'bad', 400, RangeError",
+            "constructor",
+        ),
+    ] {
+        let source = format!(
+            r#"function mk(message: string, code = 400, kind = Error) {{
+  return Object.assign(new kind(message), {{ code }})
+}}
+export function load(x: number) {{
+  if (x < 0) {{
+    throw mk({new})
+  }}
+  return "ok"
+}}
+"#
+        );
+        for body in [
+            "try { await load(-1) } catch (e) { expect(e).toBeTruthy() }",
+            "expect(() => load(-1)).toThrow()",
+        ] {
+            let (class, step) = advice(
+                &source,
+                &format!("    throw mk({old})"),
+                &format!("    throw mk({new})"),
+                VITEST,
+                body,
+            )?;
+            assert_eq!(class, ExposureClass::WeaklyExposed);
+            assert!(
+                step.contains(property) && step.contains("fails on the old version"),
+                "{step}"
+            );
+            assert!(step.contains("substring"), "{step}");
+        }
     }
     Ok(())
 }
