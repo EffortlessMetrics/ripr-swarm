@@ -47,12 +47,18 @@ pub(crate) const CHECK_EXISTING_TESTS_FIRST: &str =
 
 /// Whether a `weakly_exposed` TypeScript finding is weak because ripr could
 /// not follow an existing check, not because it read the check as too weak:
-/// a strong oracle it could not tie to the changed line, or an assertion whose
-/// expected value it could not resolve. Wording only: the class, counts and
+/// a strong oracle it could not tie to the changed line, an assertion whose
+/// expected value it could not resolve, or an exact check on a value the owner
+/// computes itself (#22023). Wording only: the class, counts and
 /// repair readiness never read this.
 pub(crate) fn existing_check_unread(finding: &Finding) -> bool {
     finding.class == ExposureClass::WeaklyExposed
-        && (is_untied_strong_oracle(finding) || unresolved_expected_value_site(finding).is_some())
+        && (is_untied_strong_oracle(finding)
+            || unresolved_expected_value_site(finding).is_some()
+            || finding
+                .evidence
+                .iter()
+                .any(|line| line.starts_with("typescript_boundary_local_checks: ")))
 }
 
 /// The `file:line` of the assertion whose expected value ripr could not
