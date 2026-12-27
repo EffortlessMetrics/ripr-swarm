@@ -961,17 +961,20 @@ wrong credits.
      read too: the modules the names were looked up in, the owner's module
      and every module around them must have been there, and the imports,
      modules and other items in them that give the owner's name or a
-     module's name on the way must be the same, attributes and visibility
-     included, comments and layout apart. Every glob import,
+     module's name on the way must be the same, attributes
+     included, comments, layout and visibility apart. Every glob import,
      `extern crate` and `extern` block there counts, and beside a glob also
      every item-level macro call and every attribute or derive that may be
-     a macro. The modules of an integration test are read as the new files
-     have them, since the new test is what runs against either version. A
-     file on the way that the diff moved there gives no answer, unless it
-     moved between `rates.rs` and `rates/mod.rs`. When part of the diff was
+     a macro. The modules of an integration test and the `#[cfg(test)]`
+     modules of a unit test are read as the new files have them, since the
+     new test is what runs against either version. A `#[test]` in a module
+     that product code shares counts that module as on the way. A file on
+     the way that the diff moved there gives no answer, unless it moved
+     between `rates.rs` and `rates/mod.rs` and spells no `path`. When part of the diff was
      not read, or when it sets or drops a `path`, `package`, `name` or
      `edition` key, removes a table header or edits a `[lib]` header in an
-     existing `Cargo.toml`, the reading is not taken. A deleted file does
+     existing `Cargo.toml`, the reading is not taken; a dependency added on
+     one line (`h = { path = "h" }`) is no such edit. A deleted file does
      not count as an unread part, since a file on the way still exists, and
      neither does a binary file with an extension other than `.rs` or
      `.toml`. An import written without a space after `use`

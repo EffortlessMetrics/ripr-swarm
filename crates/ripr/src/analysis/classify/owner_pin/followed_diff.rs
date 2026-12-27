@@ -11,16 +11,17 @@
 //! files have it: it is the new test that runs against either version.
 
 use super::free_module_path::{direct_items, is_other_builtin_attribute};
-use super::{FreeOwnerBinding, OwnerPinSyntax, composed_root, strip_raw};
+use super::{FreeOwnerBinding, OwnerPinSyntax, composed_root, strip_raw, whole_word_offsets};
 use crate::analysis::classify::call_identity::under_tests_dir;
 use crate::analysis::classify::related_tests::normalize_path;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
+use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::inert_attribute::{attribute_is_inert_builtin, builtin_derive_only};
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, ast,
-    ast::{HasAttrs, HasName, HasVisibility},
+    ast::{HasAttrs, HasName},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -38,6 +39,8 @@ pub(in crate::analysis) struct EditedFiles {
     /// Files the diff moves here from somewhere that is not the same module's
     /// other file name. What stood at their module path before is not known.
     moved_in: Arc<BTreeSet<String>>,
+    /// Files the diff moves to the same module's other file name.
+    respelled: Arc<BTreeSet<String>>,
 }
 
 impl EditedFiles {
@@ -59,17 +62,18 @@ impl EditedFiles {
                 by_path.insert(normalize_path(&file.path), file.clone());
             }
         }
+        let (respelled, moved_in): (Vec<_>, Vec<_>) = renames
+            .iter()
+            .partition(|(old, new)| module_path(old) == module_path(new));
+        let new_paths = |moves: Vec<&(PathBuf, PathBuf)>| {
+            Arc::new(moves.iter().map(|(_, new)| normalize_path(new)).collect())
+        };
         Self {
             complete,
             manifest_moves_names,
             by_path: Arc::new(by_path),
-            moved_in: Arc::new(
-                renames
-                    .iter()
-                    .filter(|(old, new)| module_path(old) != module_path(new))
-                    .map(|(_, new)| normalize_path(new))
-                    .collect(),
-            ),
+            moved_in: new_paths(moved_in),
+            respelled: new_paths(respelled),
         }
     }
 }
@@ -85,22 +89,34 @@ fn module_path(file: &Path) -> PathBuf {
 
 /// Whether the edit sets or drops a key that names a crate or its root, or
 /// changes a table's header over keys that stay. A manifest the diff adds
-/// moves no name that was there before.
+/// moves no name that was there before, and neither does a dependency it adds
+/// on one line, `h = { path = "h" }`.
 fn manifest_edit_moves_names(file: &ChangedFile) -> bool {
     let added = file.removed_lines.is_empty() && file.added_lines.iter().any(|line| line.line == 1);
     let header = |text: &str| text.trim_start().starts_with('[');
+    let names = |text: &str| {
+        ["path", "package", "name", "edition"]
+            .iter()
+            .any(|key| sets_key(text, key))
+    };
+    let first_key = |text: &str| -> Option<String> {
+        let (key, _) = text.split_once(['=', '.'])?;
+        Some(key.trim().trim_matches(['"', '\'']).to_string())
+    };
+    let new_dependency = |text: &str| {
+        text.split_once('{').is_some_and(|(key, _)| !names(key))
+            && file
+                .removed_lines
+                .iter()
+                .all(|line| first_key(&line.text) != first_key(text))
+    };
     !added
         && (file.removed_lines.iter().any(|line| header(&line.text))
-            || file
-                .added_lines
-                .iter()
-                .chain(&file.removed_lines)
-                .any(|line| {
-                    line.text.trim_start().starts_with("[lib")
-                        || ["path", "package", "name", "edition"]
-                            .iter()
-                            .any(|key| sets_key(&line.text, key))
-                }))
+            || file.removed_lines.iter().any(|line| names(&line.text))
+            || file.added_lines.iter().any(|line| {
+                line.text.trim_start().starts_with("[lib")
+                    || (names(&line.text) && !new_dependency(&line.text))
+            }))
 }
 
 /// Whether `line` holds `key =`, bare, quoted or as the end of a dotted key.
@@ -155,18 +171,30 @@ impl FreeOwnerBinding<'_> {
         if !edited.complete || edited.manifest_moves_names {
             return false;
         }
-        let Some(FollowedRoute { modules, names }) = self.lookups(index, syntax) else {
+        let Some(FollowedRoute { modules, names }) = self.lookups(test, index, syntax) else {
             return false;
         };
         let test_root = composed_root(&test.file, index);
         modules.iter().all(|(file, stack)| {
-            // A module of an integration test. A binary's own modules are not:
-            // its unit tests stand beside what they test.
-            if under_tests_dir(file) && composed_root(file, index) == test_root {
+            // A module of an integration test. A module of a binary or of the
+            // library is not: its unit tests stand beside what they test.
+            if under_tests_dir(&test.file)
+                && under_tests_dir(file)
+                && composed_root(file, index) == test_root
+            {
                 return true;
             }
             let path = normalize_path(file);
             if edited.moved_in.contains(&path) {
+                return false;
+            }
+            // `#[path = "y.rs"]` in `m.rs` and in `m/mod.rs` are two files.
+            if edited.respelled.contains(&path)
+                && index.files().get(file).is_none_or(|facts| {
+                    let masked = mask_comments_and_strings(&facts.data().source);
+                    !whole_word_offsets(&masked, "path").is_empty()
+                })
+            {
                 return false;
             }
             let Some(changed) = edited.by_path.get(&path) else {
@@ -196,7 +224,12 @@ impl FreeOwnerBinding<'_> {
     /// root, and the names looked up in them: the owner's, and those of the
     /// modules. No module on the way is renamed, so the names are the same
     /// wherever they are looked up.
-    fn lookups(&self, index: &RustIndex, syntax: &OwnerPinSyntax) -> Option<FollowedRoute> {
+    fn lookups(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> Option<FollowedRoute> {
         let route = self.route.borrow();
         let mut names = route.names.clone();
         names.insert(strip_raw(self.name).to_string());
@@ -204,6 +237,18 @@ impl FreeOwnerBinding<'_> {
         let nesting =
             syntax.item_nesting(index, self.owner_file, self.name, self.owner_start_line)?;
         modules.insert((self.owner_file.clone(), nesting.modules));
+        // A `#[test]` in a module that product code shares.
+        if !under_tests_dir(&test.file) {
+            let source: &str = &index.files().get(&test.file)?.data().source;
+            let scopes = syntax.file_scopes(index, &test.file)?;
+            let stack = scopes.scope_of_test(source, test)?.stack.clone();
+            let context = index.execution_context(&test.file)?;
+            if !context.edges.iter().any(|edge| edge.requires_test)
+                && !stands_in_test_module(source, &stack)
+            {
+                modules.insert((test.file.clone(), stack));
+            }
+        }
         let files: BTreeSet<PathBuf> = modules.iter().map(|(file, _)| file.clone()).collect();
         for file in &files {
             for edge in index.execution_context(file)?.edges {
@@ -225,6 +270,31 @@ impl FreeOwnerBinding<'_> {
     }
 }
 
+/// Whether a module around the items of `stack` is built only for tests.
+fn stands_in_test_module(source: &str, stack: &[String]) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let tree = parse.tree();
+    (0..stack.len()).any(|depth| {
+        direct_items(&tree, &stack[..depth])
+            .into_iter()
+            .flatten()
+            .any(|item| {
+                let ast::Item::Module(module) = item else {
+                    return false;
+                };
+                module
+                    .name()
+                    .is_some_and(|name| strip_raw(name.text()) == stack[depth])
+                    && module.attrs().any(|attribute| {
+                        let text = spelled(attribute.syntax()).replace(' ', "");
+                        text == "#[cfg(test)]" || text.starts_with("#[cfg(all(test,")
+                    })
+            })
+    })
+}
+
 /// What in the module `stack` of `source` can give one of `names`: the
 /// imports, modules and other items of the name, every glob import and
 /// `extern crate`, and, beside a glob, what may write an item unseen. None
@@ -234,18 +304,16 @@ fn name_sources(source: &str, stack: &[String], names: &BTreeSet<String>) -> Opt
     let items = direct_items(&parse.tree(), stack)?;
     let mut found: Vec<String> = Vec::new();
     let mut globs = false;
+    // A name that was private is one the old crate did not hand out, and then the
+    // test did not build, so visibility is left out.
     for item in &items {
         let header = |what: String| {
-            let visibility = ast::AnyHasVisibility::cast(item.syntax().clone())
-                .and_then(|item| item.visibility())
-                .map(|visibility| spelled(visibility.syntax()))
-                .unwrap_or_default();
             let attributes: Vec<String> = item
                 .attrs()
                 .filter(|attribute| !attribute_is_inert_builtin(attribute))
                 .map(|attribute| spelled(attribute.syntax()))
                 .collect();
-            format!("{attributes:?} {visibility} {what}")
+            format!("{attributes:?} {what}")
         };
         match item {
             ast::Item::Use(import) => {

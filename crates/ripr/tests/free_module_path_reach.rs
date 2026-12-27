@@ -780,6 +780,19 @@ fn a_file_moved_onto_the_way_stays_undecided() -> Result<(), String> {
         )?;
         confirm(case, false, read)?;
     }
+    // `#[path]` starts at the file's folder, so the same text names another file.
+    let test = test_file("", "fx::m::y::scale(2)");
+    let repo = Repo::create(&[
+        ("tests/t.rs", &test),
+        ("src/lib.rs", "pub mod m;\n"),
+        ("src/m.rs", "#[path = \"y.rs\"]\npub mod y;\n"),
+        ("src/y.rs", TWIN),
+        ("src/m/y.rs", RATES_OLD),
+    ])?;
+    repo.write("src/rates.rs", RATES_OLD)?;
+    repo.write("src/m/y.rs", RATES_NEW)?;
+    repo.git(&["mv", "src/m.rs", "src/m/mod.rs"])?;
+    confirm("a moved file with a path in it", false, repo.exposed()?)?;
     // The other file name of the same module.
     let lib = [("src/lib.rs", "mod rates;\npub use rates::scale;\n")];
     let moved = ("src/rates.rs", "src/rates/mod.rs");
@@ -801,7 +814,33 @@ fn a_binarys_own_reexport_is_read_in_the_old_file() -> Result<(), String> {
         repo.write("src/main.rs", &main("rates"))?;
         confirm(before, wanted, repo.exposed()?)?;
     }
-    Ok(())
+    // The test and `main` share an import.
+    let main = |import: &str| {
+        format!(
+            "use fx::{import};\nfn main() {{ let _ = scale(1); }}\n#[test]\nfn scales() {{ assert_eq!(scale(2), 10); }}\n"
+        )
+    };
+    let lib = "pub mod rates;\npub mod tw;\npub use rates::scale;\n";
+    for (before, wanted) in [("tw::scale", false), ("scale", true)] {
+        let old = main(before);
+        let files = [
+            ("src/lib.rs", lib),
+            ("src/tw.rs", TWIN),
+            ("src/main.rs", &old),
+        ];
+        let repo = Repo::create(&files)?;
+        repo.write("src/main.rs", &main("scale"))?;
+        confirm("a shared import", wanted, repo.exposed()?)?;
+    }
+    // A library module that is kept under `tests/`.
+    let lib = "mod rates;\nmod tw;\n#[path = \"../tests/shared/api.rs\"]\npub mod api;\n#[cfg(test)]\nmod unit {\n    #[test]\n    fn scales() { assert_eq!(crate::api::scale(2), 10); }\n}\n";
+    let repo = Repo::create(&[
+        ("src/lib.rs", lib),
+        ("src/tw.rs", TWIN),
+        ("tests/shared/api.rs", "pub use crate::tw::scale;\n"),
+    ])?;
+    repo.write("tests/shared/api.rs", "pub use crate::rates::scale;\n")?;
+    confirm("a library module under tests/", false, repo.exposed()?)
 }
 
 #[test]
@@ -821,7 +860,12 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
     let mods = "mod rates;\nmod tw;\n";
     let named = format!("{mods}pub use rates::scale;\n");
     let glob = format!("{mods}pub use rates::*;\n");
-    let cases: [(&str, &str, String); 5] = [
+    let cases: [(&str, &str, String); 6] = [
+        (
+            "a module made public",
+            &named,
+            "pub mod rates;\nmod tw;\npub use rates::scale;\n".to_string(),
+        ),
         (
             "comments and layout",
             &named,
@@ -861,8 +905,10 @@ fn an_edit_that_leaves_the_name_alone_keeps_the_credit() -> Result<(), String> {
         )?;
         confirm(case, true, read)?;
     }
-    // An image and a manifest's description are on no path.
-    let described = format!("{CARGO_TOML}description = \"Names a path.\"\n");
+    // An image, a manifest's description and a new dependency are on no path.
+    let described = format!(
+        "{CARGO_TOML}description = \"Names a path.\"\n[dependencies]\nh = {{ path = \"h\" }}\n"
+    );
     let read = reading_after_edit(
         &[("src/lib.rs", &named), ("logo.png", "\0old")],
         &[("logo.png", "\0new"), ("Cargo.toml", &described)],
