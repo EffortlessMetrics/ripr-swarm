@@ -234,6 +234,12 @@ fn write_workspace_delta(
         // current change as unavailable, as it does outside a repository.
         fs::write(tree.join(".git"), "")
             .map_err(|err| format!("bound {label} snapshot tree: {err}"))?;
+        // The tree is removed when this snapshot ends, so no later run can
+        // read a cache written under it. Write none: a cache base that is
+        // never created is also never probed for tracked files, which Git
+        // cannot answer behind the empty `.git` (#21567). Cache files the
+        // revision itself commits are still refused and reported.
+        let _uncached = crate::atomic_file::CacheMutationSuppressed::under(&tree);
         let selected_root = if subtree.is_empty() {
             tree.clone()
         } else {
