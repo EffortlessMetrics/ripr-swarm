@@ -4473,9 +4473,9 @@ fn read_corpus_in_order<R: Send>(
         .map(|path| {
             cancellation::with_optional_token(token.as_ref(), || {
                 cancellation::checkpoint_typed()?;
-                let bytes = std::fs::read(root.join(path)).map_err(|err| {
-                    WorkerError::Failed(format!("read {} failed: {err}", path.display()))
-                })?;
+                let bytes = std::fs::read(root.join(path))
+                    .map_err(|err| format!("read {} failed: {err}", path.display()))
+                    .map_err(WorkerError::Failed)?;
                 Ok(digest(path, &bytes))
             })
         })
