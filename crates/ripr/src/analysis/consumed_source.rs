@@ -54,6 +54,7 @@ impl ConsumedRustSources {
     }
 
     /// Observe the raw bytes a preview (Python or TypeScript) adapter read.
+    #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
     pub(crate) fn record_preview(&mut self, path: &Path, bytes: &[u8]) {
         observe(
             &mut self.preview_paths,
