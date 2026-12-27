@@ -848,13 +848,10 @@ fn run_workspace_cargo_metadata(workspace_root: &Path) -> Option<MetadataState> 
         // manifests cannot be laid out the ones on disk are the better answer.
         return probe_cargo_metadata(workspace_root, None);
     };
-    let answer = probe_cargo_metadata(workspace_root, Some(&head));
-    if answer.is_none() && !head.manifests_differ {
-        // The copy sits elsewhere, so a toolchain chosen for this directory
-        // does not reach it.
-        return probe_cargo_metadata(workspace_root, None);
-    }
-    answer
+    // A toolchain chosen for this directory does not reach the copy, so Cargo
+    // can refuse it there and answer here.
+    probe_cargo_metadata(workspace_root, Some(&head))
+        .or_else(|| probe_cargo_metadata(workspace_root, None))
 }
 
 /// The probe behind [`run_workspace_cargo_metadata`], in the copy `head` or in

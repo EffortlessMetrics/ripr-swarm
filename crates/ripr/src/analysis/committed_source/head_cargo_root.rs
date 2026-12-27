@@ -43,9 +43,6 @@ pub(crate) struct HeadCargoRoot {
     path: PathBuf,
     /// The analysis root the copy stands for, in the spelling Cargo reports.
     analysed: PathBuf,
-    /// Whether a manifest or another Cargo file is uncommitted. When none is,
-    /// a refusal in the copy is about the copy's place, not the commit.
-    pub(crate) manifests_differ: bool,
 }
 
 impl Drop for HeadCargoRoot {
@@ -109,32 +106,25 @@ impl CommittedSourceOverlay {
     /// Whether a file `cargo metadata` reads differs from `HEAD`, or a source
     /// it could take for a target was added or removed.
     fn cargo_layout_differs(&self) -> bool {
-        self.manifests_differ()
+        // A name of any kind can be a link to a directory.
+        (self.entries.keys())
+            .chain(&self.ignored.files)
+            .chain(&self.ignored.links)
+            .any(|path| cargo_reads(path) || self.root.join(path).is_dir())
             || (self.entries.iter()).any(|(path, content)| {
                 path.ends_with(".rs") && (content.is_none() || !self.root.join(path).exists())
             })
-            || (self.ignored.files.iter()).any(|path| path.ends_with(".rs"))
-            || (self.ignored.links.iter())
-                .any(|path| path.ends_with(".rs") || self.root.join(path).is_dir())
-            || (self.uncommitted_directories()).any(|path| {
-                path.split('/')
-                    .any(|part| matches!(part, "src" | "tests" | "examples" | "benches"))
-            })
+            || (self.ignored.files.iter())
+                .chain(&self.ignored.links)
+                .any(|path| path.ends_with(".rs"))
+            || (self.ignored.directories.iter())
+                .chain(&self.ignored.nested_repositories)
+                .any(|path| {
+                    (path.split('/')).any(|part| {
+                        matches!(part, ".cargo" | "src" | "tests" | "examples" | "benches")
+                    }) || self.root.join(path).join("Cargo.toml").exists()
+                })
             || member_glob_meets_a_new_directory(&self.root, |key| self.holds_files_in(key))
-    }
-
-    fn manifests_differ(&self) -> bool {
-        (self.entries.keys())
-            .chain(&self.ignored.files)
-            .any(|path| cargo_reads(path))
-            || (self.uncommitted_directories()).any(|path| {
-                path.split('/').any(|part| part == ".cargo")
-                    || self.root.join(path).join("Cargo.toml").exists()
-            })
-    }
-
-    fn uncommitted_directories(&self) -> impl Iterator<Item = &String> {
-        (self.ignored.directories.iter()).chain(&self.ignored.nested_repositories)
     }
 }
 
@@ -278,7 +268,6 @@ fn build(overlay: &CommittedSourceOverlay) -> Option<HeadCargoRoot> {
         path,
         owned,
         analysed: crate::analysis::plain_drive_verbatim_path(root, cfg!(windows)),
-        manifests_differ: overlay.manifests_differ(),
     };
     for (relative, bytes) in contents {
         // A tree entry never climbs, but nothing here should rest on that.
@@ -319,13 +308,15 @@ fn private_directory() -> Option<PathBuf> {
             .map_or(0, |elapsed| elapsed.as_nanos())
     );
     let caches = home::home_dir().map(|home| home.join(".cache"));
-    if let Some(caches) = caches.as_ref().filter(|path| path.is_absolute()) {
-        let _ = std::fs::create_dir(caches);
-    }
     [Some(std::env::temp_dir()), caches]
         .into_iter()
         .flatten()
-        .filter_map(|base| base.canonicalize().ok())
+        .filter_map(|base| {
+            if base.is_absolute() && base.ends_with(".cache") {
+                let _ = create_private(&base);
+            }
+            base.canonicalize().ok()
+        })
         .find_map(|base| {
             let owned =
                 crate::analysis::plain_drive_verbatim_path(&base, cfg!(windows)).join(&name);

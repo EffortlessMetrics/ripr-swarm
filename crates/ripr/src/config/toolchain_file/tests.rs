@@ -24,6 +24,12 @@ fn toolchain_path_pins_are_found_at_the_nearest_toolchain_file() -> std::io::Res
             "[toolchain]\npath = \"/proc/self/cwd/tc\"\n",
         )?;
         let pinned_from_member = nearest_toolchain_path_pin(&member);
+        // An uncommitted pin still names a program to run (#21936).
+        use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+        let text = Some(b"[toolchain]".as_slice());
+        let head = CommittedSourceOverlay::from_entries(&dir, [("rust-toolchain.toml", text)]);
+        let uncommitted = with_overlay(Some(head.into()), || nearest_toolchain_path_pin(&member));
+        assert_eq!(uncommitted, pinned_from_member);
         std::fs::write(
             member.join("rust-toolchain.toml"),
             "[toolchain]\nchannel = \"stable\"\n",

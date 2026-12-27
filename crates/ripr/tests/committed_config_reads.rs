@@ -297,6 +297,10 @@ fn a_new_directory_under_a_member_glob_is_no_member_of_the_commit() -> Result<()
         let parent = parent.parent().ok_or("no parent")?;
         std::fs::remove_dir(parent).map_err(|error| error.to_string())?;
     }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("app/src", repo.root.join("crates/new.js"))
+        .map_err(|error| error.to_string())?;
+    assert_eq!(repo.findings("--committed")?, clean, "a link");
     Ok(())
 }
 

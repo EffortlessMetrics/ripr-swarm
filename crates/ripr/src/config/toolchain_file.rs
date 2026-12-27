@@ -73,7 +73,9 @@ fn is_special_file(file: &Path) -> bool {
 /// Fail closed: an unreadable file, or a legacy one-line file that looks like
 /// a path rather than a channel name, is treated as a path pin.
 fn names_toolchain_path(file: &Path) -> bool {
-    let Ok(text) = crate::bounded_input::read_metadata_toml(file) else {
+    use crate::bounded_input::{MAX_METADATA_TOML_BYTES, read_metadata_toml_with_limit};
+    // rustup obeys the file on disk, whatever `HEAD` holds (#21936).
+    let Ok(text) = read_metadata_toml_with_limit(file, MAX_METADATA_TOML_BYTES) else {
         return true;
     };
     match toml::from_str::<toml::Value>(&text) {

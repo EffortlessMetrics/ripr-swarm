@@ -208,7 +208,8 @@ impl CommittedSourceOverlay {
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
             parent_snapshot_config_changed: false,
-            head_regular_files: OnceLock::new(),
+            // The fixture may sit inside a repository that does not track it.
+            head_regular_files: OnceLock::from(None),
             head_cargo_root: OnceLock::new(),
             unsupported_head: BTreeSet::new(),
             entries: entries
