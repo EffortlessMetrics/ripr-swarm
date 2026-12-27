@@ -370,34 +370,41 @@ fn pilot_answers_for_the_comparison_the_start_makes() -> Result<(), String> {
             "pub fn fee(w: u32) -> u32 {{\n    if w {op} 50 {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w)\n}}\n"
         )
     };
-    let check =
-        |repo: &Repo, base: Option<&str>, line: u64, eligible: bool| -> Result<(), String> {
-            let mut args = vec!["pilot", "--root", "."];
-            args.extend(base.iter().flat_map(|base| ["--base", base]));
-            repo.ripr(&args)?;
-            let text = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.json"))
-                .map_err(|e| e.to_string())?;
-            let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            let fee = json["top_actionable_seams"]
-                .as_array()
-                .and_then(|rows| rows.iter().find(|row| row["line"] == line))
-                .ok_or_else(|| format!("no row for fee: {json:#}"))?;
-            assert_eq!(fee["repair_eligible"], eligible, "{base:?}: {fee:#}");
-            let seam = fee["seam_id"].as_str().ok_or("no seam id")?;
-            let args = [
-                "agent",
-                "repair",
-                "--root",
-                ".",
-                "--seam-id",
-                seam,
-                "--phase",
-                "before",
-            ];
-            let (code, out) = repo.ripr_status(&args)?;
-            assert_eq!(code == Some(0), eligible, "{base:?}: {out}");
-            Ok(())
-        };
+    let check_env = |repo: &Repo,
+                     base: Option<&str>,
+                     line: u64,
+                     eligible: bool,
+                     env: &[(&str, &str)]|
+     -> Result<(), String> {
+        let mut args = vec!["pilot", "--root", "."];
+        args.extend(base.iter().flat_map(|base| ["--base", base]));
+        repo.ripr_status_env(&args, env)?;
+        let text = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.json"))
+            .map_err(|e| e.to_string())?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let fee = json["top_actionable_seams"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["line"] == line))
+            .ok_or_else(|| format!("no row for fee: {json:#}"))?;
+        assert_eq!(fee["repair_eligible"], eligible, "{base:?}: {fee:#}");
+        let seam = fee["seam_id"].as_str().ok_or("no seam id")?;
+        let args = [
+            "agent",
+            "repair",
+            "--root",
+            ".",
+            "--seam-id",
+            seam,
+            "--phase",
+            "before",
+        ];
+        let (code, out) = repo.ripr_status(&args)?;
+        assert_eq!(code == Some(0), eligible, "{base:?}: {out}");
+        Ok(())
+    };
+    let check = |repo: &Repo, base: Option<&str>, line: u64, eligible: bool| {
+        check_env(repo, base, line, eligible, &[])
+    };
     let repo = || -> Result<Repo, String> {
         let repo = Repo::create(&src(">"), &src(">="), "#[test]\nfn other() {}\n")?;
         repo.git(&["branch", "-M", "main"])?;
@@ -427,6 +434,29 @@ fn pilot_answers_for_the_comparison_the_start_makes() -> Result<(), String> {
     // sees `fee` too.
     let wide = repo()?;
     check(&wide, Some("HEAD~2"), 2, true)?;
+
+    // Pilot's seam limit cuts one of two comparisons on the line. The start
+    // reads both, so check's finding names neither and the start works. With
+    // one comparison on the line, the same limit keeps the refusal.
+    let twins = |op: &str| {
+        format!(
+            "pub fn fee(w: u32, z: u32) -> u32 {{\n    if w {op} 50 && z > 9 {{ 7 }} else {{ 3 }}\n}}\n\npub fn total(w: u32) -> u32 {{\n    fee(w, w)\n}}\n"
+        )
+    };
+    let limit = [("RIPR_REPO_EXPOSURE_SEAM_LIMIT", "1")];
+    for (before, after, eligible) in [
+        (twins(">"), twins(">="), true),
+        (src(">"), src(">="), false),
+    ] {
+        let repo = Repo::create(&before, &after, "#[test]\nfn other() {}\n")?;
+        repo.git(&["branch", "-M", "main"])?;
+        repo.git(&["checkout", "-q", "-b", "feature"])?;
+        repo.git(&["branch", "-f", "main", "HEAD~1"])?;
+        repo.write("README.md", "notes\n")?;
+        repo.git(&["add", "README.md"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "notes"])?;
+        check_env(&repo, Some("HEAD~1"), 2, eligible, &limit)?;
+    }
     Ok(())
 }
 

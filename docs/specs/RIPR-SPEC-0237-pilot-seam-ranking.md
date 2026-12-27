@@ -285,7 +285,10 @@ a test reaches the seam; the start refuses then too, so the seam reads the same.
 `repair_command` for the seam. The changed line can be another line of the
 function than the seam's own. Pilot runs check for this only when some unreached
 seam passes every other gate but configuration and, without `--base`, there is a
-change. A check that does
+change. When the
+inventory seam limit cut seams, pilot reads every seam beside a refused one first,
+because a finding that names two seams refuses neither. A read that does not finish
+leaves the offer. A check that does
 not finish inside pilot's deadline leaves the offer as it was, and the start's own
 refusal decides.
 

@@ -470,6 +470,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // cut seams; they count as analyzed. A failed or late classification
     // never fails pilot: the seam-limit caveat on the change stays.
     let change_started = Instant::now();
+    let inventory_was_cut = inventory_limit_info.is_some();
     let change_classification = classify_change_past_seam_limit(
         &input.root,
         &config,
@@ -607,11 +608,34 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     };
     let refused_starts =
         start_check_findings.map_or_else(std::collections::BTreeSet::new, |findings| {
-            crate::app::task_first::seams_check_refuses_to_start(
+            let refused = crate::app::task_first::seams_check_refuses_to_start(
                 &classified,
                 output::pilot::offers_unreached_start,
                 &findings,
+                &classified,
+            );
+            if refused.is_empty() || !inventory_was_cut {
+                return refused;
+            }
+            // The start reads the whole inventory, where a second seam on the
+            // line can leave the finding naming neither. Without those seams
+            // the refusal is not established, so the offer stays.
+            seams_beside(
+                &input.root,
+                &config,
+                classified
+                    .iter()
+                    .filter(|entry| refused.contains(entry.seam.id().as_str())),
+                spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
             )
+            .map_or_else(std::collections::BTreeSet::new, |beside| {
+                crate::app::task_first::seams_check_refuses_to_start(
+                    &classified,
+                    |entry| refused.contains(entry.seam.id().as_str()),
+                    &findings,
+                    &beside,
+                )
+            })
         });
     let current_change = current_change
         .with_check_reads_open(check_reads_open)
@@ -1038,6 +1062,69 @@ fn classify_change_past_seam_limit(
             Err(error) => Err(error),
         },
     )
+}
+
+/// Every seam that shares a line with one of `entries`, those the inventory
+/// seam limit cut included (#22136), under the `remaining_ms` left of pilot's
+/// deadline. `None` when they could not all be read, which is reported on
+/// stderr even under `--quiet`.
+fn seams_beside<'a>(
+    root: &Path,
+    config: &RiprConfig,
+    entries: impl Iterator<Item = &'a analysis::ClassifiedSeam>,
+    remaining_ms: u64,
+) -> Option<Vec<analysis::ClassifiedSeam>> {
+    let lines = |seam: &analysis::seams::RepoSeam| {
+        seam.span()
+            .map_or((seam.display_line(), seam.display_line()), |span| {
+                (span.start_line, span.end_line)
+            })
+    };
+    let mut spots = std::collections::BTreeMap::<PathBuf, Vec<(usize, usize)>>::new();
+    for entry in entries {
+        let file = entry.seam.file();
+        spots
+            .entry(file.strip_prefix(root).unwrap_or(file).to_path_buf())
+            .or_default()
+            .push(lines(&entry.seam));
+    }
+    let files = spots.keys().cloned().collect::<Vec<_>>();
+    let (task_root, config) = (root.to_path_buf(), config.clone());
+    let result = if remaining_ms == 0 {
+        Ok(PilotAnalysisResult::TimedOut)
+    } else {
+        run_pilot_analysis_with_timeout(
+            remaining_ms,
+            None,
+            || {},
+            move || {
+                analysis::classify_seams_in_files_at_with_config(
+                    &task_root,
+                    &config,
+                    &files,
+                    &files,
+                    &|seam| {
+                        let (start, end) = lines(seam);
+                        let file = seam.file();
+                        spots
+                            .get(file.strip_prefix(&task_root).unwrap_or(file))
+                            .is_some_and(|spots| {
+                                spots.iter().any(|(from, to)| start <= *to && *from <= end)
+                            })
+                    },
+                )
+            },
+        )
+    };
+    match result {
+        Ok(PilotAnalysisResult::Complete(report)) => Some(report.classified),
+        Ok(PilotAnalysisResult::TimedOut) | Err(_) => {
+            eprintln!(
+                "ripr pilot: could not read every gap beside a changed one within its deadline, so a printed repair command may still refuse"
+            );
+            None
+        }
+    }
 }
 
 /// The change's diff-only files (#6944), under the `remaining_ms` left of
