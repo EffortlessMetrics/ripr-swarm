@@ -297,9 +297,8 @@ is enforced and verified. Never emit unconditional/skipped required success or
 allow cheap admission to authorize a direct merge. Recheck current review and
 eligibility before G's final required result; unchanged H can acquire a blocker.
 
-Start native canaries with build concurrency 1, one-entry landing, squash and
-all entries required to pass. These are bootstrap settings, not a universal
-throughput ceiling. Merge limits do not batch builds. Tune from measured first-G
+The queue (ruleset `main`) builds up to 5 entries, squashes and requires all
+entries to pass. Merge limits do not batch builds. Tune from measured first-G
 pass rate, invalidations, queue age, capacity and cost per accepted change.
 
 On December 5, 2026, the owner authorized setting the build depth to 5, down
@@ -420,6 +419,15 @@ exact reviewed head immediately before issuing it:
    surfaces where that shape is valid, and prove it hides no unrelated drift.
    `VERIFY_CONFIDENCE_SPLIT_MIGRATIONS` is the installed example (#17363); do
    not widen one into a generic line rewriter without a second use.
+   A wording PR that only adds a per-fixture line no old text can stand for
+   uses an inserted-line rule (`INSERTED_LINE_MIGRATIONS`, #20283): the exact
+   label that opens the new line and the exact line it must directly follow,
+   on `human.txt` only. It never applies to a golden that already carries
+   the line, so blessed fixtures keep pinning its values. Unlike the rules
+   above it does hide drift in the inserted line itself for goldens not yet
+   re-blessed (any text after the label, no line, or a line where there
+   should be none), so the wording PR blesses a representative set and the
+   sweep follows promptly.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input

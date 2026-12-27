@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a related test with a `skipif` (or another activation mark) no longer turns a whole function's findings into "cannot tell" when that test reaches the changed code only through a helper or another link that lends no assertion. If it ran it would change nothing, so the findings keep the reading of the active tests. A marked test that calls the changed function directly still keeps the limit (#17646).
