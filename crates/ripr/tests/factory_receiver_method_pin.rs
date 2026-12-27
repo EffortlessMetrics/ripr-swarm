@@ -840,6 +840,11 @@ fn a_same_file_helper_another_item_may_replace_is_not_credited() -> Result<(), S
             "mod helpers {\n    use super::Duration;\n    pub fn built() -> Duration {\n        Duration::new()\n    }\n}\n#[cfg(test)]\nuse helpers::built;\n",
             "    use super::*;\n",
         ),
+        // Attributes that no macro can stand for.
+        (
+            "#[cfg_attr(coverage_nightly, coverage(off))]\n#[rustfmt::skip]\nmod helpers {\n    use super::Duration;\n    pub fn built() -> Duration {\n        Duration::new()\n    }\n}\n#[cfg_attr(unix, doc(hidden))]\nuse helpers::built;\n",
+            "    use super::*;\n",
+        ),
     ] {
         let library = format!(
             "{above}\n#[cfg(test)]\nmod tests {{\n{tests}\n    #[test]\n    fn reads_the_answer() {{\n        let _ = Duration::new().is_zero();\n        assert_eq!(built().is_zero(), true);\n    }}\n}}\n"

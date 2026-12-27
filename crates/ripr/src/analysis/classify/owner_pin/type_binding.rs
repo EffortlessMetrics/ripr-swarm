@@ -310,12 +310,10 @@ impl NameWalk<'_> {
             let at_top =
                 node.parent().and_then(|list| list.parent()).as_ref() == Some(body.syntax());
             let unread = import_is_unread(&ast::Item::Use(item.clone()));
-            if unread || !globs.is_empty() {
+            if unread || !globs.is_empty() || may_be_rewritten(&item) {
                 return None;
             }
-            if !bindings.is_empty()
-                && (!at_top || has_cfg_that_may_drop(&item) || may_be_rewritten(&item))
-            {
+            if !bindings.is_empty() && (!at_top || has_cfg_that_may_drop(&item)) {
                 return None;
             }
             found.extend(bindings.into_iter().cloned());
@@ -372,17 +370,18 @@ impl NameWalk<'_> {
             && composed_root(file, self.index) == composed_root(self.from.file, self.index)
     }
 
-    /// Whether every import of the called name in a module is dropped by nothing
-    /// but `#[cfg(test)]`, which holds wherever a test calls it.
-    fn imported_for_tests(self, items: &[ast::Item]) -> bool {
-        items.iter().all(|item| match item {
-            ast::Item::Use(item) if has_cfg_that_may_drop(item) => {
-                let paths = flattened_use_paths(&item.syntax().text().to_string());
-                let (bindings, _) = partition_name_uses(&paths, &self.declaration.name);
-                bindings.is_empty() || is_test_only(item)
-            }
-            _ => true,
-        })
+    /// Whether nothing drops an import of the called name that a module of
+    /// `file` holds, but `#[cfg(test)]` in the test's own crate.
+    fn imports_hold_for_the_test(self, items: &[ast::Item], file: &Path) -> bool {
+        self.declaration.kind == Kind::Function
+            && items.iter().all(|item| match item {
+                ast::Item::Use(item) if has_cfg_that_may_drop(item) => {
+                    let paths = flattened_use_paths(&item.syntax().text().to_string());
+                    let (bindings, _) = partition_name_uses(&paths, &self.declaration.name);
+                    bindings.is_empty() || (self.shares_the_test_build(file) && is_test_only(item))
+                }
+                _ => true,
+            })
     }
 
     /// Whether the item has the name and is not of the declaration's kind.
@@ -420,9 +419,7 @@ impl NameWalk<'_> {
         }
         let hops = hops.checked_sub(1)?;
         let (conditional, conditional_globs) = partition_name_uses(&scope.conditional_uses, name);
-        if !conditional.is_empty()
-            && !(self.shares_the_test_build(place.file) && self.imported_for_tests(&items))
-        {
+        if !conditional.is_empty() && !self.imports_hold_for_the_test(&items, place.file) {
             return None;
         }
         let source = self.index.files().get(place.file)?.data().source.as_ref();
@@ -784,16 +781,25 @@ fn is_test_only(item: &impl HasAttrs) -> bool {
 /// Whether an attribute of an import or a module may be a macro, which can put
 /// anything in its place.
 fn may_be_rewritten(item: &impl HasAttrs) -> bool {
-    item.attrs().any(|attr| {
-        let named = |known: &[&str]| {
-            attr.meta()
-                .and_then(|meta| meta.simple_name())
-                .is_some_and(|name| known.contains(&name.as_str()))
-        };
-        !named(&["cfg", "path", "macro_use"])
-            && !matches!(attr.meta(), Some(ast::Meta::CfgMeta(_)))
-            && !attribute_preserves_source_items(&attr.syntax().text().to_string())
-    })
+    item.attrs()
+        .any(|attr| attr.meta().is_none_or(|meta| meta_may_rewrite(&meta)))
+}
+
+fn meta_may_rewrite(meta: &ast::Meta) -> bool {
+    if let ast::Meta::CfgAttrMeta(conditional) = meta {
+        return conditional.metas().any(|meta| meta_may_rewrite(&meta));
+    }
+    let text = meta.syntax().text().to_string();
+    let name = text
+        .split(['(', '=', '['])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    // Built-in attributes and tool attributes, which no macro can stand for.
+    let known = matches!(name, "cfg" | "path" | "macro_use" | "coverage")
+        || name.starts_with("rustfmt::")
+        || name.starts_with("clippy::");
+    !known && !attribute_preserves_source_items(&format!("#[{text}]"))
 }
 
 fn import_may_be_rewritten(item: &ast::Item) -> bool {
