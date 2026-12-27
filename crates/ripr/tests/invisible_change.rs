@@ -2733,3 +2733,81 @@ fn a_wrapper_zero_is_not_read_as_a_zero_product_and_borrowed_rows_are_read() -> 
     }
     Ok(())
 }
+
+// #21148: a bare `-> bool` owner tested by a table of rows is folded at each
+// row under its parameters' one shared integer width, as a wrapped boolean
+// payload is (#16400).
+
+const MULTIPLE: &str = "pub fn f(n: i32) -> bool {\n    n % 5 == 0\n}\n";
+const MULTIPLE_OLD: &str = "    n % 10 == 0";
+
+fn multiple_test(body: &str) -> String {
+    format!("use invisible::f;\n\n#[test]\nfn holds() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_bool_owner_whose_table_rows_agree_on_both_versions_does_not_expose_the_change()
+-> Result<(), String> {
+    for body in [
+        "    for (input, want) in [(9, false), (10, true)] {\n        assert_eq!(f(input), want);\n    }",
+        "    for input in [11, 6] {\n        assert_eq!(f(input), false);\n    }",
+        "    assert!(f(11) == false);",
+        "    assert_eq!(f(9), false);\n    assert_eq!(f(10), true);",
+    ] {
+        let findings = findings(MULTIPLE, MULTIPLE_OLD, &multiple_test(body))?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{body}: {finding:?}"
+        );
+    }
+    // `n > 4 || n < 10` and `n > 4 && n < 10` agree at 5 and 9.
+    let findings = findings(
+        "pub fn f(n: i32) -> bool {\n    n > 4 && n < 10\n}\n",
+        "    n > 4 || n < 10",
+        &multiple_test("    assert_eq!(f(5), true);\n    assert_eq!(f(9), true);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_bool_owner_row_that_separates_the_versions_keeps_the_credit() -> Result<(), String> {
+    // `15 % 10 == 0` is false and `15 % 5 == 0` is true.
+    for body in [
+        "    for (input, want) in [(9, false), (15, true)] {\n        assert_eq!(f(input), want);\n    }",
+        "    assert_eq!(f(15), true);",
+        "    assert!(f(15));",
+    ] {
+        let findings = findings(MULTIPLE, MULTIPLE_OLD, &multiple_test(body))?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+    }
+    // Parameters of two widths leave no one guard, so the bool stays unread.
+    let findings = findings(
+        "pub fn f(n: i32, m: u8) -> bool {\n    n % 5 == m as i32\n}\n",
+        "    n % 10 == m as i32",
+        &multiple_test("    assert_eq!(f(11, 0), false);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_bool_method_reading_a_narrower_field_is_not_read_at_the_parameters_width() -> Result<(), String>
+{
+    // `limit` is a `u8`: `100 + 200` overflows, so the old version panics and
+    // the test notices the edit. At the width of `n` both versions are true.
+    let reads_field = findings_at(
+        "pub struct Meter {\n    pub limit: u8,\n}\n\nimpl Meter {\n    pub fn over(&self, n: i32) -> bool {\n        self.limit > 5 && n > 0\n    }\n}\n",
+        7,
+        "        self.limit + 200 > 5 && n > 0",
+        "use invisible::Meter;\n\n#[test]\nfn holds() {\n    assert_eq!(Meter { limit: 100 }.over(1), true);\n}\n",
+    )?;
+    let finding = return_value(&reads_field)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
