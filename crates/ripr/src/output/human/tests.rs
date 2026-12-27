@@ -2322,6 +2322,56 @@ fn untied_strong_oracle_finding_renders_at_note_severity() {
     }
 }
 
+/// #20570: when ripr could not follow the related test's own check, the digest
+/// says it could not tell. It keeps "does not observe" for a check it did read,
+/// and a finding whose reach is not established keeps that reason.
+#[test]
+fn weak_hint_says_could_not_tell_only_when_the_check_was_unread() {
+    use crate::output::gap_vocabulary::{
+        EXISTING_CHECK_UNREAD_SENTENCE, MISSING_DISCRIMINATOR_SENTENCE,
+    };
+    let digest = |finding: &Finding| {
+        super::sections::render_finding_digest_with_config(
+            finding,
+            &RiprConfig::default(),
+            Path::new("."),
+        )
+    };
+    let mut read = sample_finding();
+    read.class = ExposureClass::WeaklyExposed;
+    read.ripr.reveal.discriminate.state = StageState::Weak;
+    let rendered = digest(&read);
+    assert!(
+        rendered.contains(MISSING_DISCRIMINATOR_SENTENCE),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE),
+        "{rendered}"
+    );
+
+    for line in [
+        format!(
+            "{}line_shape_unrecognised",
+            crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+        ),
+        "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at test/a.test.ts:19"
+            .to_string(),
+        "typescript_limitation_sample: typescript_match_object_scalar_unresolved at test/a.test.ts:19"
+            .to_string(),
+    ] {
+        let mut unread = read.clone();
+        unread.evidence.push(line);
+        let rendered = digest(&unread);
+        assert!(rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE), "{rendered}");
+        assert!(!rendered.contains(MISSING_DISCRIMINATOR_SENTENCE), "{rendered}");
+
+        unread.ripr.reach.state = StageState::Weak;
+        let rendered = digest(&unread);
+        assert!(!rendered.contains(EXISTING_CHECK_UNREAD_SENTENCE), "{rendered}");
+    }
+}
+
 /// #15336: the `State:` words follow the selected finding's reach, and
 /// the first-run legend (the same render `--legend` forces), the repeat
 /// pointer and the `human-full` `Terms:` line never say these buckets
@@ -4726,6 +4776,32 @@ fn default_text_plain_words_cover_only_the_two_fixed_forms() {
     assert_eq!(
         super::evidence_lines::plain_default_missing("No strong discriminator was detected"),
         "No strong assertion was detected"
+    );
+    // #11619: the error-path entry and the TypeScript and Python adapter
+    // advice say what a test asserts on the default screen.
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "No exact error variant discriminator was detected"
+        ),
+        "No assertion of the exact error variant was detected"
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "replace or augment the truthiness check with an exact-value assertion for the changed discriminator before routing"
+        ),
+        "replace or augment the truthiness check with an exact-value assertion for the changed value before routing"
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "cannot inspect the helper body or determine whether it already observes the changed discriminator."
+        ),
+        "cannot inspect the helper body or determine whether it already checks the changed value."
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "cannot prove whether the generated cases include the changed discriminator."
+        ),
+        "cannot prove whether the generated cases include the changed value."
     );
     assert_eq!(
         super::evidence_lines::plain_default_missing(
@@ -9098,7 +9174,7 @@ fn render_emits_preview_disclosure_when_typescript_files_in_scope() {
         "expected advisory note; got:\n{rendered}"
     );
     assert!(
-        rendered.contains("NOT a clean Rust-grade result"),
+        rendered.contains("not an all-clear"),
         "expected honesty note; got:\n{rendered}"
     );
 }
@@ -9298,7 +9374,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
         "expected python preview disclosure; got:\n{rendered}"
     );
     assert!(
-        rendered.contains("NOT a clean Rust-grade result"),
+        rendered.contains("not an all-clear"),
         "expected honesty note; got:\n{rendered}"
     );
 
@@ -9311,7 +9387,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
     let rendered = render(&with_finding);
     assert!(
         rendered.contains("3 Python files analyzed under preview support")
-            && rendered.contains("Treat its findings as advisory, not Rust-grade.")
+            && rendered.contains("Treat its findings as advisory.")
             && !rendered.contains("An empty result here"),
         "non-empty run must not carry the empty-result caveat; got:\n{rendered}"
     );
@@ -9353,7 +9429,7 @@ fn render_omits_preview_disclosure_for_pure_rust_scope() {
         "pure-Rust scope must not emit preview note; got:\n{rendered}"
     );
     assert!(
-        !rendered.contains("NOT a clean Rust-grade result"),
+        !rendered.contains("preview adapter") && !rendered.contains("not an all-clear"),
         "pure-Rust scope must not emit honesty note; got:\n{rendered}"
     );
 }
@@ -9455,7 +9531,7 @@ fn render_emits_singular_perl_disclosure_when_adapter_disabled() {
         "expected not-analyzed wording; got:\n{rendered}"
     );
     assert!(
-        rendered.contains("NOT a clean Rust-grade result"),
+        rendered.contains("not an all-clear"),
         "expected honesty note; got:\n{rendered}"
     );
     if cfg!(feature = "lang-perl") {

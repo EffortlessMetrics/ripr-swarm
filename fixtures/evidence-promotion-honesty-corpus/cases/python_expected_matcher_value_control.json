@@ -1,0 +1,23 @@
+{
+  "id": "python_expected_matcher_value_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_expected_matcher_value_control",
+  "vector": "expected_side_value_comparing_matcher_pins_the_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
