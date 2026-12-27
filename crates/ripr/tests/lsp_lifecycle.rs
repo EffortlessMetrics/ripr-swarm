@@ -2533,9 +2533,6 @@ mod publication_response_order;
 #[path = "lsp_lifecycle/incremental_differential.rs"]
 mod incremental_differential;
 
-#[path = "lsp_lifecycle/open_untracked_file.rs"]
-mod open_untracked_file;
-
 /// #14099: a file that is not open has no document-sync path. Deleting it
 /// outside the editor reaches the server only as a watched-file event, and
 /// the server must then retract the diagnostics it published for that file

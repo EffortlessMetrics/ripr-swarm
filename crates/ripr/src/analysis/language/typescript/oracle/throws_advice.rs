@@ -42,7 +42,9 @@ fn assertion_form(
         // `expect(...)` matchers: `toThrow`, and a promoted rejection
         // equality (`expect(...).rejects.toBe("x")`).
         (matcher, None) if matcher.starts_with("to") => ThrowsAdviceForm::Jest,
-        (matcher, Some(rendered)) if is_rendered_jest_matcher(matcher, rendered) => {
+        (matcher, Some(rendered))
+            if matcher.starts_with("to") && rendered.starts_with("expect(...).rejects.") =>
+        {
             ThrowsAdviceForm::Jest
         }
         ("throws" | "throwsAsync", Some(rendered))

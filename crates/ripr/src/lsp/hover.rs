@@ -254,18 +254,18 @@ pub(super) fn finding_hover_response_among(
 /// The removed findings among `others` that name an old-file line, as a
 /// bounded list. `None` when there are none, so an ordinary hover is unchanged.
 fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
-    let removed: Vec<(String, &Finding)> = others
+    let removed: Vec<(usize, &Finding)> = others
         .iter()
         .filter(|finding| finding.source_currentness.is_base_side())
-        .filter_map(|finding| finding.old_line_text().map(|old| (old, *finding)))
+        .filter_map(|finding| finding.base_line.map(|line| (line, *finding)))
         .collect();
     if removed.is_empty() {
         return None;
     }
     let mut lines = vec!["## Other removed code at this position".to_string()];
-    for (old, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
+    for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
-            "- {old}: {} ({}, finding {})",
+            "- old line {line}: {} ({}, finding {})",
             code_span(&finding.probe.expression),
             code_span(finding.class.as_str()),
             code_span(&finding.id)
@@ -961,8 +961,7 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         }
     }
 
-    // A finding in a JavaScript file names JavaScript, as `ripr explain` does.
-    crate::output::human::name_finding_language(finding, lines.join("\n"))
+    lines.join("\n")
 }
 
 fn fix_instruction_label(
@@ -2115,7 +2114,7 @@ mod plain_hover_summary_tests;
 mod witness_change_lines_tests;
 
 #[cfg(test)]
-mod related_test_row_tests;
+mod typescript_repair_hover_tests;
 
 #[cfg(test)]
-mod typescript_repair_hover_tests;
+mod related_test_row_tests;

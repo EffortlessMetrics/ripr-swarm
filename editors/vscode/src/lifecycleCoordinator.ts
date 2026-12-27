@@ -82,9 +82,6 @@ export class ExtensionLifecycleCoordinator {
   // Tracks ownership of a successfully started session so terminal stop does
   // not stop a session twice when it supersedes a restart already in stop().
   private sessionRunning = false;
-  // The restart whose replacement start() has begun, and so may already have
-  // read the settings it launches with.
-  private replacementStartGeneration: number | undefined;
 
   constructor(private readonly waitFor: LifecycleWait = waitForLifecyclePromise) {}
 
@@ -129,16 +126,9 @@ export class ExtensionLifecycleCoordinator {
     });
   }
 
-  /**
-   * Replace the session. A request made while another restart is under way
-   * shares it, except when settings changed after that restart's replacement
-   * began to start: it may have launched with the old values, so one more
-   * restart follows it.
-   */
   restart(
     currentController: LifecycleController | undefined,
-    settleBudgetMs = DEFAULT_LIFECYCLE_SETTLE_BUDGET_MS,
-    options: { settingsChanged?: boolean } = {}
+    settleBudgetMs = DEFAULT_LIFECYCLE_SETTLE_BUDGET_MS
   ): Promise<void> {
     if (!currentController) {
       return Promise.resolve();
@@ -148,9 +138,7 @@ export class ExtensionLifecycleCoordinator {
     }
 
     const current = this.currentOperation;
-    if (this.desiredState === 'running' && current?.kind === 'restart' && (
-      !options.settingsChanged || this.replacementStartGeneration !== current.generation
-    )) {
+    if (this.desiredState === 'running' && current?.kind === 'restart') {
       return current.promise;
     }
 
@@ -171,7 +159,6 @@ export class ExtensionLifecycleCoordinator {
       // There is no await between the final generation check and start(), so a
       // later stop cannot interleave after the check but before replacement
       // startup begins.
-      this.replacementStartGeneration = generation;
       await this.startController(currentController);
     });
   }

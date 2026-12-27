@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::analysis_outcome::{
@@ -166,9 +165,6 @@ pub(crate) struct ParsedDiff {
     pub(crate) renamed_file_count: usize,
     pub(crate) pure_rename_file_count: usize,
     pub(crate) pure_rename_paths: Vec<PathBuf>,
-    /// #18014: new path to old path for each file the diff states as renamed
-    /// (`rename from`/`rename to` agreeing with the section header).
-    pub(crate) renamed_from: BTreeMap<PathBuf, PathBuf>,
     /// #15121: destinations of `copy from`/`copy to` sections, pure or
     /// edited. A copy leaves its source in place, so every line of the
     /// destination is new code the patch does not carry; the diff intake
@@ -484,9 +480,6 @@ mod parser_state {
         pure_rename_counted: bool,
         pure_rename_file_count: usize,
         pure_rename_paths: Vec<PathBuf>,
-        /// #18014: see `ParsedDiff::renamed_from`. `None` marks a new path two
-        /// sections claim from different old paths, which names neither.
-        renamed_from: BTreeMap<PathBuf, Option<PathBuf>>,
         copy_from_path: Option<PathBuf>,
         copy_destination_paths: Vec<PathBuf>,
         /// Set while an n-way (`@@@`) hunk body is being skipped. Cleared at the
@@ -623,14 +616,6 @@ mod parser_state {
 
         pub(super) fn pure_rename_paths(&self) -> Vec<PathBuf> {
             self.pure_rename_paths.clone()
-        }
-
-        /// The old path of each file the diff states as renamed (#18014).
-        pub(super) fn renamed_from(&self) -> BTreeMap<PathBuf, PathBuf> {
-            self.renamed_from
-                .iter()
-                .filter_map(|(new, old)| Some((new.clone(), old.clone()?)))
-                .collect()
         }
 
         pub(super) fn copy_destination_paths(&self) -> Vec<PathBuf> {
@@ -813,14 +798,6 @@ mod parser_state {
                     self.section_old_path = self.rename_from_path.clone();
                     if let Some(old) = self.rename_from_path.clone() {
                         self.note_repeated_section(&old);
-                        self.renamed_from
-                            .entry(path.clone())
-                            .and_modify(|seen| {
-                                if seen.as_ref() != Some(&old) {
-                                    *seen = None;
-                                }
-                            })
-                            .or_insert(Some(old));
                     }
                     self.note_repeated_section(&path);
                 }

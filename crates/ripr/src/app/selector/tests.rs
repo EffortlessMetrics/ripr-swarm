@@ -74,7 +74,6 @@ fn finding(id: &str, line: usize, gap: Option<&str>) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
-        base_file: None,
     }
 }
 

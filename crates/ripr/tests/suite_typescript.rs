@@ -116,8 +116,6 @@ mod typescript_namespace_member_chain;
 mod typescript_nested_package_verify_cwd;
 #[path = "typescript_no_config_detection.rs"]
 mod typescript_no_config_detection;
-#[path = "typescript_no_throw_related_test.rs"]
-mod typescript_no_throw_related_test;
 #[path = "typescript_node_test_member_registration.rs"]
 mod typescript_node_test_member_registration;
 #[path = "typescript_object_method_replacement.rs"]

@@ -227,7 +227,6 @@ fn price_finding(related_file: Option<&str>) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
-        base_file: None,
     }
 }
 

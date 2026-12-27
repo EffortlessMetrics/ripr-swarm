@@ -229,7 +229,6 @@ pub(crate) fn unsupported_syntax_finding(
         superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
-        base_file: None,
     }
 }
 
@@ -333,7 +332,6 @@ pub(crate) fn enum_member_finding(
         superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
-        base_file: None,
     }
 }
 

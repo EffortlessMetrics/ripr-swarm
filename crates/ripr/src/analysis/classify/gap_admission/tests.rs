@@ -87,7 +87,6 @@ fn marked() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
-        base_file: None,
     }
 }
 
