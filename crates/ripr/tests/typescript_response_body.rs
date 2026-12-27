@@ -173,6 +173,10 @@ fn a_status_check_does_not_cover_a_changed_body() -> Result<(), String> {
             "return Response.json({ total: n * 3 });",
         ),
         (
+            "return Response.json ({ total: n * 2 });",
+            "return Response.json ({ total: n * 3 });",
+        ),
+        (
             "return new Response(JSON.stringify({ total: n * 2 }));",
             "return new Response(JSON.stringify({ total: n * 3 }));",
         ),
@@ -384,6 +388,8 @@ fn a_changed_choice_of_one_type_earns_no_credit() -> Result<(), String> {
     for (old, new) in [
         ("(n > 1 ? 'a' : 'b') + n", "(n > 2 ? 'a' : 'b') + n"),
         ("(n || 'none') + '!'", "(n || 'none') + '?'"),
+        ("n * 2 / size", "n * 3 / size"),
+        ("n / 2", "n / 4"),
     ] {
         let line = |body: &str| format!("return new Response({body});");
         let (class, missing) = reading(LOAD, &line(old), &line(new), status)?;
@@ -481,6 +487,9 @@ fn a_body_built_another_way_keeps_the_reading() -> Result<(), String> {
         ("n", "undefined"),
         ("n > 1 ? data.value : 1", "n > 2 ? data.value : 1"),
         ("JSON.stringify({ a: n })", "{ a: n }"),
+        // A `BigInt` divisor that becomes zero throws.
+        ("n / (n * n)", "n / (n - n)"),
+        ("n % (n - 2)", "n % (n - 3)"),
         // A `BigInt` adds to a string and not to a number.
         ("(n > 1 ? '' : 0) + n", "(n > 2 ? '' : 0) + n"),
         ("(n > 1 && 'many ') + n", "(n > 2 && 'many ') + n"),

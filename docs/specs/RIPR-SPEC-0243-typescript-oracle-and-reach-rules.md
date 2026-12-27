@@ -4373,7 +4373,8 @@ body. All of this must be read:
    equality and its negation). The operands of a conditional or logical
    expression that may be left out are literals, and where the result is an
    operand of another operator, they have one type or a name alone makes the
-   choice;
+   choice. A divisor is a literal or unchanged. A `toJSON` method that throws
+   for one property name and not for another is not covered;
 4. `Response` is the global in the owner's file and in the related test files,
    and other sources use it only as a type, a constructor or for its static
    methods. When the owner writes its body with `JSON.stringify` or

@@ -265,6 +265,13 @@ fn evaluates_plainly(value: &Expression<'_>, source: &str, shape: &mut Vec<Strin
         }
         Expression::BinaryExpression(binary) => {
             operator_kind(binary.operator).is_some_and(|kind| note(shape, kind))
+                // A `BigInt` divisor that becomes zero throws, so a divisor is
+                // a literal or the same text in both versions.
+                && (!matches!(
+                    binary.operator,
+                    BinaryOperator::Division | BinaryOperator::Remainder
+                ) || is_literal(&binary.right)
+                    || note(shape, binary.right.span().source_text(source)))
                 && [&binary.left, &binary.right].into_iter().all(|operand| {
                     keeps_its_type(operand) && evaluates_plainly(operand, source, shape)
                 })
@@ -667,9 +674,11 @@ fn names_the_global_response(source: &str) -> bool {
         checked
             || follows("new")
             || follows("instanceof")
-            || [".json(", ".redirect(", ".error("]
-                .iter()
-                .any(|call| after.starts_with(call))
+            || [".json", ".redirect", ".error"].iter().any(|method| {
+                after
+                    .strip_prefix(method)
+                    .is_some_and(|rest| rest.trim_start().starts_with('('))
+            })
             || typed && !after.starts_with('.')
     })
 }
