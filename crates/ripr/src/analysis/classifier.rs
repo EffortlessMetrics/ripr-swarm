@@ -581,7 +581,7 @@ fn classify_with_owner(
     }
     // #5334: a test that pins the whole text of a function's error reaches the
     // `Display` line that writes it, though it names neither.
-    let display_text_flow = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
+    let display_text_flow = owner_fn.zip(changes).and_then(|(owner, changed)| {
         let (flow, tests) = evaluate_display_text_flow(
             probe,
             owner,
