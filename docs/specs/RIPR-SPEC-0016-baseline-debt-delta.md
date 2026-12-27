@@ -716,13 +716,13 @@ Limits:
 - Gaps without an id are compared by number, so one that was fixed since the
   baseline was made can hide one that lost its id.
 - If tested code takes over the old name, the entry is removed when the renamed
-  gap's condition was edited too, when it now has a form ripr cannot classify, or
+  gap's condition was edited too, when a one-line TypeScript function was renamed
+  (its changed line contains the name), when it now has a form ripr cannot classify, or
   when it moved into a file that `ripr.toml` or `.gitattributes` leaves out. A
   renamed gap ripr still reports is counted as new.
 - `baseline create` accepts a check narrowed by `--exclude`, but this comparison
   does not, and the full check lists the excluded gaps as new, which can hold
-  entries back. The file patterns in
-  `ripr.toml` apply to both.
+  entries back. The file patterns in `ripr.toml` apply to both.
 
 The fifth row is there because a rename, a move or a reformat gives an open gap
 a new id. A gap id that has more open findings than entries counts as a gap with
