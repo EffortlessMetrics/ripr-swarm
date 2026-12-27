@@ -713,6 +713,17 @@ pub(crate) fn render_human_triage(
                     Some(finding) if finding.class == ExposureClass::Exposed => {
                         out.push_str(EXPOSED_PREVIEW_SAFE_ACTION);
                     }
+                    // #22023: a readable exact check exists, but the owner
+                    // computes the compared value. Another test ripr could not
+                    // read must not stand in for it.
+                    Some(finding)
+                        if let Some(blocker) = typescript_local_boundary_blocker_for(finding) =>
+                    {
+                        let blocker = super::sections::name_finding_language(finding, blocker);
+                        out.push_str(&format!(
+                            "  Safe next action: {blocker}; run that test against the old and the new code: if it fails on one of them, the change is covered and needs no new test; if it passes on both, add an exact test whose input makes them differ. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                        ));
+                    }
                     // An unresolved expected value (a named TypeScript limitation)
                     // is worded for the person who must act on it: which test line
                     // and matcher, why ripr cannot tell, and what to do. The raw
@@ -2620,6 +2631,16 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
         return None;
     }
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
+}
+
+fn typescript_local_boundary_blocker_for(finding: &Finding) -> Option<String> {
+    if !matches!(
+        finding.language,
+        Some(LanguageId::TypeScript) | Some(LanguageId::JavaScript)
+    ) {
+        return None;
+    }
+    crate::output::typescript_packet_projection::typescript_local_boundary_blocker(finding)
 }
 
 /// #17780: the equality boundary a changed comparison sits on

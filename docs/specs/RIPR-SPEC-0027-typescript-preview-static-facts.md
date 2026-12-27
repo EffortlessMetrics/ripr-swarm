@@ -833,7 +833,18 @@ boundary without changing the guards (#4104 E):
   edit that changes both the operator and the constant (`at !== -1` to
   `at > 0`) names the local the same way, without a boundary. A
   `const` that renames a parameter or holds a number, an owner whose
-  parameters were not recorded and a `typeof` test keep the boundary text.
+  signature cannot be read and a `typeof` test keep the boundary text. An
+  owner with a rest, default or destructured parameter is read from its
+  signature text (#22023), so its computed local is named too and offers no
+  repair packet.
+  When a related exact assertion spells both the arguments of its owner call
+  and its expected value, the finding lists
+  `typescript_boundary_local_checks: <count> at <file>:<line>` (#22023) with
+  the last such assertion, and the safe next action names that assertion
+  before any test whose input or expected value ripr cannot read (a spread, a
+  variable). It asks to run that test on both versions before adding one. A
+  boundary on a parameter keeps the unreadable test, which may be the one
+  that passes the boundary value.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two

@@ -8255,6 +8255,50 @@ fn ts_observes_leading_spread_call(
     })
 }
 
+/// The `file:line` of each exact assertion on an owner call that spells its
+/// arguments and its expected value. A test that spreads its arguments or
+/// compares against a variable is left out (#22023).
+fn ts_readable_exact_checks(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut sites = Vec::new();
+    for candidate in candidates {
+        let test = candidate.test;
+        if !candidate.relation.uses_oracle()
+            || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        {
+            continue;
+        }
+        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        let receivers =
+            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        for assertion in &test.assertions {
+            if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                && ts_oracle_kind_matches_seam(&assertion.oracle_kind, &ProbeFamily::Predicate)
+                && assertion.expected_value_or_variant.is_some()
+                && ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
+                    .is_some_and(|args| {
+                        args.iter()
+                            .all(|arg| super::local_boundary_operand::spells_its_value(arg))
+                    })
+            {
+                let site = format!(
+                    "{}:{}",
+                    normalized_path(&test.file),
+                    test.evidence_line(assertion)
+                );
+                if !sites.contains(&site) {
+                    sites.push(site);
+                }
+            }
+        }
+    }
+    sites
+}
+
 /// Build the named limitation for a predicate whose boundary no strong
 /// assertion reaches (RIPR-SPEC-0027 boundary witness).
 pub(crate) fn ts_predicate_boundary_limitation(
@@ -12841,7 +12885,9 @@ fn classify_resolved_owner_once(
                 changed_field.as_ref(),
                 related_candidates,
             )
-        } else if let Some(limitation) = &spread_limitation {
+        } else if boundary_on_local.is_none()
+            && let Some(limitation) = &spread_limitation
+        {
             limitation.clone()
         } else {
             let limitation = match &boundary_on_local {
@@ -14250,6 +14296,9 @@ fn classify_resolved_owner_once(
         && let Some(comparison) = &boundary_on_local
     {
         evidence.push(comparison.evidence_line());
+        evidence.extend(super::local_boundary_operand::readable_checks_line(
+            &ts_readable_exact_checks(owner, related_candidates, alias_map, workspace_root),
+        ));
     }
     // Emit additive oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and

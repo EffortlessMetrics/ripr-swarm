@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Which boundaries read a local the owner computes (#20482).
 
-use super::{LocalComparison, boundary_local};
+use super::{LocalComparison, boundary_local, readable_checks_line, spells_its_value};
 use crate::analysis::language::typescript::tests::test_owner;
 
 fn local(params: &[&str], body: &str, boundary: &str) -> Option<String> {
@@ -47,10 +47,103 @@ fn a_parameter_a_rename_a_number_and_an_unknown_name_are_not() {
     ] {
         assert_eq!(local(&["s"], body, boundary), None, "{body}: {boundary}");
     }
-    let mut unread = test_owner("f", "src/m.ts");
-    unread.arity = None;
-    unread.source_text = Some("function f({ s }) { let k = s + 1; }".to_string());
-    assert_eq!(boundary_local("k == 5", &unread), None);
+}
+
+/// #22023: a rest, default or destructured parameter leaves no plain list, so
+/// the names come from the signature text.
+#[test]
+fn a_local_beside_parameters_that_are_no_plain_list_is_named() {
+    for (source, boundary, name) in [
+        ("function f(...s) { let k = 0; }", "k == 5", Some("k")),
+        ("function f({ s }) { let k = s + 1; }", "k == 5", Some("k")),
+        (
+            "function f(s, t = g(1)) { const k = s * t; }",
+            "k == 5",
+            Some("k"),
+        ),
+        ("(...s) => { let k = 0; }", "k == 5", Some("k")),
+        (
+            "function f<T>(...s: T[]) { let k = 0; }",
+            "k == 5",
+            Some("k"),
+        ),
+        (
+            "function f<T extends Map<A, B>>(...s: T[]) { let k = 0; }",
+            "k == 5",
+            Some("k"),
+        ),
+        // A parameter, even when an inner scope declares its name again.
+        ("function f({ k }) { return k; }", "k == 5", None),
+        ("function f({ k }) { { let k = g(); } }", "k == 5", None),
+        (
+            "function f({ a: k = 2 }) { { let k = g(); } }",
+            "k == 5",
+            None,
+        ),
+        // A rename the witness may follow.
+        ("function f({ s }) {\n  const k = s;\n}", "k == 5", None),
+        // The first parenthesis does not open the parameters.
+        (
+            "function f<T extends () => void>(...k) { { let k = 0; } }",
+            "k == 5",
+            None,
+        ),
+        ("[key(1)](...k) { { let k = 0; } }", "k == 5", None),
+        ("@dec(1) f(...k) { { let k = 0; } }", "k == 5", None),
+        ("function f(...s", "k == 5", None),
+    ] {
+        let mut owner = test_owner("f", "src/m.ts");
+        owner.params = Vec::new();
+        owner.arity = None;
+        owner.source_text = Some(source.to_string());
+        assert_eq!(boundary_local(boundary, &owner), name, "{source}");
+    }
+}
+
+#[test]
+fn a_written_out_argument_holds_no_name_and_no_spread() {
+    for argument in [
+        "\"./\"",
+        "10",
+        "-1",
+        "1_000",
+        "true",
+        "null",
+        "undefined",
+        "[\"a\", 2]",
+        "{ size: 2, name: \"n\" }",
+        "'...x'",
+    ] {
+        assert!(spells_its_value(argument), "{argument}");
+    }
+    for argument in [
+        "...t.input",
+        "/* all */ ...xs",
+        "[...xs]",
+        "limit",
+        "t.input",
+        "f(1)",
+        "{ size }",
+        "{ size: n }",
+        "flag ? 1 : 2",
+        "`a${b}`",
+        "() => 1",
+    ] {
+        assert!(!spells_its_value(argument), "{argument}");
+    }
+}
+
+#[test]
+fn the_last_readable_check_is_the_one_named() {
+    let sites = [
+        "test/a.test.ts:4".to_string(),
+        "test/a.test.ts:9".to_string(),
+    ];
+    assert_eq!(readable_checks_line(&[]), None);
+    assert_eq!(
+        readable_checks_line(&sites).as_deref(),
+        Some("typescript_boundary_local_checks: 2 at test/a.test.ts:9")
+    );
 }
 
 #[test]

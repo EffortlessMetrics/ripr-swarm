@@ -2315,3 +2315,44 @@ fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<()
         Err(error) => Err(format!("the reason must name the local: {error}")),
     }
 }
+
+/// #22023: the exact check ripr can read is named before one it cannot.
+#[test]
+fn a_readable_check_on_a_computed_local_is_the_blocker_that_is_named() {
+    let blocker = |checks: Option<&str>| {
+        let mut finding =
+            boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+        finding.evidence.extend([
+            "actionability_category: incomplete_repair_packet".to_string(),
+            "typescript_boundary_local: user".to_string(),
+            "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at test/a.test.ts:4".to_string(),
+        ]);
+        finding
+            .evidence
+            .extend(checks.map(|checks| format!("typescript_boundary_local_checks: {checks}")));
+        typescript_advisory_blocker(&finding)
+    };
+    for (checks, expected) in [
+        (
+            Some("1 at test/a.test.ts:9"),
+            "the exact check at `test/a.test.ts:9` covers",
+        ),
+        (
+            Some("2 at test/a.test.ts:9"),
+            "`test/a.test.ts:9`, or one other like it, covers",
+        ),
+        (
+            Some("4 at test/a.test.ts:9"),
+            "`test/a.test.ts:9`, or one of 3 others like it, covers",
+        ),
+        (None, "the test at `test/a.test.ts:4` covers"),
+        (
+            Some("0 at test/a.test.ts:9"),
+            "the test at `test/a.test.ts:4` covers",
+        ),
+        (Some("unread"), "the test at `test/a.test.ts:4` covers"),
+    ] {
+        let text = blocker(checks).unwrap_or_default();
+        assert!(text.contains(expected), "{checks:?}: {text}");
+    }
+}

@@ -2079,6 +2079,30 @@ fn has_moved_assertion_selection(finding: &Finding) -> bool {
         .any(|line| line.starts_with("typescript_assertion_selection: "))
 }
 
+/// Plain-words account of a boundary on a local the owner computes when an
+/// exact check with a written-out input exists (#22023). That check is what a
+/// reader should look at, so it is named before any test ripr could not read.
+pub(crate) fn typescript_local_boundary_blocker(finding: &Finding) -> Option<String> {
+    let local = evidence_value(finding, "typescript_boundary_local: ")?;
+    let owner = evidence_value(finding, "owner: ")?;
+    let (count, site) =
+        evidence_value(finding, "typescript_boundary_local_checks: ")?.split_once(" at ")?;
+    let (tests, inputs) = match count.parse::<usize>().ok()?.checked_sub(1)? {
+        0 => (format!("the exact check at `{site}` covers"), "its input"),
+        1 => (
+            format!("the exact check at `{site}`, or one other like it, covers"),
+            "their inputs",
+        ),
+        others => (
+            format!("the exact check at `{site}`, or one of {others} others like it, covers"),
+            "their inputs",
+        ),
+    };
+    Some(format!(
+        "ripr cannot tell whether {tests} this change: `{owner}` sets `{local}` itself, and ripr does not follow {inputs} to that value"
+    ))
+}
+
 /// Plain-words account of a dynamic-assertion block (limit from RIPR-SPEC-0085
 /// §PR5; wording under RIPR-SPEC-0122) for the human surfaces: which test line holds the unresolved expected value and
 /// which matcher receives it. The raw limitation id stays in evidence only.
@@ -2177,7 +2201,8 @@ pub(crate) fn typescript_advisory_blocker(finding: &Finding) -> Option<String> {
     if !is_incomplete_repair_packet(finding) {
         return None;
     }
-    typescript_dynamic_assertion_blocker(finding)
+    typescript_local_boundary_blocker(finding)
+        .or_else(|| typescript_dynamic_assertion_blocker(finding))
         .or_else(|| typescript_match_object_scalar_blocker(finding))
         .or_else(|| typescript_moved_selection_blocker(finding))
 }

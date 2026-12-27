@@ -1,0 +1,132 @@
+//! #22023: beside a test ripr cannot read, a finding on a value the owner
+//! computes names the exact check it can read.
+
+use super::*;
+
+const OLD: &str = "  if (depth >= 0) {";
+const NEW: &str = "  if (depth > 0) {";
+const HEAD: &str =
+    "import { describe, expect, test } from \"vitest\";\nimport { f } from \"../src/f\";\n";
+const SPREAD: &str = "const rows = [{ name: \"n\", input: [\"a\"], out: \"in\" }]; for (const t of rows) {\n  test(t.name, () => {\n    expect(f(...t.input)).toBe(t.out);\n  });\n}\n";
+const IMPORTED: &str = "test(\"imported\", () => {\n  expect(f(rows.a)).toBe(rows.b);\n});\n";
+const LITERAL: &str = "test(\"literal\", () => {\n  expect(f(\"a\", \"..\")).toBe(\"in\");\n});\n";
+
+fn run(label: &str, signature: &str, tests: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    let source = format!(
+        "{signature} {{\n  let depth = 0; for (const p of parts) {{ depth += p === \"..\" ? -1 : 1; }}\n{NEW}\n    return \"in\";\n  }}\n  return \"out\";\n}}\n"
+    );
+    ts_write_file(&root.join("src/f.ts"), &source)?;
+    ts_write_file(&root.join("test/f.test.ts"), &format!("{HEAD}{tests}"))?;
+    let line = 3;
+    let changed_line = |text: &str| crate::analysis::diff::ChangedLine {
+        line,
+        text: text.to_string(),
+        new_side_line: line,
+    };
+    let changed = ChangedFile {
+        path: PathBuf::from("src/f.ts"),
+        added_lines: vec![changed_line(NEW)],
+        removed_lines: vec![changed_line(OLD)],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == line)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+fn checks(finding: &Finding) -> Option<&str> {
+    finding
+        .evidence
+        .iter()
+        .find_map(|line| line.strip_prefix("typescript_boundary_local_checks: "))
+}
+
+#[test]
+fn the_readable_check_is_named_beside_an_unreadable_one() -> Result<(), String> {
+    let rest = "export function f(...parts: string[]): string";
+    for (label, tests, expected) in [
+        (
+            "literal",
+            LITERAL.to_string(),
+            Some("1 at test/f.test.ts:4"),
+        ),
+        (
+            "spread-first",
+            format!("{SPREAD}{LITERAL}"),
+            Some("1 at test/f.test.ts:9"),
+        ),
+        (
+            "literal-first",
+            format!("{LITERAL}{SPREAD}"),
+            Some("1 at test/f.test.ts:4"),
+        ),
+        (
+            "imported-first",
+            format!("{IMPORTED}{LITERAL}"),
+            Some("1 at test/f.test.ts:7"),
+        ),
+        (
+            "two-literals",
+            format!("{LITERAL}{SPREAD}{LITERAL}"),
+            Some("2 at test/f.test.ts:12"),
+        ),
+        ("spread-only", SPREAD.to_string(), None),
+        ("imported-only", IMPORTED.to_string(), None),
+        // A loose check says nothing exact, and another function's is no check.
+        (
+            "loose",
+            format!(
+                "{SPREAD}{}",
+                LITERAL.replace("toBe(\"in\")", "toBeTruthy()")
+            ),
+            None,
+        ),
+        (
+            "other-callee",
+            format!("{SPREAD}{}", LITERAL.replace("expect(f(", "expect(g(")),
+            None,
+        ),
+    ] {
+        let finding = run(&format!("local-check-{label}"), rest, &tests)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert_eq!(
+            checks(&finding),
+            expected,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("reads `depth`, which `f` sets itself")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// A boundary on a parameter keeps its reading: the unreadable test may be the
+/// one that passes the boundary value.
+#[test]
+fn a_boundary_on_a_parameter_still_names_the_spread_test() -> Result<(), String> {
+    let finding = run(
+        "local-check-parameter",
+        "export function f(parts: string[], depth: number): string",
+        &format!(
+            "{SPREAD}{}",
+            LITERAL.replace("f(\"a\", \"..\")", "f([], 7)")
+        ),
+    )?;
+    assert_eq!(checks(&finding), None);
+    Ok(())
+}
