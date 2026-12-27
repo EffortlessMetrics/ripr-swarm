@@ -352,9 +352,13 @@ pub(crate) fn build_report(
                 .map_err(|error| format!("read required spec {relative}: {error}"))?;
             let text = String::from_utf8(contents.clone())
                 .map_err(|error| format!("required spec {relative} is not UTF-8: {error}"))?;
+            // A review covers the spec and its addenda (docs/SPEC_FORMAT.md).
+            let contract = crate::spec_addenda::contract_bytes(&path, &contents)?;
             included.push(build_row(
-                root, &id, &relative, &contents, &text, as_of, history,
+                root, &id, &relative, &contract, &text, as_of, history,
             ));
+        } else if crate::spec_addenda::is_addendum_path(&path) {
+            // Counted through its spec's digest above, not as its own input.
         } else {
             omitted.push(OmittedInput {
                 path: relative,
@@ -1046,6 +1050,53 @@ mod tests {
         }
         if left.denominator.omitted.len() != 1 {
             return Err("unsupported input was not reported".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_addendum_moves_its_spec_digest_and_is_not_an_omitted_input() -> Result<(), String> {
+        let root = fixture_root()?;
+        fs::write(
+            root.join("docs/specs/RIPR-SPEC-9999-example.md"),
+            "# Example\n\nStatus: proposed\n",
+        )
+        .map_err(|error| error.to_string())?;
+        fs::write(root.join("docs/specs/README.md"), "index").map_err(|error| error.to_string())?;
+        let digest = |root: &Path| -> Result<(String, usize), String> {
+            let report = build_report(
+                root,
+                "2026-08-27",
+                &HistoryInput::default(),
+                &ReceiptInput::default(),
+            )?;
+            let row = report
+                .specs
+                .iter()
+                .find(|row| row.id == "RIPR-SPEC-9999")
+                .ok_or("spec row missing")?;
+            Ok((row.content_digest.clone(), report.denominator.omitted.len()))
+        };
+        let (alone, omitted_alone) = digest(&root)?;
+        let addenda = root.join("docs/specs/RIPR-SPEC-9999.d");
+        fs::create_dir_all(&addenda).map_err(|error| error.to_string())?;
+        fs::write(
+            addenda.join("1-case.md"),
+            "# RIPR-SPEC-9999 addendum: case\n\nfirst\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let (with_addendum, omitted_with) = digest(&root)?;
+        fs::write(
+            addenda.join("1-case.md"),
+            "# RIPR-SPEC-9999 addendum: case\n\nedited\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let (edited, _) = digest(&root)?;
+        if alone == with_addendum || with_addendum == edited {
+            return Err("an addendum change did not move the spec digest".to_string());
+        }
+        if omitted_alone != omitted_with {
+            return Err("an addendum was reported as an omitted input".to_string());
         }
         Ok(())
     }

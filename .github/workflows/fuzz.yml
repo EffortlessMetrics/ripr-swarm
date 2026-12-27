@@ -45,6 +45,21 @@ jobs:
         with:
           cache-on-failure: true
 
+      # The differential step below compiles the whole ripr lib test, which
+      # needs about 11 GB (#15935). On 2026-12-20 the hosted runner was lost
+      # (exit 143) in that build after every integration suite had passed. This
+      # only adds memory; a swap setup failure is logged and the build still runs.
+      - name: Add swap headroom for the lib-test build
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the lib-test build runs without extra headroom (#15935)"
+          fi
+          free -m
+
       - name: Fuzz source, diff, config and protocol inputs
         env:
           PROPTEST_CASES: ${{ inputs.cases || '400' }}

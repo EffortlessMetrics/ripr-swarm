@@ -1,0 +1,20 @@
+{
+  "id": "python_param_named_skip_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_param_named_skip_control",
+  "vector": "inert_named_param_mark_keeps_a_running_case",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -55,15 +55,16 @@ pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
     ReceiverDiscriminants, ReceiverReadings, SEPARATION_WIDE_GRID,
     asserted_operand_collapses_change, asserted_operand_separates_change,
-    change_is_invisible_at_receiver, change_is_invisible_to_every_assertion,
+    change_is_invisible_at_receiver, change_is_invisible_through_wrapper,
     change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
     return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached,
+    tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
+pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{
@@ -2121,7 +2122,8 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
     });
     let uppercase_words = |text: &str| -> Vec<String> {
         text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .filter(|word| word.starts_with(|ch: char| ch.is_ascii_uppercase()))
+            // A type name outside ASCII (`Ärger`, `Δ`) is a type name too.
+            .filter(|word| word.starts_with(|ch: char| ch.is_uppercase() || !ch.is_ascii()))
             .map(str::to_string)
             .collect()
     };
@@ -6817,35 +6819,6 @@ pub(in crate::analysis) fn test_has_contradicted_assertion(
             assertion_verdict_for_test(Some(owner_fn), &oracle.text, test, index),
             ExactValueVerdict::Contradicted { .. }
         )
-    })
-}
-
-/// Whether the whole-test contradiction has an established reading. The
-/// fold's premise is the written assertion's plain macro semantics, so a
-/// row the owner pin's reading refuses (a binding that may rebind the
-/// macro, a guard that may keep it from running) leaves the
-/// baseline-failing claim unestablished and the caller must not withhold
-/// on it (#5431, RIPR-SPEC-0240): the same refusal authority the outcome's
-/// named-limit projection consults, not a second rule. An equality-family
-/// row the pin admits reads established; non-equality rows (the #8610
-/// direct boolean assertions) carry their own fail-closed shape guards in
-/// [`value_contradiction::boolean_assertion_verdict_for_test`].
-pub(in crate::analysis) fn contradicted_assertion_reading_is_established(
-    test: &TestSummary,
-    owner_fn: &FunctionSummary,
-    probe: &crate::domain::Probe,
-    pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
-    index: &RustIndex,
-) -> bool {
-    test.assertions.iter().all(|assertion| {
-        let contradicted = matches!(
-            assertion_verdict_for_test(Some(owner_fn), &assertion.text, test, index),
-            ExactValueVerdict::Contradicted { .. }
-        );
-        !contradicted
-            || pin_syntax
-                .equality_assertion_refusal(probe, Some(owner_fn), test, assertion, index)
-                .is_none()
     })
 }
 

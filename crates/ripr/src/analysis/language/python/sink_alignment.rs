@@ -1132,6 +1132,10 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// any read (#18742, [`super::dead_local_store`]), so no read of the
     /// result can carry the change.
     pub(in crate::analysis::language::python) changed_local_unread: bool,
+    /// The changed line is a condition that only chooses between same-length
+    /// returned list literals (#20316, [`super::chosen_return_lists`]).
+    pub(in crate::analysis::language::python) chosen_lists:
+        Option<super::chosen_return_lists::ChosenLists>,
 }
 
 /// What the owner source says about the changed line beyond its text: the
@@ -1142,6 +1146,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// Direct `is None` pins of the owner's return the changed line decides
+    /// (`direct_none.rs`, #18100 J2).
+    pub(super) none_pins: Option<&'a super::direct_none::Witnesses>,
     /// Names the owner declares `global`: an assignment to one writes module
     /// state a test reads as `<module>.<name>`, not a local (#17644).
     pub(super) module_globals: &'a [String],
@@ -1569,6 +1576,10 @@ pub(super) fn classify_sink_alignment_prepared(
     sink_alignment_and_rows(owner, related, prep, line_facts, site, change).0
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the per-change proof inputs are independent and some analysis routes lack a source pair"
+)]
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     related: &[RelatedTest],
@@ -1587,6 +1598,7 @@ pub(super) fn sink_alignment_and_rows(
         guard_entered,
         result_unread_effect,
         changed_local_unread,
+        chosen_lists,
     } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -1600,6 +1612,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        none_pins,
         module_globals,
         feeds_return,
         unreturned_field_store,
@@ -1684,6 +1697,12 @@ pub(super) fn sink_alignment_and_rows(
     // Apply the guard to the gate text, after per-assertion expansion.
     units
         .retain(|unit| super::oracles::unittest_list::observes_owner(&unit.text, unit.test, owner));
+    // An exact None result only credits the edit when this particular call
+    // completes with None on exactly one side. A print-only edit still
+    // returns None, and an unrelated assertion cannot supply the witness.
+    units.retain(|unit| {
+        super::direct_none::admits(none_pins, &unit.related.file, unit.line, &unit.text)
+    });
     if units.is_empty() {
         let row_alignments = row_sink_alignments_for_evaluated_related(
             owner,
@@ -2200,7 +2219,10 @@ pub(super) fn sink_alignment_and_rows(
                 || (!owner.decorators.iter().any(|name| name == "async_def")
                     && !owner.term_facts.may_yield()))
     };
-    let edit_shape = EditShape::of(old_line_text, line_text);
+    let edit_shape = EditShape {
+        chosen_lists,
+        ..EditShape::of(old_line_text, line_text)
+    };
     // The module-call branch names the owner by the spellings its test imports
     // (`f`, `m.f`), which the identity tokens do not carry.
     let coarse_owner_names = |unit: &AlignmentUnit<'_>| {
@@ -2259,8 +2281,9 @@ pub(super) fn sink_alignment_and_rows(
     // owner's output and returns it), so the gate needs direct calls only.
     let every_strong_test_calls_owner = result_unread_effect
         && units.iter().all(|unit| {
-            unit.test
-                .is_some_and(|test| !super::effect_alignment::owner_calls(test, owner).is_empty())
+            unit.test.is_some_and(|test| {
+                !super::effect_alignment::owner_calls_by_class(test, owner).is_empty()
+            })
         });
     let unread_by_test = |unit: &AlignmentUnit<'_>| {
         unread_store

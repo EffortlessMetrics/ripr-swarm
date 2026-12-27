@@ -216,6 +216,8 @@ pub(crate) use ripr_contract::domain::rust_markers_at;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::shell_quote_file_arg_for_host;
 #[cfg(feature = "lang-typescript")]
+pub(crate) use ripr_contract::domain::test_activation;
+#[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::ts_oracle_kind_matches_seam;
 pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare;
 pub(crate) use ripr_contract::domain::why_capped_line;
@@ -283,7 +285,9 @@ pub use diagnostic_witness::{
     DiagnosticWitnessLimitation,
 };
 pub(crate) use diagnostic_witness::{
-    contract_confidence, perl_suggested_related_test, python_suggested_related_test,
+    WITNESS_LIMIT_NO_ASSERTION, WITNESS_LIMIT_NO_DISCRIMINATOR, WITNESS_LIMIT_NO_FIX_SITE,
+    WITNESS_LIMIT_NO_ORACLE_LINE, WITNESS_LIMIT_NO_ORACLE_TEXT, contract_confidence,
+    perl_suggested_related_test, python_suggested_related_test,
 };
 pub use fix_instruction::{
     FixInstructionIdentityContext, FixInstructionState, FixInstructionSummary,

@@ -4193,6 +4193,50 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     );
 }
 
+/// #20830: paths follow `--`, a long list is not spelled out on the closing
+/// line, and an incomplete analysis says "not a clean result" once.
+#[test]
+fn closing_line_over_untracked_source_bounds_and_separates_the_paths() -> Result<(), String> {
+    let mut output = empty_live_output(false);
+    output.root = std::path::PathBuf::from(".");
+    output.untracked_working_tree_source_paths = vec!["-x.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "Run `git --literal-pathspecs add -N -- -x.rs`, then re-run `ripr check --base main`."
+        ),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = (1..=11).map(|n| format!("t{n}.rs")).collect();
+    let rendered = render(&output);
+    assert!(
+        rendered
+            .contains("Run `git --literal-pathspecs add -N -- <paths>` for the untracked files"),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
+    output.analysis_outcome = partial_outcome_output(Vec::new())?.analysis_outcome;
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "No findings reported: the analysis was incomplete, so this is not a clean result. Untracked source was also not analyzed. Run `git --literal-pathspecs add -N -- src/new.rs`, then re-run `ripr check --base main`."
+        ),
+        "{rendered}"
+    );
+    let closing = rendered
+        .lines()
+        .find(|line| line.starts_with("No findings"))
+        .ok_or("no closing line")?;
+    assert_eq!(
+        closing.matches("not a clean result").count(),
+        1,
+        "{closing}"
+    );
+    Ok(())
+}
+
 /// RIPR-SPEC-0116: an empty working-tree read names the
 /// merge-base-to-working-tree diff, not `main...HEAD`, never offers
 /// `--worktree` (already in effect), and names untracked routed files the
@@ -6962,10 +7006,98 @@ fn explain_keeps_restated_row_when_the_window_is_truncated() {
     }
     let rendered = explained(&finding);
     assert!(
-        rendered.contains("source function argument value total = 50 at line 3"),
+        rendered
+            .contains("source function argument values: total = 50 (line 3), arg0 = 0 (line 200),"),
         "{rendered}"
     );
     assert!(rendered.contains("showing 8 of 9"), "{rendered}");
+}
+
+/// #20589: `explain` prints one row per kind of source value; `human-full`
+/// keeps one row per value.
+#[test]
+fn explain_groups_source_values_by_kind_and_full_keeps_one_row_each() {
+    let mut finding = sample_finding();
+    let fact = |line, value: &str, context| ValueFact {
+        line,
+        text: value.to_string(),
+        value: value.to_string(),
+        context,
+    };
+    finding.activation.observed_values = vec![
+        fact(4, "7", ValueContext::AssertionArgument),
+        fact(5, "limit = 9", ValueContext::FunctionArgument),
+        fact(6, "8", ValueContext::AssertionArgument),
+    ];
+
+    let rendered = explained(&finding);
+    assert!(
+        rendered.contains(
+            "  - source assertion argument values: 7 (line 4), 8 (line 6)\n  - source function argument value limit = 9 at line 5\n"
+        ),
+        "{rendered}"
+    );
+    let full = super::render_finding(&finding);
+    for row in [
+        "source assertion argument value 7 at line 4",
+        "source function argument value limit = 9 at line 5",
+        "source assertion argument value 8 at line 6",
+    ] {
+        assert!(full.contains(row), "{full}");
+    }
+}
+
+/// #20589: a reason several tests share is written out once in `explain`, and
+/// a different reason in between is never hidden behind the pointer.
+#[test]
+fn explain_states_a_reason_shared_by_consecutive_tests_once() {
+    let mut finding = sample_finding();
+    let mut row = finding.related_tests[0].clone();
+    row.miss_support = None;
+    finding.related_tests = [
+        ("first", crate::domain::RelatedTestMiss::NoCallPath),
+        ("second", crate::domain::RelatedTestMiss::NoCallPath),
+        ("third", crate::domain::RelatedTestMiss::WeakAssertion),
+        ("fourth", crate::domain::RelatedTestMiss::NoCallPath),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (name, miss))| {
+        let mut row = row.clone();
+        row.name = name.to_string();
+        row.line = 10 + index;
+        row.miss = Some(miss);
+        row
+    })
+    .collect();
+    let reason = "no established call path to the changed code";
+    let line = |text: &str, name: &str| {
+        text.lines()
+            .find(|line| line.contains("related test ") && line.contains(&format!(" {name} ")))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+
+    let rendered = explained(&finding);
+    assert!(line(&rendered, "first").contains(reason), "{rendered}");
+    assert!(
+        line(&rendered, "second").ends_with("misses: same reason as above"),
+        "{rendered}"
+    );
+    assert!(
+        !line(&rendered, "third").contains("same reason")
+            && line(&rendered, "third").contains("misses: "),
+        "{rendered}"
+    );
+    assert!(line(&rendered, "fourth").contains(reason), "{rendered}");
+    assert!(
+        rendered.contains("  - 4 tests listed under Evidence above: misses\n"),
+        "{rendered}"
+    );
+
+    let full = super::render_finding(&finding);
+    assert!(line(&full, "second").contains(reason), "{full}");
+    assert!(!full.contains("same reason as above"), "{full}");
 }
 
 /// #8389: a bare `at line N` is ambiguous once the shown window mixes

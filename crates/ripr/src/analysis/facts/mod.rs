@@ -208,7 +208,7 @@ pub(crate) fn build_index_from_loaded_files_with_cache_and_test_harnesses(
     files: &[(PathBuf, Vec<u8>)],
     registrations: &[TestHarnessRegistration],
 ) -> Result<build::CachedRustIndex, String> {
-    build_cached_index_with_test_harnesses(root, files, registrations, MissAttribution::Named)
+    build_cached_index_with_test_harnesses(root, files, registrations, MissAttribution::Named, true)
 }
 
 /// [`build_index_from_loaded_files_with_cache_and_test_harnesses`] for
@@ -219,7 +219,34 @@ pub(crate) fn build_analysis_index_from_loaded_files(
     files: &[(PathBuf, Vec<u8>)],
     registrations: &[TestHarnessRegistration],
 ) -> Result<build::CachedRustIndex, String> {
-    build_cached_index_with_test_harnesses(root, files, registrations, MissAttribution::Skipped)
+    build_cached_index_with_test_harnesses(
+        root,
+        files,
+        registrations,
+        MissAttribution::Skipped,
+        false,
+    )
+}
+
+/// [`build_analysis_index_from_loaded_files`] for an index a later
+/// [`reuse_cached_index_in_run`] may extend (the diff pipeline's admission
+/// core). It keeps the parsed index beside the processed one: the post-parse
+/// passes rewrite test bodies and append credited assertions, so running
+/// them again over their own output drops or double-credits those tests
+/// (#21723). The extension starts from the parsed index instead and runs
+/// every pass once.
+pub(crate) fn build_extensible_analysis_index_from_loaded_files(
+    root: &Path,
+    files: &[(PathBuf, Vec<u8>)],
+    registrations: &[TestHarnessRegistration],
+) -> Result<build::CachedRustIndex, String> {
+    build_cached_index_with_test_harnesses(
+        root,
+        files,
+        registrations,
+        MissAttribution::Skipped,
+        true,
+    )
 }
 
 /// Whether `files` are exactly the indexed files with the indexed text.
@@ -238,11 +265,11 @@ fn files_match_index(cached: &build::CachedRustIndex, files: &[(PathBuf, Vec<u8>
 
 /// Reuse an already-built cached index as the index for `files` (#8547):
 /// files whose indexed source still matches the loaded bytes are kept
-/// as-is, new or changed files are parsed through the file-fact cache and
-/// inserted, files no longer in the list are removed, and the shared
-/// post-parse phases re-run once over the merged index. When nothing
-/// changed, parsed facts are returned without another build or post-parse
-/// pass. Run-scoped manifest/export authority and dependent query memos are
+/// as-is, added files are parsed through the file-fact cache into the core
+/// as parsed, and the shared post-parse phases run once over the merged
+/// index (#21723). A dropped or changed file, or a core without its parsed
+/// copy, builds fresh. When nothing changed, the index is returned without
+/// another build or post-parse pass. Run-scoped manifest/export authority and dependent query memos are
 /// refreshed because auxiliary inputs need not be among the indexed files.
 #[cfg(test)]
 pub(crate) fn reuse_cached_index_with_loaded_files(
@@ -298,18 +325,17 @@ fn reuse_cached_index(
         // absent/present export or the assertion sites derived from it.
         cached.index.member_crates = member_crates::MemberCrates::new(root);
         cached.index.call_identity_memos.clear();
+        // Nothing extends this index again in the run.
+        cached.unprocessed = None;
         return Ok(cached);
     }
     // Provider, target and runner configuration can change with unchanged
     // Rust bytes. Rebuild the post-parse authority from cached raw facts; do
     // not reuse a formerly admitted or formerly refused property generation.
     // Within one run (`same_run`) the configuration cannot have moved, and the
-    // post-process below regenerates every property-test fact from the merged
-    // index: the style normalizer drops generated tests (they have no parsed
-    // function), the proptest and bolero producers clear and rebuild their
-    // receipts, and a property macro already lifted from
-    // `unresolved_property_macros` is only ever lifted again. So the extended
-    // result equals a fresh build without re-decoding the fact cache.
+    // extension below starts from the parsed core and runs every pass once
+    // over the merged index, so it equals a fresh build without re-decoding
+    // the fact cache.
     if !same_run
         && (!cached.index.proptest_receipts.is_empty()
             || !cached.index.bolero_receipts.is_empty()
@@ -357,6 +383,7 @@ fn reuse_cached_index(
         // #5171: embedded resource bytes are not part of the Rust-file reuse
         // comparison; refresh producer-owned edges from the current workspace.
         resource_dependencies::attach_resource_dependencies(root, &mut cached.index);
+        cached.unprocessed = None;
         return Ok(cached);
     }
     // Post-processing is only incrementally exact when the file set grows by
@@ -394,9 +421,11 @@ fn reuse_cached_index(
         index_build_probe::record_include_rebase();
         return fresh_build_keeping_run_stats(cached, root, files, registrations, same_run);
     }
-    for path in &dropped {
-        cached.index.remove_file(path);
-    }
+    // From here `dropped` is empty and `extras` is not: every other shape
+    // returned above.
+    // Since #21723 the extension starts from parsed facts, so the fallbacks
+    // below that guard state composed onto retained files (`withheld`,
+    // `unknowable`) are conservative: they cost a rebuild, never a verdict.
     // #12947: composition withholds the tests of a file outside every module
     // tree by clearing them, and a later pass that no longer withholds them
     // rebuilds them from the function facts, which is not the parser's own
@@ -417,6 +446,17 @@ fn reuse_cached_index(
         .map(|(path, _)| path.clone())
         .collect();
     if !extras.is_empty() {
+        // #21723: the passes below are not repeatable over their own output,
+        // so the extension starts from the core as parsed. A core built
+        // without that copy cannot be extended exactly: fresh build.
+        let Some(unprocessed) = cached.unprocessed.take() else {
+            trace_reuse_fallback("no_unprocessed_core");
+            #[cfg(test)]
+            index_build_probe::record_include_rebase();
+            return fresh_build_keeping_run_stats(cached, root, files, registrations, same_run);
+        };
+        // The extension below installs the current drop-in manifests itself.
+        cached.index = *unprocessed;
         let (stats, includes_exact) = index_phase("index_cached_parse", || {
             build::extend_index_from_loaded_files_with_cache(&mut cached.index, root, &extras)
         })?;
@@ -494,6 +534,7 @@ fn fresh_build_keeping_run_stats(
         files,
         registrations,
         MissAttribution::Skipped,
+        false,
     )?;
     if let Some(mut merged) = prior {
         // Earlier work first, so the capped store-failure rows keep run order.
@@ -508,11 +549,15 @@ fn build_cached_index_with_test_harnesses(
     files: &[(PathBuf, Vec<u8>)],
     registrations: &[TestHarnessRegistration],
     attribution: MissAttribution,
+    keep_unprocessed: bool,
 ) -> Result<build::CachedRustIndex, String> {
     let cached = index_phase("index_cached_parse", || {
         build::build_index_from_loaded_files_with_cache(root, files, attribution)
     })?;
-    post_process_cached_index(cached, root, registrations)
+    let unprocessed = keep_unprocessed.then(|| Box::new(cached.index.clone()));
+    let mut processed = post_process_cached_index(cached, root, registrations)?;
+    processed.unprocessed = unprocessed;
+    Ok(processed)
 }
 
 /// Every post-parse phase, shared by the loaded and streaming builders so

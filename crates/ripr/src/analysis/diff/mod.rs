@@ -6,6 +6,7 @@ mod differential_tests;
 mod limitations_tests;
 mod load;
 mod model;
+pub(crate) mod moved_declarations;
 mod parse;
 mod path;
 mod separator;
@@ -43,6 +44,7 @@ pub(crate) use load::{
     load_diff_with_effective_base_core, load_worktree_diff_with_effective_base_core,
     names_shallow_no_merge_base, no_merge_base_diagnosis, resolve_effective_base_core,
 };
+pub(crate) use load::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 pub use load::{
     load_diff, load_diff_range, load_pr_evidence_diff_range, load_worktree_diff,
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_default_base_commit,
