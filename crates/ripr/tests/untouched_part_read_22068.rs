@@ -743,6 +743,13 @@ fn a_changed_part_that_may_panic_or_write_keeps_the_credit() -> Result<(), Strin
                 ),
                 "assert_eq!(Shape::new(large_width, 2).grown().height, 2);",
             ),
+            (
+                format!(
+                    "{}\npub const _WIDEST: u32 = 2_000_000_000;\n",
+                    shape(CONSTRUCTOR).replace("i64", "u32")
+                ),
+                "assert_eq!(Shape::new(_WIDEST, 2).grown().height, 2);",
+            ),
             // `3 - 4` of an unsigned type.
             (
                 shape("Shape::new(self.width - 2 * 2, self.height)").replace("i64", "u64"),

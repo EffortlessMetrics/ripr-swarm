@@ -779,17 +779,21 @@ fn has_raw_identifier(code: &str) -> bool {
         .any(|rest| rest.starts_with(|first: char| first.is_alphabetic() || first == '_'))
 }
 
-/// Whether `code` declares `const limit: ..` or `static limit: ..`.
+/// Whether `code` declares `const limit: ..`, `static limit: ..` or `const
+/// _LIMIT: ..`, which [`names_constant`] does not know as constants.
 fn has_lowercase_constant(code: &str) -> bool {
     ["const ", "static "].iter().any(|keyword| {
         code.split(keyword).skip(1).any(|rest| {
             let rest = rest.trim_start();
             let rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
             words(rest).next().is_some_and(|name| {
-                name.contains(|letter: char| letter.is_lowercase())
+                (name.contains(|letter: char| letter.is_lowercase())
+                    || name.len() > 1 && name.starts_with('_'))
                     && rest
                         .strip_prefix(name)
-                        .is_some_and(|after| after.trim_start().starts_with(':'))
+                        .and_then(|after| after.trim_start().strip_prefix(':'))
+                        // `*const std::ffi::c_void` declares nothing.
+                        .is_some_and(|after| !after.starts_with(':'))
             })
         })
     })

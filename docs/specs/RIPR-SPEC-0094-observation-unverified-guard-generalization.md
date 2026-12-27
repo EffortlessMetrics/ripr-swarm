@@ -857,9 +857,9 @@ arithmetic but the changed step, no function used as a value, and no call of a
 standard function beyond a short list that keeps numbers small. Anything else
 keeps the earlier reading, because a test of any part sees a panic. A
 constructor with statements, a macro and a trait getter also keep the earlier
-reading, and so does a workspace that spells a name as `r#name`, declares its own
-`Some` or `Ok`, or, for a sum or product, names a constant in lower case. Known
-limits: a type whose own `PartialEq` leaves the changed field out
+reading, and so does a workspace that spells a name as `r#name`, has a function,
+struct or import called `Some` or `Ok`, or, for a sum or product, gives a
+constant a name with a lowercase letter or a leading underscore. Known limits: a type whose own `PartialEq` leaves the changed field out
 still reads `exposed`, as does a test that names a local like the owner, and
 code that ripr does not index, such as a Git-ignored test file, is not seen.
 Proof:
