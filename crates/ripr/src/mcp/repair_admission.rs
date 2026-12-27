@@ -218,27 +218,38 @@ impl SeamAdmission {
                         // emitted next command here; the sources are still
                         // read under it, so a refusal never offers a stub
                         // command that would itself refuse.
-                        // #18062: the finding's own changed line picks the
-                        // seam when identical arms share its probe id.
-                        let mut outcome = crate::app::task_first::narrow_probe_ambiguity_to_change(
-                            resolve_repair_subject_in(
-                                candidate_seams,
-                                policy,
-                                &finding.id,
-                                RefusalRoot::implicit(Some(root)),
-                            ),
-                            &finding.id,
+                        let mut outcome = resolve_repair_subject_in(
                             candidate_seams,
                             policy,
+                            &finding.id,
                             RefusalRoot::implicit(Some(root)),
-                            |entry| {
-                                crate::app::task_first::seam_holds_line(
-                                    entry,
-                                    &finding.probe.location.file,
-                                    finding.probe.location.line,
-                                )
-                            },
                         );
+                        // #20497: one match off the finding's own changed line
+                        // is an identical line the diff did not touch, so the
+                        // id does not name it. Several matches stay ambiguous:
+                        // the list and the card name every candidate (#18039).
+                        if !matches!(outcome, RepairSubjectOutcome::Ambiguous { .. }) {
+                            // A refresh names the finding's file under the root
+                            // it read, a seam names it relative to that root.
+                            let finding_file = crate::analysis::finding_location_text_bare(
+                                root,
+                                &finding.probe.location.file,
+                            );
+                            outcome = crate::app::task_first::narrow_probe_id_to_change(
+                                outcome,
+                                &finding.id,
+                                candidate_seams,
+                                policy,
+                                RefusalRoot::implicit(Some(root)),
+                                |entry| {
+                                    crate::app::task_first::seam_holds_line(
+                                        entry,
+                                        std::path::Path::new(&finding_file),
+                                        finding.probe.location.line,
+                                    )
+                                },
+                            );
+                        }
                         // A `probe:` finding id re-mints from the seam's own
                         // expression, which a changed line the seam parses
                         // differently (an `Err(..)` return, a `let _ =`
