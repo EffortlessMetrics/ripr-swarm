@@ -328,7 +328,19 @@ because it has the right oracle kind.
 This rule narrows only the existing kind-based effect confirmation branch;
 collection/field and token confirmation retain their authority. Proximity
 without an actual owner caller and opaque macro invocation retain their prior
-reading. Direct and helper effect observers retain credit. Indexed implicit
+reading. A workspace `macro_rules!` body that names the owner, or a
+name on the way to it, opens only the tests with that macro on their own path
+(#21005): a test that names the macro, calls a function that uses it, or calls
+a function its body declares around the mention. Past the macro, a function
+passes the path on where it is only named (`map(one)`), and so does a
+`use .. as` name of it or a `const` or `static` whose initializer names it or
+the macro. A body that declares a language-dispatched method there, or a `fn`,
+`use .. as` name or constant whose name the invocation supplies, still opens
+every test. So does a trait-impl method past the macro, which code outside the
+workspace may run under another name (`parse` runs `from_str`), and a chain past
+the transitive depth. A function that names the owner without a macro on its way
+is followed only where it is called, as it is in a crate without the macro.
+Direct and helper effect observers retain credit. Indexed implicit
 trait dispatch retains the established effect-observer reading (#7820): owners
 reachable from known trait methods such as `Iterator::next` and `Add::add`
 are distinct from unknown standard calls and lexical containers. Free and
@@ -858,6 +870,30 @@ that flip it, so `assert!(!thr(101))` still confirms. Known limits: unspaced
 operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
 inside a comparison keep the earlier token credit. Other routes, such as the
 owner-return and reached-tail pins, still credit an assertion they establish.
+
+What a test passes the owner is not a read of what the owner returns
+(#21840). A called function, type, field name or string that the assertion
+spells only in the receiver, the arguments or the path of an owner call does
+not confirm: `V::new` in `assert_eq!(V::new(1, u64::MAX).next(), None)` is
+the test's own input beside a changed `Some(V::new(self.a, b))`. The same
+holds for a number or constant that is the whole changed value (`Some(100)`);
+one operand of a larger value (`subtotal * RATE`) still confirms as an input.
+Outside those inputs, such as on the expected side, the name confirms as
+before. When the changed text compares (`x > LIMIT`), what the test passes the
+owner still confirms, because it names the boundary. The owner's parameter and
+local names keep the rule above. The rule needs an owner that may return
+without the changed line: another exit, a branch or a short-circuit operator
+around or below the line, or a macro ripr does not know. Every call of any
+other owner runs the change, so an input name confirms there. When all the
+other exits give `None` or `Err` (`?`, `return None`), an assertion that
+unwraps the result, or expects `Some(..)` or `Ok(..)` of it, shows that the
+line ran, and an input name confirms too. Limit: when another exit returns a
+plain value (`if n == 0 { return Deg(0); }`), a test that reaches the line
+and names it only in its input (`Deg::new(370).0`) reads `weakly_exposed`.
+Proof: `a_line_is_reached_unless_the_owner_can_leave_without_it`,
+`only_an_unwrap_or_an_expected_some_shows_a_filled_result`,
+`a_constructor_in_the_owner_call_input_does_not_observe_the_tail` and
+`a_test_that_reaches_the_tail_and_pins_it_stays_exposed`.
 
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and

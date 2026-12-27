@@ -56,7 +56,7 @@ use super::related_tests::{
     python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
     sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
-use super::row_miss::{RowMissChange, annotate_row_misses};
+use super::row_miss::{RowMissChange, annotate_row_misses, unconfirmed_strong_row};
 use super::self_container_reader;
 use super::sink_alignment::field_apart::FieldsApart;
 use super::sink_alignment::{
@@ -98,6 +98,15 @@ use std::path::Path;
 /// line asks the user to check existing tests before adding one.
 pub(super) const NO_PYTHON_TEST_REFERENCE_PREFIX: &str =
     "ripr found no Python test that references ";
+
+/// The Missing line for a weak finding whose strong assertions are not seen to
+/// read the owner's output. It is replaced when a row says ripr could not tell.
+fn output_not_observed_missing(owner: &PythonOwner) -> String {
+    format!(
+        "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
+        owner.name
+    )
+}
 
 #[cfg(test)]
 mod tests;
@@ -2745,6 +2754,32 @@ fn classify_change_for_owner_inner<'a>(
         })
         .flatten();
     let mut band_downgraded = false;
+    // The readers above name the input an edit needs from its shape. Where
+    // none of them speaks, running both versions on every related call can
+    // still show that no test gets another value from the new line, although
+    // some input would.
+    let inactive_term = inactive_term.or_else(|| {
+        if static_limit.is_some()
+            || boundary_gap.is_some()
+            || guarded_arm_gap.is_some()
+            || unvaried_table.is_some()
+            || band_gap.is_some()
+            || strongest_strength < OracleStrength::Strong.rank()
+            || !no_behavior.sole_line_replacement
+        {
+            return None;
+        }
+        super::version_run::equal_answers(
+            owner,
+            super::version_run::WitnessSite {
+                source: owner_source?,
+                line,
+                old_line_text: old_line_text?,
+            },
+            &related_candidates,
+            (owners, all_tests),
+        )
+    });
     // #9226: an integer-literal edit on a line the imported-symbol limit would
     // abstain on. The callee is not evaluated, so a strong exact oracle that
     // observes the owner is not credited as a discriminator: the limit is
@@ -3479,10 +3514,7 @@ fn classify_change_for_owner_inner<'a>(
             } else if let Some(store) = &unread_store {
                 store.missing_summary(&owner.name)
             } else {
-                format!(
-                    "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
-                    owner.name
-                )
+                output_not_observed_missing(owner)
             }],
         )
     } else {
@@ -4682,6 +4714,21 @@ fn classify_change_for_owner_inner<'a>(
         },
         alignment_prep,
     );
+    // The rows just said which strong assertion ripr could not judge. The
+    // reason must not claim that same assertion misses the output (#22151).
+    if missing.first() == Some(&output_not_observed_missing(owner))
+        && let Some(row) = unconfirmed_strong_row(&related, &related_candidates)
+    {
+        missing[0] = format!(
+            "A strong Python oracle reaches `{}`, but {}. Break the changed line and run `{}` ({}:{}); if it still passes, check that a test runs `{}`, and add an assertion that fails when the line is wrong.",
+            owner.name,
+            crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
+            row.name,
+            super::normalized_path(&row.file),
+            row.line,
+            owner.name
+        );
+    }
     evidence.extend(
         stale_raised_type_pins
             .iter()
