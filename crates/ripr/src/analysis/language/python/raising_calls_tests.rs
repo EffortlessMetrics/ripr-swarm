@@ -309,6 +309,22 @@ fn a_test_of_another_function_is_read_when_it_stays_apart() -> Result<(), String
             ExposureClass::Exposed,
         ),
         (
+            "def other(size):\n    return sys._getframe().f_globals['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return __builtins__['ev' + 'al']('size_' + 'of(size, 5)')\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return logging.config.BaseConfigurator({}).resolve('m.size_' + 'of')(size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    call = pydoc.locate('m.size_' + 'of')\n    return call(size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
             "def other(size):\n    return size - len(other.__name__) + 3\n",
             ExposureClass::WeaklyExposed,
         ),

@@ -980,26 +980,32 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
 
 /// The top-level functions of a module that cannot lead back to `owner`: no
 /// statement they name, directly or through others, names it. A statement that
-/// uses `global`, looks names up at run time or imports from outside the
-/// standard library may reach anything (`from service import run`, where `run`
-/// calls the owner). A word of a string counts as a name
+/// uses `global`, looks names up at run time, calls the result of a call or a
+/// subscript, or imports from outside the standard library may reach anything
+/// (`from service import run`, where `run` calls the owner). The run-time
+/// lookups are the known ones: one bound to a local name first
+/// (`f = resolver(name)`, then `f(n)`) is seen only by its listed name. A word of a string counts as a name
 /// (`resolve_name("m.months")`).
 fn functions_apart_from(
     source: &str,
     owner: &str,
     is_project_module: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    const BY_NAME: [&str; 19] = [
+    const BY_NAME: [&str; 23] = [
+        "__builtins__",
         "__import__",
+        "_getframe",
         "attrgetter",
         "eval",
         "exec",
+        "f_globals",
         "gc",
         "getattr",
         "globals",
         "import_module",
         "inspect",
         "locals",
+        "locate",
         "marshal",
         "methodcaller",
         "modules",
@@ -1064,6 +1070,11 @@ fn functions_apart_from(
                     names.insert(owner.to_string());
                 }
                 names.insert(name);
+            }
+            // A call of what another call or a subscript gives may be of any
+            // function: `locate(name)(n)`, `table[name](n)`.
+            Tok::Lpar if matches!(line.as_slice(), [.., Tok::Rpar | Tok::Rsqb, Tok::Lpar]) => {
+                names.insert(owner.to_string());
             }
             Tok::Global => {
                 names.insert(owner.to_string());
