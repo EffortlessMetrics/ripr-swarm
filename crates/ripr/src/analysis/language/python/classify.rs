@@ -3230,6 +3230,11 @@ fn classify_change_for_owner_inner<'a>(
                 "A strong Python oracle reaches `{}`, but {}; whether any observed input runs the changed line is not established (observation_unverified).",
                 owner.name, gap.reason,
             )
+        } else if gap.way_in_not_named() {
+            format!(
+                "A strong Python oracle reaches `{}`, but {} (observation_unverified). ripr cannot name an input that runs it; check by hand whether one exists, and add a test with it if so.",
+                owner.name, gap.reason,
+            )
         } else if gap.chained_receiver {
             format!(
                 "A strong Python oracle reaches `{}`, but every strong assertion reads its result only through a further method call, and that method does not return the edited state directly, so the edited value is not observed (observation_unverified). {}.",

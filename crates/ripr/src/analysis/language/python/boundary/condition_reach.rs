@@ -26,7 +26,9 @@ use super::CallRow;
 use super::setup_side::setup_side_owner_channel;
 use crate::analysis::language::python::arm_activation::{ScalarKind, scalar_kind};
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
-use crate::analysis::language::python::guard_activation::{GuardedArmGap, compare_literal_values};
+use crate::analysis::language::python::guard_activation::{
+    GuardedArmGap, KEPT_OFF_REASON, compare_literal_values,
+};
 use crate::analysis::language::python::guard_atoms::guard_condition_holds;
 use crate::analysis::language::python::module_constants::{
     PythonModuleConstant, body_bound_names, visit_exprs_in_statements, visit_statements,
@@ -502,8 +504,9 @@ impl<'a> ConditionReach<'a> {
 }
 
 /// Whether no number meets every condition, each read as wanted. Only
-/// orderings of one parameter against whole numbers are decided, and one must
-/// be wanted true, which a NaN never is. Between two neighbouring whole
+/// comparisons of one parameter with whole numbers are decided, and one must
+/// be wanted in a way a NaN never meets: an ordering or `==` true, or `!=`
+/// false. Between two neighbouring whole
 /// numbers such conditions do not change, so the bounds, their neighbours and
 /// the halves between them stand for every number.
 fn no_number_meets(required: &[(&Atom, bool)]) -> bool {
@@ -526,7 +529,7 @@ fn no_number_meets(required: &[(&Atom, bool)]) -> bool {
             ),
             _ => return false,
         };
-        if !matches!(op, "<" | "<=" | ">" | ">=") {
+        if !matches!(op, "<" | "<=" | ">" | ">=" | "==" | "!=") {
             return false;
         }
         let Ok(bound) = literal.parse::<i64>() else {
@@ -537,7 +540,10 @@ fn no_number_meets(required: &[(&Atom, bool)]) -> bool {
         }
         orderings.push((op, i128::from(bound), *wanted));
     }
-    if !orderings.iter().any(|(_, _, wanted)| *wanted) {
+    if !orderings
+        .iter()
+        .any(|(op, _, wanted)| *wanted == (*op != "!="))
+    {
         return false;
     }
     !orderings.iter().any(|(_, bound, _)| {
@@ -722,24 +728,18 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
         return None;
     }
     let mut taken = Vec::new();
-    let mut conditions = Vec::new();
     for row in &rows {
         let (kind, condition) = reach.path_blocker(row)?;
         if kind == Kind::EarlierArm {
             taken.push(condition.to_string());
         }
-        conditions.push(format!("not ({condition})"));
     }
     taken.sort();
     taken.dedup();
-    conditions.sort();
-    conditions.dedup();
-    // The whole way in where it can be spelled, not only what kept the
-    // observed calls out: an input that gets past the earlier arm must still
-    // meet the arm's own condition. Otherwise what kept each call out.
-    let (way_in, no_input_runs) = reach
-        .way_in()
-        .unwrap_or_else(|| (conditions.join(" and "), false));
+    // The whole way in, or nothing: an input that gets past the earlier arm
+    // must still meet the arm's own condition, so what kept each call out may
+    // name an input that does not run the line.
+    let (way_in, no_input_runs) = reach.way_in().unwrap_or_default();
     if taken.is_empty() || !every_use_is_a_row(owner, candidates, tests, &rows) {
         return None;
     }
@@ -768,7 +768,7 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
                 .to_string()
         } else {
             format!(
-                "every strong related test input is kept off the changed line, some by an earlier arm (`{}`); the changed line never executes under an observed input",
+                "{KEPT_OFF_REASON}, some by an earlier arm (`{}`); the changed line never executes under an observed input",
                 taken.join("`, `")
             )
         },

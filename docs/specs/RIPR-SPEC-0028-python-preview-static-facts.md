@@ -2391,6 +2391,12 @@ and every other use of the owner read in the tests is a direct call with one.
 An owner passed as a value, aliased, stored, partially applied, named by a
 string, or called under an assertion that is not counted leaves the previous
 verdict.
+The finding names the way in when it is only plain comparisons between
+parameters and literals. When such comparisons of one parameter with whole
+numbers, `==` and `!=` included, leave no number, it says that no input runs the
+line. When the way in is anything more, it names what kept the calls out and
+offers no input and no repair card, because part of the way in would name inputs
+that do not run the line.
 
 Not covered, so the previous verdict stands: a `return` inside `for`, `while`,
 `try`, `match` or `with` (the walk to a later raise stops there); nested

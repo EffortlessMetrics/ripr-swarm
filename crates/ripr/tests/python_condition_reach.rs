@@ -463,10 +463,28 @@ fn an_arm_no_number_enters_asks_for_no_input() -> Result<(), String> {
     {
         return Err(format!("`5 < n` under `3 < n` is never entered: {body}"));
     }
-    // A way in that is more than plain comparisons is not spelled as one
-    // condition: the text would name inputs that do not run the line.
+    // `==` and `!=` are decided like the orderings: only -2 gets past the
+    // first arm, and -2 is not above 5.
+    let old = "def f(n):\n    if n != -2:\n        return 'huge'\n    elif n > 5:\n        return 'big'\n    return 's'\n";
+    let body = finding(
+        old,
+        &old.replace("'big'", "'bigger'"),
+        "'bigger'",
+        &test_of(&["assert f(10) == 'huge'"]),
+    )?;
+    if !body["missing"][0]
+        .as_str()
+        .unwrap_or("")
+        .contains("no test input can run the changed line")
+    {
+        return Err(format!("no number gets past `n != -2` and above 5: {body}"));
+    }
+    // A way in that is more than plain comparisons is not spelled: part of it
+    // would name inputs that do not run the line, so no input and no repair
+    // card is offered.
     for (arm, guard) in [
         ("n < 0 or n > 5", ""),
+        ("n % 2 == 1", ""),
         ("n > 3", "    if n <= 5:\n        return 'x'\n"),
     ] {
         let old = format!(
@@ -480,9 +498,16 @@ fn an_arm_no_number_enters_asks_for_no_input() -> Result<(), String> {
             &test_of(&["assert f(10) == 'huge'"]),
         )?;
         if body["classification"] != "weakly_exposed"
-            || body["missing_discriminators"][0]["value"] != "not (n > 9)"
+            || body["missing_discriminators"]
+                .as_array()
+                .is_some_and(|facts| !facts.is_empty())
+            || !body["python_repair_card"].is_null()
+            || !body["missing"][0]
+                .as_str()
+                .unwrap_or("")
+                .contains("some by an earlier arm (`n > 9`)")
         {
-            return Err(format!("expected only what kept the call out: {body}"));
+            return Err(format!("expected no input to be named: {body}"));
         }
     }
     Ok(())
