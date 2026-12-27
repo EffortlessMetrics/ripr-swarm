@@ -24,7 +24,7 @@
 
 use super::*;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
-use exits::{Known, Reader, is_reassigned, literal};
+use exits::{Known, Reader, binds_undefined, is_reassigned, literal};
 use test_run::Place;
 
 mod exits;
@@ -56,7 +56,7 @@ impl ChangedModule {
     }
 }
 
-fn opens_if(line: &str) -> bool {
+pub(super) fn opens_if(line: &str) -> bool {
     line.trim_start()
         .strip_prefix("if")
         .is_some_and(|rest| rest.trim_start().starts_with('('))
@@ -89,6 +89,7 @@ pub(super) fn ts_added_guard_observer_index(
             OwnerKind::Function | OwnerKind::ArrowFunction
         )
         || replaces_string_methods(&module.new_source)
+        || replaces_string_methods(&module.old_source)
         // A new function has no old version to compare with.
         || !module.old_source.contains(&owner.name)
     {
@@ -125,7 +126,7 @@ pub(super) fn ts_added_guard_observer_index(
             let old = parse(old_source)?;
             if [&new, &old]
                 .iter()
-                .any(|program| is_reassigned(program, &name))
+                .any(|program| is_reassigned(program, &name) || binds_undefined(program))
             {
                 return None;
             }

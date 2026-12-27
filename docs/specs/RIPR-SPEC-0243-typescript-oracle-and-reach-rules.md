@@ -6525,8 +6525,8 @@ keys); do not take the next number.
   literal-load controls that stay `exposed`.
 
 - #12459 (added guard):
-  `crates/ripr/tests/typescript_added_guard.rs` runs `ripr check` on 20
-  credited guards and 38 withheld ones, one owner and one test each. The
+  `crates/ripr/tests/typescript_added_guard.rs` runs `ripr check` on 22
+  credited guards and 40 withheld ones, one owner and one test each. The
   withheld rows are tests that pass on both versions, fail on both, would pass
   with the guard deleted, or state no exact value;
   `fixtures/typescript_string_prefix_guard_entered` and

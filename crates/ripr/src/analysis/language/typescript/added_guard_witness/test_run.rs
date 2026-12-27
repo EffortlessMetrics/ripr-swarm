@@ -5,11 +5,11 @@
 //! and one in a callback nobody calls can pass on every version, so none of
 //! them can show that the added guard is noticed.
 
-use super::exits::{Known, constant, parts};
+use super::exits::{Known, binds_undefined, constant, parts};
 use super::*;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, CallExpression, ExpressionStatement, Function, FunctionBody,
-    ObjectPropertyKind, Program,
+    Argument, ArrowFunctionExpression, CallExpression, Function, FunctionBody, ObjectPropertyKind,
+    Program,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
@@ -37,11 +37,11 @@ impl Place {
     }
 
     pub(super) fn always_runs(&self, file: &Path, allocator: &Allocator) -> bool {
-        let read = |_: &Program<'_>, registration: &CallExpression<'_>, source: &str| {
+        let read = |program: &Program<'_>, registration: &CallExpression<'_>, source: &str| {
             let body = callback(registration, source)?;
             // `c.skip()`, `({ skip }) => skip()`, `const leave = c.skip`.
             let code = ts_mask_literals_and_comments(source);
-            if words(&code).any(|word| word == "skip") {
+            if words(&code).any(|word| word == "skip") || binds_undefined(program) {
                 return None;
             }
             Some(
@@ -103,7 +103,10 @@ impl Place {
 
     fn runs_as(&self, statement: &Statement<'_>, source: &str) -> bool {
         match statement {
-            Statement::ExpressionStatement(statement) => is_plain_assertion(statement),
+            Statement::ExpressionStatement(statement) => is_plain_assertion(&statement.expression),
+            Statement::ReturnStatement(ret) => {
+                ret.argument.as_ref().is_some_and(is_plain_assertion)
+            }
             Statement::BlockStatement(block) => self.runs_in(&block.body, source),
             Statement::ForOfStatement(rows) if self.from_table => match &rows.body {
                 Statement::BlockStatement(block) => self.runs_in(&block.body, source),
@@ -217,9 +220,9 @@ fn may_leave(statement: &Statement<'_>) -> bool {
     skips.0 || exits(statement)
 }
 
-/// Whether the statement is the assertion's own call chain: not one operand
+/// Whether the expression is the assertion's own call chain: not one operand
 /// of `&&`, and not a call that takes the assertion in a callback.
-fn is_plain_assertion(statement: &ExpressionStatement<'_>) -> bool {
+fn is_plain_assertion(expression: &Expression<'_>) -> bool {
     struct Functions(bool);
     impl<'a> Visit<'a> for Functions {
         fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {
@@ -229,7 +232,7 @@ fn is_plain_assertion(statement: &ExpressionStatement<'_>) -> bool {
             self.0 = true;
         }
     }
-    let expression = match statement.expression.without_parentheses() {
+    let expression = match expression.without_parentheses() {
         Expression::AwaitExpression(awaited) => awaited.argument.without_parentheses(),
         other => other,
     };

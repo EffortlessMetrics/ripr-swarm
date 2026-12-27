@@ -175,6 +175,13 @@ pub(super) fn is_reassigned(program: &Program<'_>, name: &str) -> bool {
     names.written.iter().any(|write| write.name == name)
 }
 
+/// Whether the source binds `undefined`, so that the name may hold a value.
+pub(super) fn binds_undefined(program: &Program<'_>) -> bool {
+    let mut names = Names::default();
+    names.visit_program(program);
+    names.bound.contains_key("undefined")
+}
+
 /// The value of the constant `name`, when `statements` declare it with a
 /// literal and nothing else in `program` binds the name.
 pub(super) fn constant(

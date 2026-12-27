@@ -194,6 +194,16 @@ a length test before the guard
 +  if (s.startsWith("data:")) return s;
    return p + s;
  }
+
+a returned assertion
+> test("d", () => { return expect(f("data:x", "https://")).toBe("data:x"); });
+
+a guard in the place of the only return
+ export function f(s: string) {
+-  return s.trim();
++  if (s.startsWith("data:")) return s;
+ }
+> test("d", () => { expect(f("data:x ")).toBe("data:x "); });
 "#;
 
 /// The test passes on both versions, fails on both, would still pass with the
@@ -410,6 +420,21 @@ a function the module replaces
 +  if (s.startsWith("data:")) return s;
    return p + s;
  }
+
+a name `undefined` that holds a value
+ export function f(s: string, p = "https://") {
++  if (s.startsWith("data:")) return s;
+   return p + s;
+ }
+> test("d", () => { const undefined = ""; expect(f("data:x", undefined)).toBe("data:x"); });
+
+a replaced string method the change removes
+-String.prototype.trim = function () { return String(this); };
+ export function f(s: string) {
++  if (s.startsWith("data:")) return s;
+   return s.trim();
+ }
+> test("d", () => { expect(f("data:x ")).toBe("data:x "); });
 "#;
 
 /// The runner makes no test, or the test leaves before its assertion.
@@ -538,12 +563,12 @@ fn assert_class(
 
 #[test]
 fn an_exact_test_of_an_added_guard_is_credited() -> Result<(), String> {
-    assert_class("noticed", NOTICED, 20, &["exposed"])
+    assert_class("noticed", NOTICED, 22, &["exposed"])
 }
 
 #[test]
 fn a_test_the_old_code_could_pass_does_not_credit_an_added_guard() -> Result<(), String> {
-    assert_class("not-shown", NOT_SHOWN, 35, &["weakly_exposed"])
+    assert_class("not-shown", NOT_SHOWN, 37, &["weakly_exposed"])
 }
 
 #[test]

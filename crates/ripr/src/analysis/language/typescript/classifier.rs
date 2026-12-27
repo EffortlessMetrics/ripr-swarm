@@ -12806,11 +12806,11 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
         .or_else(|| {
-            // A line with an old version replaces a guard; it adds none.
+            // An `if` in the place of another one changes a guard; it adds none.
             let module = context
                 .changed_module
                 .as_deref()
-                .filter(|_| old_line_text.is_none())?;
+                .filter(|_| !old_line_text.is_some_and(super::added_guard_witness::opens_if))?;
             super::added_guard_witness::ts_added_guard_observer_index(
                 module,
                 line,
