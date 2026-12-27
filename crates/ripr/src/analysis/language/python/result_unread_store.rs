@@ -174,7 +174,7 @@ impl UnreadStore {
         let bound = body_bound_names(&body)?;
         let is_bound = |name: &str| bound.iter().any(|other| other == name);
         let is_parameter = |name: &str| owner.parameters.iter().any(|p| p.name == name);
-        let mut numeric = values_raise_alike(
+        let mut numeric = stores_raise_alike(
             &old_store,
             &new_store,
             matches!(steps.last(), Some(Step::Slice(_))),
@@ -602,6 +602,30 @@ impl UnreadStore {
     }
 }
 
+/// Whether each of `related` that runs the owner passes a number for every
+/// parameter in `numeric`, on every call it makes.
+pub(super) fn every_call_passes_numbers(
+    numeric: &[String],
+    related: &[PythonRelatedCandidate<'_>],
+    owner: &PythonOwner,
+) -> bool {
+    UnreadStore {
+        root: Root::Local,
+        name: String::new(),
+        target: String::new(),
+        keys: Vec::new(),
+        added_to: None,
+        attribute: None,
+        nested: false,
+        numeric: numeric.to_vec(),
+        isolated: false,
+        read_before: false,
+        callers: Vec::new(),
+        classes: Vec::new(),
+    }
+    .unseen_by(related, &[], owner)
+}
+
 /// One step from the stored-into name to the stored slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
@@ -695,7 +719,7 @@ impl Store {
 }
 
 /// The parsed statements of the one function in `wrapped`.
-fn owner_body(wrapped: &str) -> Option<Vec<Stmt>> {
+pub(super) fn owner_body(wrapped: &str) -> Option<Vec<Stmt>> {
     let Ok(Mod::Module(module)) =
         super::source_facts::parse_module_result(Path::new("<owner>"), wrapped)
     else {
@@ -1362,7 +1386,7 @@ fn reads_only_its_arguments(callee: &Expr) -> bool {
 }
 
 /// `a.b.c` of plain names; `None` when a call or index is part of it.
-fn dotted(expr: &Expr) -> Option<String> {
+pub(super) fn dotted(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Name(name) => Some(name.id.to_string()),
         Expr::Attribute(attribute) => {
@@ -1400,7 +1424,7 @@ fn is_plain_literal(expr: &Expr) -> bool {
     }
 }
 
-fn names_in(expr: &Expr, names: &mut Vec<String>) {
+pub(super) fn names_in(expr: &Expr, names: &mut Vec<String>) {
     walk_expr(expr, &mut |inner| {
         if let Expr::Name(name) = inner {
             names.push(name.id.to_string());
@@ -1411,10 +1435,11 @@ fn names_in(expr: &Expr, names: &mut Vec<String>) {
 /// Whether the two versions of the statement raise on the same inputs. The
 /// answer is the parameters that must hold a number for that to be so, or
 /// `None` when a value runs code or one version may raise alone.
-fn values_raise_alike(old: &Store, new: &Store, into_slice: bool) -> Option<Vec<String>> {
-    let (old_shape, new_shape) = (shape(&old.value, false)?, shape(&new.value, false)?);
-    let mut numeric = Vec::new();
+fn stores_raise_alike(old: &Store, new: &Store, into_slice: bool) -> Option<Vec<String>> {
     if new.operator.is_some() {
+        shape(&old.value, false)?;
+        shape(&new.value, false)?;
+        let mut numeric = Vec::new();
         // `+=` on a number and on a string raise for different slots, and an
         // operand that is no number may leave one behind for the next call.
         for value in [&old.value, &new.value] {
@@ -1422,10 +1447,8 @@ fn values_raise_alike(old: &Store, new: &Store, into_slice: bool) -> Option<Vec<
         }
         return Some(numeric);
     }
-    if old_shape == new_shape {
-        return Some(numeric);
-    }
-    if into_slice {
+    let numeric = values_raise_alike(&old.value, &new.value)?;
+    if into_slice && shape(&old.value, false)? != shape(&new.value, false)? {
         let (Expr::List(old), Expr::List(new)) = (&old.value, &new.value) else {
             return None;
         };
@@ -1433,7 +1456,17 @@ fn values_raise_alike(old: &Store, new: &Store, into_slice: bool) -> Option<Vec<
             return None;
         }
     }
-    for (value, other) in [(&old.value, &new.value), (&new.value, &old.value)] {
+    Some(numeric)
+}
+
+/// Whether evaluating the two values raises on the same inputs, read as
+/// [`stores_raise_alike`] does.
+pub(super) fn values_raise_alike(old: &Expr, new: &Expr) -> Option<Vec<String>> {
+    let mut numeric = Vec::new();
+    if shape(old, false)? == shape(new, false)? {
+        return Some(numeric);
+    }
+    for (value, other) in [(old, new), (new, old)] {
         let mut shared = Vec::new();
         walk_expr(other, &mut |inner| {
             shared.extend(shape(inner, true));
@@ -1529,7 +1562,7 @@ fn is_zero(number: &Constant) -> bool {
 /// raise (`n * 3` and `n * 4` share one shape, `n / 2` and `n / 0` do not),
 /// or, when `exact`, with its literals kept. `None` when evaluating it may
 /// run code: a call, a walrus, `await`, a comprehension.
-fn shape(expr: &Expr, exact: bool) -> Option<String> {
+pub(super) fn shape(expr: &Expr, exact: bool) -> Option<String> {
     let all = |parts: &[Expr]| -> Option<String> {
         Some(
             parts

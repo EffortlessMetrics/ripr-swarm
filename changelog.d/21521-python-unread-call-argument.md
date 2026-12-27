@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a changed argument of a call whose result nothing reads (`c = Calc(a=n, logs=[n] * 3)` beside `return sum(logs) + n`) now reads `weakly_exposed` instead of `exposed` from a test that only checks the function's result, on one line or several. The function or class called must be read from the project's source and shown to change nothing else; any other call keeps its reading (#21521).

@@ -1,0 +1,33 @@
+# A parametrize case that skips the call is no boundary input (#21693).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/case_guard.rs",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/silent_case.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_case_that_skips_the_call_is_no_boundary_input",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::comparisons_over_the_case_values_are_evaluated",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_condition_the_values_do_not_settle_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_decorated_method_reads_its_own_cases",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_literal_local_settles_the_condition",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_test_that_still_asserts_may_reach_the_owner_another_way",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::another_test_on_the_boundary_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_case_that_asserts_nothing_is_no_boundary_input",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_statement_that_may_observe_the_result_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::an_owner_that_may_raise_or_write_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_call_with_an_unread_input_keeps_every_case",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_decorator_of_the_project_may_change_the_cases",
+  "crates/ripr/src/analysis/language/python/boundary/case_guard/tests.rs::a_leaving_call_or_a_length_that_may_mean_something_else_is_open",
+]
+fixtures = [
+  "fixtures/python_parametrize_case_skips_boundary_call",
+  "fixtures/python_parametrize_case_runs_boundary_call_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_parametrize_case_skips_boundary_call",
+  "fixtures/python_parametrize_case_runs_boundary_call_control",
+]

@@ -46,7 +46,6 @@ Evidence
   - discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
   - local flow reaches unknown sink: return age > 18 (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   - related test tests/test_ages.py:7 test_threshold uses strong exact value oracle: assert is_adult(age) is True
-  - source function argument value age = 17 at line 9
   - source function argument value age = 18 at line 9
   - source function argument value age == 18 at line 9
 
@@ -60,4 +59,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_body_guard_test_input_branch_control/input --diff <cwd>/fixtures/python_body_guard_test_input_branch_control/diff.patch --mode fast probe:src_ages.py:python_preview:0cd29a02
   ripr context --root <cwd>/fixtures/python_body_guard_test_input_branch_control/input --diff <cwd>/fixtures/python_body_guard_test_input_branch_control/diff.patch --mode fast --at probe:src_ages.py:python_preview:0cd29a02
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

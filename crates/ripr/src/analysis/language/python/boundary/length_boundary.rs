@@ -710,7 +710,14 @@ pub(super) fn evidence(
     }
     let guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
     let constants = unrebound_constants(owner, related_candidates);
-    let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    let detail = strong_owner_call_rows_detail(
+        owner,
+        &constants,
+        related_candidates,
+        focus,
+        false,
+        Some(source),
+    );
     let rows: Vec<(&CallRow, Option<usize>)> = detail
         .rows
         .iter()
