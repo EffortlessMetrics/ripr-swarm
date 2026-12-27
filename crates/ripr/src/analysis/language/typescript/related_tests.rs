@@ -3658,27 +3658,26 @@ fn build_entry_call(
     None
 }
 
+/// What decides the order of related tests before any tie-break: how the test
+/// is related to the owner, then its strongest assertion.
+pub(super) fn candidate_rank(candidate: &TypeScriptRelatedCandidate<'_>) -> (u8, u8) {
+    (
+        candidate.relation.rank(),
+        strongest_assertion(&candidate.test.assertions)
+            .map_or(0, |assertion| assertion.oracle_strength.rank()),
+    )
+}
+
 pub(crate) fn sort_related_candidates(
     candidates: &mut [TypeScriptRelatedCandidate<'_>],
     owner_file: &Path,
 ) {
     candidates.sort_by(|left, right| {
-        right
-            .relation
-            .rank()
-            .cmp(&left.relation.rank())
-            .then_with(|| {
-                // Candidate ordering has no changed line here, so it keeps
-                // the strength-only rank (#5525 changes the row projection,
-                // not the related-test ranking).
-                let left_rank = strongest_assertion(&left.test.assertions)
-                    .map(|assertion| assertion.oracle_strength.rank())
-                    .unwrap_or(0);
-                let right_rank = strongest_assertion(&right.test.assertions)
-                    .map(|assertion| assertion.oracle_strength.rank())
-                    .unwrap_or(0);
-                right_rank.cmp(&left_rank)
-            })
+        // Candidate ordering has no changed line here, so it keeps the
+        // strength-only rank (#5525 changes the row projection, not the
+        // related-test ranking).
+        candidate_rank(right)
+            .cmp(&candidate_rank(left))
             // #15626: among equally related, equally strong tests, the
             // owner's own module directory comes before a sibling module's
             // tests, so the first row and the `verify:` target name the
