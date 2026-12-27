@@ -2568,6 +2568,13 @@ fn a_missing_check_on_the_result_keeps_the_local() -> Result<(), String> {
             .push("typescript_oracle_local_call: login('b', 3)".to_string());
         let record = typescript_gap_record_for(&finding).ok_or("no record")?;
         assert_eq!(validate_agent_gap_record_packet(&record).is_ok(), ready);
+        // The same exact check once more tells no more than the first.
+        for row in &mut finding.related_tests {
+            row.oracle_kind = OracleKind::ExactValue;
+            row.oracle_strength = OracleStrength::Strong;
+        }
+        let pinned = typescript_gap_record_for(&finding).ok_or("no record")?;
+        assert!(validate_agent_gap_record_packet(&pinned).is_err());
         let route = record.repair_route.as_ref().ok_or("no route")?;
         assert_eq!(
             route.assertion_shape.as_deref() == Some("expect(r).toBe(expected)"),

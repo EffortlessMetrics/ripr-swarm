@@ -14,7 +14,7 @@ use super::{
     static_argument_reaches_boundary, typescript_boundary_keyword_fact,
     typescript_target_assertion_shape_with_boundary_facts, value_preserving_core,
 };
-use crate::domain::{Finding, RelatedTest};
+use crate::domain::{Finding, OracleKind, OracleStrength, RelatedTest};
 
 /// What the target shape of one finding is judged by.
 pub(super) struct BoundaryFacts<'a> {
@@ -29,12 +29,12 @@ pub(super) struct BoundaryFacts<'a> {
 /// is shown to meet the missing check: any other `expect(local)` may be the
 /// assertion the test already makes. `callable` is the name the packet's
 /// test may call; a derived call of any other name is only a placeholder.
-/// `own_test` says that this test is the one that holds the local.
+/// `local_in` is that test when it is the one that holds the local.
 pub(super) fn judge_local_call(
     facts: &BoundaryFacts<'_>,
     shape: TargetAssertionShape,
     callable: Option<&str>,
-    own_test: bool,
+    local_in: Option<&RelatedTest>,
     owner: Option<&str>,
 ) -> TargetAssertionShape {
     let discriminator = facts.discriminator;
@@ -80,7 +80,16 @@ pub(super) fn judge_local_call(
                 operand: operand.to_string(),
             }
         }
-        TargetAssertionShape::Observed { .. } if own_test => shape,
+        TargetAssertionShape::Observed { .. } if local_in.is_some_and(pins_its_value) => {
+            TargetAssertionShape::Unreachable {
+                shape: format!(
+                    "expect({callee}(/* input that tells the two versions apart */)).toBe(expected)"
+                ),
+                observed_call: stated.to_string(),
+                discriminator: discriminator.to_string(),
+            }
+        }
+        TargetAssertionShape::Observed { .. } if local_in.is_some() => shape,
         // The packet's test is another one, which has no such local.
         TargetAssertionShape::Observed { .. } if Some(callee) == callable => {
             TargetAssertionShape::Observed {
@@ -118,6 +127,13 @@ pub(super) fn judge_local_call(
         }
         refused => refused,
     }
+}
+
+/// Whether the test compares the local with an exact value already. The finding
+/// says that this check cannot tell the two versions apart, so the same check
+/// once more cannot either.
+fn pins_its_value(test: &RelatedTest) -> bool {
+    test.oracle_kind == OracleKind::ExactValue && test.oracle_strength == OracleStrength::Strong
 }
 
 /// Whether the missing check is about an input of the owner (`w == 10`). One

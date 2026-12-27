@@ -29,6 +29,18 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The assertion the finished repair asks for, or `None` when no finding of the
 /// change is ready. The changed line is the first one of the body.
 fn ready_shape(head: &str, old: &str, new: &str, test: &str) -> Result<Option<String>, String> {
+    let tail = "    return 1;\n  }\n  return 2;\n}\n";
+    ready_shape_before(tail, head, old, new, test)
+}
+
+/// [`ready_shape`] with the lines after the changed one, `    return 1;` first.
+fn ready_shape_before(
+    tail: &str,
+    head: &str,
+    old: &str,
+    new: &str,
+    test: &str,
+) -> Result<Option<String>, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-result-local-repair-{}-{}",
@@ -44,7 +56,6 @@ fn ready_shape(head: &str, old: &str, new: &str, test: &str) -> Result<Option<St
         "package.json",
         r#"{"type":"module","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"*"}}"#,
     )?;
-    let tail = "    return 1;\n  }\n  return 2;\n}\n";
     write_file(root, "src/m.ts", &format!("{head}\n  {new}\n{tail}"))?;
     write_file(root, "test/m.test.ts", test)?;
     write_file(
@@ -201,6 +212,36 @@ fn an_input_that_is_not_read_does_not_repeat_the_check() -> Result<(), String> {
     Ok(())
 }
 
+/// The missing check is `return value == (...)`, which names no input, but the
+/// test pins the result already.
+#[test]
+fn a_comparison_inside_a_returned_value_does_not_repeat_an_exact_check() -> Result<(), String> {
+    let shape = |new: &str, old: &str, check: &str| {
+        ready_shape_before(
+            "    return 1;\n}\n",
+            "export function area(w: number, h: number): unknown {",
+            old,
+            new,
+            &format!("{IMPORT}it('a', () => {{ const r = area(2, 3); expect(r).{check}; }});\n"),
+        )
+    };
+    let (old, new) = ("return w < 10 || h > 100;", "return w <= 10 || h > 100;");
+    assert_eq!(shape(new, old, "toBe(true)")?, None);
+    assert_eq!(
+        shape("return w * h;", "return w + h;", "toBeGreaterThan(0)")?,
+        Some("expect(r).toBe(expected)".to_string())
+    );
+    assert_eq!(
+        shape(
+            "return { ok: w <= 10 };",
+            "return { ok: w < 10 };",
+            "toEqual({ ok: true })"
+        )?,
+        None
+    );
+    Ok(())
+}
+
 /// The packet targets the first of two equally strong tests, while the call is
 /// read from the last one.
 #[test]
@@ -281,6 +322,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "describe('d', () => { [1].forEach(() => { beforeEach(() => { expect.assertions(1); }); }); it('a', () => { expect(area(2, 3)).toBe(1); }); });",
         "it('a', (t: any) => { [1].forEach(() => t.plan(1)); const r = area(2, 3); t.assert.strictEqual(r, 1); });",
         "const p = (t: any) => t.plan(1);\nit('a', (t: any) => { p(t); const r = area(2, 3); t.assert.strictEqual(r, 1); });",
+        "beforeEach((t: any) => { t.plan(1); });\nit('a', (t: any) => { const r = area(2, 3); t.assert.strictEqual(r, 1); });",
         "function count() { expect.assertions(1); }\nbeforeEach(count);\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "beforeEach(() => { expect.assertions(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
     ] {
@@ -300,6 +342,7 @@ fn a_test_without_room_for_a_second_check_gets_no_repair() -> Result<(), String>
         "const setup = () => expect.assertions(1);\nit('b', () => { setup(); expect(1).toBe(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "describe('x', () => { xit('b', () => { expect.assertions(1); }); it('a', () => { expect(area(2, 3)).toBe(1); }); });",
         "it('a', () => expect(area(2, 3)).toBe(1));",
+        "beforeEach((t: any) => { t.plan(1); });\nit('a', () => { expect(area(2, 3)).toBe(1); });",
         "describe('x', () => { const setup = () => expect.assertions(1); it('b', () => { setup(); }); it('a', () => { expect(area(2, 3)).toBe(1); }); });",
         "describe('x', () => { it('b', () => { expect.assertions(1); }); it('a', () => { const r = area(2, 3); expect(r).toBe(1); /* no .resolves */ }); });",
         "const setup = () => expect.assertions(1);\nit('b', () => { setup(); });\nit.each([[2, 1]])('a %s', (w, e) => { expect(area(w, 3)).toBe(e); });",

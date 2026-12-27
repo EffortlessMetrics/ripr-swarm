@@ -231,7 +231,7 @@ pub(super) fn second_checks(
                 if counts
                     .hooks
                     .iter()
-                    .any(|(_, hook)| counts.hook_counts(hook))
+                    .any(|(_, hook)| counts.hook_counts(hook) || counts.hook_plans(hook))
                 {
                     read.extend(unplaced.into_iter().map(|index| (index, "hook_counted")));
                 } else {
@@ -397,8 +397,18 @@ impl<'a> Counts<'a> {
         }
         self.hooks
             .iter()
-            .any(|(scope, hook)| scope.as_ref().is_none_or(around) && self.hook_counts(hook))
+            .any(|(scope, hook)| {
+                scope.as_ref().is_none_or(around)
+                    && (self.hook_counts(hook)
+                        // A plan counts the checks of the test context only.
+                        || place.root != Some("expect") && self.hook_plans(hook))
+            })
             .then_some("hook_counted")
+    }
+
+    fn hook_plans(&self, hook: &Hook<'_>) -> bool {
+        // A named hook that plans is one of `expected`.
+        matches!(hook, Hook::Inline(hook) if self.planned.iter().any(|(span, _)| span == hook))
     }
 
     fn hook_counts(&self, hook: &Hook<'_>) -> bool {

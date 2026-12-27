@@ -1903,7 +1903,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     &facts,
                     target_shape,
                     target,
-                    own_test,
+                    own_test.then_some(related_test),
                     typescript_owner_name(finding),
                 )
             } else {
