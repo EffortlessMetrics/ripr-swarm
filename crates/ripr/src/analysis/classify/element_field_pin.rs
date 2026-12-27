@@ -544,6 +544,21 @@ pub(in crate::analysis) fn workspace_has_visible_non_plain_drop(index: &RustInde
     drops.any_unparseable || !drops.non_plain.is_empty()
 }
 
+/// #20262: whether a non-plain `Drop` impl names a type that does not start
+/// with a capital or a non-ASCII letter (`guarded`, `_row`), or a source does
+/// not parse. A reader that finds type names by their capital asks this as
+/// well, so such a destructor is not missed.
+pub(in crate::analysis) fn workspace_has_uncapitalised_non_plain_drop(index: &RustIndex) -> bool {
+    let drops = index
+        .call_identity_memos
+        .workspace_drop_impls(|| DropImplIndex::build(index));
+    drops.any_unparseable
+        || drops
+            .non_plain
+            .iter()
+            .any(|name| !name.starts_with(|ch: char| ch.is_uppercase() || !ch.is_ascii()))
+}
+
 /// The workspace's non-plain `Drop` impls, read once per index (#9209).
 #[derive(Debug, Default)]
 pub(in crate::analysis) struct DropImplIndex {
