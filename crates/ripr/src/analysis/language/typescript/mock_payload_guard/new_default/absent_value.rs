@@ -372,7 +372,8 @@ enum Passed {
     Unknown,
     /// Whatever a module does that the test loads while it runs.
     Unseen,
-    /// [`Self::Unknown`] in a callback, which can run in a later test.
+    /// [`Self::Unknown`] in a callback, or the owner handed on as a value:
+    /// both can run in a later test.
     Later,
 }
 
