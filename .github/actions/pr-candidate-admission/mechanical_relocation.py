@@ -113,7 +113,7 @@ class Token:
 
 
 # Rust's Pattern_White_Space; NBSP or U+3000 is not whitespace to rustc.
-_RUST_WS = frozenset("\t\n\x0b\x0c\r \x85\u200e\u200f\u2028\u2029")
+_RUST_WS = "\t\n\x0b\x0c\r \x85\u200e\u200f\u2028\u2029"
 _RAW_STR = re.compile(r'(?:b|c)?r(#*)"')
 _STR = re.compile(r'(?:b|c)?"')
 _CHAR = re.compile(r"b?'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]{1,6}\}|.)|[^\\'\n])'", re.S)
@@ -127,31 +127,32 @@ _PUNCT = ("<<=", ">>=", "...", "..=", "&&", "||", "::", "->", "=>", "==", "!=", 
           "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "..")
 
 
-def lex(text: str) -> list[Token]:
-    """Rust tokens precise enough for brace matching and literal identity.
+# Try the same prefixes in order with one anchored match per token. Strings
+# and comments precede identifiers and punctuation. Only the ASCII fallback
+# may consume an otherwise unrecognized character.
+_TOKEN_START = re.compile(
+    f"(?P<ws>[{_RUST_WS}]+)"
+    r"|(?P<comment>//[^\n]*)"
+    r"|(?P<block>/\*)"
+    f"|(?P<raw>{_RAW_STR.pattern})"
+    f"|(?P<quoted>{_STR.pattern})"
+    f"|(?P<str>{_CHAR.pattern})"
+    f"|(?P<lifetime>{_LIFETIME.pattern})"
+    f"|(?P<ident>{_IDENT.pattern}|{_NUMBER.pattern})"
+    f"|(?P<punct>{'|'.join(map(re.escape, _PUNCT))}|[\\x00-\\x7f])",
+    re.S,
+)
 
-    Strings (plain, byte, C, raw with any `#` count), char and byte literals,
-    nested block comments and line comments are single tokens, so nothing
-    inside them is ever read as code. Unterminated constructs raise Refusal.
-    """
-    tokens: list[Token] = []
+
+def _token_spans(text: str) -> Iterable[tuple[str, int, int]]:
+    """Scan once for both the relocation editor and the repository owner check."""
     i, n = 0, len(text)
     while i < n:
-        c = text[i]
-        if c in _RUST_WS:
-            j = i
-            while j < n and text[j] in _RUST_WS:
-                j += 1
-            tokens.append(Token("ws", i, j))
-            i = j
-            continue
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            j = n if j < 0 else j
-            tokens.append(Token("comment", i, j))
-            i = j
-            continue
-        if text.startswith("/*", i):
+        m = _TOKEN_START.match(text, i)
+        if m is None:
+            raise Refusal(f"non-ASCII character {text[i]!r} outside a string or comment")
+        kind, j = m.lastgroup, m.end()
+        if kind == "block":
             depth, j = 1, i + 2
             while j < n and depth:
                 if text.startswith("/*", j):
@@ -162,56 +163,33 @@ def lex(text: str) -> list[Token]:
                     j += 1
             if depth:
                 raise Refusal("unterminated block comment")
-            tokens.append(Token("comment", i, j))
-            i = j
-            continue
-        m = _RAW_STR.match(text, i)
-        if m:
-            close = '"' + m.group(1)
-            j = text.find(close, m.end())
+            kind = "comment"
+        elif kind == "raw":
+            close = '"' + "#" * m.group().count("#")
+            j = text.find(close, j)
             if j < 0:
                 raise Refusal("unterminated raw string")
-            tokens.append(Token("str", i, j + len(close)))
-            i = j + len(close)
-            continue
-        m = _STR.match(text, i)
-        if m:
-            j = m.end()
+            j += len(close)
+            kind = "str"
+        elif kind == "quoted":
             while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
             if j >= n:
                 raise Refusal("unterminated string")
-            tokens.append(Token("str", i, j + 1))
-            i = j + 1
-            continue
-        m = _CHAR.match(text, i)
-        if m:
-            tokens.append(Token("str", i, m.end()))
-            i = m.end()
-            continue
-        if c == "'":
-            m = _LIFETIME.match(text, i)
-            if m:
-                tokens.append(Token("lifetime", i, m.end()))
-                i = m.end()
-                continue
-        m = _IDENT.match(text, i)
-        if m:
-            tokens.append(Token("ident", i, m.end()))
-            i = m.end()
-            continue
-        m = _NUMBER.match(text, i)
-        if m:
-            tokens.append(Token("ident", i, m.end()))
-            i = m.end()
-            continue
-        if ord(c) > 127:
-            # Any other non-ASCII character outside a string or comment.
-            raise Refusal(f"non-ASCII character {c!r} outside a string or comment")
-        width = next((len(p) for p in _PUNCT if text.startswith(p, i)), 1)
-        tokens.append(Token("punct", i, i + width))
-        i += width
-    return tokens
+            j += 1
+            kind = "str"
+        yield kind, i, j
+        i = j
+
+
+def lex(text: str) -> list[Token]:
+    """Rust tokens precise enough for brace matching and literal identity.
+
+    Strings (plain, byte, C, raw with any `#` count), char and byte literals,
+    nested block comments and line comments are single tokens, so nothing
+    inside them is ever read as code. Unterminated constructs raise Refusal.
+    """
+    return [Token(kind, i, j) for kind, i, j in _token_spans(text)]
 
 
 # Macros whose arms treat a trailing comma exactly like its absence; inside
@@ -285,7 +263,7 @@ def _block_like_start(texts: list[str], open_k: int) -> bool:
 
 
 def _bare(t: str) -> str:
-    return t[2:] if t.startswith("r#") else t
+    return t.removeprefix("r#")
 
 
 def _use_names(raw: list[str]) -> set[str]:
@@ -462,11 +440,11 @@ def raw_tokens(text: str) -> list[str]:
     an attribute on the item that follows it, so it stays in the sequence (its
     content trimmed line by line) and cannot move to another item."""
     out = []
-    for t in lex(text):
-        if t.kind == "ws":
+    for kind, start, end in _token_spans(text):
+        if kind == "ws":
             continue
-        word = text[t.start : t.end]
-        if t.kind == "comment":
+        word = text[start:end]
+        if kind == "comment":
             if _is_doc_comment(word):
                 out.append("\n".join(line.strip() for line in word.split("\n")))
             continue
@@ -1501,6 +1479,7 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
     name. Over-inclusion only refuses more owners; an unresolved form fails
     `indirect-owners`, so the list can never silently omit a loaded file."""
     raw = raw_tokens(text)
+    published = path.startswith(SOURCE_ROOTS)
     here = posixpath.dirname(path)
     child = owner_base(path) if path.endswith(".rs") else here
     found: set[str] = set()
@@ -1527,7 +1506,8 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
             depth -= 1
             if attr_depth and attr_depth[-1] == depth:
                 attr_depth.pop()
-        if _bare(tok) == "path" and k + 2 < len(raw) and raw[k + 1] == "=":
+        bare = _bare(tok)
+        if bare == "path" and k + 2 < len(raw) and raw[k + 1] == "=":
             value = _literal_value(raw[k + 2])
             if value is not None and attr_depth and _attributes_an_inline_module(raw, k + 3):
                 # Its children then resolve under that path; not modelled.
@@ -1541,7 +1521,7 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
                         found.add(posixpath.normpath(posixpath.join(d, *names[:n], value)))
             elif attr_depth:
                 unresolved.append(f"{path}: `path = {raw[k + 2]}`")
-        if _bare(tok) == "include" and k + 3 < len(raw) and raw[k + 1] == "!" and raw[k + 2] in ("(", "[", "{"):
+        if bare == "include" and k + 3 < len(raw) and raw[k + 1] == "!" and raw[k + 2] in ("(", "[", "{"):
             if raw[k + 3 : k + 10] == ["concat", "!", "(", "env", "!", "(", '"CARGO_MANIFEST_DIR"'] and k + 12 < len(raw):
                 value = _literal_value(raw[k + 12])
                 if value is not None and raw[k + 13 : k + 15] == [")", ")"]:
@@ -1554,7 +1534,7 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
                     continue
             unresolved.append(f"{path}: `include!({raw[k + 3]} ..)`")
         if (
-            path.startswith(SOURCE_ROOTS)
+            published
             and tok == "macro_rules"
             and k + 3 < len(raw)
             and raw[k + 1] == "!"
@@ -1571,7 +1551,7 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
             digest = hashlib.sha256("\0".join(raw[k : close + 1]).encode()).hexdigest()
             if REVIEWED_SHADOWS.get((path, _bare(raw[k + 2]))) != digest:
                 unresolved.append(f"{path}: `macro_rules! {raw[k + 2]}` shadows a comma-neutral macro (definition {digest[:16]})")
-    if path.startswith(SOURCE_ROOTS):
+    if published:
         for k, tok in enumerate(raw):
             if tok == "as" and k + 1 < len(raw) and _bare(raw[k + 1]) in COMMA_NEUTRAL_MACROS:
                 unresolved.append(f"{path}: `as {raw[k + 1]}` may alias another macro to a comma-neutral name")
@@ -1678,8 +1658,37 @@ def _self_test_apply() -> None:
             assert not (repo / "crates/ripr/src/output/deep").exists(), "created directory removed"
 
 
+def _self_test_token_spans() -> None:
+    # Prefixes overlap. Retain doc comments and exact offsets for relocation.
+    parts = [
+        ("comment", "/// docs "), ("ws", "\n\u200e"), ("comment", "/* /* */ */"),
+        ("ident", "r#path"), ("punct", "="), ("str", 'br##"a"#b"##'),
+        ("punct", "<<="), ("ident", "0.25"), ("punct", "..="), ("ident", "façade"),
+        ("punct", ","), ("str", "b'x'"), ("lifetime", "'r#loop"), ("punct", ";"), ("str", 'c"\\"x"'),
+    ]
+    sample = "".join(word for _, word in parts)
+    tokens = lex(sample)
+    assert [(t.kind, sample[t.start : t.end]) for t in tokens] == parts
+    assert raw_tokens(sample) == ["/// docs", *(word for _, word in parts[3:])]
+    loads, missed = indirect_loads(
+        "crates/ripr/src/lib.rs", '#[r#path = "first.rs"] mod first; r#include!("second.rs");', "crates/ripr"
+    )
+    assert not missed and loads == {"crates/ripr/src/first.rs", "crates/ripr/src/second.rs"}
+    for text, reason in [
+        ("/* /* */", "block comment"), ('br##"x"#', "raw string"),
+        ('c"unclosed', "string"), ("x\u00a0y", "non-ASCII"),
+    ]:
+        try:
+            raw_tokens(text)
+        except Refusal as problem:
+            assert reason in str(problem)
+        else:
+            raise AssertionError(f"expected {reason} refusal")
+
+
 def self_test() -> None:
     _self_test_apply()
+    _self_test_token_spans()
     owner = "crates/ripr/src/output/foo.rs"
     base_owner = (
         "pub fn shown() -> u32 {\n    1\n}\n\n"
