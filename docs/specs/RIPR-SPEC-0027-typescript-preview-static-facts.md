@@ -846,6 +846,11 @@ boundary without changing the guards (#4104 E):
   A module whose line is not the diff's new line emits nothing.
   It says which argument the comparison reads. It does not say that a call with
   either value reaches the comparison.
+- **Strictness evidence** (#20481): where the whole edit makes one equality
+  strict or loose and a discriminating input is named, the adapter emits
+  `typescript_boundary_strictness: index=<i>;inputs=<literals>`. `<i>` is the
+  position of the compared parameter, or `none`; the literals are separated by
+  spaces and are the only plain inputs that tell the versions apart.
 - **Positional comparison witnesses** (#15582): a field read such as `o.ms`
   or `this.ms` cannot use a standalone literal argument as its value, even
   when the signature binds a parameter named `ms`. Arithmetic operands have
