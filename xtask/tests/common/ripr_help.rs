@@ -313,6 +313,7 @@ pub fn candidate_binary_using(
 ) -> Result<PathBuf, String> {
     if std::env::var_os("RIPR_PACKED_TEST_PARTITION").is_some()
         || std::env::var_os("RIPR_PACKED_CLI_SHA256").is_some()
+        || std::env::var_os("RIPR_PACKED_PARTITION_TMP").is_some()
     {
         return packed_candidate_using(&workspace(), execute);
     }
