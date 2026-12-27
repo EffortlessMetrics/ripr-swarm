@@ -39,6 +39,28 @@ use crate::process_owner::OwnedProcess;
 /// bound also keeps a Windows timeout from blocking the LSP worker.
 const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
+/// Bound pipe draining when a caller deadline is active.
+///
+/// ripr neutralizes repository hooks, filter drivers, lazy-fetch transports,
+/// disables signature verification helpers, and pipes stdout (so a pager does
+/// not run). User-scoped `credential.helper` / `core.askPass` programs and any
+/// child that git exits before reaping can still hold inherited stdout/stderr;
+/// bounding the drain keeps those cases inside the configured budget.
+fn output_drain_deadline(
+    configured_timeout: Option<Duration>,
+    poll_deadline: Option<Instant>,
+    timed_out: bool,
+) -> Option<Instant> {
+    if timed_out {
+        return Some(Instant::now() + POST_KILL_DRAIN_GRACE);
+    }
+    if configured_timeout.is_some() {
+        Some(poll_deadline.unwrap_or_else(|| Instant::now() + POST_KILL_DRAIN_GRACE))
+    } else {
+        None
+    }
+}
+
 /// Public Display / LSP kind token; semantic consumers use CoreError.
 pub(crate) const GIT_INVOCATION_TIMEOUT_PREFIX: &str =
     crate::core_error::GIT_INVOCATION_TIMEOUT_KIND;
@@ -1837,6 +1859,7 @@ fn collect_output_with_optional_deadline_and_limit(
         .take()
         .map(|pipe| spawn_bounded_pipe_reader(pipe, max_output_bytes));
 
+    let poll_deadline = timeout.map(|limit| Instant::now() + limit);
     let wait = poll_child_with_limit(
         &mut child,
         timeout,
@@ -1844,7 +1867,7 @@ fn collect_output_with_optional_deadline_and_limit(
         Some((&stdout_exceeded, max_output_bytes)),
     );
     let timed_out = !matches!(&wait, Ok(ChildWait::Exited(_)));
-    let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+    let drain_deadline = output_drain_deadline(timeout, poll_deadline, timed_out);
     let stdout_result =
         drain_bounded_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
@@ -2221,7 +2244,7 @@ impl CatFileBatch {
         drop(self.stdin);
         let wait = poll_child(&mut self.child, Some(remaining), &self.describe);
         let timed_out = !matches!(&wait, ChildWait::Exited(_));
-        let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+        let drain_deadline = output_drain_deadline(Some(remaining), Some(deadline), timed_out);
         let stderr = drain_bounded_pipe_reader(
             self.stderr.take(),
             timed_out,
@@ -2473,9 +2496,10 @@ fn collect_output_with_deadline(
     let stdout_reader = child.stdout_pipe().take().map(spawn_pipe_reader);
     let stderr_reader = child.stderr_pipe().take().map(spawn_pipe_reader);
 
+    let poll_deadline = timeout.map(|limit| Instant::now() + limit);
     let wait = poll_child(&mut child, timeout, describe);
     let timed_out = !matches!(&wait, ChildWait::Exited(_));
-    let drain_deadline = timed_out.then(|| Instant::now() + POST_KILL_DRAIN_GRACE);
+    let drain_deadline = output_drain_deadline(timeout, poll_deadline, timed_out);
     let stdout_result =
         drain_pipe_reader(stdout_reader, timed_out, drain_deadline, "stdout", describe);
     let stderr_result =
@@ -2664,24 +2688,41 @@ fn terminate_then_classify(
 type PipeReader = (
     std::thread::JoinHandle<()>,
     mpsc::Receiver<Result<Vec<u8>, String>>,
+    Arc<AtomicBool>,
 );
 
 /// Read one piped child stream to EOF on a helper thread so the poll loop
 /// never deadlocks against a full OS pipe buffer.
 fn spawn_pipe_reader(mut pipe: impl std::io::Read + Send + 'static) -> PipeReader {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_worker = Arc::clone(&stop);
     let (sender, receiver) = mpsc::channel();
     let handle = std::thread::spawn(move || {
         let mut buffer = Vec::new();
+        let mut chunk = [0_u8; 8192];
+        loop {
+            if stop_worker.load(Ordering::Acquire) {
+                return;
+            }
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    let _ = sender.send(Err(err.to_string()));
+                    return;
+                }
+            }
+        }
+        if stop_worker.load(Ordering::Acquire) {
+            return;
+        }
         // A read error after a valid prefix is not EOF (the bounded reader
         // at spawn_bounded_pipe_reader keeps the same contract): forward it
         // so the drain cannot present truncated output as complete.
-        let result = pipe
-            .read_to_end(&mut buffer)
-            .map(|_| buffer)
-            .map_err(|error| error.to_string());
-        let _ = sender.send(result);
+        let _ = sender.send(Ok(buffer));
     });
-    (handle, receiver)
+    (handle, receiver, stop)
 }
 
 fn drain_pipe_reader(
@@ -2691,7 +2732,7 @@ fn drain_pipe_reader(
     stream_name: &str,
     describe: &str,
 ) -> Result<Vec<u8>, String> {
-    let Some((handle, receiver)) = reader else {
+    let Some((handle, receiver, stop)) = reader else {
         return Ok(Vec::new());
     };
     let received = match deadline {
@@ -2712,15 +2753,22 @@ fn drain_pipe_reader(
         Err(mpsc::RecvTimeoutError::Timeout) if timed_out => {
             // The process was already terminated and reaped. Dropping the
             // handle detaches a reader whose pipe write-end escaped with a
-            // descendant; the timeout path must not wait for that OS handle.
+            // descendant; tell the reader to stop retaining bytes.
+            stop.store(true, Ordering::Release);
             Ok(Vec::new())
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-            "{stream_name} pipe did not drain after {describe} completed"
-        )),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!(
-            "{stream_name} pipe reader failed while collecting {describe}"
-        )),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            stop.store(true, Ordering::Release);
+            Err(format!(
+                "{stream_name} pipe did not drain after {describe} completed"
+            ))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            stop.store(true, Ordering::Release);
+            Err(format!(
+                "{stream_name} pipe reader failed while collecting {describe}"
+            ))
+        }
     }
 }
 
