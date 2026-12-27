@@ -11,7 +11,6 @@ tests = [
 ]
 fixtures = [
   "fixtures/typescript_one_line_boundary_other_clause",
-  "fixtures/typescript_one_line_boundary_decides_control",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions.rs",
@@ -24,5 +23,4 @@ code = [
 id = "RIPR-SPEC-0108"
 fixtures = [
   "fixtures/typescript_one_line_boundary_other_clause",
-  "fixtures/typescript_one_line_boundary_decides_control",
 ]
